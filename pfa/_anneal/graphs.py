@@ -18,8 +18,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     seconds of process CPU from the call, read after each generation; a legal colouring returns early. Returns
     (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
-    _check_cpu(cpu_limit)
     t0 = time.process_time()
+    _check_budget(num_steps, seed, cpu_limit)
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
         raise ValueError("edges must be E x 2 non-negative vertex indices")
@@ -36,19 +36,23 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
     for crossover in (0, 1):
         d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),
-                 state=np.zeros(7, dtype=np.uint64), stalls=0, trace=[], out=False)
+                 state=np.zeros(7, dtype=np.uint64), stalls=0, out=False)
         d["c"] = _lib.pfa_colour_start(V, k, off, nbr, int(rng.integers(1, 2**63)), d["pool"], d["fit"], d["state"], d["best"])
         d["state"][6] = crossover
         duets.append(d)
 
-    def generation(d, o):   # two children of the duet's parents, searched; work in kernel iterations
+    trace = []   # the second duet races only the first run of the first duet
+
+    def generation(d):   # two children of the duet's parents, searched; work in kernel iterations
         def go(conflicts, _, rng):
             before = count[0]
-            d["trace"].append(_lib.pfa_colour_gen(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(conflicts), d["best"], count))
-            return d["trace"][-1], None, count[0] - before
+            d["c"] = _lib.pfa_colour_gen(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(conflicts), d["best"], count)
+            if d is duets[0] and not d["stalls"]:
+                trace.append(d["c"])
+            return d["c"], None, count[0] - before
         def behind():   # the second duet's first run, after patience generations: not a tenth below the first's best at
-            g = len(d["trace"])   # as many generations
-            if d is duets[1] and d["stalls"] == 0 and g >= patience and d["trace"][-1] > 0.9 * o["trace"][min(g, len(o["trace"])) - 1]:
+            g = int(d["state"][1])   # as many generations
+            if d is duets[1] and d["stalls"] == 0 and g >= patience and d["c"] > 0.9 * trace[min(g, len(trace)) - 1]:
                 d["out"] = True
             return d["out"]
         return _Move(go, stalled=lambda: bool(d["state"][5]) or behind())
@@ -56,23 +60,22 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     # a stall (parents nearly identical, patience without a lower best, or the second duet out of the race) ends the
     # loop; then the elite swap and kick. After the first runs, the next run goes to the duet in the race with the lower
     # best, ties to the one with fewer generations.
-    spent, patience = 0, _lib.pfa_colour_patience()
+    patience = _lib.pfa_colour_patience()
     while True:
         i = min((j for j in (0, 1) if not duets[j]["out"]),
-                key=lambda j: (duets[j]["stalls"] > 0, duets[j]["c"] if duets[j]["stalls"] else 0, len(duets[j]["trace"])))
+                key=lambda j: (duets[j]["stalls"] > 0, duets[j]["c"] if duets[j]["stalls"] else 0, duets[j]["state"][1]))
         d, books = duets[i], {}
-        d["c"], _ = _planned((d["c"], None, spent), [generation(d, duets[1 - i])], num_steps, None, target=0, patience=patience,
-                           giveup=1, books=books, end=_end(cpu_limit, t0))
-        spent, d["stalls"] = books["spent"], d["stalls"] + 1
+        _planned((d["c"], None, count[0]), [generation(d)], num_steps, target=0, patience=patience,
+                 giveup=1, books=books, end=_end(cpu_limit, t0))
+        d["stalls"] += 1
         # the fresh start's searches (the eliminated elite's, the kick's) take at most L iterations each: made only if
         # they fit in what is left
-        if books["why"] != 3 or d["c"] <= 0 or spent >= num_steps or _end(cpu_limit, t0)() or \
-                not _fits((1 + (k > 1)) * int(d["state"][3]), num_steps - spent):
+        if books["why"] != 3 or d["c"] <= 0 or count[0] >= num_steps or _end(cpu_limit, t0)() or \
+                not _fits((1 + (k > 1)) * int(d["state"][3]), num_steps - count[0]):
+            _report(count[0])
             w = min(duets, key=lambda d: d["c"])
             return int(w["c"]), w["best"]
-        before = count[0]
         d["c"] = _lib.pfa_colour_fresh(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(d["c"]), d["best"], count)
-        spent += count[0] - before
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second

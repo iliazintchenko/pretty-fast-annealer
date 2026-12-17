@@ -11,6 +11,15 @@ import pfa
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
+with np.testing.assert_raises_regex(ValueError, "num_steps"):
+    pfa.colour([[0, 1]], 1, num_steps=0)
+
+# With one colour each generation takes two thousand iterations and every fresh start another thousand.
+books = {}
+assert pfa.colour([[0, 1]], 1, num_steps=12000, books=books)[0] == 1
+assert books["record"]["spent"] == 12000, books["record"]
+print("four generations and kicks charged once")
+
 
 def conflicts(e, x):
     return int((x[e[:, 0]] == x[e[:, 1]]).sum())
