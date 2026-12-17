@@ -489,15 +489,23 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     value (rounded to 0.01, ties by its largest size), or while one bin fewer than the incumbent leaves a gap, the
     largest at 0.51 or more whose shortfalls from 1 fit the gap; their sizes leave the LP, which is solved again (priced
     only while it is above the last), until the fixed bins and the LP rounded up reach the incumbent; then the last
-    quarter of the fixings is undone and the dive goes on, three dives, then all undone. Between relax-and-fix rounds
-    (one at every RF_EVERY merges) the merging dive (SSBCP's left branch of its Ryan-Foster scheme): of the pairs of
-    sizes the LP holds together a fractional number of times, the largest sum is merged into a new size (as many
-    copies as that number rounded up, one for a size with itself; the LP's patterns holding both rewritten), the LP
-    priced again; once the LP rounds up to the incumbent the last merge is undone and its pair barred at that depth;
-    with no pair left at the top, the run ends. It runs until its work (the LP's simplex pivots times the sizes plus the
-    pricing's cells and steps) passes budget or RF_PATIENCE times the root's, a packing reaches bound (a lower bound)
-    or, with end, until that process time; at least one LP. start: a packing [(pattern, count)], the first incumbent. Returns (the packing of the fewest bins found as [(pattern, count)], the
-    work)."""
+    quarter of the fixings is undone and the dive goes on, three dives, then all undone; a block that found no packing
+    at the bound is followed by SSBCP's FastPL (the LP solved afresh by HiGHS's interior point method and crossover,
+    the simplex warm from its basis) and up to RF_ROUNDS rounds of SSBCP's subset-row cuts (three original sizes left
+    once each and held together pairwise in the LP; over the patterns holding two or more of them at most 1; the
+    RF_CUTS most violated a round, each a row; a cut is off while its sizes are not each left once and dropped after
+    RF_IDLE LPs at price 0; the pricing charges their prices). Between relax-and-fix blocks (one at every RF_EVERY
+    merges) SSBCP's branch-and-price on its Ryan-Foster scheme, depth first: of the pairs of sizes the LP holds
+    together a fractional number of times, the largest sum is merged into a new size (as many copies as that number
+    rounded up, one for a size with itself, a node each; the LP's patterns holding both rewritten), the LP priced
+    again, then its cut rounds; once the LP rounds up to the incumbent (or holds no such pair) the right branch: the
+    nodes kept apart on top undone, the last merged copy unmerged and its two sizes kept apart (the patterns holding
+    both bounded at 0, the pricing's recovery skipping them, a merged size apart from every size apart from either of
+    its two); with no node left, the run ends. It runs until its work (the LP's simplex pivots times the sizes, an
+    interior point iteration as RF_IPM pivots, plus the pricing's cells and steps) passes budget or RF_PATIENCE times
+    the root's, a packing reaches bound (a lower bound) or, with end, until that process time; at least one LP. start:
+    a packing [(pattern, count)], the first incumbent. Returns (the packing of the fewest bins found as [(pattern,
+    count)], the work)."""
     from scipy.optimize._highspy._core import _Highs
     m0, tot = len(sz), int(sz @ d)
     M = m0 + RF_MERGES   # the sizes, then room for the merged ones
@@ -524,8 +532,12 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     P = np.zeros((1024, M), dtype=np.int16)   # the patterns (HiGHS column base + j)
     waste, on, seen, order_ = [], [], {}, {}
     order = lambda j: order_.get(j) or order_.setdefault(j, tuple(sorted(np.repeat(sz, P[j]), reverse=True)))
-    fixed, stack, merges, slots = [], [], [], [0]   # the fixed bins; the fixings (bins each); the merges (size, a, b,
-                                                    # copies); the merged sizes made (never reused)
+    fixed, stack, nodes, slots = [], [], [], [0]   # the fixed bins; the fixings (bins each); the dive's nodes, a copy
+                                                   # each ([a, b, merged size, kept apart]); the merged sizes in use
+    cf = np.zeros((M, M), dtype=np.uint8)   # sizes kept apart (the right branches, carried to merged sizes)
+    bad = [np.zeros(0, dtype=bool), np.zeros(0, dtype=bool)]   # per pattern: holds sizes kept apart; dead (a freed size)
+    cuts, cut_on, cut_idle, mu = [], [], [], [np.zeros(0)]   # subset-row cuts (three sizes each, HiGHS row M + c); on;
+    seen_cut = set()                                         # LPs since its price was last above 0; their prices
     work, patience = [0], [np.inf]   # the work; past the root, the most it may reach
     table = [np.empty(0)]   # the pricing's DP
     big = [np.argsort(-sz[:m0], kind="stable")]   # the sizes in use, largest first
@@ -545,8 +557,11 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
         if not new: return k
         A = np.array(new)
         w = C - A @ sz
-        ok = (w <= ra[0]) & (A <= rest).all(axis=1)
+        b = apart(A)
+        bad[0] = np.concatenate((bad[0], b)); bad[1] = np.concatenate((bad[1], np.zeros(len(b), dtype=bool)))
+        ok = (w <= ra[0]) & (A <= rest).all(axis=1) & ~b
         waste.extend(w.tolist()); on.extend(ok.tolist())
+        if cuts: A = np.hstack((A, (A[:, np.array(cuts)].sum(axis=2) // 2)))   # the cuts' rows
         r, c = np.nonzero(A)
         n = len(new)
         h.addCols(n, np.full(n, RF_MF), np.zeros(n), np.where(ok, inf, 0.0), len(r),
@@ -559,11 +574,25 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
 
     waste_of = lambda a: C - int(a @ sz)
     ra, rf = [C - 1], [False]   # the waste allowed; past the root
-    fits = lambda j: waste[j] <= ra[0] and (P[j] <= rest).all()
+    fits = lambda j: waste[j] <= ra[0] and (P[j] <= rest).all() and not bad[0][j] and not bad[1][j]
+
+    def apart(A):   # the patterns (rows of A) holding two sizes kept apart
+        b = np.zeros(len(A), dtype=bool)
+        for i, k in zip(*np.nonzero(np.triu(cf))):
+            b |= A[:, i] >= 2 if i == k else (A[:, i] > 0) & (A[:, k] > 0)
+        return b
+
+    def conflicts():   # the sizes kept apart, replayed along the nodes (SSBCP's conflict DAG): a right node's pair;
+        cf[:] = 0      # a merged size apart from every size apart from either of its two
+        for a, b, t, right in nodes:
+            if right: cf[a, b] = cf[b, a] = 1
+            else:
+                hs = np.flatnonzero(cf[a] | cf[b]); cf[hs, t] = 1; cf[t, hs] = 1
+        bad[0] = apart(P[:len(waste)])
 
     def bound():   # the columns' bounds after the sizes left or the waste allowed changed
         n = len(waste)
-        ok = (np.asarray(waste) <= ra[0]) & (P[:n] <= rest).all(axis=1)
+        ok = (np.asarray(waste) <= ra[0]) & (P[:n] <= rest).all(axis=1) & ~bad[0] & ~bad[1]
         ch = np.flatnonzero(ok != np.asarray(on, dtype=bool))
         for j in ch:
             h.changeColBounds(base + int(j), 0.0, inf if ok[j] else 0.0); on[j] = bool(ok[j])
@@ -574,9 +603,13 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
         if h.modelStatusToString(h.getModelStatus()) != "Optimal":
             raise RuntimeError("the relax-and-fix LP did not solve")
         s = h.getSolution()
-        x = np.array(s.col_value)
-        return x[base:], x[:M], np.maximum(np.array(s.row_dual) / RF_MF, 0.0), \
-            h.getInfo().objective_function_value / RF_MF + len(fixed)
+        x, rd = np.array(s.col_value), np.array(s.row_dual) / RF_MF
+        if cuts:   # a cut whose price stayed 0 for RF_IDLE LPs is dropped (SSBCP's)
+            mu[0] = np.maximum(-rd[M:], 0.0)
+            for c in np.flatnonzero(cut_on):
+                cut_idle[c] = 0 if mu[0][c] > 1e-13 else cut_idle[c] + 1
+                if cut_idle[c] > RF_IDLE: cut_on[c] = False; h.changeRowBounds(M + int(c), -inf, inf)
+        return x[base:], x[:M], np.maximum(rd[:M], 0.0), h.getInfo().objective_function_value / RF_MF + len(fixed)
 
     def rnd(x, target):   # SSBCP's rounding, then best fit decreasing; a better packing becomes the best
         sa = (target - L0) * C
@@ -606,6 +639,14 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             best[:] = [len(got), [(a @ E, 1) for a in got]]
             if rf[0]: ra[0] = min(C - 1, room()); bound()
 
+    def ipm():   # SSBCP's FastPL: the LP solved afresh by the interior point method and crossover (the simplex then
+        h.setOptionValue("solver", "ipm"); h.clearSolver()   # warm from its basis), within end
+        if end is not None: h.setOptionValue("time_limit", max(end - time.process_time(), 1e-3))
+        h.run()
+        i = h.getInfo()
+        work[0] += (RF_IPM * i.ipm_iteration_count + i.crossover_iteration_count) * M
+        h.setOptionValue("solver", "simplex"); h.setOptionValue("time_limit", inf)
+
     def late():
         return work[0] > min(budget, patience[0]) or (end is not None and time.process_time() > end)
 
@@ -622,9 +663,14 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
                 if min(C - 1, r) != ra[0]: ra[0] = min(C - 1, r); bound()
             cap = np.minimum(rest, C // sz)
             if binary: cap = np.minimum(cap, 1)
+            if nodes: cap = np.where(np.diagonal(cf) > 0, np.minimum(cap, 1), cap)
             if len(table[0]) < (int(cap.sum()) + 1) * (C + 1): table[0] = np.empty((int(cap.sum()) + 1) * (C + 1))
             out, b, w = np.zeros((RF_COLS, M), dtype=np.int64), np.zeros(1), np.zeros(1, dtype=np.int64)
-            k = _lib.pfa_rf_price(M, sz, y, np.ascontiguousarray(cap), C, ra[0], RF_COLS, 3, table[0], out, b, w)
+            live = np.flatnonzero(mu[0] > 1e-13) if cuts else []
+            k = _lib.pfa_rf_price(M, sz, y, np.ascontiguousarray(cap), C, ra[0], RF_COLS, 3,
+                                  cf.ctypes.data if cf.any() else None, len(live),
+                                  np.ascontiguousarray(np.array(cuts, dtype=np.int32)[live].ravel()) if len(live) else
+                                  np.zeros(0, dtype=np.int32), np.ascontiguousarray(mu[0][live]), table[0], out, b, w)
             work[0] += int(w[0])
             if not k or not add(out[:k]): return x, (np.inf if used else obj)
 
@@ -648,8 +694,11 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
         stack.append(node); fixed.extend(node)
         rows()
 
-    def rows():   # the rows' demands and the columns' bounds after the sizes left changed
-        for i in range(M): h.changeRowBounds(i, float(rest[i]), inf)
+    def rows():   # the rows' demands and the columns' bounds after the sizes left changed; a cut on while its sizes
+        for i in range(M): h.changeRowBounds(i, float(rest[i]), inf)   # are each left once
+        for c, ks in enumerate(cuts):
+            if cut_on[c] != (cut_idle[c] <= RF_IDLE and (rest[list(ks)] == 1).all()):
+                cut_on[c] = not cut_on[c]; h.changeRowBounds(M + c, -inf, 1.0 if cut_on[c] else inf)
         ra[0] = min(C - 1, room()); bound()
 
     def undo(k):   # the last k fixings undone
@@ -658,24 +707,24 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
                 rest[:] += a; fixed.pop()
         rows()
 
-    def pair(x, barred):   # SSBCP's branching pair: held together fractionally, the largest sum; (a, b, copies) or None
+    def pair(x):   # SSBCP's branching pair: held together fractionally, the largest sum; (a, b, copies) or None
         af = np.zeros((M, M))   # x-weighted co-occurrences of two sizes in a pattern; the diagonal a size with itself
         for r in np.flatnonzero(x > 1e-9):
             t = np.flatnonzero(P[r]); c = P[r, t].astype(np.float64)
             af[np.ix_(t, t)] += x[r] * c[:, None] * (c[None, :] - np.eye(len(t)))
         af[np.diag_indices(M)] /= 2
         cand = [(int(sz[a] + sz[b]), a, b) for a, b in zip(*np.nonzero(np.abs(af - np.round(af)) >= 1e-3))
-                if sz[a] >= sz[b] and sz[a] + sz[b] <= C and rest[a] > 0 and rest[b] > (a == b)
-                and (int(a), int(b)) not in barred]
+                if sz[a] >= sz[b] and sz[a] + sz[b] <= C and rest[a] > 0 and rest[b] > (a == b) and not cf[a, b]]
         if not cand: return None
         _, a, b = max(cand)
         return int(a), int(b), 1 if a == b else int(min(rest[a], rest[b], np.ceil(af[a, b] - 1e-7)))
 
-    def merge(a, b, q):   # q copies of sizes a and b as one new size; the LP's patterns holding both rewritten
+    def merge(a, b, q):   # q copies of sizes a and b as one new size (a node each); the LP's patterns holding both rewritten
         t = m0 + slots[0]; slots[0] += 1
         sz[t] = sz[a] + sz[b]; E[t] = E[a] + E[b]
         rest[a] -= q; rest[b] -= q; rest[t] = q
-        merges.append((t, a, b, q))
+        nodes.extend([a, b, t, False] for _ in range(q))
+        conflicts()
         big[0] = np.argsort(-sz[:t + 1], kind="stable")
         n = len(waste)
         both = np.flatnonzero((P[:n, a] > 0) & (P[:n, b] > (a == b)))
@@ -684,11 +733,63 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             c = P[j].astype(np.int64); c[a] -= 1; c[b] -= 1; c[t] += 1; cols.append(c)
         rows(); add(cols)
 
-    def unmerge():
-        t, a, b, q = merges.pop()
-        rest[a] += q; rest[b] += q; rest[t] = 0
-        rows()
-        return a, b
+    def separate(x):   # SSBCP's subset-row cuts: three sizes left once each (originals), pairwise held together in the
+        if not RF_CUTS: return False   # LP, over the patterns holding two or more of them at most 1; the most
+        ix = np.flatnonzero(x > 1e-9)   # violated RF_CUTS, a new row each
+        one = np.flatnonzero(rest[:m0] == 1)
+        if len(ix) == 0 or len(one) < 3: return False
+        B = (P[ix][:, one] > 0).astype(np.int8)
+        xv = x[ix]
+        af = np.zeros((len(one), len(one)))   # x-weighted pairs held together (no BLAS: summed per pattern)
+        for q in range(len(ix)):
+            t = np.flatnonzero(B[q])
+            if len(t) > 1: af[np.ix_(t, t)] += xv[q]
+        np.fill_diagonal(af, 0.0)
+        rel = af > 1e-8
+        found = []
+        for a in range(len(one) - 2):
+            L = np.flatnonzero(rel[a, a + 1:]) + a + 1
+            if len(L) < 2: continue
+            bi, ki = np.nonzero(np.triu(rel[np.ix_(L, L)], 1))
+            b, k = L[bi], L[ki]
+            g = af[a, b] + af[b, k] + af[k, a] > 1 + 1e-8
+            b, k = b[g], k[g]
+            if not len(b): continue
+            lhs = ((B[:, a][:, None] + B[:, b] + B[:, k] >= 2) * xv[:, None]).sum(axis=0)
+            for v, bb, kk in zip(lhs, b, k):
+                key = (int(one[a]), int(one[bb]), int(one[kk]))
+                if v > 1 + 1e-8 and key not in seen_cut: found.append((float(v), key))
+        if not found: return False
+        found.sort(reverse=True)
+        for _, key in found[:RF_CUTS]:
+            seen_cut.add(key); cuts.append(key); cut_on.append(True); cut_idle.append(0)
+            n = len(waste)
+            cnt = P[:n][:, list(key)].sum(axis=1) // 2
+            j = np.flatnonzero(cnt)
+            h.addRow(-inf, 1.0, len(j), (base + j).astype(np.int32), cnt[j].astype(np.float64))
+        mu[0] = np.zeros(len(cuts))
+        return True
+
+    def cutting(x, obj):   # up to RF_ROUNDS rounds of cuts while the LP stays below the incumbent
+        for _ in range(RF_ROUNDS):
+            if np.ceil(obj - 1e-6) >= best[0] or not open_() or not separate(x): break
+            x, obj = cg(False)
+        return x, obj
+
+    def right():   # SSBCP's right branch: the last node's copy unmerged, its two sizes kept apart
+        a, b, t, _ = nodes[-1]
+        rest[a] += 1; rest[b] += 1; rest[t] -= 1; nodes[-1][3] = True
+        conflicts(); rows()
+
+    def pop():   # a right node undone; its merged size freed with its last node (its patterns dead, never reused)
+        a, b, t, _ = nodes.pop()
+        if not nodes or nodes[-1][2] != t:
+            n = len(waste)
+            for j in np.flatnonzero(P[:n, t] > 0):
+                bad[1][j] = True; seen.pop(P[j].astype(np.int64).tobytes(), None)
+            slots[0] -= 1
+            big[0] = np.argsort(-sz[:t], kind="stable")
+        conflicts(); rows()
 
     x, obj = cg(False, binary=int(np.minimum(d, C // sz[:m0]).sum()) > 1.2 * m0)
     for i in range(m0): h.changeColBounds(M + i, 0.0, 0.0)
@@ -698,9 +799,9 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     patience[0] = RF_PATIENCE * work[0]
     if room() >= 0: ra[0] = min(C - 1, room()); bound()
     open_ = lambda: best[0] > goal and not late()
-    barred, fresh = [set()], True   # per merge depth, the pairs whose merge ended at the incumbent; a depth reached by
-    while open_():                  # a merge (not by undoing one)
-        if fresh and np.ceil(obj - 1e-6) < best[0] and len(merges) % RF_EVERY == 0:
+    fresh, lefts = True, 0   # a node reached by a merge (not by a right branch); the merges made
+    while open_():
+        if fresh and np.ceil(obj - 1e-6) < best[0] and lefts % RF_EVERY == 0:
             for runs in (2, 1, 0):
                 b0 = best[0]
                 while open_() and np.ceil(obj - 1e-6) < best[0] and room() >= 0:
@@ -710,14 +811,19 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
                 undo(len(stack) if best[0] < b0 or runs == 0 else len(stack) - (3 * len(stack)) // 4)
                 x, obj = cg(False)
             if not open_(): break
-        p = pair(x, barred[-1]) if np.ceil(obj - 1e-6) < best[0] and slots[0] < RF_MERGES else None
-        if p is None:   # a dead end: the last merge undone, its pair barred at its depth
-            if not merges: break
-            del barred[-1]
-            barred[-1].add(unmerge()); fresh = False
+            if RF_IPM:
+                ipm()
+                if not open_(): break
+                x, obj = cg(False)
+            x, obj = cutting(x, obj)
+        p = pair(x) if np.ceil(obj - 1e-6) < best[0] and slots[0] < RF_MERGES else None
+        if p is None:   # pruned (or no pair): the right nodes above the last left one undone, that one kept apart
+            while nodes and nodes[-1][3]: pop()
+            if not nodes: break   # the tree searched whole
+            right(); fresh = False
         else:
-            merge(*p); barred.append(set()); fresh = True
-        x, obj = cg(False)
+            merge(*p); lefts += 1; fresh = True
+        x, obj = cutting(*cg(False))
     return best[1], work[0]
 
 
@@ -746,8 +852,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     When first fit decreasing's bins are above the bound (and the pricing's table holds at most BIN_RF_CELLS cells),
-    first SSBCP's root, relax-and-fix and merging dive (_bin_rf, an import; with cpu_limit within BIN_RF of it, else
-    BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
+    first SSBCP's root, relax-and-fix, branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
+    it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
     run's first best and no LP follows; else its best packing is the first best when better than the dive below.
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
     BIN_LP_CPU of it; the dive of a root LP solved by then runs on to the end): the dive's packing is the run's

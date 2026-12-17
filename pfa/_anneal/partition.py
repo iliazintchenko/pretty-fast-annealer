@@ -222,9 +222,13 @@ BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells
 BIN_RF_CELLS = 7e7     # the relax-and-fix runs while its pricing table (copies x (C + 1) doubles) holds at most this many cells
 RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP (SSBCP's scale)
 RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
-RF_MERGES = 256        # _bin_rf: the most merged sizes in its merging dive
-RF_EVERY = 10          # _bin_rf: a relax-and-fix round at every this many merges deep
-RF_PATIENCE = 8        # _bin_rf: its work ends at this many times the root's
+RF_MERGES = 256        # _bin_rf: the most merged sizes in use at once (its tree's depth in merges)
+RF_EVERY = 10          # _bin_rf: a relax-and-fix block at every this many merges made
+RF_PATIENCE = 32       # _bin_rf: its work ends at this many times the root's
+RF_IPM = 20            # _bin_rf: an interior point iteration's work in simplex pivots (0: no re-solve by it)
+RF_CUTS = 20           # _bin_rf: the most subset-row cuts a round adds (0: none)
+RF_ROUNDS = 10         # _bin_rf: the most rounds of cuts at a node
+RF_IDLE = 100          # _bin_rf: a cut is dropped after this many LPs at price 0
 
 
 
