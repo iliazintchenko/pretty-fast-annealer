@@ -35,8 +35,8 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     seconds of process CPU from the call (the loop's deadline); such a run depends on the machine. Returns early at a feasible cost <= target or
     on a proof of optimality. Returns (cost, assignment), one 0/1 per variable; cost -1 if no feasible assignment was found.
     """
-    _check_cpu(cpu_limit)
-    t0 = time.process_time()
+    _check_budget(num_steps, seed, cpu_limit)
+    t0 = _entry_t0()
     hard, soft = list(hard), list(soft)
     weights = [1] * len(soft) if weights is None else [int(w) for w in weights]
     if len(weights) != len(soft) or any(w <= 0 for w in weights):
@@ -54,6 +54,7 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     sec = max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0   # the loop's deadline, from its call
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), sec, int(target), rng, 0,
                                  best, None, 0, st)
+    _report(st[5], why="target" if cost >= 0 and (cost <= target or st[3]) else None)
     return int(cost), best
 
 

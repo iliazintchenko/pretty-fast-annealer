@@ -419,18 +419,18 @@ def _stop_of():
     return st[-1]["stop"] if st else None
 
 
-def _report(spent=None, per=None, loops=True):
+def _report(spent=None, per=None, loops=True, why=None):
     """For the record of the entry call under way (_record), where its loop (_drive) counts another unit than num_steps:
     the entry point's own count of its work in that unit (spent), or the loop's work per unit (per); loops False: its
-    loops are parts of a run of its own, whose ends are not the run's."""
+    loops are parts of a run of its own. A native search may also supply its own termination reason."""
     st = _calls()
     if st and st[-1]["keep"]:
         if spent is not None:
             st[-1]["reported"] = int(spent)
         if per is not None:
             st[-1]["per"] = per
-        if not loops:
-            st[-1]["why"] = None
+        if not loops or why is not None:
+            st[-1]["why"] = why
 
 
 def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):

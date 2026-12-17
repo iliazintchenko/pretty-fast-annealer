@@ -11,6 +11,15 @@ import pfa
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
+with np.testing.assert_raises_regex(ValueError, "num_steps"):
+    pfa.maxsat([[1]], [], num_steps=0)
+
+books = {}
+assert pfa.maxsat([[1]], [[1, 2]], books=books)[0] == 0
+record = books["record"]
+assert record["why"] == "target" and 0 < record["spent"] <= record["num_steps"], record
+print("MaxSAT rejects zero work and reports work to target")
+
 
 def three_sat(n, ratio, rng):
     """random 3-SAT: round(ratio n) clauses of 3 distinct variables, random signs"""
