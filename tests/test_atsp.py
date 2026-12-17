@@ -67,4 +67,16 @@ for clock in range(3):
 pfa.anneal.time = real
 assert all(np.array_equal(orders[0], o) for o in orders[1:]), [length(C, o) for o in orders]
 print(f"80 cities: the same order (length {length(C, orders[0]):.0f}) under three clocks")
+# the independent runs share num_steps, each run's first descent within its part: 401 cities of a zero matrix (every
+# descent 802 chains, nothing to shorten), num_steps 802 and CPU for four runs: the runs' work at most num_steps
+spent, init = [], pfa.anneal._Cycle.__init__
+def counted(self, n, d, *a, **k):
+    spent.append(d["books"])
+    return init(self, n, d, *a, **k)
+pfa.anneal._Cycle.__init__ = counted
+o = pfa.atsp(np.zeros((401, 401)), num_steps=802, seed=1, cpu_limit=30.0)
+pfa.anneal._Cycle.__init__ = init
+work = sum(b["spent"] for b in spent)
+assert sorted(o.tolist()) == list(range(401)) and work <= 802, (len(spent), [b["spent"] for b in spent])
+print(f"401 cities, num_steps 802 with CPU for four runs: {len(spent)} run(s), {work} chains")
 print("ok")

@@ -72,8 +72,8 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     independent runs share the candidates and the rest of the CPU equally (LKH's runs, an import), each run's best
     folded into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
     CPU it took to reach its last one (at least ATSP_STALL_MIN of cpu_limit) ends and an independent run takes what is
-    left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains;
-    cpu_limit > 0 also ends the run after the move that passes that many seconds of process CPU. Returns the order of
+    left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains,
+    shared by the runs: each takes its part of what the earlier ones left, its first descent within it; cpu_limit > 0 also ends the run after the move that passes that many seconds of process CPU. Returns the order of
     the cities (int64), each followed by the next.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
@@ -193,8 +193,16 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
 
     t1, top, runs, r, stall, left = time.process_time(), None, 1, 0, False, num_steps
     while r < runs:   # independent runs on the same candidates, each run's best folded into the runs' best
+        share = left if stall or r == 0 else left // (runs - r)   # the run's work, its first descent within it
+        if share < 1:
+            break
         best = problem.walk(rng)
-        energy, spent = problem.descend(best)
+        outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
+        _lib.pfa_cap(share if outer[0] < 0 else min(share, outer[0]), 0)
+        try:
+            energy, spent = problem.descend(best)
+        finally:
+            _lib.pfa_cap(*outer)
         if r == 0 and cpu_limit > 0 and n > ATSP_SCHEDULE and schedule and ATSP_RUNS > 1:
             d = time.process_time() - t1   # the first walk and descent: the run's unit of CPU
             if t0 + cpu_limit - time.process_time() >= ATSP_RUN_DESCENTS * d:
@@ -212,14 +220,13 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
             end = (lambda: time.process_time() >= stop) if cpu_limit > 0 else _end(0, t0)
         books = {}   # each run on run()'s cycle form, the runs' stream shared (num_steps shared)
         c = _Cycle(problem.n, dict(first=(energy, best, spent), moves=lane(0), lanes=lane, end=end, books=books), cast=False)
-        best = _run(order=problem.n, cost=c, cycle=True, num_steps=left if stall else left // runs, seed=rng)
+        best = _run(order=problem.n, cost=c, cycle=True, num_steps=left if stall else left // (runs - r), seed=rng)
         energy = c.energy
         top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
         r += 1
-        if stall:
-            left -= books["spent"]
-            if time.process_time() < stop and left > 0:   # stalled: an independent run takes what is left
-                runs += 1
+        left -= books["spent"]   # the runs share what each leaves
+        if stall and time.process_time() < stop and left > 0:   # stalled: an independent run takes what is left
+            runs += 1
     return order(top[1]).astype(np.int64)
 
 
