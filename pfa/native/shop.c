@@ -161,6 +161,15 @@ static void gt_push(GtItem *h, int *hn, GtItem it) {
     int i = (*hn)++; h[i] = it;
     while (i > 0) { int par = (i - 1) / 2; if (h[par].key <= h[i].key) break; GtItem t = h[par]; h[par] = h[i]; h[i] = t; i = par; }
 }
+// A long wait can leave many stale keys above the minimum. On a full heap keep only the live key of each job.
+static void gt_rekey(GtItem *h, int *hn, int cap, int *ver, int j, long key) {
+    ver[j]++;
+    if (*hn == cap) {
+        *hn = 0;
+        for (int i = 0; i < cap; i++) if (h[i].ver == ver[h[i].job]) gt_push(h, hn, h[i]);
+    }
+    gt_push(h, hn, (GtItem){key, j, ver[j]});
+}
 static GtItem gt_pop(GtItem *h, int *hn) {
     GtItem top = h[0]; h[0] = h[--(*hn)];
     int i = 0;
@@ -170,7 +179,8 @@ static GtItem gt_pop(GtItem *h, int *hn) {
 void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, int rule, int *seq_out) {
     int *next = calloc(n, sizeof(int)), *jfree = calloc(n, sizeof(int)), *mfree = calloc(m, sizeof(int)), *fill = calloc(m, sizeof(int));
     int *ver = calloc(n, sizeof(int)), *wait = malloc(sizeof(int) * n), *wnext = malloc(sizeof(int) * n), *whead = malloc(sizeof(int) * m), *wprev = malloc(sizeof(int) * n);
-    GtItem *heap = malloc(sizeof(GtItem) * (size_t)(n * m + n)); int hn = 0;
+    const int cap = n * m + n;
+    GtItem *heap = malloc(sizeof(GtItem) * cap); int hn = 0;
     int *cand = malloc(sizeof(int) * n);
     uint64_t rng = shop_seed(seed);
     for (int k = 0; k < m; k++) whead[k] = -1;
@@ -197,9 +207,9 @@ void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, i
         seq_out[k * n + fill[k]++] = j;
         WAIT_DEL(j);
         next[j]++;
-        if (next[j] < m) { WAIT_ADD(j, mach[j * m + next[j]]); ver[j]++; gt_push(heap, &hn, (GtItem){KEY(j), j, ver[j]}); }
+        if (next[j] < m) { WAIT_ADD(j, mach[j * m + next[j]]); gt_rekey(heap, &hn, cap, ver, j, KEY(j)); }
         else ver[j] = -1;
-        for (int j2 = whead[k]; j2 >= 0; j2 = wnext[j2]) { ver[j2]++; gt_push(heap, &hn, (GtItem){KEY(j2), j2, ver[j2]}); }   // the machine's time moved
+        for (int j2 = whead[k]; j2 >= 0; j2 = wnext[j2]) gt_rekey(heap, &hn, cap, ver, j2, KEY(j2));
     }
 #undef WAIT_ADD
 #undef WAIT_DEL

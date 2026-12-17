@@ -42,6 +42,23 @@ def check(mach, dur, seed, budget):
     return ms
 
 
+def test_waiting_keys():
+    # The first 16 conflict draws still pick unit jobs when the other 48 take longer.
+    # Each draw leaves those 48 jobs' stale keys above the next minimum.
+    mach = np.tile(np.array([0, 1], dtype=np.int32), (64, 1))
+    dur = np.tile(np.array([1, 10**6], dtype=np.int32), (64, 1))
+    seq = np.empty(128, dtype=np.int32)
+    start = pfa.anneal._lib.pfa_shop_start
+    start(64, 2, mach.ravel(), dur.ravel(), 1, 1, seq)
+    first = seq[:16].copy()
+    dur[seq[16:64], 0] = 10000
+    ms = start(64, 2, mach.ravel(), dur.ravel(), 1, 1, seq)
+    assert np.array_equal(seq[:16], first)
+    assert ms == span(mach, dur, seq.reshape(2, 64)) == 64 * 10**6 + 1
+
+
+test_waiting_keys()
+
 rng = np.random.default_rng(13)
 for n, m in ((2, 4), (3, 3), (4, 2), (3, 4), (4, 3)):
     for s in range(4):
