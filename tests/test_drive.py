@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+import numpy as np
 import pfa
 import pfa.anneal as A
 
@@ -134,4 +135,9 @@ def thread_limits():
 
 thread_limits()
 print("walk deadline, refusal counter and yield isolated across threads")
+
+for slots in (32, 0):
+    with patch.object(A, "LOOP_TABLE", slots), np.testing.assert_raises_regex(ValueError, "slots"):
+        A._drive((1., None, 0), [A._Move(W.a_go, cut=True, own=lambda: 1.)], 1, None, lanes=lambda k: [])
+print("invalid move table sizes refused before native entry")
 print("ok: every test passed")

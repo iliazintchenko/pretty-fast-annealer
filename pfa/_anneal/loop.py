@@ -11,7 +11,8 @@ _lib.pfa_loop.argtypes = [_L_CLOCK, _L_FLAG, ctypes.c_double, ctypes.c_double, c
 _lib.pfa_loop_lanes.restype = ctypes.c_int
 _lib.pfa_loop_lanes.argtypes = _lib.pfa_loop.argtypes[:9] + [ctypes.c_int] + _lib.pfa_loop.argtypes[9:17] + [_L_LANE, _L_LANE,
                                                                                                             ctypes.c_void_p, ctypes.c_void_p]
-LOOP_TABLE = 16         # loop.c's table of moves (pfa_loop_lanes): lanes open while the table has room
+_LOOP_SLOTS = _lib.pfa_loop_slots()
+LOOP_TABLE = _LOOP_SLOTS   # lanes open while the table has room
 LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this many slices, while another move has made
                         # its evidence (_Move: one by default), is stalled (it gives its time to the others until the best falls); 0: never
 _lib.pfa_loop_yield.argtypes = [ctypes.c_int]
@@ -220,8 +221,11 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
         return int(why is not None)
 
     n = len(moves)
+    slots = n if lanes is None else LOOP_TABLE
+    if not 1 <= n <= slots <= _LOOP_SLOTS:
+        raise ValueError(f"the loop needs 1 to {_LOOP_SLOTS} slots and room for all {n} moves")
     if lanes is not None:
-        return _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first)
+        return _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first, slots)
     slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
     takes = (_L_FLAG * n)(*[taker(m) if m.take else _L_FLAG() for m in moves]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
@@ -241,12 +245,12 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
     return box["e"], box["x"], box, why
 
 
-def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first):
+def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first, slots):
     """_drive_loop with lanes: lane k's moves fill table slots [k n, (k + 1) n) when loop.c opens it; each slot records
     whether its slice lowered the lane's own best. A lane is declined (no lane opens again) while a best is held and
     what is left of the budget is under the newest lane's start: the most work one of its moves made in its first slice."""
     n = len(moves)
-    cap = LOOP_TABLE - LOOP_TABLE % n
+    cap = slots - slots % n
     table, fell, start = list(moves) + [None] * (cap - n), [0] * cap, [-1] * (cap // n)
     assert all(m.own and not m.cost for m in moves)
     calls = {}
@@ -288,7 +292,7 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
     # a slot's take and stalled follow the first lane's move in that position; NULL where it has none
     takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) if moves[i % n].take else _L_FLAG() for i in range(cap)]) if any(m.take for m in moves) else None
     stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) if moves[i % n].stalled else _L_FLAG() for i in range(cap)]) if any(m.stalled for m in moves) else None
-    out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * 16))()
+    out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * (cap // n)))()
     ev = (ctypes.c_int * cap)(*[moves[i % n].evidence for i in range(cap)])   # a slot's evidence the first lane's move's
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)
     c_open, c_fell = _L_LANE(opened), _L_LANE(lambda ctx, i: fell[i])

@@ -90,6 +90,9 @@ typedef struct LoopMove {
     long owned;                   // its own falls, as the yield counts them
 } LoopMove;
 
+enum { LOOP_SLOTS = 16 };
+int pfa_loop_slots(void) { return LOOP_SLOTS; }
+
 typedef struct Loop {
     uint64_t (*clock)(void *ctx); // the work counted so far, by every kernel of the class and by its own passes
     int (*stop)(void *ctx);       // nonzero: the run is over for a reason of the class's (NULL: never)
@@ -111,7 +114,8 @@ typedef struct Loop {
     int lead_on;                  // the lead holds the run
     uint64_t lead_w, lead_f, lead_since, others_w;   // the lead move's work, its work at its last higher-level fall, its work since, the others'
     int nb, lanes, cap;           // moves a lane, lanes open, the table's room
-    uint64_t lane_w[16], lane_f[16], lane_at[16]; long lane_falls[16];   // per lane: W, F, the clock at its opening, its own falls
+    uint64_t lane_w[LOOP_SLOTS], lane_f[LOOP_SLOTS], lane_at[LOOP_SLOTS];
+    long lane_falls[LOOP_SLOTS];
 } Loop;
 
 // The yield every loop starts with (pfa_loop_yield sets it).
@@ -386,13 +390,13 @@ static int loop_run(Loop *L) {
 // pfa_loop_lanes: the same with lanes (above). The table has room for `cap` moves, the first n the class's own (lane
 // 0); the slots of lane k, [k n, (k + 1) n), are filled by open(NULL, k) before the loop asks them. fell(NULL, i): move
 // i's last slice lowered its lane's own best. lanes_out, when given, receives the lanes opened, then per lane its
-// clock at opening, W, F and its own falls (1 + 4 x 16 doubles); out has room for cap moves. open NULL: no lanes.
+// clock at opening, W, F and its own falls (1 + 4 per lane). out has room for cap moves. open NULL: no lanes.
 int pfa_loop_lanes(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience, int giveup,
                    uint64_t end, int n, int cap, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *),
                    const double *least, const double *first, const int *evidence, const int *lead, int (*top)(void *, int),
                    int (*open)(void *, int), int (*fell)(void *, int), double *out, double *lanes_out) {   // midstop on
-    LoopMove mv[16]; Loop L;
-    if (n < 1 || cap < n || cap > 16) abort();   // the table holds 1 to 16 moves
+    LoopMove mv[LOOP_SLOTS]; Loop L;
+    if (n < 1 || cap < n || cap > LOOP_SLOTS) abort();
     memset(mv, 0, sizeof mv);
     for (int i = 0; i < cap; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; mv[i].evidence = evidence ? evidence[i] : 0; mv[i].lead = lead ? lead[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
