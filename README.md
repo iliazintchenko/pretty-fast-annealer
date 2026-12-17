@@ -715,8 +715,9 @@ variable of x_i) to couplings, fields, sizes and the energy offset; `pfa.to_one_
 fields, offset)` is ½ sᵀ J s + hᵀ s + offset for a ±1 or 0/1 state. In every function below that takes
 `cpu_limit` (all but the converters), it is seconds of process CPU counted from the call, setup included (0: none),
 and a `cpu_limit` > 0 given without `num_steps` is the run's length: `num_steps` is then
-`pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. numpy's OpenBLAS runs on one thread while
-such a call runs (its idle workers would spin on process CPU), the caller's thread count restored after. Every such
+`pfa.anneal.UNBOUNDED` (10¹⁵), and shares of the run read the clock. numpy's and scipy's OpenBLAS run on one thread
+while such a call runs (idle workers would spin on process CPU), the caller's counts restored after; importing pfa
+loads scipy's, so its workers start outside any call; a BLAS not OpenBLAS or Accelerate is refused. Every such
 function takes `books`, a dict that gets `"record"`, the same budget and result record for each: `unit` (what a unit
 of `num_steps` is: steps, chains, pulls, restarts, schedules or counted work), `num_steps`, `spent` (the work counted
 in that unit; None where only a kernel counts it), `why` the run ended (`"target"`, a target or a bound reached;

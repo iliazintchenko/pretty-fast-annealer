@@ -3,7 +3,8 @@ was given. A run may pass num_steps only by its first state's work (a run always
 lane start past the budget fails. Then each with cpu_limit alone at a few small limits: a call takes at most SLACK
 times its limit in process CPU, its setup included, and at least FLOOR of it (num_steps left at its default is
 unbounded) unless it ends at a bound or a proof its books report; no thread but the caller's spends CPU in it (BLAS
-workers: where /proc lists threads) and the BLAS thread count is the caller's after it. Then each one's books["record"]
+workers: where /proc lists threads) and the BLAS thread counts are the caller's after it. Every OpenBLAS the process
+maps at the end was mapped by pfa's import and is held while a call runs (_BLAS). Then each one's books["record"]
 at its smallest budget (its fields, unit, num_steps and why the run ended), and a routing entry point's stop() at a
 budget it would not spend: the run ends by it within STOP seconds and one more. No data.
 Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu|--record] [names...]"""
@@ -20,6 +21,19 @@ import pfa
 from pfa import anneal
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def blas_libs():
+    """The OpenBLAS libraries this process maps, where /proc lists them; None elsewhere."""
+    if not os.path.exists("/proc/self/maps"):
+        return None
+    with open("/proc/self/maps") as fh:
+        return {line.split()[-1] for line in fh if "openblas" in line.rsplit("/", 1)[-1]}
+
+
+MAPPED = blas_libs()   # after pfa's import: each one held while a call runs
+assert MAPPED is None or len(MAPPED) == len(anneal._BLAS), (MAPPED, anneal._BLAS)
+
 R = lambda s: np.random.default_rng(s)
 euclid = lambda p: np.sqrt(((p[:, None] - p[None]) ** 2).sum(-1))
 
@@ -516,7 +530,7 @@ def clocked(name):
     try:
         for L in (None,) + LIMITS:
             t, h, proof[0] = time.process_time(), others(), {}
-            blas = anneal._BLAS and anneal._BLAS[0]()
+            blas = [get() for get, _ in anneal._BLAS]
             try:
                 f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
             except RuntimeError as e:   # no answer within the limit: its time still counts
@@ -526,7 +540,7 @@ def clocked(name):
                 if "cpu_limit" not in str(e):
                     raise
                 return None
-            assert blas == (anneal._BLAS and anneal._BLAS[0]()), (name, "BLAS threads not restored")
+            assert blas == [get() for get, _ in anneal._BLAS], (name, "BLAS threads not restored")
             if L is not None:
                 out.append((L, (time.process_time() - t) / L, name in PROVEN and PROVEN[name](proof[0]), others() - h))
     finally:
@@ -587,5 +601,6 @@ for name in [a for a in args if not a.startswith("--")] or CASES:
     if "--record" in parts:
         print(f"{name} record: " + "; ".join(f"{r['num_steps']} {r['unit']}: spent {r['spent']}, {r['why']}"
                                              + ("" if r["feasible"] else ", infeasible") for r in recorded(name)), flush=True)
+assert blas_libs() == MAPPED, ("an OpenBLAS mapped by a call, not held", blas_libs() - MAPPED)
 assert not bad, bad
 print("ok")

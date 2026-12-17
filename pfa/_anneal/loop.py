@@ -320,34 +320,51 @@ UNBOUNDED = 10**15   # num_steps when cpu_limit > 0 is given and num_steps is no
 
 
 def _blas_threads():
-    """(get, set) of the thread count of numpy's OpenBLAS, found through numpy's linear algebra module (the names of
-    its builds: scipy_openblas and openblas, 64-bit integer or not); None for another BLAS."""
-    lib = ctypes.CDLL(np.linalg._umath_linalg.__file__)
-    for name in ("scipy_openblas_%s_num_threads64_", "openblas_%s_num_threads64_", "scipy_openblas_%s_num_threads",
-                 "openblas_%s_num_threads"):
-        if hasattr(lib, name % "get"):
-            get, put = getattr(lib, name % "get"), getattr(lib, name % "set")
-            get.restype, get.argtypes, put.restype, put.argtypes = ctypes.c_int, [], None, [ctypes.c_int]
-            return get, put
-    return None
+    """(get, set) of the thread count of each OpenBLAS the library's products call, one pair per library: numpy's,
+    found through its linear algebra module, and scipy's, through scipy.linalg's BLAS module (the names of OpenBLAS's
+    builds: scipy_openblas and openblas, 64-bit integer or not). scipy.linalg is imported here, as pfa is: else the
+    first call that imports a scipy module loading scipy's OpenBLAS counts its workers' start-up spin as its own process
+    CPU. Apple's Accelerate keeps no spinning workers: nothing to hold. Any other BLAS: ImportError."""
+    import scipy
+    import scipy.linalg.cython_blas
+    out, seen = [], set()
+    for mod, ext in ((np, np.linalg._umath_linalg), (scipy, scipy.linalg.cython_blas)):
+        lib = ctypes.CDLL(ext.__file__)
+        names = ("scipy_openblas_%s_num_threads64_", "openblas_%s_num_threads64_", "scipy_openblas_%s_num_threads",
+                 "openblas_%s_num_threads")
+        name = next((n for n in names if hasattr(lib, n % "get")), None)
+        if name is None:
+            blas = mod.__config__.CONFIG["Build Dependencies"]["blas"]["name"]
+            if blas != "accelerate":
+                raise ImportError(f"{mod.__name__}'s BLAS ({blas}) is neither OpenBLAS nor Accelerate: pfa cannot hold "
+                                  "it to one thread while its calls run")
+            continue
+        get, put = getattr(lib, name % "get"), getattr(lib, name % "set")
+        get.restype, get.argtypes, put.restype, put.argtypes = ctypes.c_int, [], None, [ctypes.c_int]
+        if ctypes.cast(get, ctypes.c_void_p).value not in seen:   # numpy and scipy may share one library
+            seen.add(ctypes.cast(get, ctypes.c_void_p).value)
+            out.append((get, put))
+    return tuple(out)
 
 
 _BLAS = _blas_threads()
-_BLAS_HELD = {"calls": 0, "threads": 1}   # entry calls running (any thread), and the count to restore when none is
+_BLAS_HELD = {"calls": 0, "threads": ()}   # entry calls running (any thread), and the counts to restore when none is
 _BLAS_LOCK = threading.Lock()
 
 
 def _one_blas_thread(d):
-    """BLAS on one thread while entry calls run (d = 1 as a call enters, -1 as it leaves): a product of some size wakes
-    the BLAS worker threads, which spin on past it for process CPU the run's clock counts but its slices never planned.
-    The first call in saves the caller's count, the last out restores it."""
+    """Every BLAS of _BLAS on one thread while entry calls run (d = 1 as a call enters, -1 as it leaves): a product of
+    some size wakes the BLAS worker threads, which spin on past it for process CPU the run's clock counts but its
+    slices never planned. The first call in saves the caller's counts, the last out restores them."""
     with _BLAS_LOCK:
         if _BLAS_HELD["calls"] == 0:
-            _BLAS_HELD["threads"] = _BLAS[0]()
-            _BLAS[1](1)
+            _BLAS_HELD["threads"] = tuple(get() for get, _ in _BLAS)
+            for _, put in _BLAS:
+                put(1)
         _BLAS_HELD["calls"] += d
         if _BLAS_HELD["calls"] == 0:
-            _BLAS[1](_BLAS_HELD["threads"])
+            for (_, put), k in zip(_BLAS, _BLAS_HELD["threads"]):
+                put(k)
 
 
 _CALL = threading.local()   # this thread's entry calls under way (_clocked), the innermost last
@@ -464,14 +481,11 @@ def _clocked(f):
         call = dict(stop=stop, depth=0, keep=books is not None, spent=None, why=None, t0=t)
         st.append(call)
         try:
-            if _BLAS is None:
+            _one_blas_thread(1)
+            try:
                 out = f(*args, **kwargs)
-            else:
-                _one_blas_thread(1)
-                try:
-                    out = f(*args, **kwargs)
-                finally:
-                    _one_blas_thread(-1)
+            finally:
+                _one_blas_thread(-1)
         finally:
             st.pop()
         if books is not None:
