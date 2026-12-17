@@ -104,4 +104,15 @@ for label, args in (("empty row", ([[0], []], None)), ("negative cost", ([[0]], 
     except ValueError:
         pass
 print("refusals: an empty row, a negative cost, a negative id")
+# the setup within cpu_limit: 60 rows, 200,000 columns of 10 rows each (2M row-column pairs, sorted and deduplicated
+# by the setup) at 1 s
+g = np.random.default_rng(11)
+cr = np.argsort(g.random((200_000, 60)), axis=1)[:, :10]
+rows = [np.flatnonzero((cr == r).any(axis=1)).tolist() for r in range(60)]
+t = time.process_time()
+c, x = pfa.setpartition(rows, g.integers(1, 101, 200_000), seed=1, cpu_limit=1.0)
+spent = time.process_time() - t
+assert x is None or all(x[r].sum() == 1 for r in rows), c
+assert spent < 1.0 + 0.6, spent
+print(f"200,000 columns at cpu_limit 1: {spent:.2f} s")
 print("ok: every test passed")

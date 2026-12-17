@@ -73,7 +73,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     _check_budget(num_steps, seed, cpu_limit)
     m = len(rows)
     ri = np.repeat(np.arange(m, dtype=np.int64), ln)
-    pairs = np.unique(cj * m + ri)   # by column, then row
+    pairs = np.sort(cj * m + ri)   # by column, then row, each once (a sort: np.unique hashes, slower on millions)
+    pairs = pairs[np.r_[True, pairs[1:] != pairs[:-1]]]
     pc, pr = pairs // m, pairs % m
     if len(pairs) != len(cj):
         raise ValueError("a column named twice in one row")
