@@ -55,15 +55,20 @@ void pfa_ws_free(void *p) {
 
 static void ws_reset(Ws *w) { for (WsChunk *c = w->head; c; c = c->next) c->used = 0; w->cur = w->head; }
 
-// bytes from w (malloc's, or calloc's with zero, where w is NULL)
+// bytes from w (malloc's, or calloc's with zero, where w is NULL); out of memory, the process aborts
 static void *ws_take(Ws *w, size_t bytes, int zero) {
-    if (!w) return zero ? calloc(1, bytes ? bytes : 1) : malloc(bytes ? bytes : 1);
+    if (!w) {
+        void *p = zero ? calloc(1, bytes ? bytes : 1) : malloc(bytes ? bytes : 1);
+        if (!p) abort();
+        return p;
+    }
     bytes = (bytes + 63) & ~(size_t)63;
     WsChunk *c = w->cur, *last = NULL;
     while (c && c->used + bytes > c->cap) { last = c; c = c->next; }
     if (!c) {   // a new chunk at the end
         const size_t cap = bytes > ((size_t)1 << 20) ? bytes : (size_t)1 << 20;
         c = aligned_alloc(64, WS_HEAD + cap);
+        if (!c) abort();
         c->next = NULL; c->cap = cap; c->used = 0;
         if (last) last->next = c;
         else if (w->head) { WsChunk *e = w->head; while (e->next) e = e->next; e->next = c; }

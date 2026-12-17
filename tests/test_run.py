@@ -865,6 +865,25 @@ check("swap sep gate", {"maximum diversity's shape takes it": anneal._sep_swap_i
                         "a sparse level does not": not anneal._sep_swap_is_faster(13.0, 354, 2, 2, 177 * 177),
                         "nor a permutation (QAP)": not anneal._sep_swap_is_faster(99.0, 100, 100, 100, 4950)}, "three shapes")
 
+# the exchange kernel by memory: a sparse graph on which the array step is modelled cheaper (2000 variables, about 100
+# neighbours each, one at the second value) takes the array kernel; where that kernel's n x n arrays would take more
+# than half of the memory, the sparse kernel, whose stored couplings take less, and the run holds the counts on it
+mr = np.random.default_rng(91)
+mi, mj = mr.integers(0, 2000, 100_000), mr.integers(0, 2000, 100_000)
+mA = sp.coo_matrix((np.ones(100_000), (mi, mj)), shape=(2000, 2000)).tocsr()
+mA = (mA + mA.T).tocsr(); mA.setdiag(0); mA.eliminate_zeros(); mA.sort_indices()
+mc, mT = np.array([1999, 1]), np.array([[0.0, 1.0], [1.0, 0.0]])
+big = not anneal._swap_layout(mA, mc, 0.0).sparse
+memory = anneal._memory
+anneal._memory = lambda: 64 << 20   # 64 MiB: the array kernel's 48.5 MB is over half of it
+try:
+    small = anneal._swap_layout(mA, mc, 0.0).sparse
+    mx = anneal.run(mA, np.zeros((2000, 2)), counts=mc, table=mT, num_steps=16 * 2000, seed=1)
+finally:
+    anneal._memory = memory
+check("swap kernel by memory", {"the array kernel where it fits": big, "the sparse one where it would not": small,
+                                "counts held": np.bincount(mx, minlength=2).tolist() == [1999, 1]}, "n 2000, 64 MiB")
+
 # ---- run() on sparse spins under cpu_limit alone: the gate reads the flips the time left buys at the kernel's measured
 # rate (_spin_rate): under SPIN_WALK_UNDER a spin the breakout walk (its flips within num_steps), to SPIN_LEVEL_UNDER
 # the levels, their budget read from the clock

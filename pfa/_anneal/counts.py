@@ -35,14 +35,35 @@ def _sep_swap_is_faster(d, n, q, held, pairs):
     return bool(SWAP_SEP) and d >= SWAP_SEP_DENSE * n and SWAP_SEP * sep < min(array, sparse)
 
 
+def _swap_dense_over(count, n, sep):
+    """Whether a dense exchange kernel on n variables with `count` nonzero couplings, the separable draw (sep: its n x n
+    float64 couplings) or the array kernel (those and its n x (n + 64) float32 workspace), would take more than half
+    of the machine's memory while the sparse kernel's stored couplings (24 bytes each) take less (_use_sparse's rule):
+    the sparse kernel runs then."""
+    dense = 8 * n * n + (0 if sep else 4 * n * (n + 64))
+    return 2 * dense > _memory() and 24 * count < dense
+
+
+def _swap_kernels(count, n, q, held, pairs):
+    """The exchange kernel the walks take on n variables with `count` nonzero couplings, q values (held of them held) and
+    `pairs` pairs at different values: (sep, sparse), the separable draw where _sep_swap_is_faster, else the sparse
+    kernel where _sparse_swap_is_faster, else the array kernel; the sparse kernel where the dense one taken would not
+    fit (_swap_dense_over)."""
+    d = count / n
+    sep = _sep_swap_is_faster(d, n, q, held, pairs)
+    sparse = not sep and _sparse_swap_is_faster(d, n, q, pairs)
+    if not sparse and _swap_dense_over(count, n, sep):
+        return False, True
+    return sep, sparse
+
+
 def _swap_step_cost(problem):
     """The modelled seconds of a step of the kernel the problem's walks take (_swap_layout's choice, _swap_costs)."""
     n, q, held = problem.n, problem.q, int(np.count_nonzero(problem.counts))
-    d = _count(problem.A) / n
-    sep, array, sparse = _swap_costs(d, n, q, held, problem.pairs)
-    if _sep_swap_is_faster(d, n, q, held, problem.pairs):
-        return sep
-    return sparse if _sparse_swap_is_faster(d, n, q, problem.pairs) else array
+    count = _count(problem.A)
+    sep, array, sparse = _swap_costs(count / n, n, q, held, problem.pairs)
+    use_sep, use_sparse = _swap_kernels(count, n, q, held, problem.pairs)
+    return sep if use_sep else sparse if use_sparse else array
 
 
 def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
@@ -58,8 +79,9 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
     # on exchanges of two values whose table is not a cut's and whose scan reads the array (its work: array steps), the
     # run is the cold move alone
+    # (whose dense couplings fit: _swap_dense_over)
     cold = problem.q == 2 and counts.min() > 0 and not _cut_table(table) and \
-        not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs)
+        not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs) and not _swap_dense_over(_count(A), n, True)
     rng = np.random.default_rng(seed)
     if start is not None:
         start = start.astype(np.int32)
@@ -155,7 +177,7 @@ class _Swap:
 
     def __init__(self, A, table, fields, counts, tabu_lambda, tabu_tenure):
         self.n = n = len(fields)
-        self.q = len(counts)
+        self.q = q = len(counts)
         self.A, self.table, self.fields, self.counts = A, table, fields, counts
         if hasattr(A, "tocsr"):   # the fold reads the rows: no n x n array
             C = A.tocsr()
@@ -163,10 +185,10 @@ class _Swap:
                 C = C.copy()
                 C.sum_duplicates()
             rows = (C.indptr.astype(np.int64), C.indices.astype(np.int32), np.ascontiguousarray(C.data, dtype=np.float64))
-            self.fold = lambda a, b: _lib.pfa_fold_sparse_swap(*rows, table, fields, n, self.q, a, b)
-        else:
+            self.fold = lambda a, b: _lib.pfa_fold_sparse_swap(*rows, table, fields, n, q, a, b)
+        else:   # (fold holds no reference to the problem, so its layout and workspace go with it)
             A_fold = _array(A, n)
-            self.fold = lambda a, b: _lib.pfa_fold_swap(A_fold, table, fields, n, self.q, a, b)
+            self.fold = lambda a, b: _lib.pfa_fold_swap(A_fold, table, fields, n, q, a, b)
         row_sums = np.asarray(np.abs(A).sum(axis=1)).ravel()
         self.weight = row_sums + np.abs(fields).mean(axis=1)   # a variable's weight: its |couplings| plus its mean |field|
         self.kappa = 2.0 * table - np.diag(table)[:, None] - np.diag(table)[None, :]
@@ -272,17 +294,15 @@ def _swap_layout(A, counts, tabu_tenure):
     state's positions are _swap_pos's): the values by count, the largest last, each a block of positions, block[v]
     value v's; val, each position's value; e, the first position of each position's next block; pairs, the pairs of
     positions at different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable
-    (pairs over the positions of other values); sparse, whether the sparse kernel is faster, and sep, whether the
-    separable draw is (_sep_swap_is_faster); then the sparse kernel's stored entries (with each entry's mirror, its
+    (pairs over the positions of other values); sep and sparse, the kernel taken (_swap_kernels); then the sparse kernel's stored entries (with each entry's mirror, its
     pair, and the pairs), or the couplings A as an array (with the separable draw its span), and for the array kernel rs
     (rows padded to 64 pairs), P, D, its work array of P entries, and noise, a call's noise (_swap_noise)."""
     n, q = int(np.sum(counts)), len(counts)
     order, block, sizes, val = _swap_blocks(counts)
     e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
     pairs = int(np.sum(n - e))
-    d = _count(A) / n
-    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, block=block, sep=_sep_swap_is_faster(d, n, q, len(order), pairs))
-    lay.sparse = not lay.sep and _sparse_swap_is_faster(d, n, q, pairs)
+    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, block=block)
+    lay.sep, lay.sparse = _swap_kernels(_count(A), n, q, len(order), pairs)
     if lay.sep:
         lay.A = _array(A, n)
         lay.span = _span(lay.A)

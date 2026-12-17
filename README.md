@@ -378,13 +378,15 @@ use it too.
 rank-1 update and D Taillard's update, applied in the next selection pass. `sparse_swap.c` factors the weights of
 uncoupled pairs into per-value classes and draws from trees of sums, a step re-weighing only the leaves whose value
 changed (a variable that did not move reads only its pairs at different values); `run()` takes it where its fitted
-cost model says it is cheaper. On dense couplings with few values (a variable coupled to `SWAP_SEP_DENSE` of the
-others) the separable draw in `swap.c` keeps no D: it draws a block of two values and one variable of each by their
-single-move weights, and keeps the pair with probability exp(−β (A_rs κ − m)), m the least A κ, so a kept pair has
-its exact weight; after 64 refused draws it enumerates the pairs that can reach e^−46 of the heaviest drawn. A step is
-O(n h) for h values held, not O(pairs): on maximum diversity (n 3000) 19-90 µs against 865; `run()` takes it where
-the model makes it `SWAP_SEP` times cheaper. At β = ∞ it finds the lowest exchange exactly: a pair's ΔE is d_r + d_s
-plus a coupling term within a known range, so only variables within that range of their class's least d are paired.
+cost model says it is cheaper, or where the dense kernel's arrays (8n² bytes, the array kernel's 4n(n + 64) more)
+would exceed half the machine's memory and its couplings take less. On dense couplings with few values (a variable
+coupled to `SWAP_SEP_DENSE` of the others) the separable draw in `swap.c` keeps no D: it draws a block of two values
+and one variable of each by their single-move weights, and keeps the pair with probability exp(−β (A_rs κ − m)), m the
+least A κ, so a kept pair has its exact weight; after 64 refused draws it enumerates the pairs that can reach e^−46 of
+the heaviest drawn. A step is O(n h) for h values held, not O(pairs): on maximum diversity (n 3000) 19-90 µs against
+865; `run()` takes it where the model makes it `SWAP_SEP` times cheaper. At β = ∞ it finds the lowest exchange
+exactly: a pair's ΔE is d_r + d_s plus a coupling term within a known range, so only variables within that range of
+their class's least d are paired.
 
 ### Tours
 
