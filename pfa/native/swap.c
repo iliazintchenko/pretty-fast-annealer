@@ -476,20 +476,25 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             // their least free d's and mhi; a pair with a tabu variable needs E + dE < the walk's lowest (aspiration).
             // A variable is a candidate only if its d with the least d of a partner it may pair with and mab passes
             // that: a free variable's free partners (lz) at ub, or tabu ones (mx) below min(ub, the aspiration); a
-            // tabu variable's partners (mx) below the latter.
-            double ub = __builtin_inf();
+            // tabu variable's partners (mx) below the latter. The thresholds are raised by slack, 16 rounding units of
+            // the magnitudes they are computed from, so rounding never drops a candidate (in exact arithmetic the
+            // best pair's variables pass them; a variable admitted by the slack alone is read like any other).
+            double ub = __builtin_inf(), mag = 0.0;
             for (int kk = 0; kk < nb; kk++) {
                 const double mhi = kap[kk] >= 0.0 ? kap[kk] * amax : kap[kk] * amin;
                 const double v = lz[bi[kk] * h + bj[kk]] + lz[bj[kk] * h + bi[kk]] + mhi;
                 if (v < ub) ub = v;
+                mag = fmax(mag, fabs(lz[bi[kk] * h + bj[kk]]) + fabs(lz[bj[kk] * h + bi[kk]]) + fabs(mhi) + fabs(mab[kk]));
             }
-            const double tcap = fmin(ub, *low_io - E);
+            for (int c = 0; c < h * h; c++) if (c % (h + 1)) mag = fmax(mag, fabs(mx[c]));
+            if (*low_io < __builtin_inf()) mag += fabs(*low_io) + fabs(E);
+            const double tcap = fmin(ub, *low_io - E), slack = 16.0 * 0x1p-52 * (2.0 * mag + fabs(ub));
             int *cnt = kix + h * h;   // the candidates of class i -> j (positions) at sv + coff[i h + j]
             for (int i = 0; i < h; i++)
                 for (int j = 0; j < h; j++) {
                     if (j == i) continue;
                     const int c = i * h + j, o = j * h + i;
-                    const double tt = tcap - mx[o] - mab[kix[c]], tf = fmax(ub - lz[o] - mab[kix[c]], tt);
+                    const double tt = tcap - mx[o] - mab[kix[c]] + slack, tf = fmax(ub - lz[o] - mab[kix[c]] + slack, tt);
                     const double th[2] = {tf, ca[c] ? tf : tt};   // free, tabu
                     const double *Lj = L + (long)j * n;
                     const char *fj = fr + (long)j * n;
@@ -538,7 +543,8 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                 }
             }
             sep_stat[3] += (long)n * h + (long)n * (h - 1) + 2L * n * q;
-            if (t < 0) break;   // no exchange the tabu allows
+            if (t < 0) abort();   // unreachable: the pair of least d's of the block of ub passes the thresholds and the tabu
+                                  // (a class all tabu is read without it)
         } else {
         beta += dbeta;
         // the classes

@@ -389,7 +389,7 @@ least A κ, so a kept pair has its exact weight; after 64 refused draws it enume
 the heaviest drawn. A step is O(n h) for h values held, not O(pairs): on maximum diversity (n 3000) 19-90 µs against
 865; `run()` takes it where the model makes it `SWAP_SEP` times cheaper. At β = ∞ it finds the lowest exchange
 exactly: a pair's ΔE is d_r + d_s plus a coupling term within a known range, so only variables within that range of
-their class's least d are paired.
+their class's least d are paired (the range widened by 16 rounding units, so rounding drops no candidate).
 
 ### Tours
 

@@ -694,6 +694,22 @@ for J_, T_, want in ((-Jd, TABLE, 1), (Jd, 1.0 - np.eye(2), 0), (-Js, TABLE, 0))
     assert (calls[0] > c0) == bool(want), (n_, T_.tolist(), want)
 anneal._swap_cold_move = move
 print("swap cold: it runs on a dense table not a cut's only: ok", flush=True)
+# rounding never prunes the lowest exchange: two variables (coupling 1, identity table, fields [[-0.2, -1], [0, 0]]) from
+# [0, 1], whose one exchange lowers -0.2 to -1 (its bound, (0.2 + 1) - 2 = -0.8, gives back 0.2 less a rounding unit)
+J2, f2, T2 = np.array([[0.0, 1.0], [1.0, 0.0]]), np.array([[-0.2, -1.0], [0.0, 0.0]]), np.eye(2)
+p2 = anneal._Swap(J2, T2, f2, np.array([1, 1]), 3.0, 0.25)
+F2, e2 = p2.fields_of(np.array([0, 1]))
+lay2 = anneal._swap_layout(J2, np.array([1, 1]), 0.0)
+pos2 = anneal._swap_pos(lay2, np.array([0, 1]))
+until2, clock2, ec2, low2 = np.full(4, -1, dtype=np.int64), np.zeros(1, dtype=np.int64), ctypes.c_double(e2), ctypes.c_double(np.inf)
+for step in range(1):
+    anneal._lib.pfa_anneal_swap_sep(J2, T2, 2, 2, lay2.val, pos2, F2, 1, np.inf, np.inf, ctypes.byref(ec2), ctypes.byref(ctypes.c_double(ec2.value)),
+                                    pos2.copy(), ctypes.byref(ctypes.c_double()), np.empty(2, dtype=np.int32), np.empty(2), 7, 0.0,
+                                    np.array([5, 5], dtype=np.int64), 0, anneal._span(J2), until2, clock2, ctypes.byref(low2), -1)
+    assert clock2[0] == step + 1 and abs(ec2.value + 1.0) < 1e-12, (step, clock2[0], ec2.value)
+x2 = pfa.run(J2, f2, counts=np.array([1, 1]), table=T2, num_steps=32, seed=1, start=np.array([0, 1]))
+assert x2.tolist() == [1, 0], x2
+print("swap cold: the lowest exchange kept through rounding (two variables): ok", flush=True)
 # ---- run() by levels (RUN_LEVELS): each coarse level exact up to a constant, the pairing a cover, the runs held to their counts
 def levels_problems():
     rng = np.random.default_rng(8401)

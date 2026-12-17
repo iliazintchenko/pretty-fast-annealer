@@ -135,16 +135,16 @@ def _swap_cold_move(problem, rng, end=None, start=None):
 
     def go(energy, state, rng, left):
         done = 0
-        cap = _lib.pfa_cap_get()   # what is left of the run's budget in the scan's steps (-1: none)
         while done < max(left, 1):
+            cap = _lib.pfa_cap_get()   # what is left of the run's budget in the scan's steps (-1: none), less each call's charge
             k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
             if end is not None:   # end() read after at most 2^25 entries
                 k = max(1, min(k, int(2**25 / rate[0])))
             first_c, late_c, marks = ctypes.c_double(w["e"].value), ctypes.c_double(), np.empty(2)
             p_first, p_late = w["pos"].copy(), np.empty(n, dtype=np.int32)
             i0 = int(w["it"][0])
-            # the entries that keep the charged work within the run's end: done + (carry + read) // per_step <= cap
-            most = -1 if cap < 0 else max(0, (cap - done + 1) * per_step - carry[0] - 1)
+            # the entries that keep the charged work within the run's end: (carry + read) // per_step <= cap
+            most = -1 if cap < 0 else max(0, (cap + 1) * per_step - carry[0] - 1)
             refused = _lib.pfa_cap_refused()
             _lib.pfa_swap_sep_stats(stats)
             _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
@@ -156,6 +156,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             rate[0] = max(1.0, int(stats[3]) / max(1, int(w["it"][0]) - i0))
             c, carry[0] = divmod(got, per_step)
             done += c
+            _cap_count(c)   # the run's end lowered by it: a later call of the slice (a CPU-limited piece) starts there
             value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
             if value < energy:
                 energy = value
