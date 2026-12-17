@@ -1,6 +1,7 @@
-"""hfs(): the hybrid flow shop against brute force over every order's list schedule, forwards and backwards, on small
-instances, the flow shop case (one machine a stage) against flowshop(), the schedule's checks, the lower-bound stop and
-bad input."""
+"""hfs(): the hybrid flow shop against brute force on small instances: every order's list schedule, forwards and
+backwards (the result no worse), and on the smallest every choice of each stage's order with each job on the machine
+free first (an optimal schedule is among those: the result equal); the flow shop case (one machine a stage) against
+flowshop(), the schedule's checks, the lower-bound stop and bad input."""
 import itertools
 
 import numpy as np
@@ -21,15 +22,44 @@ def decode(p, mc, order):   # the list schedule's makespan: arrival order a stag
     return int(rel.max())
 
 
+def stage_orders(p, mc):   # the least makespan over every stage's order, each job on the machine free first
+    n, s = p.shape
+    best = None
+    for orders in itertools.product(itertools.permutations(range(n)), repeat=s):
+        rel = np.zeros(n, dtype=np.int64)
+        for g in range(s):
+            mf = [0] * int(mc[g])
+            for j in orders[g]:
+                i = int(np.argmin(mf))
+                rel[j] = max(mf[i], rel[j]) + p[j, g]
+                mf[i] = rel[j]
+        best = int(rel.max()) if best is None else min(best, int(rel.max()))
+    return best
+
+
 def test_brute_force():
     r = np.random.default_rng(5)
+    below = 0
     for t in range(20):
         n, s = int(r.integers(2, 7)), int(r.integers(1, 4))
         p = r.integers(0, 20, (n, s))
         mc = r.integers(1, 3, s)
         mk, st, ma = pfa.hfs(p, mc, num_steps=300_000, seed=t)
         assert mk == int((st + p).max())
-        assert mk == min(min(decode(p, mc, o), decode(p[:, ::-1], mc[::-1], o)) for o in itertools.permutations(range(n))), t
+        lists = min(min(decode(p, mc, o), decode(p[:, ::-1], mc[::-1], o)) for o in itertools.permutations(range(n)))
+        assert mk <= lists, t
+        if n <= 4:
+            opt = stage_orders(p, mc)
+            assert mk == opt, t
+            below += opt < lists
+    r = np.random.default_rng(11)
+    for t in range(30):   # instances whose optimum no list schedule reaches
+        p, mc = r.integers(1, 20, (4, 3)), r.integers(1, 3, 3)
+        opt = stage_orders(p, mc)
+        if opt < min(min(decode(p, mc, o), decode(p[:, ::-1], mc[::-1], o)) for o in itertools.permutations(range(4))):
+            below += 1
+            assert pfa.hfs(p, mc, num_steps=3_000_000, seed=t)[0] == opt, t
+    assert below > 0
 
 
 def test_flow_shop_case():

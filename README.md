@@ -911,7 +911,9 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   another machine split exactly (a dynamic program over one machine's load).
 - `pfa.hfs(p, machines, *, num_steps, seed, cpu_limit, target, books)`: the hybrid flow shop's makespan, start times
   and machines: an order decoded by list scheduling on `flowshop()`'s insertion kernel, each lane a walk on the shop
-  and one on the shop read backwards.
+  and one on the shop read backwards; then, for the last fifth of the budget, a tabu search on every stage's machine
+  sequences from the best schedule (N7, Mastrolilli and Gambardella's insertion window, PR-TS's swaps and stage-local
+  evaluation: imports), which reaches schedules no list schedule gives.
 - `pfa.flowshop(p, *, num_steps, seed, cpu_limit, target, books)`: the makespan and job order of a permutation flow
   shop, `p` n × m processing times. Insertion with Taillard's acceleration is the move (don't-look bits; of equal
   makespans the position least critical to the job, by the sum of the paths through it) and iterated greedy's

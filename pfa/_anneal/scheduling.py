@@ -1163,6 +1163,10 @@ HFS_D = 4               # the kick's size: jobs taken out and put back at their 
 HFS_TP = 0.4            # the acceptance's temperature: HFS_TP x the mean processing time / 10 in the makespan
 HFS_WIN = 10            # > 0: the descent prices a job at the positions within HFS_WIN of its own (all when 2 HFS_WIN >= n)
 HFS_UNIT = 3e6          # counted work (job-stages decoded) in the loop's nominal second
+HFS_TS = 0.2            # the share of the budget (num_steps and cpu_limit) of the schedule's tabu search after the walks
+HFS_TS_TENURE = 1.0     # its tenure, x the jobs
+HFS_TS_STALL = 10       # its iterations without a new best before it goes back to its best, x the jobs
+HFS_TS_KICK = 4         # then this many random insertions within a stage
 
 
 def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
@@ -1185,9 +1189,19 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     (random first orders) open in the loop. The run ends at the lower bound (the largest of every
     job's total and, per stage, the least time before it plus its work over its machines plus the least time after it), at
     target, after num_steps of counted work (job-stages decoded) over all lanes, or after cpu_limit seconds of process CPU,
-    read at slice ends.
+    read at slice ends. With two stages or more, the walks get 1 - HFS_TS of the budget (num_steps and cpu_limit) and
+    the rest goes to a tabu search on every stage's machine sequences (each semi-active schedule is one; list schedules
+    are not all of them) from the walks' best schedule. A move changes one stage's sequences, so its makespan is exactly
+    the largest head + time + tail over that stage, the heads of the stage before and the tails of the stage after kept
+    (PR-TS's stage-local evaluation, Zhou et al. 2024, an import); an insertion's or removal's shift is propagated only
+    until it is absorbed. The moves, of operations on a longest path: N7 within critical blocks (Zhang et al. 2007),
+    insertion on another machine of the stage within Mastrolilli and Gambardella's window, and swaps with an operation
+    of that window (PR-TS's) (imports); the best move not tabu (placing an operation back where it was within
+    HFS_TS_TENURE x n iterations) or below the search's best, ties at random; after HFS_TS_STALL x n iterations without
+    a new best, back to the best and HFS_TS_KICK random insertions within a stage.
     Returns (makespan, start, machine): start[j, g] and machine[j, g] the schedule, checked, its makespan recomputed.
-    books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes" and "walks".
+    books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes", "walks" and "tabu" (the
+    walks' best makespan and the tabu search's).
     """
     P = np.asarray(p)
     mc = np.asarray(machines)
@@ -1205,8 +1219,25 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
     if target is not None:
         lb = max(lb, int(target))
     c = _HfsOrder(P, mc)
-    _run(order=n + 1, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
-    return c.result
+    t0, share = _entry_t0(), HFS_TS if s > 1 else 0.0
+    _run(order=n + 1, cost=c, num_steps=max(1, int(num_steps * (1 - share))), seed=seed,
+         cpu_limit=cpu_limit * (1 - share), target=lb, books=books)
+    mk, st, ma = c.result
+    if share > 0 and mk > lb and (cpu_limit <= 0 or time.process_time() < t0 + cpu_limit):
+        st32, ma32 = np.ascontiguousarray(st, dtype=np.int32).ravel(), np.ascontiguousarray(ma, dtype=np.int32).ravel()
+        _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        try:
+            m2 = int(_lib.pfa_hfs_tabu(n, s, c.pf, c.mf, st32, ma32, max(1, int(num_steps * share)), seed & (2**63 - 1),
+                                       max(1, int(HFS_TS_TENURE * n)), max(1, int(HFS_TS_STALL * n)), int(HFS_TS_KICK), lb))
+        finally:
+            _lib.pfa_perm_deadline(0.0)
+        if books is not None:
+            books["tabu"] = (mk, m2)
+        if m2 < mk:
+            st, ma = st32.reshape(n, s).astype(np.int64), ma32.reshape(n, s).astype(np.int64)
+            _hfs_check(P.astype(np.int64), mc, st, ma, m2)
+            mk = m2
+    return mk, st, ma
 
 
 class _HfsOrder(_Order):

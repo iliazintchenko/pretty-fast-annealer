@@ -713,7 +713,8 @@ _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I], _V
       ("flat", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I], _V), ("load", [_V, _i32], _L))
 # the hybrid flow shop (hfs.c on perm.c): a walk of list-schedule decodes, the insertion descent, kicks and folds
 _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L))
+      ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L),
+      ("tabu", [_I, _I, _i32, _i32, _i32, _i32, _L, ctypes.c_uint64, _I, _I, _I, _L], _L))
 # directed feedback vertex set (dfvs.c): reductions, an acyclicity check, TRSA's closing walks over a topological order
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _D, _i32, _i32, _i32], _I),

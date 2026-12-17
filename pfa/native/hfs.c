@@ -4,7 +4,8 @@
 // perm.c's insertion kernel runs on it, every position of a job priced by a decode that stops once a bound reaches the
 // best price so far; the descent prices a job within a window of its own position. The cost is the makespan times W
 // (above any sum of completions) plus the sum of completions. A walk may read the shop backwards (stages in reverse): its
-// schedules turned in time are the shop's. pfa_hfs_*().
+// schedules turned in time are the shop's. pfa_hfs_*(). Below, a tabu search on every stage's machine sequences
+// (pfa_hfs_tabu), which reaches schedules no list schedule gives.
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
@@ -238,4 +239,342 @@ long pfa_hfs_schedule(int nj, int s, const int *p, const int *mc, const int *seq
     hfs_decode(&H, seq, nj, &c, st, mach);
     free(H.rel); free(H.mf); free(H.ord);
     return c;
+}
+
+// The schedule's search, beside the order's: the state is every stage's machines' job sequences (each semi-active
+// schedule is one), timed by heads (starts) and tails (time from an end to the makespan). Every path from the first
+// stage to the last crosses each stage once, so a move within stage g changes only stage g's heads and tails: its
+// makespan is the largest head + time + tail over stage g, the completions of stage g - 1 and the tails of stage g + 1
+// kept (PR-TS's stage-local evaluation, Zhou et al. 2024, import). A tabu search over the operations on a longest path
+// (head + time + tail the makespan): N7 within critical blocks (Zhang et al. 2007, import), insertion on another machine
+// of the stage within Mastrolilli and Gambardella's window (import), swaps with an operation of that window (PR-TS's
+// swap, import); the best move not tabu, or tabu and below the search's best, ties at random; tabu: placing an
+// operation back at a place (machine, predecessor) it left within `tenure` iterations. After `stall` iterations without
+// a new best the search goes back to its best and makes `kick` random insertions within a stage.
+#define HTS_RING 4
+typedef struct {
+    int n, s, *mcg, *off, *arr, *mach, *pos, *r, *q, *hb, *ba, *bo, *A, *B, *tk, *tp, *pm, *sm;
+    const int *p;
+    long *tu, *top, it, work;
+    int cmax, co, cv;   // co: the operation whose removal value cv is held (-1: none)
+    uint64_t rng;
+} Hts;
+
+// heads, tails, each stage's three largest machine maxima of head + time + tail (top: value * 2^20 + machine), makespan
+static void hts_eval(Hts *T) {
+    int n = T->n, s = T->s;
+    const int *p = T->p;
+    for (int g = 0; g < s; g++)
+        for (int k = 0; k < T->mcg[g]; k++) {
+            int t = 0, a = T->off[g * (n + 1) + k], b = T->off[g * (n + 1) + k + 1];
+            for (int i = a; i < b; i++) {
+                int o = T->arr[g * n + i] * s + g, c = g ? T->r[o - 1] + p[o - 1] : 0;
+                T->mach[o] = k; T->pos[o] = i - a;
+                T->r[o] = t > c ? t : c; t = T->r[o] + p[o];
+            }
+        }
+    T->cmax = 0;
+    for (int g = s - 1; g >= 0; g--) {
+        long *tp = T->top + 3 * g;
+        tp[0] = tp[1] = tp[2] = -1;
+        for (int k = 0; k < T->mcg[g]; k++) {
+            int t = 0, a = T->off[g * (n + 1) + k], b = T->off[g * (n + 1) + k + 1], mx = 0;
+            for (int i = b - 1; i >= a; i--) {   // tails; sm: the largest head + time + tail from here to the end
+                int o = T->arr[g * n + i] * s + g, c = g < s - 1 ? T->q[o + 1] + p[o + 1] : 0;
+                T->q[o] = t > c ? t : c; t = T->q[o] + p[o];
+                if (T->r[o] + p[o] + T->q[o] > mx) mx = T->r[o] + p[o] + T->q[o];
+                T->sm[o] = mx;
+            }
+            for (int i = a, x = 0; i < b; i++) {   // pm: from the start to here
+                int o = T->arr[g * n + i] * s + g, v = T->r[o] + p[o] + T->q[o];
+                if (v > x) x = v;
+                T->pm[o] = x;
+            }
+            long v = ((long)mx << 20) | k;
+            if (v > tp[0]) { tp[2] = tp[1]; tp[1] = tp[0]; tp[0] = v; }
+            else if (v > tp[1]) { tp[2] = tp[1]; tp[1] = v; }
+            else if (v > tp[2]) tp[2] = v;
+        }
+    }
+    for (int j = 0; j < n; j++) { int o = j * s + s - 1; if (T->r[o] + p[o] > T->cmax) T->cmax = T->r[o] + p[o]; }
+    T->work += 3L * n * s;
+    T->co = -1;
+}
+
+// the largest head + time + tail over stage g's machines other than k1 and k2
+static inline int hts_rest(const Hts *T, int g, int k1, int k2) {
+    for (int a = 0; a < 3; a++) {
+        long v = T->top[3 * g + a];
+        if (v < 0) return 0;
+        int k = (int)(v & 0xfffff);
+        if (k != k1 && k != k2) return (int)(v >> 20);
+    }
+    return 0;
+}
+
+// the longest path through the machine sequence sq[0 .. L) of stage g
+static int hts_seq(Hts *T, int g, const int *sq, int L) {
+    int s = T->s, t = 0, best = 0;
+    const int *p = T->p;
+    for (int i = 0; i < L; i++) {
+        int o = sq[i] * s + g, c = g ? T->r[o - 1] + p[o - 1] : 0;
+        T->hb[i] = t > c ? t : c; t = T->hb[i] + p[o];
+    }
+    t = 0;
+    for (int i = L - 1; i >= 0; i--) {
+        int o = sq[i] * s + g, c = g < s - 1 ? T->q[o + 1] + p[o + 1] : 0, qq = t > c ? t : c;
+        if (T->hb[i] + p[o] + qq > best) best = T->hb[i] + p[o] + qq;
+        t = qq + p[o];
+    }
+    T->work += 2 * L;
+    return best;
+}
+
+// the longest path through machine sequence sq[0 .. L) of stage g after v is put between sq[b - 1] and sq[b]: the heads
+// before b and the tails from b on are kept, the shift propagated until it is absorbed (the rest read from pm, sm)
+static int hts_ins(Hts *T, int g, const int *sq, int L, int v, int b) {
+    int s = T->s, o = v * s + g;
+    const int *p = T->p;
+    int rv = g ? T->r[o - 1] + p[o - 1] : 0, qv = g < s - 1 ? T->q[o + 1] + p[o + 1] : 0;
+    if (b > 0) { int x = sq[b - 1] * s + g; if (T->r[x] + p[x] > rv) rv = T->r[x] + p[x]; }
+    if (b < L) { int x = sq[b] * s + g; if (T->q[x] + p[x] > qv) qv = T->q[x] + p[x]; }
+    int val = rv + p[o] + qv, t = rv + p[o], i;
+    for (i = b; i < L; i++) {
+        int x = sq[i] * s + g, c = g ? T->r[x - 1] + p[x - 1] : 0, h = t > c ? t : c;
+        if (h == T->r[x]) { if (T->sm[x] > val) val = T->sm[x]; break; }
+        if (h + p[x] + T->q[x] > val) val = h + p[x] + T->q[x];
+        t = h + p[x];
+    }
+    T->work += i - b + 1;
+    t = qv + p[o];
+    for (i = b - 1; i >= 0; i--) {
+        int x = sq[i] * s + g, c = g < s - 1 ? T->q[x + 1] + p[x + 1] : 0, u = t > c ? t : c;
+        if (u == T->q[x]) { if (T->pm[x] > val) val = T->pm[x]; break; }
+        if (T->r[x] + p[x] + u > val) val = T->r[x] + p[x] + u;
+        t = u + p[x];
+    }
+    T->work += b - i;
+    return val;
+}
+
+// the longest path through machine sequence sq[0 .. L) of stage g with sq[i1] taken out (kept as above)
+static int hts_out(Hts *T, int g, const int *sq, int L, int i1) {
+    int s = T->s, val = 0, i;
+    const int *p = T->p;
+    int t = 0;
+    if (i1 > 0) { int x = sq[i1 - 1] * s + g; t = T->r[x] + p[x]; }
+    for (i = i1 + 1; i < L; i++) {
+        int x = sq[i] * s + g, c = g ? T->r[x - 1] + p[x - 1] : 0, h = t > c ? t : c;
+        if (h == T->r[x]) { if (T->sm[x] > val) val = T->sm[x]; break; }
+        if (h + p[x] + T->q[x] > val) val = h + p[x] + T->q[x];
+        t = h + p[x];
+    }
+    T->work += i - i1;
+    t = 0;
+    if (i1 < L - 1) { int x = sq[i1 + 1] * s + g; t = T->q[x] + p[x]; }
+    for (i = i1 - 1; i >= 0; i--) {
+        int x = sq[i] * s + g, c = g < s - 1 ? T->q[x + 1] + p[x + 1] : 0, u = t > c ? t : c;
+        if (u == T->q[x]) { if (T->pm[x] > val) val = T->pm[x]; break; }
+        if (T->r[x] + p[x] + u > val) val = T->r[x] + p[x] + u;
+        t = u + p[x];
+    }
+    T->work += i1 - i;
+    return val;
+}
+
+static inline int hts_tabu(const Hts *T, int o, int k, int pred) {
+    for (int a = 0; a < HTS_RING; a++)
+        if (T->tu[o * HTS_RING + a] > T->it && T->tk[o * HTS_RING + a] == k && T->tp[o * HTS_RING + a] == pred) return 1;
+    return 0;
+}
+
+static inline void hts_forbid(Hts *T, int o, int k, int pred, int tenure) {
+    int a = 0;
+    for (int b = 1; b < HTS_RING; b++) if (T->tu[o * HTS_RING + b] < T->tu[o * HTS_RING + a]) a = b;
+    T->tk[o * HTS_RING + a] = k; T->tp[o * HTS_RING + a] = pred; T->tu[o * HTS_RING + a] = T->it + tenure;
+}
+
+typedef struct { int type, g, v, k2, b, w; } HtsMove;   // type 0: v to index b of machine k2 (v left out); 1: swap v, w
+
+// the move's makespan; the moved operations' new predecessors into pv, pw
+static int hts_value(Hts *T, const HtsMove *m, int *pv, int *pw) {
+    int n = T->n, s = T->s, g = m->g, o = m->v * s + g, k1 = T->mach[o], i1 = T->pos[o];
+    const int *s1 = T->arr + g * n + T->off[g * (n + 1) + k1], *s2 = T->arr + g * n + T->off[g * (n + 1) + m->k2];
+    const int *of = T->off + g * (n + 1);
+    int L1 = of[k1 + 1] - of[k1], L2 = of[m->k2 + 1] - of[m->k2];
+    int rest = hts_rest(T, g, k1, m->k2), v1, v2;
+    if (m->type == 1) {
+        int i2 = T->pos[m->w * s + g];
+        memcpy(T->A, s1, sizeof(int) * L1); T->A[i1] = m->w;
+        memcpy(T->B, s2, sizeof(int) * L2); T->B[i2] = m->v;
+        *pv = i2 ? s2[i2 - 1] : -1; *pw = i1 ? s1[i1 - 1] : -1;
+        v1 = hts_seq(T, g, T->A, L1); v2 = hts_seq(T, g, T->B, L2);
+    } else if (m->k2 == k1) {
+        int L = 0;
+        for (int i = 0; i < L1; i++) {
+            if (i == i1) continue;
+            if (L == m->b) T->A[L++] = m->v;
+            T->A[L++] = s1[i];
+        }
+        if (L < L1) T->A[L++] = m->v;
+        *pv = m->b ? T->A[m->b - 1] : -1;
+        v1 = hts_seq(T, g, T->A, L1); v2 = 0;
+    } else {   // to another machine: the removal's value held per operation, the insertion's propagated
+        if (T->co != o) { T->co = o; T->cv = hts_out(T, g, s1, L1, i1); }
+        *pv = m->b ? s2[m->b - 1] : -1;
+        v1 = T->cv; v2 = hts_ins(T, g, s2, L2, m->v, m->b);
+    }
+    if (v2 > v1) v1 = v2;
+    return rest > v1 ? rest : v1;
+}
+
+static void hts_apply(Hts *T, const HtsMove *m, int tenure) {
+    int n = T->n, s = T->s, g = m->g, o = m->v * s + g, k1 = T->mach[o], i1 = T->pos[o];
+    int *off = T->off + g * (n + 1), *a = T->arr + g * n;
+    hts_forbid(T, o, k1, i1 ? a[off[k1] + i1 - 1] : -1, tenure);
+    if (m->type == 1) {
+        int ow = m->w * s + g, i2 = T->pos[ow];
+        hts_forbid(T, ow, m->k2, i2 ? a[off[m->k2] + i2 - 1] : -1, tenure);
+        a[off[k1] + i1] = m->w; a[off[m->k2] + i2] = m->v;
+    } else {
+        int at = off[k1] + i1;
+        memmove(a + at, a + at + 1, sizeof(int) * (n - 1 - at));
+        for (int k = k1 + 1; k <= T->mcg[g]; k++) off[k]--;
+        int to = off[m->k2] + m->b;
+        memmove(a + to + 1, a + to, sizeof(int) * (n - 1 - to));
+        a[to] = m->v;
+        for (int k = m->k2 + 1; k <= T->mcg[g]; k++) off[k]++;
+    }
+    hts_eval(T);
+}
+
+typedef struct { int k, st, e, j; } HtsOp;
+static int hts_cmp(const void *x, const void *y) {
+    const HtsOp *a = x, *b = y;
+    if (a->k != b->k) return a->k < b->k ? -1 : 1;
+    if (a->st != b->st) return a->st < b->st ? -1 : 1;
+    if (a->e != b->e) return a->e < b->e ? -1 : 1;
+    return a->j < b->j ? -1 : a->j > b->j;
+}
+
+// the tabu search from the schedule st, ma (nj x s: starts, machines) until `work` more counted work (operations
+// timed), perm.c's deadline or a makespan at `floor`; the best schedule found back into st and ma; returns its makespan
+long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, long work, uint64_t seed, int tenure, int stall,
+                  int kick, long floor) {
+    Hts T = {0};
+    int n = nj;
+    T.n = n; T.s = s; T.p = p; T.rng = seed * 2 + 1;
+    T.mcg = malloc(sizeof(int) * s); T.off = calloc((size_t)s * (n + 1), sizeof(int)); T.arr = malloc(sizeof(int) * n * s);
+    T.mach = malloc(sizeof(int) * n * s); T.pos = malloc(sizeof(int) * n * s); T.r = malloc(sizeof(int) * n * s);
+    T.q = malloc(sizeof(int) * n * s); T.hb = malloc(sizeof(int) * (n + 1)); T.A = malloc(sizeof(int) * (n + 1));
+    T.B = malloc(sizeof(int) * (n + 1)); T.ba = malloc(sizeof(int) * n * s); T.bo = malloc(sizeof(int) * s * (n + 1));
+    T.tk = malloc(sizeof(int) * n * s * HTS_RING); T.tp = malloc(sizeof(int) * n * s * HTS_RING);
+    T.tu = calloc((size_t)n * s * HTS_RING, sizeof(long)); T.top = malloc(sizeof(long) * 3 * s);
+    T.pm = malloc(sizeof(int) * n * s); T.sm = malloc(sizeof(int) * n * s);
+    HtsOp *ops = malloc(sizeof(HtsOp) * n);
+    for (int g = 0; g < s; g++) {   // the machine sequences: by machine, start, end (a zero time first)
+        T.mcg[g] = mc[g] < n ? mc[g] : n;
+        for (int j = 0; j < n; j++) {
+            int k = ma[(long)j * s + g];
+            ops[j] = (HtsOp){k < T.mcg[g] ? k : T.mcg[g] - 1, st[(long)j * s + g], st[(long)j * s + g] + p[(long)j * s + g], j};
+        }
+        qsort(ops, n, sizeof(HtsOp), hts_cmp);
+        for (int i = 0; i < n; i++) { T.arr[g * n + i] = ops[i].j; T.off[g * (n + 1) + ops[i].k + 1]++; }
+        for (int k = 0; k < T.mcg[g]; k++) T.off[g * (n + 1) + k + 1] += T.off[g * (n + 1) + k];
+    }
+    free(ops);
+    for (long a = 0; a < (long)n * s * HTS_RING; a++) T.tk[a] = -1;
+    hts_eval(&T);
+    int best = T.cmax, since = 0;
+    memcpy(T.ba, T.arr, sizeof(int) * n * s); memcpy(T.bo, T.off, sizeof(int) * s * (n + 1));
+    long until = T.work + work, tick = T.work + 65536;
+    int late = 0;
+    while (!late && T.work < until && best > floor) {
+        HtsMove pick = {0}, m;
+        int bv = 0x7fffffff, cnt = 0;
+        for (int g = 0; g < s && !late; g++) {
+            int *off = T.off + g * (n + 1), *a = T.arr + g * n;
+            for (int k = 0; k < T.mcg[g]; k++) {   // N7 on the critical blocks of machine k
+                int i = off[k], e;
+                while (i < off[k + 1]) {
+                    int o = a[i] * s + g;
+                    if (T.r[o] + p[o] + T.q[o] != T.cmax) { i++; continue; }
+                    for (e = i; e + 1 < off[k + 1]; e++) {
+                        int x = a[e] * s + g, y = a[e + 1] * s + g;
+                        if (T.r[y] + p[y] + T.q[y] != T.cmax || T.r[y] != T.r[x] + p[x]) break;
+                    }
+                    int len = e - i + 1, b0 = i - off[k];
+                    for (int c = 0; len >= 2 && c < 4 * len; c++) {
+                        // kind 0: an inner one to the front; 1: to the end; 2: the first after u; 3: the last before u
+                        int u = c / 4, kind = c % 4;
+                        if (kind == 0 && (u == 0 || u == len - 1)) continue;
+                        if (kind == 1 && (u == 0 || u == len - 1)) continue;
+                        if (kind == 2 && u == 0) continue;
+                        if (kind == 3 && u == len - 1) continue;
+                        m = (HtsMove){0, g, kind == 2 ? a[i] : kind == 3 ? a[e] : a[i + u], k,
+                                      kind == 0 ? b0 : kind == 1 ? b0 + len - 1 : b0 + u, -1};
+                        int pv, pw, val = hts_value(&T, &m, &pv, &pw);
+                        if (hts_tabu(&T, m.v * s + g, k, pv) && val >= best) continue;
+                        if (val < bv) { bv = val; cnt = 1; pick = m; }
+                        else if (val == bv && rng_below(&T.rng, ++cnt) == 0) pick = m;
+                    }
+                    i = e + 1;
+                }
+            }
+            for (int v = 0; v < n && T.mcg[g] > 1; v++) {   // each critical operation to the other machines: insertions, swaps
+                int o = v * s + g;
+                if (T.r[o] + p[o] + T.q[o] != T.cmax) continue;
+                int k1 = T.mach[o], rin = g ? T.r[o - 1] + p[o - 1] : 0, qo = g < s - 1 ? T.q[o + 1] + p[o + 1] : 0;
+                for (int k2 = 0; k2 < T.mcg[g]; k2++) {
+                    if (k2 == k1) continue;
+                    const int *sq = a + off[k2];
+                    int L = off[k2 + 1] - off[k2], blo = 0, bhi = 0;
+                    while (blo < L && T.r[sq[blo] * s + g] + p[sq[blo] * s + g] <= rin) blo++;
+                    while (bhi < L && p[sq[bhi] * s + g] + T.q[sq[bhi] * s + g] > qo) bhi++;
+                    int lo = blo < bhi ? blo : bhi, hi = blo < bhi ? bhi : blo;
+                    for (int c = lo; c <= hi + 1; c++) {   // insertions at lo .. hi, swaps with the ones at lo - 1 .. hi
+                        for (int t = 0; t < 2; t++) {
+                            int wi = c - 1;
+                            if ((t == 0 && c > hi) || (t == 1 && (wi < 0 || wi >= L))) continue;
+                            m = t == 0 ? (HtsMove){0, g, v, k2, c, -1} : (HtsMove){1, g, v, k2, -1, sq[wi]};
+                            int pv, pw, val = hts_value(&T, &m, &pv, &pw);
+                            if (val >= best && (hts_tabu(&T, o, k2, pv) || (t == 1 && hts_tabu(&T, sq[wi] * s + g, k1, pw))))
+                                continue;
+                            if (val < bv) { bv = val; cnt = 1; pick = m; }
+                            else if (val == bv && rng_below(&T.rng, ++cnt) == 0) pick = m;
+                        }
+                    }
+                }
+                if (perm_cpu_end > 0.0 && T.work >= tick) {
+                    tick = T.work + 65536; late = cpu_now() >= perm_cpu_end;
+                    if (late) break;
+                }
+            }
+        }
+        if (late || !cnt) break;
+        hts_apply(&T, &pick, tenure);
+        T.it++;
+        if (T.cmax < best) {
+            best = T.cmax; since = 0;
+            memcpy(T.ba, T.arr, sizeof(int) * n * s); memcpy(T.bo, T.off, sizeof(int) * s * (n + 1));
+        } else if (++since >= stall) {   // back to the best, then `kick` random insertions within a stage
+            since = 0;
+            memcpy(T.arr, T.ba, sizeof(int) * n * s); memcpy(T.off, T.bo, sizeof(int) * s * (n + 1));
+            hts_eval(&T);
+            for (int a = 0; a < kick; a++) {
+                int g = rng_below(&T.rng, s), v = rng_below(&T.rng, n), k1 = T.mach[v * s + g], k2 = rng_below(&T.rng, T.mcg[g]);
+                int L = T.off[g * (n + 1) + k2 + 1] - T.off[g * (n + 1) + k2] - (k2 == k1);
+                m = (HtsMove){0, g, v, k2, rng_below(&T.rng, L + 1), -1};
+                hts_apply(&T, &m, 0);
+            }
+        }
+        if (perm_cpu_end > 0.0 && T.work >= tick) { tick = T.work + 65536; late = cpu_now() >= perm_cpu_end; }
+    }
+    memcpy(T.arr, T.ba, sizeof(int) * n * s); memcpy(T.off, T.bo, sizeof(int) * s * (n + 1));
+    hts_eval(&T);
+    for (int j = 0; j < n; j++)
+        for (int g = 0; g < s; g++) { st[(long)j * s + g] = T.r[j * s + g]; ma[(long)j * s + g] = T.mach[j * s + g]; }
+    free(T.mcg); free(T.off); free(T.arr); free(T.mach); free(T.pos); free(T.r); free(T.q); free(T.hb); free(T.A); free(T.B);
+    free(T.ba); free(T.bo); free(T.tk); free(T.tp); free(T.tu); free(T.top); free(T.pm); free(T.sm);
+    return best;
 }
