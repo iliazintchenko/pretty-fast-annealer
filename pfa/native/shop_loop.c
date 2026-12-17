@@ -133,7 +133,7 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
         case RL_START: {
             int filled = 0;
             for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
-            if (filled < P) {   // the pool fills first
+            if (filled < P || filled < 2) {   // a relink needs two distinct parents
                 if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += pfa_shop_start_work(n, m, SHOP_STARTS); }   // the first member the best of the non-delay draws, the rest random
                 else { pfa_shop_gt(n, m, R->mach, R->dur, rng_next(&R->rng), 0, R->t); R->clock += SHOP_C_GT(n) * (uint64_t)N; }
                 R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;

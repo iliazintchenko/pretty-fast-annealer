@@ -4,6 +4,8 @@ the lower bound. Every returned schedule's makespan is recomputed here from its 
 Usage: PYTHONPATH=. python tests/test_shop.py"""
 import itertools
 import os
+import subprocess
+import sys
 
 import numpy as np
 
@@ -57,7 +59,38 @@ def test_waiting_keys():
     assert ms == span(mach, dur, seq.reshape(2, 64)) == 64 * 10**6 + 1
 
 
+def test_singleton_pool():
+    # A single schedule can seed another restart but cannot supply two distinct parents.
+    subprocess.run([sys.executable, "-c", """
+import pfa
+pfa.anneal.SHOP_POOL = 1
+books = {}
+ms, _ = pfa.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=2, books=books)
+assert ms == 2 and books["record"]["spent"] == 2
+"""], check=True, timeout=10)
+
+
+def test_shop_budget():
+    with np.testing.assert_raises_regex(ValueError, "num_steps"):
+        pfa.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=0)
+
+
+def test_durations():
+    with np.testing.assert_raises_regex(ValueError, "durations"):
+        pfa.shop([[0, 1], [1, 0]], [[1.5, 1], [1, 1]], num_steps=1)
+
+
+def test_fjsp_budget():
+    with np.testing.assert_raises_regex(ValueError, "num_steps"):
+        pfa.fjsp([[[(0, 1)]]], num_steps=0)
+
+
 test_waiting_keys()
+
+test_singleton_pool()
+test_shop_budget()
+test_durations()
+test_fjsp_budget()
 
 rng = np.random.default_rng(13)
 for n, m in ((2, 4), (3, 3), (4, 2), (3, 4), (4, 3)):

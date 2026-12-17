@@ -20,14 +20,16 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     call, read after each sixteenth of a slice (in time windows, inside the trajectory); a search cut there offers its
     best to the pool. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.
     """
-    _check_cpu(cpu_limit)
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()
+    _check_budget(num_steps, seed, cpu_limit)
     machines, durations = np.asarray(machines), np.asarray(durations)
     if machines.ndim != 2 or machines.shape != durations.shape or machines.shape[0] < 2 or machines.shape[1] < 2:
         raise ValueError("machines and durations must be n x m with at least two jobs and two machines")
     n, m = machines.shape
-    if any(sorted(machines[j]) != list(range(m)) for j in range(n)) or (durations <= 0).any():
-        raise ValueError("every job must visit every machine once, with positive durations")
+    if any(sorted(machines[j]) != list(range(m)) for j in range(n)):
+        raise ValueError("every job must visit every machine once")
+    if not ((durations > 0) & (durations < 2**31 - 1) & (durations == np.floor(durations))).all():
+        raise ValueError("durations must be positive integers fitting native times")
     problem = _Shop(machines, durations, min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL)
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
@@ -150,6 +152,7 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
+    _check_budget(num_steps, seed, cpu_limit)
     if len(jobs) < 1 or any(len(ops) < 1 for ops in jobs) or any(len(alt) < 1 for ops in jobs for alt in ops):
         raise ValueError("every job needs an operation and every operation a machine")
     m = 1 + max(int(k) for ops in jobs for alt in ops for k, _ in alt)
