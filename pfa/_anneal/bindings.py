@@ -741,9 +741,10 @@ _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, 
 _bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _i32, _i32, _i32], _I),
       ("forest", [_I, _I, _i32, _i32, _i32], _I))
-# single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent, dynasearch, kicks and folds
+# single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent and dynasearch (with setups: the
+# RVND), kicks and folds
 _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I,
-                     _I, _D],
+                     _I, _D, _D, _i64],
               _V), *_WALK,
       ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),

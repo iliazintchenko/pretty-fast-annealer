@@ -1332,11 +1332,11 @@ WT_TP = (0.1, 0.003, 0.1)   # the acceptance's temperature (as WT_D's): WT_TP x 
 WT_SEG = (1, 4, 2)      # plain, with setups, with release dates only: the dynasearch's block moves carry a segment of
                         # 1 .. WT_SEG jobs from one end of the block to the other (1: Grosso, Della Croce and Tadei's
                         # insertions; at most 16)
-WT_SEG2 = (0, 13, 0)    # as WT_SEG's, above it (with setups only; at most 16): when the dynasearch gains nothing it
-                        # runs again with segments of 1 .. WT_SEG2
-WT_GATE = 0.1           # that longer dynasearch, after its first 32 runs on a walk, runs only while it lowered the cost
-                        # in at least this share of its recent runs (counts decayed by 0.97 a run), else at every 32nd
-                        # chance
+WT_RUN = 13             # with setups, no release dates: the descent's run insertions move runs of 1 .. WT_RUN jobs
+                        # (at most 16)
+WT_LEARN = 1.0          # its move filter learns over the run's first walk's first WT_LEARN x n kicks (later walks
+                        # take those thresholds)
+WT_QUANT = 0.9          # each neighbourhood's threshold: this quantile of the setup changes of its moves applied
 WT_SPAN = (0, 0, 20)    # as WT_SEG's: the dynasearch's blocks span at most this many positions (0: any)
 WT_REACH = 10           # with release dates: the descent's moves keep don't-look bits, a move clearing those within
                         # this many positions
@@ -1354,23 +1354,28 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     runs first (default none); release, optional, release[j] the earliest start of job j (a setup may run before it).
     The jobs run one at a time from time 0 in one order, each as early as its release and the previous job allow; job j
     completing at C costs w[j] max(0, C - d[j]); the sum is minimised.
-    The state is a permutation on perm.c's kernel. The descent takes each job out and puts it back at its best position
+    The state is a permutation on perm.c's kernel. Without setups, or with release dates, the descent takes each job out
+    and puts it back at its best position
     (every position priced in O(n) by shifted suffix sums), and when a pass gains nothing runs the dynasearch:
     for every block of positions i .. j the best of exchanging its ends or carrying a segment of 1 .. WT_SEG jobs from one
     end to the other, then the set of disjoint blocks of least total change by a dynamic programme over positions
     (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
     changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
-    suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). With setups, when the
-    dynasearch gains nothing it runs again with segments of WT_SEG + 1 .. WT_SEG2 jobs (the specialists' long block
-    insertions): such a move shifts two runs of the block and the later jobs, each by one amount, so its change, when
-    the tardy-weight bound leaves room, is read in O(log n) from each suffix's lateness sorted with running sums of
-    weight and weighted lateness; on a walk that longer pass runs, after its first 32 runs, only while it lowered the
-    cost in at least WT_GATE of its recent runs (else at every 32nd chance). The kick takes WT_D jobs out at random
+    suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). With setups and no release
+    dates the descent is Subramanian and Farias's randomised variable neighbourhood descent with their learned move
+    filter (an import): neighbourhoods the exchange of two jobs and, for each l = 1 .. WT_RUN, a run of l jobs put
+    elsewhere; one drawn at random among those not yet tried applies its best move when it lowers the cost, a gain
+    making every neighbourhood a candidate again. A move keeps runs of jobs in order, each shifted by one amount, as
+    are the later jobs, so its change, when the tardy-weight bound leaves room, is read in O(log n) from each suffix's
+    lateness sorted with running sums of weight and weighted lateness (after Ergun and Orlin); it is priced only when
+    its setup change, read in O(1) from the arcs it cuts and makes, is at most its neighbourhood's threshold: the
+    WT_QUANT quantile of the setup changes of the moves the neighbourhood applied over the first walk's first
+    WT_LEARN x n kicks (until then every move is priced; the walks opened later take those thresholds). The kick takes WT_D jobs out at random
     and puts them back at their best positions, then the descent; without setups or release dates the order is then
     crossed with the walk's best by parts (cut where both orders' first t jobs are one set, each part from the order
     whose part costs less: a partition crossover), taken with a descent when it lowers that best; accepted at a
     constant temperature (WT_TP);
-    WT_D, WT_TP, WT_SEG, WT_SEG2 and WT_SPAN hold one value without setups, one with, and one with release dates only.
+    WT_D, WT_TP, WT_SEG and WT_SPAN hold one value without setups, one with, and one with release dates only.
     With release dates a delay shrinks by each idle gap it meets: a position's later jobs are re-timed by runs (a run
     of jobs tardy at their old ends with no gap changes by the delay times its weight) until a job keeps its old end;
     the dynasearch's moves are priced whole by the same re-timing; the descent moves a job within WT_WIN positions of
@@ -1416,12 +1421,14 @@ class _WtOrder(_Order):
         self.n, self.has, self.rel = P.shape[0], has, rel
         self.arrays = tuple(np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F, Rl))
         self.mode = 2 if rel and not has else has
+        self.thr = np.zeros(18, dtype=np.int64)   # the descent's thresholds and whether set, shared by the walks
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move
         pf, wf, df, sf, ff, rf = self.arrays
         mode = self.mode
         return _lib.pfa_wt_new(self.n, pf, wf, df, sf, ff, self.has, rf, self.rel, seed, WT_D[mode], WT_TP[mode],
-                               int(k > 0), WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_SEG2[mode], WT_GATE)
+                               int(k > 0), WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_RUN, WT_LEARN,
+                               WT_QUANT, self.thr)
 
     def cost(self, order):
         pf, wf, df, sf, ff, rf = self.arrays

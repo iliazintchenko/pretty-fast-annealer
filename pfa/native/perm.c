@@ -39,6 +39,9 @@ typedef long (*perm_cost_fn)(Perm *P, const int *seq, int k);
 typedef long (*perm_move_fn)(Perm *P, const int *seq, int at, int *to);
 // optional, in the descent: a second neighbourhood on a whole sequence of cost *c, applied in place; returns whether it gained
 typedef int (*perm_more_fn)(Perm *P, int *seq, long *c);
+// optional: the class's own descent of a whole sequence of cost *c, applied in place, in place of the insertion passes
+// and the second neighbourhood (it stops as they do: at a local optimum, past the deadline, or refused at the walk's end)
+typedef void (*perm_vnd_fn)(Perm *P, int *seq, long *c);
 // optional, with don't-look bits: perm_move_fn on the partial sequence seq[0 .. k); given, the kick descends its partial
 // sequence before the items go back
 typedef long (*perm_kmove_fn)(Perm *P, const int *seq, int k, int at, int *to);
@@ -59,6 +62,7 @@ struct Perm {
     perm_cost_fn cost;
     perm_move_fn move;
     perm_more_fn more;
+    perm_vnd_fn vnd;
     perm_pick_fn pick;
     perm_blocks_fn blocks;
     perm_swap_fn swap;
@@ -270,9 +274,11 @@ static void perm_kdescend(Perm *P, int *seq, int k, long *c) {
 }
 
 // the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing, the
-// deadline passes or a step is refused at the walk's end (seq and *c then as the last move left them)
+// deadline passes or a step is refused at the walk's end (seq and *c then as the last move left them); the class's vnd
+// instead where given
 static void perm_descend(Perm *P, int *seq, long *c) {
     int n = P->n, *ord = P->ord, mov = P->mov;
+    if (P->vnd) { P->vnd(P, seq, c); return; }
     for (int gain = 1; gain;) {
         gain = 0;
         if (P->capped) return;

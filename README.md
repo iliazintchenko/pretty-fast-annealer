@@ -951,7 +951,10 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   total weighted tardiness, optionally with sequence-dependent setups and release dates (all due dates 0: the total
   weighted completion time, 1|r_j|ΣwC): the least cost and job order. Insertion on `flowshop()`'s permutation kernel,
   then the dynasearch (disjoint block moves combined by a dynamic programme over positions, a compound move of the
-  kernel); with release dates a delay shrinks at each idle gap, so later jobs are re-timed by runs of tardy jobs
+  kernel); with setups and no release dates the descent is instead Subramanian and Farias's randomised variable
+  neighbourhood descent over exchanges and run insertions of 1-13 jobs, a move priced (in O(log n) from sorted suffix
+  lateness) only when its setup change is at most a quantile learned from the moves applied early on (an import);
+  with release dates a delay shrinks at each idle gap, so later jobs are re-timed by runs of tardy jobs
   between gaps, the descent moves a job within a window of positions under don't-look bits, and the walk starts from
   the best of three orders, each descended: earliest due date by insertion, and Vepsalainen and Morton's apparent
   tardiness cost dispatch as it stands and, with idle, by insertion. Without setups or release dates each kick's or

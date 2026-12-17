@@ -61,7 +61,7 @@ for st in (None, s):
     c2, o2 = pfa.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5)
     assert c1 == c2 and (o1 == o2).all(), "not deterministic"
     assert c1 == cost(p, w, d, st, np.zeros(40, dtype=np.int64), o1)
-    assert b["walks"][0]["dynas"] > 0, "the dynasearch never lowered the cost"
+    assert st is not None or b["walks"][0]["dynas"] > 0, "the dynasearch never lowered the cost"   # setups: the RVND
     c3, _ = pfa.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6)
     assert c3 <= c1 + 10**6
 print("determinism, books and the target")
