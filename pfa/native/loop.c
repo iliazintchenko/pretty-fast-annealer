@@ -7,7 +7,9 @@
 //                          ends is invisible to the shares and the hand-over.
 //   take() -> taken        the hand-over: bring the move's state to the common best; 0 when the move declines, and the
 //                          offer then stands (NULL: the move reads the best by itself)
-//   stalled()              nonzero when the move has nothing more to bring from where it stands (NULL: never)
+//   stalled()              nonzero when the move has nothing more to bring from where it stands (NULL: never); 2
+//                          when it has nothing more to bring at all (its search is complete): it is done, never
+//                          asked again, and the loop ends once no move is left
 // The loop owns:
 //   The clock. Every length, share and rate is read off the count, so a run is a function of the seed and the budget.
 //   The cycle. Each cycle every move is asked, in table order, for its share of `cycle` nominal seconds. `first`: the
@@ -88,6 +90,7 @@ typedef struct LoopMove {
     int notready;                 // ready() said no at the top of this cycle
     int out; uint64_t out_at, wake; double back;   // stalled: the count of falls then, the count at which it is asked again, the wait's factor
     long owned;                   // its own falls, as the yield counts them
+    int done;                     // stalled() returned 2: never asked again
 } LoopMove;
 
 enum { LOOP_SLOTS = 16 };
@@ -129,7 +132,7 @@ static void loop_init(Loop *L, uint64_t (*clock)(void *), int (*stop)(void *), v
     for (int i = 0; i < n; i++) {
         LoopMove *m = &moves[i];
         m->gain = m->fsum = m->gsum = m->join = 0; m->share = 1.0 / n; m->used = m->debt = 0; m->slices = m->sat_out = m->takes = 0;
-        m->offer = 1; m->dry = 0; m->out = 0; m->out_at = m->wake = 0; m->back = 1; m->owned = 0;
+        m->offer = 1; m->dry = 0; m->out = 0; m->out_at = m->wake = 0; m->back = 1; m->owned = 0; m->done = 0;
     }
 }
 
@@ -151,8 +154,8 @@ static uint64_t loop_until(const Loop *L, uint64_t w1, double ask) {
 // clock is past the end.
 static inline int loop_past(uint64_t at, uint64_t end, uint64_t cost) { return end != UINT64_MAX && (at > end || end - at < cost); }
 
-// A move that is never asked again: made once already, or for a first state when the best has fallen.
-static inline int loop_gone(const Loop *L, const LoopMove *m) { return (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
+// A move that is never asked again: done, made once already, or for a first state when the best has fallen.
+static inline int loop_gone(const Loop *L, const LoopMove *m) { return m->done || (m->once && m->slices > 0) || (m->until_fall && L->falls > 0); }
 static inline int loop_same(const LoopMove *a, const LoopMove *b) { return a == b || (a->group > 0 && a->group == b->group); }
 // The level a move joins at (the share, above). A move's credit: that level before its first slice, its gain after, and
 // for a stalled move no higher than the level (loop_back makes that its gain on return).
@@ -233,7 +236,9 @@ static double loop_slice(Loop *L, LoopMove *m, double ask) {
         for (int j = 0; j < L->n; j++) seeded &= L->moves[j].slices > 0;
         if (L->lead_on) yields = !m->lead && seeded && !m->once && !m->until_fall;
     }
-    if ((m->stalled && m->stalled(m->ctx)) || (L->patience && m->dry >= L->patience) || yields) {
+    const int stalled = m->stalled ? m->stalled(m->ctx) : 0;
+    if (stalled == 2) m->done = 1;
+    if (stalled || (L->patience && m->dry >= L->patience) || yields) {
         m->out = 1; m->out_at = L->falls;
         m->wake = L->clock(L->ctx) + (uint64_t)(m->back * (double)(took ? took : 1));
         if (m->back < 1e6) m->back *= 2;
@@ -347,7 +352,7 @@ static int loop_run(Loop *L) {
             LoopMove *m = &L->moves[i];
             double share = i < n - 1 ? m->share : 1.0 - head;
             head += m->share;
-            if (loop_gone(L, m)) { m->sat_out++; continue; }   // made once already, or for a first state that is there
+            if (loop_gone(L, m)) { m->sat_out++; continue; }   // done, made once already, or for a first state that is there
             if (m->notready) { m->sat_out++; continue; }        // the class says it cannot run now
             if (m->out) {   // stalled: back within the cycle when an earlier move has just lowered the best
                 if (L->falls == m->out_at) { m->sat_out++; continue; }

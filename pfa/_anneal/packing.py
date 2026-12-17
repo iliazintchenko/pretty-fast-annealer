@@ -1085,7 +1085,8 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
         repack()
     if node is not None and best[0][0] > goal:   # the tree over the dives (_lp_tree), the one move of run()'s loop
         tree = _lp_tree(node, lambda: best[0][0], found, np.random.default_rng(int(seed)))
-        w0, scale, over, count = lpwork(), BIN_UNIT / BIN_LP_UNIT, [False], [0]
+        w0, scale, over, whole, count = lpwork(), BIN_UNIT / BIN_LP_UNIT, [False], [False], [0]
+        late = lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
 
         def go(e, x, rng, left):   # LP solves until the slice's work, the goal, the budget or the CPU limit
             w1 = lpwork()
@@ -1093,14 +1094,15 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
                 try:
                     next(tree)   # one LP solve a step
                 except StopIteration:
-                    over[0] = True
+                    over[0] = whole[0] = True
                     break
                 count[0] += 1
-                over[0] = best[0][0] <= goal or (lpwork() - w0) * scale >= num_steps or \
-                    cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+                over[0] = best[0][0] <= goal or (lpwork() - w0) * scale >= num_steps or late()
             return best[0][0], (best[0],), max(1, int((lpwork() - w1) * scale))
-        c = _KernelSubset(1, (best[0][0], (best[0],), 0), [_Move(go, cut=True, stalled=lambda: over[0])],
-                          dict(unit=BIN_UNIT, end=None, piece=0))
+        # the tree searched whole, the move is done; the loop ends at the goal (target), its count of the LP's work
+        # (num_steps) or the CPU limit (end)
+        c = _KernelSubset(1, (best[0][0], (best[0],), 0), [_Move(go, cut=True, done=lambda: whole[0])],
+                          dict(unit=BIN_UNIT, end=late, piece=0))
         _run(subset=1, cost=c, num_steps=num_steps, seed=0, target=goal)
         nodes = count[0]
     k, g = best[0]

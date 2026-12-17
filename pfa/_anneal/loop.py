@@ -84,6 +84,8 @@ class _Move:
     take(energy, state, rng) -> (taken, work): moves the move's own state to the best, or declines (offered again
         at its next slice); offered at the move's first slice and whenever another move has lowered the best.
     stalled() -> bool: the move brings nothing more; the loop gives its time to the others until the best falls.
+    done() -> bool: the move brings nothing more at all (its search is complete); the loop never asks it again and
+        ends once no move is left ("done").
     own() -> the best of the move's lane after its last slice (inf before), in a run with lanes (_drive).
     evidence: the falls of its own another move must have made before this one, without one of its own, yields
         (LOOP_YIELD).
@@ -91,8 +93,9 @@ class _Move:
         aimed at that level, which holds the run while its falls lower it (loop.c's lead), in a run without lanes."""
 
     def __init__(self, go, cost=0, take=None, cut=False, stalled=None, own=None, rest=False, evidence=1, level=None,
-                 lead=False):
+                 lead=False, done=None):
         self.go, self.cost, self.take, self.cut, self.stalled, self.own, self.rest = go, cost, take, cut, stalled, own, rest
+        self.done = done
         self.evidence, self.level, self.lead = evidence, level, lead
 
 
@@ -199,12 +202,12 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
                 _lib.pfa_cap(*outer)
         return _L_FLAG(f)
 
-    def flag(fn):
+    def flag(m):   # loop.c's stalled(): 2 once the move is done, else whether it is stalled
         def f(ctx):
             if box["error"] is not None:
                 return 0
             try:
-                return int(bool(fn()))
+                return 2 if m.done is not None and m.done() else int(m.stalled is not None and bool(m.stalled()))
             except BaseException as err:
                 box["error"] = err
                 return 0
@@ -228,7 +231,8 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
         return _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patience, books, giveup, carry, lanes, first, slots)
     slices = (_L_SLICE * n)(*[slicer(m) for m in moves])
     takes = (_L_FLAG * n)(*[taker(m) if m.take else _L_FLAG() for m in moves]) if any(m.take for m in moves) else None
-    stalls = (_L_FLAG * n)(*[flag(m.stalled) if m.stalled else _L_FLAG() for m in moves]) if any(m.stalled for m in moves) else None
+    stalls = (_L_FLAG * n)(*[flag(m) if m.stalled or m.done else _L_FLAG() for m in moves]) \
+        if any(m.stalled or m.done for m in moves) else None
     out, ev = (ctypes.c_double * (6 * n))(), (ctypes.c_int * n)(*[m.evidence for m in moves])
     led = (ctypes.c_int * n)(*[int(m.lead) for m in moves]) if any(m.lead for m in moves) else None
     c_top = _L_LANE(lambda ctx, i: int(bool(box.get("top")))) if led else _L_LANE()   # the last fall lowered the higher level
@@ -238,6 +242,8 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
                 ctypes.cast(out, ctypes.c_void_p))
     if box["error"] is not None:
         raise box["error"]
+    if why == 3 and "stop" not in box and all(m.done is not None and m.done() for m in moves):   # LOOP_STALLED: no move left
+        box["stop"] = "done"
     if books is not None:
         keys = ("work", "slices", "passed_over", "takes", "share", "gain")
         books.update(first=(first[2], first[0]), spent=box["spent"], log=log, moves=[dict(zip(keys, out[6 * i:6 * i + 6])) for i in range(n)],
@@ -258,7 +264,7 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
     def call(i, kind):   # the slot's function for the move now in it (made once per move)
         m = table[i]
         if (i, kind) not in calls or calls[i, kind][0] is not m:
-            calls[i, kind] = (m, slicer(m) if kind == 0 else taker(m) if kind == 1 else flag(m.stalled))
+            calls[i, kind] = (m, slicer(m) if kind == 0 else taker(m) if kind == 1 else flag(m))
         return calls[i, kind][1]
 
     def slot_slice(i):
@@ -280,8 +286,9 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
                 return 0
             new = list(lanes(k))
             if len(new) != n or not all(m.own and not m.cost and m.take is None
-                                        and (m.stalled is not None) == (b.stalled is not None) for m, b in zip(new, moves)):
-                raise ValueError("a lane's moves: one per move of the table, in its order, each with own(), no take, a stalled where the table's move has one")
+                                        and (m.stalled is not None or m.done is not None)
+                                        == (b.stalled is not None or b.done is not None) for m, b in zip(new, moves)):
+                raise ValueError("a lane's moves: one per move of the table, in its order, each with own(), no take, a stalled or done where the table's move has one")
             table[k * n:(k + 1) * n] = new
             return 1
         except BaseException as err:
@@ -291,7 +298,8 @@ def _drive_lanes(box, log, slicer, taker, flag, stop, moves, budget, unit, patie
     slices = (_L_SLICE * cap)(*[slot_slice(i) for i in range(cap)])
     # a slot's take and stalled follow the first lane's move in that position; NULL where it has none
     takes = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 1)(ctx)) if moves[i % n].take else _L_FLAG() for i in range(cap)]) if any(m.take for m in moves) else None
-    stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) if moves[i % n].stalled else _L_FLAG() for i in range(cap)]) if any(m.stalled for m in moves) else None
+    stalls = (_L_FLAG * cap)(*[_L_FLAG(lambda ctx, i=i: call(i, 2)(ctx)) if moves[i % n].stalled or moves[i % n].done else _L_FLAG()
+                               for i in range(cap)]) if any(m.stalled or m.done for m in moves) else None
     out, lo = (ctypes.c_double * (6 * cap))(), (ctypes.c_double * (1 + 4 * (cap // n)))()
     ev = (ctypes.c_int * cap)(*[moves[i % n].evidence for i in range(cap)])   # a slot's evidence the first lane's move's
     c_clock, c_stop = _L_CLOCK(lambda ctx: min(int(box["spent"]), 2**64 - 1)), _L_FLAG(stop)

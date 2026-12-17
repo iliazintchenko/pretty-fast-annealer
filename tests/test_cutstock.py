@@ -1,7 +1,7 @@
 """cutstock(): one-dimensional cutting stock on item types. On small random instances (the pieces packed by binpack())
 and on instances of about 10^5 pieces (the types alone) every plan cuts each type's demand exactly, no pattern exceeds
 the roll and the rolls are at least L2; where the pieces fill the rolls exactly (demands made from patterns that do)
-it reaches that count; a seed gives the same plan; duplicate sizes are refused.
+it reaches that count; a seed gives the same plan; a tree searched whole ends the run; duplicate sizes are refused.
 Usage: PYTHONPATH=. python tests/test_cutstock.py"""
 import os
 
@@ -50,6 +50,12 @@ for t in range(3):   # exact fills: demands from five patterns that fill the rol
     k2, P2, c2 = pfa.cutstock(s, q, C, seed=t, cpu_limit=20)
     assert k2 == k and (P2 == P).all() and (c2 == c).all()
     print("exact", t, "pieces", int(q.sum()), "rolls", k, "nodes", b["nodes"])
+# a tree searched whole ends the run: one piece a roll, a target below the 5001 rolls every plan takes
+b = {}
+k, P, c = pfa.cutstock(np.array([1]), np.array([anneal.CUT_ITEMS + 1]), 1, target=anneal.CUT_ITEMS, num_steps=10**6,
+                       books=b)
+assert k == anneal.CUT_ITEMS + 1 and b["record"]["why"] == "done" and b["record"]["cpu"] < 5, b["record"]
+print("searched whole:", b["record"])
 try:
     pfa.cutstock(np.array([3, 3]), np.array([1, 1]), 10)
     raise AssertionError("duplicate sizes accepted")
