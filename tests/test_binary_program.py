@@ -349,4 +349,30 @@ for t, (n, m, kind, budget) in enumerate([(40, 4, "D", 2_000_000), (40, 4, "D", 
     assert info["dives"] and cost is not None and cost <= min(pts, default=cost) and feasible(c, rows, x) == cost, (t, cost, pts)
     assert info["work"] <= 1.01 * budget, (t, info["work"], budget)
 print("the dives on 4 small budgets: each run within 1 % of its budget, the cost at or below every feasible dive's point")
+
+# the LP tree's bound flips and merged rows: on 0-1 programs off packing structure (rows of both signs) and on programs
+# of implication rows x_c <= x_p beside at-most-one rows, the LP tree searched through proves the brute-force optimum
+# with and without each; merged() makes one row sum_S x_c - x_p <= 0 per parent and at-most-one row
+for t in range(12):
+    g = np.random.default_rng(400 + t); n = 14
+    if t % 2:
+        R = [(sorted(g.choice(n, 5, replace=False).tolist()), g.choice([-4, -2, -1, 1, 3, 5], 5).tolist(), ">=<="[2 * (k % 2):2 * (k % 2) + 2], int(g.integers(-2, 5)))
+             for k in range(6)]
+    else:   # parents 0-2, children 3-13 (each one parent), three at-most-one rows over the children
+        R = [([c, int(g.integers(0, 3))], [1, -1], "<=", 0) if c % 3 else ([c, int(g.integers(0, 3))], [-1, 1], ">=", 0) for c in range(3, n)]
+        R += [(sorted(g.choice(np.arange(3, n), 6, replace=False).tolist()), [1] * 6, "<=", 1) for _ in range(3)]
+    C = g.integers(-9, 4, n)
+    opt = min((C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y)), default=None)
+    got = []
+    for flips, merge in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        anneal.BINARY_FLIPS, anneal.BINARY_MERGE = flips, merge
+        P = anneal._Binary(C, R)
+        lp = P.lptree(10**12, 0, 0.0, 0.0, t)
+        assert lp[2]["exhausted"] and lp[0] == opt and (opt is None or feasible(C, R, lp[1]) == opt), (t, flips, merge, lp[0], opt)
+        got.append(len(P.merged()[0]) - 1)
+    anneal.BINARY_FLIPS, anneal.BINARY_MERGE = 1, 1
+    assert got[0] == got[1] == len(R) and got[2] == got[3] and (t % 2 == 0 or got[2] == len(R)), (t, got)
+    shrunk = shrunk + (got[2] < len(R)) if t else int(got[2] < len(R))
+assert shrunk >= 3, shrunk
+print("the LP tree with and without bound flips and merged rows: the optimum proven on 12 small 0-1 programs")
 print("ok: every test passed")

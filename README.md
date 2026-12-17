@@ -587,10 +587,13 @@ root can be fractional throughout and the walk keeps the run; and only once its 
 is first presolved (activity bounds to a fixpoint, a row's terms on the members of an exactly-one or at-most-one row
 of binaries bounded as one group, sides and rows made redundant by the bounds dropped, singleton rows to bounds,
 coefficient tightening on one-sided rows, fixed and dual-fixed columns removed, parallel rows merged; an import of
-method; points carried back), then a bounded dual simplex on a sparse LU of the basis (product-form updates, dual
-steepest edge), each node warm from the basis the last one left (a node taken from
-the heap, in a tree given a point, from its parent's: up to 8192 bases kept), bound propagation over the rows (with
-the same groups) and the cost cutoff at every node, on packing structure (no row's lower side or negative coefficient,
+method; points carried back; on a 0-1 program first each implication row x_c <= x_p merged with the at-most-one rows
+holding other children of p into sum_S x_c <= x_p, HiGHS's presolve, an import), then a bounded dual simplex on a
+sparse LU of the basis (product-form updates, dual steepest edge; on 0-1 programs off packing structure a
+bound-flipping ratio test, HiGHS's, an import: breakpoints passed while the leaving row stays infeasible), each
+node warm from the basis the last one left (a node taken from the heap, in a tree given a point, from its
+parent's: up to 8192 bases kept), bound propagation over the rows (with the same groups) and the cost cutoff at
+every node, on packing structure (no row's lower side or negative coefficient,
 0-1 integers, no cost above 0) reduced-cost fixing (the root LP's for the tree at each new point, a node's for its
 plunge; an import of method), pseudocost branching (in a tree given no point, reliability
 branching from its first point on: the candidates of too few samples strong-branched by both children's LPs for a few

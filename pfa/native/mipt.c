@@ -3,7 +3,9 @@
 // The LP: a bounded dual simplex on a sparse LU of the basis (left-looking, logicals first, threshold 0.1 pivoting
 // toward rows of fewest basic columns; product-form etas, the LU afresh every MT_REFAC pivots and x_B, y and the
 // reduced costs recomputed), dual steepest edge, the pivot row by the rows rho holds or, when they hold more than
-// MT_COLW of the entries, by columns (the same values and choices), Harris's ratio test. Every nonbasic variable sits
+// MT_COLW of the entries, by columns (the same values and choices), Harris's ratio test (with flips, pfa_mipt's last
+// argument: the bound-flipping ratio test, HiGHS's, an import: the breakpoints sorted, each group within Harris's bound
+// passed, its variables to their other bounds, while the leaving row stays infeasible). Every nonbasic variable sits
 // at the bound its reduced cost prefers (beyond 1e-7; an infinite bound boxed at MT_BIG), so any basis is dual
 // feasible whatever the bounds: a plunge's child starts from the basis its parent left; a node taken from the heap, in
 // a tree given a point, from its parent's basis when the store (mt_keep) still holds it, else (and in a tree given
@@ -60,6 +62,8 @@ typedef struct {
     int mk;                     // the LU by Markowitz (mt_factor_mk); its workspace (m x m):
     double *mkV; uint8_t *mkM; int32_t *mkR, *mkC, *mkI;
     uint64_t prs;               // the cost perturbations' stream, for columns appended (mt_grow)
+    int bfrt;                   // the dual ratio test passes the breakpoints whose bound flips leave the leaving row infeasible
+    struct MtBk { double r, h; int t; } *bk; int bcap;   // its breakpoints by ratio, each with the least Harris bound from it on
 } Mt;
 
 static inline double mt_nb(const Mt *L, int k) { return L->st[k] ? L->ub[k] : L->lb[k]; }
@@ -475,6 +479,11 @@ static int64_t mt_first(const Mt *L, int k) {   // k's place in the row-wise ord
     return INT64_MAX;
 }
 
+static int mt_bkcmp(const void *a, const void *b) {
+    const struct MtBk *x = a, *y = b;
+    return x->r < y->r ? -1 : x->r > y->r ? 1 : x->t - y->t;
+}
+
 // the dual simplex until x_B is within its bounds: 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
 static int mt_dual(Mt *L, clock_t end) {
     if (!L->fresh) mt_duals(L);
@@ -509,8 +518,32 @@ static int mt_dual(Mt *L, clock_t end) {
             L->cl[nc] = j; cd[2 * nc] = a; cd[2 * nc + 1] = d; nc++;
             if ((d + 1e-9) / a < tmax) tmax = (d + 1e-9) / a;
         }
-        int q = -1; double ba = 0; int64_t fq = 0;
-        for (int t = 0; t < nc; t++) {   // Harris: the largest alpha within the bound, the first in row-wise order
+        int q = -1, nf = 0, t0 = 0, t1 = nc; double ba = 0; int64_t fq = 0;
+        struct MtBk *bk = NULL;
+        double slope = L->bfrt && nc > 1 ? fabs(L->xb[r] - bv) : 0;
+        if (slope > 0) {   // the first group passed only when the leaving row stays infeasible past it (else as without flips)
+            double ds = 0; int nq = 0;
+            for (int t = 0; t < nc; t++) if (cd[2 * t + 1] / cd[2 * t] <= tmax) { ds += cd[2 * t] * (L->ub[L->cl[t]] - L->lb[L->cl[t]]); nq++; }
+            L->work += nc;
+            if (nq == nc || !(slope - ds > 0)) slope = 0;
+        }
+        if (slope > 0) {   // bound flips: groups of breakpoints within Harris's bound passed while the leaving row stays infeasible
+            if (nc > L->bcap) { L->bcap = 2 * nc; L->bk = realloc(L->bk, sizeof(struct MtBk) * L->bcap); }
+            bk = L->bk;
+            for (int t = 0; t < nc; t++) { bk[t].r = cd[2 * t + 1] / cd[2 * t]; bk[t].t = t; }
+            qsort(bk, nc, sizeof(struct MtBk), mt_bkcmp);
+            double h = INFINITY;
+            for (int k = nc - 1; k >= 0; k--) { double v = (cd[2 * bk[k].t + 1] + 1e-9) / cd[2 * bk[k].t]; if (v < h) h = v; bk[k].h = h; }
+            for (int p = 0;;) {
+                double tm = bk[p].h, ds = 0; int p2 = p;
+                while (p2 < nc && bk[p2].r <= tm) { int t = bk[p2++].t; ds += cd[2 * t] * (L->ub[L->cl[t]] - L->lb[L->cl[t]]); }
+                if (p2 == nc || !(slope - ds > 0)) { nf = p; t0 = p; t1 = p2; tmax = tm; break; }
+                slope -= ds; p = p2;
+            }
+            L->work += 8 * (int64_t)nc;
+        }
+        for (int k = t0; k < t1; k++) {   // Harris: the largest alpha within the bound, the first in row-wise order
+            int t = bk ? bk[k].t : k;
             if (!(cd[2 * t + 1] / cd[2 * t] <= tmax)) continue;
             if (cd[2 * t] > ba) { ba = cd[2 * t]; q = L->cl[t]; fq = -1; continue; }
             if (!L->colw || cd[2 * t] != ba) continue;
@@ -534,6 +567,18 @@ static int mt_dual(Mt *L, clock_t end) {
         double f = L->dj[q] / L->al[r];
         for (int t = 0; t < nt; t++) { int j = L->tl[t]; L->dj[j] -= f * L->ar[j]; }
         L->dj[q] = 0; L->dj[lk] = -f;
+        if (nf) {   // the passed variables to their other bounds, x_B moved by B^-1 of their columns' change
+            double *w = L->wa;
+            for (int k = 0; k < nf; k++) {
+                int j = L->cl[bk[k].t]; double dl = L->st[j] ? L->lb[j] - L->ub[j] : L->ub[j] - L->lb[j];
+                L->st[j] ^= 1;
+                if (j >= L->n) w[j - L->n] += dl;
+                else for (int e = L->cb[j]; e < L->cb[j + 1]; e++) w[L->ci[e]] -= L->cv[e] * dl;
+            }
+            mt_ftran(L, w, L->tau);
+            for (int i = 0; i < m; i++) L->xb[i] += L->tau[i];
+            L->work += 2 * (int64_t)m + nf;
+        }
         if (!mt_pivot(L, r, q, bv)) return -1;
     }
 }
@@ -1090,7 +1135,7 @@ static void mt_del(Mtree *T) {
     free(L->rb); free(L->rc); free(L->rv); free(L->cb); free(L->ci); free(L->ca); free(L->cv); free(L->cost); free(L->c); free(L->sc); free(L->rint);
     free(L->lb); free(L->ub); free(L->blo); free(L->bup); free(L->st); free(L->head); free(L->pos);
     free(L->xb); free(L->y); free(L->dj); free(L->al); free(L->rho); free(L->rz); free(L->tau); free(L->wa); free(L->wb); free(L->ar);
-    free(L->dse); free(L->cnd); free(L->tl); free(L->cl); free(L->tin);
+    free(L->dse); free(L->cnd); free(L->tl); free(L->cl); free(L->tin); free(L->bk);
     free(L->prow); free(L->pcol); free(L->rinv); free(L->ord); free(L->rcnt); free(L->pat); free(L->Lp); free(L->Up); free(L->Ud);
     free(L->Li); free(L->Lx); free(L->Ui); free(L->Ux); free(L->er); free(L->ea); free(L->es); free(L->ei); free(L->ex);
     free(L->mkV); free(L->mkM); free(L->mkR); free(L->mkC); free(L->mkI);
@@ -2084,7 +2129,7 @@ static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, doub
 static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                   const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                   double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, uint64_t seed, double *x, double *xlp,
-                  double *out, int *fix, int *nfix) {
+                  double *out, int *fix, int *nfix, int flips) {
     clock_t c0 = clock(), end = secs > 0 ? c0 + (clock_t)(secs * CLOCKS_PER_SEC) : 0, cpt = c0;
     int64_t wpt = 0;   // the clock and the work at the last point
     double *glo = malloc(sizeof(double) * n), *gup = malloc(sizeof(double) * n), pe = 0;   // the root's bounds; pe: mt_rcf's
@@ -2094,6 +2139,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     double *rdj = NULL, *rnb = NULL, rzc = 0;   // the root LP's reduced costs, bounds held and perturbed value
     Mtree *T = mt_new(n, m, rb, rc, rv, rlo, rup, cost, glo, gup, isint, best, x0, delta, wlim, seed), *T0 = T;   // T0: without cuts
     Mt *L = T->L;
+    L->bfrt = flips;
     int ok = mt_load(T, NULL, 0);
     MtRows W = {0};
     W.b = calloc(1, sizeof(int));
@@ -2120,6 +2166,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         mr_keep(&W, map, mo);
         Mtree *T2 = mt_new(n, W.m, W.b, W.c, W.v, W.lo, W.up, cost, glo, gup, isint, T->best, x0, delta, wlim, seed);
         Mt *L2 = T2->L;   // the last basis less the dropped cuts' logicals, the new cuts' logicals basic
+        L2->bfrt = L->bfrt;
         int p2 = 0;
         for (int k = 0; k < n + W.m; k++) L2->pos[k] = -1;
         memcpy(L2->st, L->st, n);
@@ -2244,7 +2291,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
 static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                     const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                     double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, int rens, uint64_t seed,
-                    double *x, double *xlp, double *out) {
+                    double *x, double *xlp, double *out, int flips) {
     clock_t c0 = clock();
     int64_t pw = 0;
     MpRed *P = mp_presolve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, &pw);
@@ -2259,18 +2306,18 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
         if (!P->bad && v < best - 1e-9) { memcpy(x, P->fixv, sizeof(double) * n); out[0] = v; }
     } else if (m2 == 0) {   // free columns left alone: the program as given
         mp_free(P);
-        return mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, seed, x, xlp, out, NULL, NULL);
+        return mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, seed, x, xlp, out, NULL, NULL, flips);
     } else {
         double *x02 = NULL, *x2 = malloc(sizeof(double) * n2), *xl2 = malloc(sizeof(double) * 2 * n2);
         for (int j = 0; j < n2; j++) xl2[j] = NAN;
         if (x0) { x02 = malloc(sizeof(double) * n2); for (int j = 0; j < n; j++) if (P->cmap[j] >= 0) x02[P->cmap[j]] = x0[j]; }
         if (!rens) st = mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, wpat, left, spat,
-                               rounds, seed, x2, xl2, out, NULL, NULL);
+                               rounds, seed, x2, xl2, out, NULL, NULL, flips);
         else {
             int *fix = malloc(sizeof(int) * 2 * n2), nf = 0;
             clock_t end = secs > 0 ? c0 + (clock_t)(secs * CLOCKS_PER_SEC) : 0;
             mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, 0, left, 0, rounds, seed,
-                   x2, xl2, out, fix, &nf);
+                   x2, xl2, out, fix, &nf, flips);
             double *bl = malloc(sizeof(double) * n2), *bu = malloc(sizeof(double) * n2), o[7];
             st = 0;
             for (int k = nf;; k /= 2) {
@@ -2282,7 +2329,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                                                                       // a tree holding no point stops at half of it)
                 int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl ? wl - used : 0,
                                   wpat ? (wpat > 2 * used ? wpat - 2 * used : 1) : 0, end ? fmax((double)(end - clock()) / CLOCKS_PER_SEC, 1e-3) : 0,
-                                  spat > 0 ? fmax(spat - 2 * el, 1e-3) : 0, rounds, 0, seed, x2, NULL, o);
+                                  spat > 0 ? fmax(spat - 2 * el, 1e-3) : 0, rounds, 0, seed, x2, NULL, o, flips);
                 out[1] += o[1]; out[2] += o[2]; out[4] += o[4];
                 if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
                 if (s3 != 2 || k == 0) break;
@@ -2310,6 +2357,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
 // Returns and out as mt_run's.
 int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
              const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
-             double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, int rens, uint64_t seed, double *x, double *xlp, double *out) {
-    return mp_solve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, rens, seed, x, xlp, out);
+             double delta, int64_t wlim, int64_t wpat, double secs, double spat, int rounds, int rens, uint64_t seed, double *x, double *xlp, double *out,
+             int flips) {
+    return mp_solve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, secs, spat, rounds, rens, seed, x, xlp, out, flips);
 }

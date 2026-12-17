@@ -339,7 +339,9 @@ BINARY_LPTREE = 0.05    # > 0: a program off assignment structure (no Q; a 0-1 p
                         # (mipt.c) past this share of the run while its last point came in the first half of its time (half that given none), at most
                         # BINARY_LPTREE_CAP of the run; the search follows from the zero start, the better point kept
 BINARY_LPTREE_CAP = 0.5
-BINARY_LPTREE_ROOT = 0.01   # a 0-1 program off packing structure takes the LP tree only when its root LP solves within this share of the run
+BINARY_FLIPS = 1       # > 0: on 0-1 programs off packing structure the LP tree's dual simplex flips bounds in its ratio test; 0: off
+BINARY_MERGE = 1        # > 0: the LP tree's rows of a 0-1 program with implication rows merged into at-most-one rows (merged()); 0: off
+BINARY_LPTREE_ROOT = 0.02   # a 0-1 program off packing structure takes the LP tree only when its root LP solves within this share of the run
 BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the walk holds a point) goes to the tree below the best,
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
                         # (packing structure: the share of them farthest from the root LP's threshold by |reduced cost|, the core)
@@ -431,8 +433,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     "lproot"), while the setup has not spent cpu_limit, first runs the LP tree (mipt.c: the program presolved (activity
     bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
-    and dual-fixed columns, parallel rows; an import of method), a bounded dual simplex on a sparse LU
-    of the basis, each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
+    and dual-fixed columns, parallel rows; an import of method; on a 0-1 program first, with BINARY_MERGE, each
+    implication row x_c <= x_p merged with the at-most-one rows holding other children of p into sum_S x_c <= x_p:
+    HiGHS's, an import), a bounded dual simplex on a sparse LU
+    of the basis (with BINARY_FLIPS, on 0-1 programs off packing structure, its ratio test passing the breakpoints whose
+    variables' bound flips leave the leaving row infeasible: HiGHS's bound-flipping ratio test, an import), each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
     bound propagation over the rows (the same groups) and the cutoff, on packing structure reduced-cost fixing (the root
     LP's for the whole tree at each new point, a node's for its plunge; an import of method),
     pseudocost branching (in a tree given no point, reliability branching from its first point on: strong branching by
@@ -1073,6 +1078,63 @@ class _Binary:
         cost = self.cost @ x
         return done, (int(cost) if whole else float(cost), x), work.value
 
+    def merged(self):
+        """the LP tree's rows: on a 0-1 program, each implication row (two terms a x_c - a x_p, "<=" 0, or its negation)
+        whose child x_c shares an at-most-one row (every coefficient a > 0, "<=" a, or "=" a; or the negation) with
+        another child of the same parent becomes part of sum_S x_c - x_p <= 0 over the children S of p in that row, and
+        the implication rows so covered are dropped (HiGHS's presolve, an import of method: the same 0-1 points, a
+        tighter LP). (rb, rc, rv, rlo, rup), the program's own rows when no such row is made (BINARY_MERGE 0: always)"""
+        if getattr(self, "_merged", None) is not None:
+            return self._merged
+        rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
+        own = (self.rb, self.rc, self.rv, rlo, rup)
+        self._merged = own
+        if not (BINARY_MERGE and self.binary and self.m):
+            return own
+        size = np.diff(self.rb)
+        first = self.rb[:-1]
+        a0 = self.rv[first]
+        par = {}   # child -> {parent: row}
+        two = np.flatnonzero((size == 2) & (self.sense != 2) & (self.rhs == 0))
+        for r in two:
+            u, v = int(self.rc[first[r]]), int(self.rc[first[r] + 1])
+            au, av = self.rv[first[r]], self.rv[first[r] + 1]
+            if au != -av:
+                continue
+            if self.sense[r] == 1:
+                au = -au
+            c, q = (u, v) if au > 0 else (v, u)   # au x_u + av x_v <= 0 with av = -au: the positive term's variable is the child
+            par.setdefault(c, {})[q] = r
+        if not par:
+            return own
+        sg = np.where(self.sense == 1, -1.0, 1.0)
+        rows, drop = [], set()
+        for r in range(self.m):
+            if size[r] < 2:
+                continue
+            t = self.rv[self.rb[r]:self.rb[r + 1]] * sg[r]
+            if not (t[0] > 0 and np.all(t == t[0]) and self.rhs[r] * sg[r] == t[0]):
+                continue
+            g = {}
+            for c in self.rc[self.rb[r]:self.rb[r + 1]]:
+                for q, k in par.get(int(c), {}).items():
+                    g.setdefault(q, []).append((int(c), k))
+            for q, S in g.items():
+                if len(S) >= 2:
+                    rows.append((q, [c for c, _ in S])); drop.update(k for _, k in S)
+        if not rows:
+            return own
+        keep = np.setdiff1d(np.arange(self.m), np.fromiter(drop, dtype=np.int64, count=len(drop)))
+        rb, rc, rv = [0], [], []
+        for r in keep:
+            rc.append(self.rc[self.rb[r]:self.rb[r + 1]]); rv.append(self.rv[self.rb[r]:self.rb[r + 1]]); rb.append(rb[-1] + size[r])
+        for q, S in rows:
+            rc.append(np.array(S + [q])); rv.append(np.append(np.ones(len(S)), -1.0)); rb.append(rb[-1] + len(S) + 1)
+        k = len(rows)
+        self._merged = (np.array(rb, dtype=np.int32), np.concatenate(rc).astype(np.int32), np.concatenate(rv).astype(np.float64),
+                        np.concatenate([rlo[keep], np.full(k, -np.inf)]), np.concatenate([rup[keep], np.zeros(k)]))
+        return self._merged
+
     def lptree(self, work, patience, secs, spat, seed, start=None, bounds=None, cuts=0, rens=False):
         """the LP tree (mipt.c) for at most `work` of its counted work or `secs` of CPU (0: no limit), stopped past
         `patience` of work (`spat` of CPU, when > 0; half of it given no point) once that is twice the work (CPU) at its last point; start (cost, x)
@@ -1081,15 +1143,15 @@ class _Binary:
         implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
         presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
         "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
-        rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
+        rb, rc, rv, rlo, rup = self.merged()
         whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
         x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
         x, xlp, out = np.zeros(self.n), np.full(2 * self.n, np.nan), np.zeros(7)
-        st = _lib.pfa_mipt(self.n, self.m, self.rb, self.rc, self.rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
+        st = _lib.pfa_mipt(self.n, len(rb) - 1, rb, rc, rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
-                           secs, spat, int(cuts), int(rens), seed, x, xlp, out)
+                           secs, spat, int(cuts), int(rens), seed, x, xlp, out, int(BINARY_FLIPS > 0 and self.binary and not self.packing))
         books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
         xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
