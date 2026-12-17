@@ -31,7 +31,8 @@
 // the subtree of most prize less weight in its shortest-path tree over the vertices outside); the plateau walk is a
 // tabu search over single vertices added or dropped, each set priced by its minimum spanning tree.
 // Reductions by dual ascent (with prizes): the prized vertices in every optimal tree (pfa_steiner_fix_pc), then Wong's
-// dual ascent on the arborescence rooted at one of them and its reduced-cost tests at a bound (pfa_steiner_da_pc).
+// dual ascent on the arborescence rooted at one of them and its reduced-cost tests at a bound (pfa_steiner_da_pc);
+// with none fixed, the ascent rooted at each prized vertex in turn, the ones before it left out (pfa_steiner_da_roots).
 // The work clock counts heap operations and edges scanned.
 #include <math.h>
 #include <stdint.h>
@@ -1544,21 +1545,77 @@ int pfa_steiner_fix_pc(int n, int m, const int *eu, const int *ev, const int64_t
 // of cost at most ub when lb + dr(v) + dt(v) > ub (dr: the rc distance from r; dt: to the nearest terminal), an edge
 // u-v when lb + dr(u) + rc(u, v) + dt(v) > ub both ways (or an end is out); then what the kept edges do not join to
 // r. Out: vkeep (n), ekeep (m), 1 kept; returns lb. The ascent ends after `work` arcs read (its bound then valid).
+#define ST_DA_OUT (INT64_MAX / 16)   // the reduced cost of an arc at a vertex left out: never saturated
+static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
+                     const uint8_t *fixed, int r, const uint8_t *excl, int64_t ub, int64_t work, uint8_t *vkeep,
+                     uint8_t *ekeep, int64_t *used);
 int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
                           const uint8_t *fixed, int64_t ub, int64_t work, uint8_t *vkeep, uint8_t *ekeep) {
-    int r = -1, q = 0;
+    int r = -1;
+    for (int v = 0; v < n; v++) if (fixed[v] && (r < 0 || pz[v] > pz[r])) r = v;
+    return st_da(n, m, eu, ev, w, pz, fixed, r, NULL, ub, work, vkeep, ekeep, NULL);
+}
+// With no vertex fixed, every tree by its root (an import of dapcstp's root enumeration): the prized vertices by
+// falling prize (then index), the tree rooted at the first of them it holds; root k's trees hold none of the vertices
+// before it (left out, their prizes paid). The ascent rooted at each k in turn (as pfa_steiner_da_pc, at most `work`
+// arcs read in all) bounds its trees; what a root's tests keep, over the roots whose bound is at most ub, is kept.
+// Once the prizes left out reach ub, no later root holds a tree below it. Returns the least bound (with that of the
+// roots not reached: the prizes left out then); vkeep, ekeep all 1 when the roots were not all settled in `work`.
+// With pv (NULL: none), the roots whose bound is at most ub are counted in *np and what the first `most` of them keep
+// is put in pv (most x n) and pe (most x m), in their order.
+int64_t pfa_steiner_da_roots(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
+                             int64_t ub, int64_t work, uint8_t *vkeep, uint8_t *ekeep, int most, uint8_t *pv,
+                             uint8_t *pe, int *np) {
+    int *ord = malloc(sizeof(int) * (n + 1)), no = 0;
+    uint8_t *excl = calloc(n + 1, 1), *fixed = calloc(n + 1, 1), *vk = malloc(n + 1), *ek = malloc(m + 1);
+    for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
+    for (int i = 1; i < no; i++) {   // by falling prize, then index (insertion: stable)
+        int v = ord[i], j = i - 1;
+        while (j >= 0 && pz[ord[j]] < pz[v]) { ord[j + 1] = ord[j]; j--; }
+        ord[j + 1] = v;
+    }
+    memset(vkeep, 0, (size_t)n); memset(ekeep, 0, (size_t)m);
+    if (pv) *np = 0;
+    int64_t lb = INT64_MAX, paid = 0, read = 0; int i = 0;
+    for (; i < no && paid < ub && read < work; i++) {
+        int64_t used = 0, b = st_da(n, m, eu, ev, w, pz, fixed, ord[i], excl, ub, work - read, vk, ek, &used);
+        read += used;
+        if (b < lb) lb = b;
+        if (b <= ub) {
+            for (int v = 0; v < n; v++) vkeep[v] |= vk[v];
+            for (int e = 0; e < m; e++) ekeep[e] |= ek[e];
+            if (pv && *np < most) { memcpy(pv + (size_t)*np * n, vk, n); memcpy(pe + (size_t)*np * m, ek, m); }
+            if (pv) ++*np;
+        }
+        excl[ord[i]] = 1; paid += pz[ord[i]];
+    }
+    if (i < no && paid < lb) lb = paid;
+    int64_t all = 0; for (int v = 0; v < n; v++) all += pz[v];
+    if (all < lb) lb = all;   // a tree holding no prized vertex pays every prize
+    if (i < no && paid < ub) { memset(vkeep, 1, (size_t)n); memset(ekeep, 1, (size_t)m); }   // roots left unsettled: nothing out
+    free(ord); free(excl); free(fixed); free(vk); free(ek);
+    return lb;
+}
+static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
+                     const uint8_t *fixed, int r, const uint8_t *excl, int64_t ub, int64_t work, uint8_t *vkeep,
+                     uint8_t *ekeep, int64_t *used) {
+    int q = 0; int64_t paid = 0;
     for (int v = 0; v < n; v++) {
-        if (fixed[v] && (r < 0 || pz[v] > pz[r])) r = v;
-        if (pz[v] > 0 && !fixed[v]) q++;
+        if (excl && excl[v]) { paid += pz[v]; continue; }
+        if (pz[v] > 0 && !fixed[v] && v != r) q++;
     }
     int N = n + q, A = 2 * m + 2 * q;
     int *tl = malloc(sizeof(int) * (A + 1)), *hd = malloc(sizeof(int) * (A + 1));
     int64_t *rc = malloc(sizeof(int64_t) * (A + 1));
-    for (int e = 0; e < m; e++) { tl[2 * e] = eu[e]; hd[2 * e] = ev[e]; tl[2 * e + 1] = ev[e]; hd[2 * e + 1] = eu[e]; rc[2 * e] = rc[2 * e + 1] = w[e]; }
+    for (int e = 0; e < m; e++) {
+        tl[2 * e] = eu[e]; hd[2 * e] = ev[e]; tl[2 * e + 1] = ev[e]; hd[2 * e + 1] = eu[e];
+        rc[2 * e] = rc[2 * e + 1] = excl && (excl[eu[e]] || excl[ev[e]]) ? ST_DA_OUT : w[e];
+    }
     int *terms = malloc(sizeof(int) * (N + 1)), nt = 0;
     for (int v = 0, i = 0; v < n; v++) {
+        if (excl && excl[v]) continue;
         if (fixed[v] && v != r) terms[nt++] = v;
-        if (pz[v] > 0 && !fixed[v]) {
+        if (pz[v] > 0 && !fixed[v] && v != r) {
             int a = 2 * m + 2 * i; tl[a] = v; hd[a] = n + i; rc[a] = 0; tl[a + 1] = r; hd[a + 1] = n + i; rc[a + 1] = pz[v];
             terms[nt++] = n + i++;
         }
@@ -1572,7 +1629,7 @@ int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int6
       free(fi); free(fo); }
     // the ascent
     int *mk = calloc(N + 1, sizeof(int)), stamp = 0, *S = malloc(sizeof(int) * (N + 1)), *cut = malloc(sizeof(int) * (A + 1));
-    int64_t lb = 0, read = 0;
+    int64_t lb = paid, read = 0;
     StHeapI H = {0};
     for (int i = 0; i < nt; i++) sth_push(&H, 0, terms[i]);
     while (H.n && read < work) {
@@ -1591,11 +1648,13 @@ int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int6
         for (int i = 0; i < ns; i++)
             for (int j = io[S[i]]; j < io[S[i] + 1]; j++) { int a = ia[j]; read++; if (mk[tl[a]] != stamp) { cut[nc++] = a; if (rc[a] < dl) dl = rc[a]; } }
         if (nc == 0) continue;   // nothing reaches t: no tree holds r and t; t left out
+        if (dl >= ST_DA_OUT) { lb = ST_DA_OUT; break; }   // t reached only through a vertex left out: no tree
         if (H.n && nc > H.h[0].d) { sth_push(&H, nc, t); continue; }   // no longer the smallest: seen again later
         for (int i = 0; i < nc; i++) rc[cut[i]] -= dl;
         lb += dl;
         sth_push(&H, nc, t);
     }
+    if (used) *used = read;
     // the tests
     int64_t *dr = malloc(sizeof(int64_t) * (N + 1)), *dt = malloc(sizeof(int64_t) * (N + 1));
     for (int z = 0; z < 2; z++) {   // z 0: from r along arcs; 1: to the terminals against them
@@ -1613,7 +1672,7 @@ int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int6
             }
         }
     }
-    for (int v = 0; v < n; v++) vkeep[v] = fixed[v] || lb + dr[v] + dt[v] <= ub;
+    for (int v = 0; v < n; v++) vkeep[v] = !(excl && excl[v]) && (fixed[v] || v == r || lb + dr[v] + dt[v] <= ub);
     for (int e = 0; e < m; e++) {
         int64_t b1 = lb + dr[eu[e]] + rc[2 * e] + dt[ev[e]], b2 = lb + dr[ev[e]] + rc[2 * e + 1] + dt[eu[e]];
         ekeep[e] = vkeep[eu[e]] && vkeep[ev[e]] && (b1 <= ub || b2 <= ub);

@@ -1020,7 +1020,9 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   Before the search, reductions by dual ascent: a prized vertex whose prize exceeds its distance to every vertex, or
   to one so fixed, is in every optimal tree; rooted at one, Wong's dual ascent (smallest cut first) bounds the tree
   and its reduced costs take out what no tree below a short walk's best can use, the presolve run again, in rounds;
-  a bound reaching the walk's tree ends the run. Where it takes nothing out on a sparse graph and the walk's tree is
+  with none fixed, the ascent rooted at each prized vertex in turn, the more prized ones left out (dapcstp's root
+  enumeration, import), the search then run on each open root's part when there are 2 to 8; a bound reaching the
+  walk's tree ends the run. Where it takes nothing out on a sparse graph and the walk's tree is
   a small part of it, the search is instead rounds of 16 short walks whose trees' union, with the best tree and the
   last union's, is solved by this search itself (dapcstp's union solve, import).
 - `pfa.binpack(sizes, capacity, *, num_steps, seed, cpu_limit, target, books)`: the fewest bins and each item's bin. k

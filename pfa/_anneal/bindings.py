@@ -778,6 +778,9 @@ _lib.pfa_steiner_fix_pc.argtypes = [_I, _I, _i32, _i32, _i64, _i64, _I, _u8]   #
 _lib.pfa_steiner_fix_pc.restype = _I
 _lib.pfa_steiner_da_pc.argtypes = [_I, _I, _i32, _i32, _i64, _i64, _u8, ctypes.c_int64, ctypes.c_int64, _u8, _u8]
 _lib.pfa_steiner_da_pc.restype = ctypes.c_int64   # ... fixed, ub, work; out: vertices, edges kept; returns the bound
+_lib.pfa_steiner_da_roots.argtypes = [_I, _I, _i32, _i32, _i64, _i64, ctypes.c_int64, ctypes.c_int64, _u8, _u8, _I,
+                                      ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+_lib.pfa_steiner_da_roots.restype = ctypes.c_int64   # ... ub, work; out: vertices, edges kept; most; each root's, count
 del _a
 _bind("steiner", ("new", [_I, _I, _i32, _i32, _f64, _u8, ctypes.c_uint64, _D], _V),   # n, m, u, v, w, terminal, seed, sigma
       ("free", [_V]), ("slice", [_V, _L, _I, _D], _D),   # work, noise on the first state, CPU end
