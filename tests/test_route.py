@@ -144,6 +144,14 @@ try:
         assert spent and all(w <= b for b, w in spent), ("ccvrp", n, spent)
         spent.clear(); anneal.top(pts, np.r_[0.0, rng.integers(1, 10, n)], 2, 150.0, num_steps=steps, seed=1)
         assert spent and all(w <= b for b, w in spent), ("top", n, spent)
+    # the region move's pull within what is left: 300 unit demands at one point, capacity 1 (a region of 100 customers,
+    # 300 region restarts charged 100), and 300 random customers, capacity 20
+    pts = np.zeros((301, 2)); pts[1:] = 5.0
+    spent.clear(); anneal.route(pts, np.r_[0, np.ones(300, dtype=np.int64)], 1, num_steps=51, seed=1)
+    assert spent and all(w <= b for b, w in spent), ("route regions, one point", spent)
+    g = np.random.default_rng(320)
+    spent.clear(); anneal.route(g.uniform(0, 1000, (301, 2)), np.r_[0, g.integers(1, 10, 300)], 20, num_steps=120, seed=1)
+    assert spent and all(w <= b for b, w in spent), ("route regions, random", spent)
 finally:
     anneal._drive = drive
 print("C6 ok: route(), ccvrp() and top() spend at most num_steps")

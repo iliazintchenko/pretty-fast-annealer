@@ -727,7 +727,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
             else:
                 problem.loop(r, rng)
             return out(energy, state, r)
-        return [_Move(search, rest=True), _Move(lambda energy, state, rng: out(energy, state, problem.region(rng)))]
+        return [_Move(search, rest=True), _Move(lambda energy, state, rng, left: out(energy, state, problem.region(rng, left)), rest=True)]
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
     near = region and ROUTE_REGION and big and not md and problem.region_move and problem.adapt is not None \
         and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
@@ -777,7 +777,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
             moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0), rest=True))   # the hand-over: ils() reopens itself
         if region and ROUTE_REGION and big and not md and problem.region_move:
-            moves.append(_Move(lambda energy, state, rng: out(energy, state, problem.region(rng))))
+            moves.append(_Move(lambda energy, state, rng, left: out(energy, state, problem.region(rng, left)), rest=True))
         return moves
     if getattr(problem, "long", False):   # until the pool holds a solution, its restarts
         def search(energy, state, rng, left):
@@ -957,11 +957,12 @@ class _Routes:
         if cur: routes.append(cur)
         return routes
 
-    def region(self, rng):
+    def region(self, rng, left):
         """The region move on the pool's best: routes taken in the order of their centres' angle about the depot from a
         drawn one until min(ROUTE_REGION, nc / 3) customers, solved by route()'s loop as an instance of their own (its pool
-        seeded with their present routes, the penalty the loop's) for ROUTE_REGION_STEPS restarts; when lower, the best
-        member gets the region's new routes. Returns the work in whole-instance restarts."""
+        seeded with their present routes, the penalty the loop's) for ROUTE_REGION_STEPS restarts, or as many as `left`
+        whole-instance restarts buy where those take more; when lower, the best member gets the region's new routes.
+        Returns the work in whole-instance restarts."""
         b = int(np.argmin(self.plen))
         if not np.isfinite(self.plen[b]):
             return 1
@@ -976,10 +977,13 @@ class _Routes:
             if cnt >= size:
                 break
         cust = np.array([c for r in take for c in routes[r]])
+        steps = ROUTE_REGION_STEPS   # a region restart is len(cust) / nc of a whole-instance one
+        if max(1, int(round(steps * len(cust) / self.nc))) > left:
+            steps = max(1, int(left) * self.nc // len(cust))
         pts = np.concatenate([[[x0, y0]], np.stack([self.x[cust], self.y[cust]], 1)])
         sub = _Routes(pts, np.concatenate([[0], self.demand[cust]]).astype(np.int64), self.Q, self.round_mode,
                       None if self.tw is None else np.ascontiguousarray(self.tw[np.concatenate([[0], cust + 1])]),
-                      restarts=ROUTE_REGION_STEPS, fleet=len(take) + 3, greedy=True,
+                      restarts=steps, fleet=len(take) + 3, greedy=True,
                       pickups=None if self.pick is None else self.pick[1, np.concatenate([[0], cust + 1])], cand=self.cand)
         sub.cpu_end = self.cpu_end
         local = {int(c): i for i, c in enumerate(cust)}
@@ -992,12 +996,12 @@ class _Routes:
         sub.st[0] = self.st[0]
         if self.tw is not None:   # the time-warp penalty too; route elimination as in the whole instance's loop
             sub.st[3] = self.st[3]
-            sub.loop(ROUTE_REGION_STEPS // 2, rng)
-            sub.loop(ROUTE_REGION_STEPS - ROUTE_REGION_STEPS // 2, rng, elim=True)
+            sub.loop(steps // 2, rng)
+            sub.loop(steps - steps // 2, rng, elim=True)
         else:
-            sub.loop(ROUTE_REGION_STEPS, rng)
+            sub.loop(steps, rng)
         sb = int(np.argmin(sub.plen))
-        work = max(1, int(round(ROUTE_REGION_STEPS * len(cust) / self.nc)))
+        work = max(1, int(round(steps * len(cust) / self.nc)))
         taken = set(take)
         new = [r for i, r in enumerate(routes) if i not in taken] + [[int(cust[c]) for c in r] for r in sub.routes_of(sb)]
         if sub.plen[sb] >= cost - 1e-9 or len(new) > self.m:   # not lower, or more routes than the copies
