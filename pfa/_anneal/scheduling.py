@@ -269,7 +269,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         return b, st
 
     def descend(st, T, until, w):   # the decision form from st at T, down while it finds, until the slice's work reaches until
-        w0, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, 0
+        w0, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, None   # low: the lowest found (None: none)
         while mk >= 0 and w < until:
             mk = _lib.pfa_openshop_lcg_run(lcg, T, st, until - w, found)
             w += int(_lib.pfa_openshop_lcg_work(lcg) - w0); w0 = _lib.pfa_openshop_lcg_work(lcg)
@@ -292,7 +292,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
                 b, st = best()
                 T = b - 1 if b < 0x7fffffff else _lib.pfa_openshop_start(n, m, pp, seed, found)
                 w, low, mk = descend(st if b < 0x7fffffff else found.copy(), T, int(left * OSP_LCG_SHARE), 0)
-                if low:   # its lowest joins the pool, once a slice
+                if low is not None:   # its lowest joins the pool, once a slice
                     _lib.pfa_openshop_relink_offer(rl.R, found, low)
                 c = float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
                 if not proven[0]:
@@ -307,12 +307,12 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
                 b, st = best()
                 if b < 0x7fffffff:
                     w, low, mk = descend(st, b - 1, left, w)
-                    if low:   # its lowest joins the pool and the search in flight goes on from it
+                    if low is not None:   # its lowest joins the pool and the search in flight goes on from it
                         _lib.pfa_openshop_relink_offer(rl.R, found, low)
                         _lib.pfa_openshop_relink_adopt(rl.R, found, low)
                         c = float(rl.cost.min())
                     ad[0] = OSP_LCG_DECAY * ad[0] + (b0 - b if b0 < 0x7fffffff else 0); ad[1] = OSP_LCG_DECAY * ad[1] + wt
-                    ad[2] = OSP_LCG_DECAY * ad[2] + (b - low if low else 0); ad[3] = OSP_LCG_DECAY * ad[3] + (w - wt)
+                    ad[2] = OSP_LCG_DECAY * ad[2] + (b - low if low is not None else 0); ad[3] = OSP_LCG_DECAY * ad[3] + (w - wt)
                     rt, rf = ad[0] / max(ad[1], 1), ad[2] / max(ad[3], 1)
                     if rt + rf > 0:
                         sh[0] = min(max(rf / (rt + rf), OSP_LCG_FLOOR), 1 - OSP_LCG_FLOOR)

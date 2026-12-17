@@ -1,7 +1,7 @@
 """openshop()'s tests: optima by enumeration on small random instances (every machine order and every job order, each
 pair scheduled semi-actively, cyclic pairs skipped; one above the lower bound proven by the decision form), determinism
-for a seed and a budget, the lower bound reached on a larger instance, validation. Every returned schedule is checked
-here (no overlap on a machine or in a job).
+for a seed and a budget, the lower bound reached on a larger instance, validation, zero times. Every returned schedule
+is checked here (no overlap on a machine or in a job).
 Usage: PYTHONPATH=. python tests/test_openshop.py"""
 import itertools
 
@@ -80,4 +80,15 @@ for bad in (np.ones((1, 3)), -np.ones((2, 2)), np.full((2, 2), 1.5)):
         raise AssertionError("accepted invalid input")
     except ValueError:
         pass
+# zero times are valid: all zero, the makespan 0, with the decision form (3 x 3) and without it (60 x 50, above
+# OSP_LCG operations); and one job of zeros beside positive times
+for z in (np.zeros((3, 3), dtype=np.int64), np.zeros((60, 50), dtype=np.int64)):
+    mk, start = pfa.openshop(z, num_steps=20, seed=1)
+    check(z, mk, start)
+    assert mk == 0, mk
+q = np.array([[0, 0, 0], [3, 1, 2], [2, 2, 1]])
+mk, start = pfa.openshop(q, num_steps=20, seed=1)
+check(q, mk, start)
+assert mk == optimum(q), (mk, optimum(q))
+print("zero times: makespan 0 with and without the decision form; a job of zeros at the optimum")
 print("ok")
