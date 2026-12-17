@@ -3,7 +3,11 @@
 // edge; each end is tried at BW_CANDS positions drawn from the window its neighbours allow (from the last neighbour's
 // position less k to the first's plus k; their span when that is empty), swapped with the vertex there, each priced in
 // O(degree) by the change of the violated weight (then of the excess length); a vertex displaced within the tenure is
-// not taken unless the step falls while the violated count is at its least at k. The best is taken; at a
+// not taken unless the step falls while the violated count is at its least at k. Each end outside its window is also
+// tried as a rotation (DRSA's rotation, Torres-Jimenez et al. 2015, an import, here of any length): the end moved to
+// a position from its side of the window up to BW_ROT_IN inside it, the vertices between shifted one toward its
+// place, every such target priced in one sweep over the shifted vertices; rotations are tried only once the walk has
+// gone BW_ROT_STALL steps a vertex without a fall of k (while k falls, the swaps alone). The best is taken; at a
 // step that does not lower the weight the violated edges' weights rise by one (cover()'s failure weights). At no edge
 // violated the layout is the new best and k falls by one, the weights kept. pfa_bw_*().
 #include <stdlib.h>
@@ -11,13 +15,15 @@
 
 #define BW_CANDS 8      // positions tried per end of the chosen edge
 #define BW_TENURE 10    // a displaced vertex stays put for BW_TENURE + a draw below BW_TENURE steps
+#define BW_ROT_IN 4     // a rotation's target reaches this many positions inside the end's window
+#define BW_ROT_STALL 100   // rotations are tried once the walk has made this many steps a vertex without a fall of k
 #define BW_WMAX (1L << 40)
 
 typedef struct {
     int n, m, k, best_k, nv, least;
     const int *st, *adj, *eid, *eu, *ev;
     int *pos, *at, *best, *vl, *vi;   // vl: the violated edges; vi[e] its index there or -1
-    long *w, *last, work, steps, rises;
+    long *w, *last, work, steps, rises, fell;   // fell: the step of the last fall of k
     uint64_t rng;
 } Bw;
 
@@ -43,6 +49,11 @@ static int bw_max(Bw *B) {
     return b;
 }
 
+static inline void bw_acc(int k, int l0, int l1, long wt, long *w, long *x) {   // an edge's length from l0 to l1
+    if (l0 > k) { *w -= wt; *x -= l0 - k; }
+    if (l1 > k) { *w += wt; *x += l1 - k; }
+}
+
 // the change of (violated weight, excess length) when u goes to position q and the vertex z there to u's position
 static void bw_price(Bw *B, int u, int q, long *dw, long *dx) {
     int z = B->at[q], pu = B->pos[u], k = B->k;
@@ -53,12 +64,57 @@ static void bw_price(Bw *B, int u, int q, long *dw, long *dx) {
             int b = B->adj[i];
             if (b == u || b == z) continue;   // the edge between the two keeps its length
             int o = B->pos[b], l0 = from > o ? from - o : o - from, l1 = to > o ? to - o : o - to;
-            if (l0 > k) { w -= B->w[B->eid[i]]; x -= l0 - k; }
-            if (l1 > k) { w += B->w[B->eid[i]]; x += l1 - k; }
+            bw_acc(k, l0, l1, B->w[B->eid[i]], &w, &x);
         }
         B->work += B->st[a + 1] - B->st[a];
     }
     *dw = w; *dx = x;
+}
+
+// the best rotation of u, outside its window [a, b], to a position from the window's near edge up to BW_ROT_IN inside:
+// the range between u's position and the target grows one vertex at a time, that vertex's edges to the rest priced
+// for its shift and an edge to a vertex already in the range undone (both shift: its length kept), u's own edges
+// priced at each target; returns the target (-1 when u is inside the window) with its (weight, excess) change
+static int bw_rot_best(Bw *B, int u, int a, int b, long *bw, long *bx) {
+    int p = B->pos[u], k = B->k, sh, end;
+    if (p < a) { sh = -1; end = a + BW_ROT_IN < b ? a + BW_ROT_IN : b; }
+    else if (p > b) { sh = 1; end = b - BW_ROT_IN > a ? b - BW_ROT_IN : a; }
+    else return -1;
+    long W = 0, X = 0;
+    int best = -1;
+    for (int q = p - sh; ; q -= sh) {   // the shifted range: from p - sh to q
+        int x = B->at[q];
+        for (int i = B->st[x]; i < B->st[x + 1]; i++) {
+            int y = B->adj[i];
+            if (y == u) continue;
+            int o = B->pos[y], in = sh < 0 ? o > p && o < q : o < p && o > q, l0 = q > o ? q - o : o - q;
+            if (in) bw_acc(k, q > o + sh ? q - o - sh : o + sh - q, l0, B->w[B->eid[i]], &W, &X);
+            else bw_acc(k, l0, q + sh > o ? q + sh - o : o - q - sh, B->w[B->eid[i]], &W, &X);
+        }
+        B->work += B->st[x + 1] - B->st[x];
+        if (sh < 0 ? q >= a : q <= b) {
+            long w = W, xx = X;
+            for (int i = B->st[u]; i < B->st[u + 1]; i++) {
+                int o = B->pos[B->adj[i]], o1 = (sh < 0 ? o > p && o <= q : o < p && o >= q) ? o + sh : o;
+                bw_acc(k, p > o ? p - o : o - p, q > o1 ? q - o1 : o1 - q, B->w[B->eid[i]], &w, &xx);
+            }
+            B->work += B->st[u + 1] - B->st[u];
+            if (best < 0 || w < *bw || (w == *bw && xx < *bx)) { best = q; *bw = w; *bx = xx; }
+        }
+        if (q == end) return best;
+    }
+}
+
+static void bw_rot(Bw *B, int u, int q) {   // u to position q, the vertices between shifted one toward u's position
+    int p = B->pos[u], lo = q > p ? p : q, hi = q > p ? q : p;
+    if (q > p) for (int c = p; c < q; c++) { B->at[c] = B->at[c + 1]; B->pos[B->at[c]] = c; }
+    else for (int c = p; c > q; c--) { B->at[c] = B->at[c - 1]; B->pos[B->at[c]] = c; }
+    B->at[q] = u; B->pos[u] = q;
+    for (int c = lo; c <= hi; c++) {
+        int v = B->at[c];
+        for (int i = B->st[v]; i < B->st[v + 1]; i++) bw_set(B, B->eid[i]);
+        B->work += B->st[v + 1] - B->st[v];
+    }
 }
 
 static void bw_swap(Bw *B, int u, int q) {
@@ -112,9 +168,10 @@ long pfa_bw_slice(void *h, long left, int lb) {
             memcpy(B->best, B->pos, sizeof(int) * B->n);
             if (B->best_k <= lb) break;
             bw_level(B, B->best_k - 1);
+            B->fell = B->steps;
             continue;
         }
-        int e = B->vl[rng_below(&B->rng, B->nv)], k = B->k, bu = -1, bq = -1;
+        int e = B->vl[rng_below(&B->rng, B->nv)], k = B->k, bu = -1, bq = -1, rot = 0;
         long bw = 0, bx = 0;
         for (int s = 0; s < 2; s++) {
             int u = s ? B->ev[e] : B->eu[e], lo = B->n, hi = -1;
@@ -131,14 +188,21 @@ long pfa_bw_slice(void *h, long left, int lb) {
                 bw_price(B, u, q, &dw, &dx);
                 int tabu = B->steps - B->last[z] < 0;
                 if (tabu && !(dw < 0 && B->nv <= B->least)) continue;   // aspiration: a fall at the record
-                if (bu < 0 || dw < bw || (dw == bw && dx < bx)) { bu = u; bq = q; bw = dw; bx = dx; }
+                if (bu < 0 || dw < bw || (dw == bw && dx < bx)) { bu = u; bq = q; bw = dw; bx = dx; rot = 0; }
             }
+            if (B->steps - B->fell < BW_ROT_STALL * (long)B->n) continue;   // no rotation before the walk stalls
+            long dw, dx;
+            int q = bw_rot_best(B, u, a, b, &dw, &dx);
+            if (q >= 0 && (bu < 0 || dw < bw || (dw == bw && dx < bx))) { bu = u; bq = q; bw = dw; bx = dx; rot = 1; }
         }
         B->steps++;
         if (bu < 0) continue;
-        int z = B->at[bq];
-        bw_swap(B, bu, bq);
-        B->last[z] = B->steps + BW_TENURE + rng_below(&B->rng, BW_TENURE);
+        if (rot) bw_rot(B, bu, bq);
+        else {
+            int z = B->at[bq];
+            bw_swap(B, bu, bq);
+            B->last[z] = B->steps + BW_TENURE + rng_below(&B->rng, BW_TENURE);
+        }
         if (B->nv < B->least) B->least = B->nv;
         if (bw >= 0) {   // no fall: the violated edges weigh more
             for (int i = 0; i < B->nv; i++) if (B->w[B->vl[i]] < BW_WMAX) B->w[B->vl[i]]++;

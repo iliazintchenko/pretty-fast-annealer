@@ -240,9 +240,10 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     one past the largest index). A layout gives each vertex a distinct position 0 .. n - 1; its bandwidth, the longest
     |pos(u) - pos(v)| over the edges, is minimised (a symmetric matrix's bandwidth: a row and column order).
     Solved as a sequence of decision versions, as pcenter() and maxmin(): at k, the best layout's bandwidth less one,
-    the edges longer than k are violated and bandwidth.c's swap walk lowers their weight, an end of a violated edge
-    swapped into the window its neighbours allow, the weights rising at each step without a fall (cover()'s failure
-    weights); at a layout within k, k falls, the weights kept. Lane 0 starts from reverse Cuthill-McKee from a
+    the edges longer than k are violated and bandwidth.c's walk lowers their weight, an end of a violated edge swapped
+    into the window its neighbours allow or rotated into it (DRSA's rotation, an import: the vertices between shift
+    one toward its place), the weights rising at each step without a fall (cover()'s failure weights); at a layout
+    within k, k falls, the weights kept. Lane 0 starts from reverse Cuthill-McKee from a
     pseudo-peripheral vertex (scipy), lane k from Cuthill-McKee from a random vertex; lanes and the loop's clock as
     maxmin(); a walk ends at the bound max over vertices of ceil(degree / 2), which proves its best.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of

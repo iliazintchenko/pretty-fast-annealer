@@ -834,7 +834,7 @@ _lib.pfa_pcen_best.argtypes = [ctypes.c_void_p, _u8]
 _lib.pfa_pcen_best.restype = ctypes.c_long
 _lib.pfa_pcen_books.argtypes = [ctypes.c_void_p, _i64]
 _lib.pfa_pcen_free.argtypes = [ctypes.c_void_p]
-# graph bandwidth (bandwidth.c): the decision versions' swap walk with edge weights
+# graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
 _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L, _I], _L))
 # nurse rostering (roster.c): the data, then the annealing's walk, its fold and the check

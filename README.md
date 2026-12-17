@@ -1188,9 +1188,10 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   a vertex cover of n − `m`, and each cover raises the rank and grows the graph (a prefix of the sorted pairs, the
   weights kept); lanes, and a bound that ends a walk.
 - `pfa.bandwidth(edges, n, *, num_steps, seed, cpu_limit, target, books)`: the least bandwidth of a graph and a
-  labelling: `pcenter()`'s decision form (at k = best - 1 edges longer than k are violated), a swap walk moving an end
-  of a violated edge into the window its neighbours allow, with a tabu and `cover()`'s failure weights carried over as
-  k drops; lanes from Cuthill-McKee starts, a walk stopped at the degree bound.
+  labelling: `pcenter()`'s decision form (at k = best - 1 edges longer than k are violated), a walk moving an end of a
+  violated edge into the window its neighbours allow, by a swap or by DRSA's rotation (an import; the vertices between
+  shift one), with a tabu and `cover()`'s failure weights carried over as k drops; lanes from Cuthill-McKee starts, a
+  walk stopped at the degree bound.
 
 Module constants are set on `pfa.anneal` before a call, e.g. `pfa.anneal.RUN_TAIL = 0`. Each is defined, with its
 default and what it switches, in `pfa/_anneal/` (one file per responsibility, all loaded as `pfa.anneal`); those

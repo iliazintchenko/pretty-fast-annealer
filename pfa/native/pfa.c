@@ -53,7 +53,7 @@
 //                          priced against a budget by size, pfa_kd_*()
 //   setcover_swap.c        unit-cost set cover: cover.c's two-stage exchange on rows, pfa_setcover_swap()
 //   pcenter.c              p-center: decision versions on setcover_swap.c's exchange, pfa_pcen_*()
-//   bandwidth.c            graph bandwidth: decision versions over position swaps, pfa_bw_*()
+//   bandwidth.c            graph bandwidth: decision versions over position swaps and rotations, pfa_bw_*()
 //   dom.c                  minimum dominating set on setcover_swap.c's exchange, pfa_dom_*()
 //   labels.c               label variables with sparse and low-rank couplings, pfa_labels*()
 //   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search
