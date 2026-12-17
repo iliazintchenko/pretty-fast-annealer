@@ -47,7 +47,6 @@
 #define LP_W_ELIM 4                // a literal read by the preprocessing (its ticks)
 #define LP_GEO 100000              // the flip trajectory: the shortest try in flips,
 #define LP_TRY 10000000            // the longest
-#define LP_KFLAGS (MS_F_STAY | MS_F_NOISE | MS_F_BANDIT)   // the flip kernel's rules
 #define LP_ELIM (EL_EQ | EL_BVE | EL_SUB)   // the preprocessing's mode
 #define LP_F_FLIP 1                // flags: the flip side alone after the first model
 #define LP_F_CD 2                  // the conflict-driven side alone
@@ -512,11 +511,9 @@ static int lp_flip_take(void *ctx) {
         P->kw = malloc((size_t)(m + 1) * sizeof *P->kw);
         for (int c = 0; c < m; c++) P->kw[c] = c >= nh ? LP_SW(P, c - nh) : 0;
         P->lwork += LP_W_VAR * (uint64_t)P->off[m];
-        if (nh) {
-            S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, P->weighted ? MS_F_STAY : LP_KFLAGS, lp_show, P);   // with weights the kernel's own weighted rules
-            S->max_tries_wo = UINT64_MAX; S->from_best = 1; S->geo = LP_GEO;
-        } else   // without a hard clause: the kernel's reference rules, from its own start (the decimation)
-            S = P->ms = ms_open(P->n, m, 0, P->off, P->lits, P->kw, NULL, LP_TRY, P->seed, P->fx, NULL, 0, P->best >= 0 ? P->bx : NULL, 0, lp_show, P);
+        S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, LP_TRY, P->seed, P->fx,
+                            P->best >= 0 ? P->bx : NULL, nh && !P->weighted, lp_show, P);
+        if (nh) { S->max_tries_wo = UINT64_MAX; S->geo = LP_GEO; }
         if (P->fold) ms_fold_open(S);
     } else if (S->status == 3) { memcpy(S->val, P->bx, (size_t)P->n); S->init_set = 1; S->hard = 0; P->lwork += LP_W_VAR * (uint64_t)P->n; }   // no model of its own: its next start from the best (a try on the hard clauses alone dropped)
     else if ((uint64_t)P->best < S->best_cost) {
