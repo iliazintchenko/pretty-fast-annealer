@@ -378,8 +378,8 @@ static inline long sep_find_l(const double *c, long hi, double z) {
 // within that range of the least partner they may take (free partners for a free variable; tabu ones only below the
 // aspiration) can make the lowest: it is found exactly over those windows.
 // As pfa_anneal_swap otherwise, without e, rs, D and noise, and with: period > 0, a tenure times 1, 2, 4 or 8 by the
-// step's place in each period of that many steps (OBMA's ruler); arange, the least and largest coupling (the zero
-// diagonal among them); until, n x q, the walk's last step at which the return of variable v to value c is tabu (set
+// step's place in each period of that many steps (OBMA's ruler); arange, the least and largest coupling of two
+// different variables; until, n x q, the walk's last step at which the return of variable v to value c is tabu (set
 // when v leaves c: the step plus the tenure there; -1: none), and clock, the walk's steps before this call (both in
 // place: the tabu outlives the call); low_io, the walk's lowest (in place); most, at zero temperature, the entries
 // (as counted in pfa_swap_sep_stats) the call may read, -1 for no end: a step whose entries, known once its candidates

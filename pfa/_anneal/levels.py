@@ -956,5 +956,14 @@ def _cycled_seq(problem, x, until=0.0):
 
 
 def _span(A):
-    """The least and the largest entry of a dense coupling array, its zero diagonal among them."""
-    return np.array([min(float(A.min()), 0.0), max(float(A.max()), 0.0)])
+    """The least and the largest coupling of two different variables in a dense coupling array (an exchange pairs two:
+    the diagonal left out), read in blocks of rows."""
+    n, lo, hi = len(A), np.inf, -np.inf
+    for s in range(0, n, 1024):
+        B = np.array(A[s:s + 1024], dtype=np.float64)
+        k = np.arange(len(B))
+        B[k, s + k] = np.inf
+        lo = min(lo, float(B.min()))
+        B[k, s + k] = -np.inf
+        hi = max(hi, float(B.max()))
+    return np.array([lo, hi])

@@ -884,6 +884,18 @@ finally:
 check("swap kernel by memory", {"the array kernel where it fits": big, "the sparse one where it would not": small,
                                 "counts held": np.bincount(mx, minlength=2).tolist() == [1999, 1]}, "n 2000, 64 MiB")
 
+# the separable draw's bound on the coupling term is over pairs of two different variables: with every off-diagonal
+# coupling 10^4 and fields [0, i % 2] (exchange differences of 1 beside a coupling term of 2 10^4 on every pair), a
+# bound from the zero diagonal refused every draw and enumerated every pair at each step; from the couplings, none
+sn = 400
+sJ = 1e4 * (np.ones((sn, sn)) - np.eye(sn)); sh = np.zeros((sn, 2)); sh[:, 1] = np.arange(sn) % 2
+sx = np.repeat([0, 1], sn // 2)[np.random.default_rng(5).permutation(sn)]
+st = np.zeros(4, dtype=np.int64); anneal._lib.pfa_swap_sep_stats(st)
+anneal.run(sJ, sh, counts=np.array([sn // 2, sn // 2]), table=1.0 - np.eye(2), start=sx, num_steps=16 * sn, seed=1)
+anneal._lib.pfa_swap_sep_stats(st)
+check("swap sep bound", {"the separable draw ran": st[2] > 0, "no step enumerated the pairs": st[1] == 0},
+      f"{st[2]} steps, {st[1]} enumerated")
+
 # ---- run() on sparse spins under cpu_limit alone: the gate reads the flips the time left buys at the kernel's measured
 # rate (_spin_rate): under SPIN_WALK_UNDER a spin the breakout walk (its flips within num_steps), to SPIN_LEVEL_UNDER
 # the levels, their budget read from the clock
