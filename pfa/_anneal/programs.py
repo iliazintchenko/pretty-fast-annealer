@@ -360,6 +360,8 @@ BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
 
 
+BINARY_EC = 0.75       # > 0: on assignment structure of two agents or more, this share of the search's work goes to PREC's path relinking
+                        # with ejection chains (mip01.c's ec_*, an import of method) beside the walk, on its handle and best; 0: off
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
                         # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
 
@@ -395,7 +397,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
     rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
-    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README). With BINARY_TARGET
+    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
+    agents or more, PREC's path relinking with ejection chains (Yagiura, Ibaraki and Glover's; an import, mip01.c's ec_*)
+    takes that share of the search's work on the same best (the walk first in each slice; from the dives on, or half the
+    run), until one of its probes takes more than a fortieth of the run (EC_PROBE): the walk then has it all. With BINARY_TARGET
     half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
     a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
     the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
@@ -886,6 +891,7 @@ class _Binary:
             self.quad = (1, p.indptr.astype(np.int32), p.indices.astype(np.int32), p.data.astype(np.float64))
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
+        self.agents = 0   # the agents on assignment structure
         self.scope = self.Q is None and self._assignment()
         cost = self.lin
         self.kernel = (self.rv, self.sense, self.rhs, cost)   # the rows as the kernel takes them
@@ -1044,6 +1050,7 @@ class _Binary:
             return False
         job[self.rc[eq]] = row[eq]; agent[v] = r
         pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
+        self.agents = len(ag)
         return len(pairs) == self.n == len(np.unique(job)) * len(ag)
 
     def tree(self, budget, cpu_end):
@@ -1124,6 +1131,23 @@ class _Binary:
 
             return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
 
+        def chains():   # one move on lane 0's handle: each call's work 1 - BINARY_EC to the walk, the rest to the chains (all to the walk before its dives and once they retire)
+            h = hs[0]
+            _lib.pfa_mip01_ec_new(h)
+
+            def go(e, state, rng, left):
+                w0 = clocks[0]
+                if _lib.pfa_mip01_ec_on(h):   # the walk's share, then the chains' to the slice's end
+                    clocks[0] = int(_lib.pfa_mip01_slice(h, w0 + max(1, int((1 - BINARY_EC) * left))))
+                    if clocks[0] < w0 + left:
+                        clocks[0] = int(_lib.pfa_mip01_ec(h, w0 + left))
+                if clocks[0] < w0 + left:   # the walk alone (before its dives, or the chains retired), as without them
+                    clocks[0] = int(_lib.pfa_mip01_slice(h, w0 + left))
+                b = _lib.pfa_mip01_best(h, None)
+                return (b, 0, clocks[0] - w0) if b < e else (e, state, clocks[0] - w0)
+
+            return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
+
         def probed():   # the probation passed with no point below its value
             if probe is None or (probe[1] and sum(clocks) <= probe[1]) or (probe[2] and time.process_time() - t0 <= probe[2]) \
                     or any(_lib.pfa_mip01_best(g, None) < probe[0] for g in hs):
@@ -1134,6 +1158,7 @@ class _Binary:
         try:
             first = lane(0)
             books, lanes = {}, not self.scope
+            moves = [chains()] if self.scope and BINARY_EC > 0 and self.agents > 1 else [first]
             clk = _clock(BINARY_UNIT, cpu_limit, t0); cpu = clk.pop("end")
             late = bool(cpu_limit > 0 and cpu())   # the limit passed in the setup: one short slice past it, no loop
             if late:   # at most cpu_limit more CPU once it holds a point
@@ -1141,7 +1166,7 @@ class _Binary:
                 clocks[0] = int(_lib.pfa_mip01_slice(hs[0], clocks[0] + min(int(num_steps), BINARY_GRACE)))
                 books["log"], j = [], 0
             else:
-                _, j = _planned((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
+                _, j = _planned((np.inf, 0, clocks[0]), moves, num_steps, None, books=books, **clk,
                               end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs)
                               or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs))
                               or probed(),

@@ -554,7 +554,11 @@ search transcribed into C (`mip01.c`), checked against it move for move, with a 
 0-1 programs, an exchange lift (a variable to its cheaper value breaking one row, one of that row repairing it). On
 assignment structure (each variable in one job row and one agent row, as in generalized assignment) three moves of
 PFA's own join it: an exchange of two jobs' agents, a kick from the best, and dives that fix packings by Lagrangian
-prices, whose bound ends the run when reached. All of it is one move of the loop (`BINARY_UNIT` a nominal second).
+prices, whose bound ends the run when reached; from the dives on, three quarters of the work (`BINARY_EC`) go to
+PREC's search on the same best (Yagiura, Ibaraki and Glover's path relinking with ejection chains, an import): paths
+between members of a reference set of probed points, each probe a descent over shifts, double shifts and long ejection
+chains under per-agent penalties and Lagrangian candidate lists, its points kept aside until the set is full, until
+one probe takes a fortieth of the run. All of it is one move of the loop (`BINARY_UNIT` a nominal second).
 With `bounds`, the variables are integers in their bounds: a variable outside 0-1 also moves one unit, to a
 bound, or by Feasibility Jump's jump (its value of least violated row weight). With `Q` (sparse, symmetric) the
 objective is quadratic: each variable keeps a field (its cost plus its couplings to the variables at 1) so every move
