@@ -4,6 +4,7 @@ import ctypes
 import itertools
 import math
 import os
+import weakref
 
 import numpy as np
 import scipy.sparse as sp
@@ -53,6 +54,39 @@ def grid_graph(r, c):
     n = r * c
     A = sp.coo_matrix((np.ones(2 * len(e)), (np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]]))), shape=(n, n))
     return A.tocsr()
+
+
+def check_spin_storage():
+    # Two isolated spins, with a diagonal of rounding size on both the core and the isolates.
+    core = np.array([0, 2, 3, 4, 6])
+    J = np.zeros((7, 7))
+    J[np.ix_(core, core)] = 1
+    np.fill_diagonal(J, 1e-12)
+    h = np.arange(7, dtype=float)
+    for couplings in (J, anneal._entries(J)):
+        keep, sub, fields, order = anneal._presolve(couplings, h)
+        assert np.array_equal(keep, core) and np.array_equal(fields, h[core])
+        assert order == [(5, 5.0, []), (1, 1.0, [])]
+        assert isinstance(sub, tuple) == isinstance(couplings, tuple)
+        assert np.array_equal(anneal._array(sub, 5), 1 - np.eye(5))
+
+    # Overlapping regions must see only their own spins. Every other incident edge contributes to the field.
+    np.fill_diagonal(J, 0)
+    problem = anneal._Spins(anneal._entries(J), h, 3.0, 0.25)
+    x = np.array([1, -1, -1, 1, 1, -1, -1], dtype=np.float32)
+    for S in (core, np.array([1, 2, 4]), np.array([1, 5])):
+        part = problem.sub(S, x)
+        inside = J[np.ix_(S, S)]
+        assert np.array_equal(anneal._array(part.couplings, len(S)), inside)
+        assert np.array_equal(part.fields, (h + J @ x)[S] - inside @ x[S])
+    ref, fold = weakref.ref(problem), problem.fold
+    del problem
+    assert ref() is None, "the fold retained the entire spin problem"
+    assert fold(x.copy(), x) == 0.0
+    print("spins: isolated vertices, overlapping regions and sparse fold ownership: ok", flush=True)
+
+
+check_spin_storage()
 
 
 def counts_problem(seed, n, m):

@@ -51,8 +51,8 @@ class _Spins:
         if self.sparse:
             row, col, data = couplings
             ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=n)))).astype(np.int64)
-            self.stored = (ptr, col.astype(np.int32), data)
-            self.fold = lambda a, b: _lib.pfa_fold_sparse_spin(*self.stored, fields, n, a, b)
+            self.stored = stored = (ptr, np.ascontiguousarray(col, dtype=np.int32), data)
+            self.fold = lambda a, b: _lib.pfa_fold_sparse_spin(*stored, fields, n, a, b)
         else:
             self.fold = lambda a, b: _lib.pfa_fold_spin(couplings, fields, n, a, b)
         self.weight = _spin_weight(couplings, fields)
@@ -124,18 +124,31 @@ class _Spins:
 
         return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))
 
+    @functools.cached_property
+    def _local(self):
+        """Scratch map from a spin to its index in the current subproblem, -1 outside."""
+        return np.full(self.n, -1, dtype=np.int32)
+
     def sub(self, S, x):
-        """The spins S as a problem of their own, the others fixed as in x and their couplings folded into the fields;
+        """The sorted spins S as a problem of their own, the others fixed as in x and their couplings folded into the fields;
         the kernel is chosen again."""
         n, m = self.n, len(S)
         if self.sparse:
-            row, col, data = self.couplings
-            at = np.full(n, -1)
-            at[S] = np.arange(m)
-            in_row, in_col = at[row] >= 0, at[col] >= 0
-            keep, out = in_row & in_col, in_row & ~in_col
-            sub = (at[row[keep]], at[col[keep]], data[keep])
-            fixed = np.bincount(at[row[out]], weights=data[out] * x[col[out]].astype(np.float64), minlength=m)
+            # Gather just the selected rows, preserving the order of each field's additions.
+            ptr, col, data = self.stored
+            starts = ptr[S]
+            sizes = ptr[S + 1] - starts
+            ids = np.arange(m)
+            row = np.repeat(ids, sizes)
+            pos = np.arange(len(row)) + (starts - (np.cumsum(sizes) - sizes))[row]
+            cols = col[pos]
+            at = self._local
+            at[S] = ids
+            local = at[cols]
+            at[S] = -1
+            keep, out = local >= 0, local < 0
+            sub = row[keep], local[keep], data[pos[keep]]
+            fixed = np.bincount(row[out], weights=data[pos[out]] * x[cols[out]], minlength=m)
         else:
             T = np.setdiff1d(np.arange(n), S, assume_unique=True)
             sub = np.ascontiguousarray(self.couplings[np.ix_(S, S)])
@@ -495,19 +508,31 @@ def _presolve(couplings, fields):
     a constant, a field on each neighbour and a coupling between the two (couplings that become 0 are dropped). With
     three neighbours and no field it is even in the spins: a constant and a coupling between each pair (a star becomes
     a triangle). Repeats until every spin left has four neighbours or more, or three and a field. Returns the spins
-    left, their couplings as _entries(), their fields, and the eliminations in order: (spin, its field then, its
+    left, their couplings as an array or _entries(), their fields, and the eliminations in order: (spin, its field then, its
     neighbours and couplings then)."""
     n = len(fields)
-    if isinstance(couplings, tuple):   # a diagonal entry (validate() lets one of rounding size through) is no neighbour
+    sparse = isinstance(couplings, tuple)
+    if sparse:   # a diagonal entry (validate() lets one of rounding size through) is no neighbour
         row, col, val = couplings
         off = row != col
-        row, col, val = row[off], col[off], val[off]
+        if not off.all():
+            row, col, val = row[off], col[off], val[off]
         degree = np.bincount(row, minlength=n)
     else:
         degree = np.count_nonzero(couplings, axis=1) - (np.diag(couplings) != 0)
-    if not np.any((degree <= 2) | ((degree == 3) & (fields == 0.0))):
+    queue = np.flatnonzero((degree <= 2) | ((degree == 3) & (fields == 0.0))).tolist()
+    if not queue:
         return None
-    if not isinstance(couplings, tuple):
+    if not degree[queue].any():   # isolated spins change no neighbours, so the core needs only renumbering
+        keep = np.flatnonzero(degree)
+        if sparse:
+            at = np.cumsum(degree != 0) - 1
+            sub = at[row], at[col], val
+        else:
+            sub = couplings[np.ix_(keep, keep)]
+            np.fill_diagonal(sub, 0.0)
+        return keep, sub, fields[keep], [(v, float(fields[v]), []) for v in reversed(queue)]
+    if not sparse:
         row, col = np.nonzero(couplings)
         off = row != col
         row, col = row[off], col[off]
@@ -517,7 +542,6 @@ def _presolve(couplings, fields):
         adj[i][j] = w
     h, alive, order = [float(x) for x in fields], [True] * n, []
     free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
-    queue = [v for v in range(n) if free(v)]
     while queue:
         v = queue.pop()
         if not alive[v] or not free(v):
