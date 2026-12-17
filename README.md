@@ -510,7 +510,8 @@ rest over a working set that a scan of all columns grows. Clique cuts lift its b
 row take at most 1 in all, so the clique of largest LP value around each fractional column, lifted by columns of least
 reduced cost, joins as a "<= 1" row with its slack basic and the dual simplex goes on, in rounds at the root
 (`SETPART_CUTS`, `SETPART_CUT_ROUNDS`, `SETPART_CUT_PER`). Dives from its optimum fix the columns at 1
-(else one of the largest), ban the columns meeting them and solve again from the basis (`SETPART_DIVES`); the best
+(else one of the largest), ban the columns meeting them and solve again from the basis (`SETPART_DIVES`; under a
+CPU limit the LP and every dive but the first end by `SETPART_LP_CPU` of it, the first only by the limit); the best
 dive is the walks' first best, the walks drop every column whose reduced cost puts it above that dive (exact), and the
 LP's bound rounded up ends the run when reached. Beside the first walk, as a move of the loop, a tree search over the
 dives: a fractional column fixed at 1, then banned, chosen by strong branching (both children's LPs

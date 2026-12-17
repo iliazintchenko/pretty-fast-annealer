@@ -67,6 +67,29 @@ outs = {subprocess.run([sys.executable, "-c", run], env=dict(os.environ, PYTHONP
         for e in [{}] + [{"MALLOC_PERTURB_": str(p), "MallocScribble": "1"} for p in (1, 3, 5, 7)]}
 assert len(outs) == 1, outs
 print("60 rows with cuts: the same run and books with the heap filled")
+# under cpu_limit the first dive runs even when the LP leaves none of its share (SETPART_LP_CPU of the limit): the root
+# here is followed by CPU spun past that share; its dive is the walks' first best (books "dive"), the later ones skipped
+import time
+import pfa.anneal as A
+rows, cost, _ = inst(60, 600)
+lp_root = A._lib.pfa_splp_root
+
+
+def late_root(*a):
+    v, t = lp_root(*a), time.process_time()
+    while time.process_time() - t < 0.6:
+        pass
+    return v
+
+
+A._lib.pfa_splp_root = late_root
+try:
+    b = {}
+    c, x = pfa.setpartition(rows, cost, seed=5, cpu_limit=1.0, books=b)
+finally:
+    A._lib.pfa_splp_root = lp_root
+assert b["dive"] is not None and c > 0 and c <= b["dive"], (b["dive"], c)
+print(f"the first dive past the LP's share: {b['dive']}, the run {c}")
 assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], [1, 1, 1], num_steps=100_000) == (-1, None)   # an odd cycle
 c, x = pfa.setpartition([[0], [0, 1], [2]], [4, 1, 2], num_steps=100_000)
 assert c == 6 and x.tolist() == [1, 0, 1]

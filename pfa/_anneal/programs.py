@@ -12,7 +12,7 @@ SETPART_STALL = 10     # steps without a new best, times the rows, before the wa
 SETPART_TABU = (10, 10)   # an ejected column may not re-enter for the first plus a draw below the second steps
 SETPART_DIVES = 100    # the most dives from the LP's optimum: the first fixes its largest column, the later draw one
 SETPART_DIVE_TOP = 3   # among this many largest
-SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives end by this share of it
+SETPART_LP_CPU = 0.5   # with cpu_limit: the LP and its dives but the first end by this share of it (the first by cpu_limit)
 SETPART_LP_ROWS = 2000   # the LP up to this many rows
 SETPART_SB = 8         # the tree branches on the best of at most this many fractional columns, by pseudocost score,
 SETPART_SB_LOOK = 4    # strong branching on those of fewer than SETPART_SB_REL pseudocost samples a side, until this many
@@ -41,7 +41,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     over a working set a scan of all columns grows; clique cuts, the clique of columns meeting pairwise of largest LP
     value around each fractional column, as "<= 1" rows, up to SETPART_CUT_ROUNDS rounds) and up to SETPART_DIVES
     dives from its optimum (columns at 1 fixed, else one of the SETPART_DIVE_TOP largest; the LP solved again from its
-    basis), within SETPART_LP_CPU of cpu_limit: the best dive is the first best, the walks keep only the columns whose
+    basis), within SETPART_LP_CPU of cpu_limit but the first dive, which runs (to its end, within cpu_limit) once the
+    LP is solved: the best dive is the first best, the walks keep only the columns whose
     reduced cost leaves room below it, and the run ends at the LP's Lagrangian bound rounded up. The
     first lane also holds a tree over the dives (_lp_tree): a fractional column fixed at 1, then banned, the column
     chosen by strong branching (the children's LPs solved, the product of their bound gains; at most SETPART_SB
@@ -114,6 +115,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
         stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
         left = (lambda: max(stop - time.process_time(), 1e-3)) if stop else (lambda: 0.0)
+        rest = (lambda: max(t0 + cpu_limit - time.process_time(), 1e-3)) if stop else (lambda: 0.0)   # the first dive's: the run's
         hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed), int(SETPART_CUTS * m), SETPART_CUT_ROUNDS,
                                 max(1, int(SETPART_CUT_PER * m)))
         out, xd = np.zeros(2), np.empty(kn, dtype=np.int32)
@@ -122,8 +124,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         rc = np.empty(kn); _lib.pfa_splp_rc(hl, kc, rc)
         if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
         for q in range(SETPART_DIVES if goal is not None else 0):
-            if stop and time.process_time() >= stop: break
-            if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left(), xd):
+            if q and stop and time.process_time() >= stop: break
+            if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left() if q else rest(), xd):
                 e = int(kc[xd != 0].sum())
                 if dive is None or e < dive[0]: dive = (e, xd.copy())
                 if e <= goal: break
