@@ -123,7 +123,8 @@ global greedy matching, the most strongly coupled pairs first; on graphs of `LEV
 in more than two parts the first level rates a pair's coupling over the two variables' coupling weights less it,
 kaffpa's inner/outer; where the couplings in a triangle form two parts of `LEVEL_PLANT` of the
 variables or more, pairs under `LEVEL_WEAK` of the strongest are broken and re-paired by two-hop attraction over
-strong couplings, as kaffpa's matching leaves single what it cannot pair strongly; then the augmenting paths take
+strong couplings, as kaffpa's matching leaves single what it cannot pair strongly (a neighbour whose free variables
+would take the product past half the memory pairs them itself, `LEVEL_HOP_BYTES`); then the augmenting paths take
 strong couplings) down to a coarsest that, on graphs that dense, grows with the part count
 (`LEVEL_GROW`: a value holds `LEVEL_MIN` times the root of half the count), solves it with its own scan and restarts
 (or by `hypart()`'s recursive bisection of `LEVEL_POOL` rounds of flat starts and 2-way FM, when lower; in two parts
@@ -381,8 +382,10 @@ use it too.
 rank-1 update and D Taillard's update, applied in the next selection pass. `sparse_swap.c` factors the weights of
 uncoupled pairs into per-value classes and draws from trees of sums, a step re-weighing only the leaves whose value
 changed (a variable that did not move reads only its pairs at different values); `run()` takes it where its fitted
-cost model says it is cheaper, or where the dense kernel's arrays (8n² bytes, the array kernel's 4n(n + 64) more)
-would exceed half the machine's memory and its couplings take less. On dense couplings with few values (a variable
+cost model says it is cheaper, or where the dense kernel's arrays (8n² bytes, the array kernel's 4n(n + 64) and 24
+bytes a padded pair more) would exceed half the machine's memory and its couplings take less; where the sparse
+kernel's (its single-move tree padded per value to a power of 8) would exceed the memory, `run()` raises MemoryError.
+On dense couplings with few values (a variable
 coupled to `SWAP_SEP_DENSE` of the others) the separable draw in `swap.c` keeps no D: it draws a block of two values
 and one variable of each by their single-move weights, and keeps the pair with probability exp(−β (A_rs κ − m)), m the
 least A κ, so a kept pair has its exact weight; after 64 refused draws it enumerates the pairs that can reach e^−46 of

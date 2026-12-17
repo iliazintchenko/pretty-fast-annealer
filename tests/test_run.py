@@ -901,6 +901,58 @@ finally:
     anneal._memory = memory
 check("swap kernel by memory", {"the array kernel where it fits": big, "the sparse one where it would not": small,
                                 "counts held": np.bincount(mx, minlength=2).tolist() == [1999, 1]}, "n 2000, 64 MiB")
+# the array kernel's peak counts its pair costs, noise and noise draw (24 bytes a padded pair): at [1000, 1000] on the
+# same graph (48.5 MB of arrays, 75.6 MB with them) 120 MB takes the sparse kernel, 90 MB too, 160 MB the array one
+bc = np.array([1000, 1000])
+taken = {}
+try:
+    for mb in (90, 120, 160):
+        anneal._memory = lambda mb=mb: mb * 10**6
+        taken[mb] = anneal._swap_layout(mA, bc, 0.0).sparse
+finally:
+    anneal._memory = memory
+check("swap kernel by peak memory", {"90 MB: sparse": taken[90], "120 MB: sparse (the pair arrays counted)": taken[120],
+                                     "160 MB: array": not taken[160]}, "n 2000 [1000, 1000]")
+# where no exchange kernel fits, run() says so before allocating: 100 values of 65 variables, no couplings (the sparse
+# kernel's single-move tree padded to 512 leaves a class, about 200 MB) at 128 MB of memory; at 1 GB it is laid out
+z0, zc = sp.csr_matrix((6500, 6500)), np.full(100, 65)
+try:
+    anneal._memory = lambda: 10**9
+    fits = anneal._swap_layout(z0, zc, 0.0).sparse
+    anneal._memory = lambda: 128 * 10**6
+    try:
+        anneal._swap_layout(z0, zc, 0.0)
+        refused = False
+    except MemoryError:
+        refused = True
+finally:
+    anneal._memory = memory
+check("swap sparse kernel by memory", {"laid out where it fits": fits, "MemoryError where it would not": refused}, "n 6500, 100 values")
+# the two-hop pairing holds its product under half of the memory: two 10,000-rings (first and second neighbours, every
+# coupling in a triangle) beside an 80,000-star, whose 79,999 leaves share one neighbour (6.4e9 product entries, 51 GB as
+# values alone): in a process of at most 6 GB of address space the pairing returns, the leaves paired among themselves
+code = """
+import resource, numpy as np, scipy.sparse as sp
+resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
+from pfa import anneal
+r, c = [], []
+for base in (0, 10000):
+    i = np.arange(10000)
+    for k in (1, 2):
+        r.append(base + i); c.append(base + (i + k) % 10000)
+r.append(np.full(79999, 20000)); c.append(np.arange(20001, 100000))
+A = sp.coo_matrix((np.ones(sum(map(len, r))), (np.concatenate(r), np.concatenate(c))), shape=(100000, 100000)).tocsr()
+A = (A + A.T).tocsr()
+p = anneal._Swap(A, 1.0 - np.eye(2), np.zeros((100000, 2)), np.array([50000, 50000]), 3.0, 0.25)
+assert anneal._planted(p)
+pairs, singles = anneal._pairing(p.A, p.n, 2.0, p.weight, np.zeros(0, dtype=np.int64), np.random.default_rng(1), weak=True)
+leaf = (pairs >= 20001).all(axis=1).sum()
+assert len(pairs) == 50000 and len(np.unique(pairs)) == 100000 and leaf >= 39990, (len(pairs), leaf)
+print("pairs", len(pairs), "leaf pairs", leaf)
+"""
+import subprocess, sys
+out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+check("two-hop product by memory", {"returns in 6 GB": out.returncode == 0}, (out.stdout + out.stderr).strip()[-300:])
 
 # the separable draw's bound on the coupling term is over pairs of two different variables: with every off-diagonal
 # coupling 10^4 and fields [0, i % 2] (exchange differences of 1 beside a coupling term of 2 10^4 on every pair), a

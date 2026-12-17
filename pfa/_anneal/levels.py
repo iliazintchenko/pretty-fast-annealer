@@ -26,6 +26,8 @@ LEVEL_SKIP_SHARE = 0.33   # the coarsest level's share of a cycle's budget once 
 LEVEL_PLANT = 0.1    # where the couplings in a triangle form two parts of this share of the variables or more (_planted), the cycles' pairing breaks weak pairs and pairs by two-hop attraction (_two_hop); 0: never
 LEVEL_WEAK = 0.75    # a weak pair, and a two-hop link's floor: under this share of the strongest attraction (_two_hop)
 LEVEL_PATH = 0.5     # with _two_hop the augmenting paths take couplings of at least this share of the strongest
+LEVEL_HOP_BYTES = 48   # a two-hop product's bytes per entry at its peak (the product, its COO form, the mask, the sort): the
+                       # product's entries are held under half of the machine's memory (_two_hop)
 
 
 def _unlinked(problem):
@@ -145,7 +147,10 @@ def _two_hop(n, row, ptr, cols, key, mate):
     sum over their common neighbours of the product of the two attractions, each over a coupling of at least
     LEVEL_WEAK times its free variable's strongest, the most first (a global greedy matching). mate in place. Returns
     the attraction the augmenting paths go on: the couplings of at least LEVEL_PATH times the larger strongest of
-    their two variables."""
+    their two variables. Where the product's entries (at most the sum over the neighbours of the squared count of free
+    variables on them) would take more than half of the machine's memory at LEVEL_HOP_BYTES each, the neighbours of most
+    such variables (hubs) leave the product, most first, until it fits: each hub's free variables, by their attraction to
+    it, the most first, are paired two by two first (the two-hop attraction through it, the most first)."""
     from scipy.sparse import csr_matrix
     most = np.zeros(n)
     np.maximum.at(most, row, key)
@@ -158,6 +163,23 @@ def _two_hop(n, row, ptr, cols, key, mate):
     mate[broken] = -1
     free = np.flatnonzero((mate < 0) & (most > 0))
     S = csr_matrix((np.where(key >= LEVEL_WEAK * most[row], key, 0.0), cols.copy(), ptr.copy()), shape=(n, n))[free]
+    deg = np.bincount(S.indices, minlength=n).astype(np.int64)   # stored entries: the product's bound is sum deg^2
+    sq = deg * deg
+    room = _memory() // (2 * LEVEL_HOP_BYTES)
+    if int(sq.sum()) > room:
+        hubs = np.argsort(-sq, kind="stable")
+        hubs = hubs[:int(np.searchsorted(np.cumsum(sq[hubs]), int(sq.sum()) - room)) + 1]
+        T = S.tocsc()
+        for w in hubs.tolist():   # its free variables two by two, by their attraction to it, the most first
+            r, v = T.indices[T.indptr[w]:T.indptr[w + 1]], T.data[T.indptr[w]:T.indptr[w + 1]]
+            o = np.argsort(-v, kind="stable")
+            r = free[r[o][v[o] > 0]]
+            r = r[mate[r] < 0]
+            a, b = r[0:len(r) - 1:2], r[1::2]
+            mate[a], mate[b] = b, a
+        keep = np.ones(n, dtype=bool)
+        keep[hubs] = False
+        S = S[:, np.flatnonzero(keep)]
     H = (S @ S.T).tocoo()
     up = (H.row < H.col) & (H.data > 0)
     r, c, d = H.row[up], H.col[up], H.data[up]

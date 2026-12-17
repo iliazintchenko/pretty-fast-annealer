@@ -35,13 +35,29 @@ def _sep_swap_is_faster(d, n, q, held, pairs):
     return bool(SWAP_SEP) and d >= SWAP_SEP_DENSE * n and SWAP_SEP * sep < min(array, sparse)
 
 
-def _swap_dense_over(count, n, sep):
+def _swap_dense_over(count, n, sep, pairs):
     """Whether a dense exchange kernel on n variables with `count` nonzero couplings, the separable draw (sep: its n x n
-    float64 couplings) or the array kernel (those and its n x (n + 64) float32 workspace), would take more than half
-    of the machine's memory while the sparse kernel's stored couplings (24 bytes each) take less (_use_sparse's rule):
-    the sparse kernel runs then."""
-    dense = 8 * n * n + (0 if sep else 4 * n * (n + 64))
+    float64 couplings) or the array kernel (those, its n x (n + 64) float32 workspace, and per pair of its rows padded
+    to 64 (at most pairs + 64 n) the pair cost, the noise stored twice and the noise's draw: 24 bytes), would take more
+    than half of the machine's memory while the sparse kernel's stored couplings (24 bytes each) take less
+    (_use_sparse's rule): the sparse kernel runs then."""
+    dense = 8 * n * n + (0 if sep else 4 * n * (n + 64) + 24 * (pairs + 64 * n))
     return 2 * dense > _memory() and 24 * count < dense
+
+
+def _swap_sparse_bytes(count, counts, pairs_stored):
+    """The bytes the sparse exchange kernel takes on `count` stored couplings (pairs_stored of them pairs) and these
+    counts: the couplings with their mirrors, pairs and pair ids, the fields and table (n x q twice), and its three
+    sampling trees at 40 bytes a leaf, the single moves' padded per value held to a power of 8 for each other value."""
+    n, q = int(np.sum(counts)), len(counts)
+    pad = 0
+    for c in counts[counts > 0].tolist():   # the least power of 8 at least c (sparse_swap.c's class sizes)
+        p = 1
+        while p < c:
+            p *= 8
+        pad += p
+    leaves = (q - 1) * pad + 1 + q * (q - 1) // 2 + int(pairs_stored)
+    return 32 * int(count) + 8 * n + 16 * n * q + 40 * leaves
 
 
 def _swap_kernels(count, n, q, held, pairs):
@@ -52,7 +68,7 @@ def _swap_kernels(count, n, q, held, pairs):
     d = count / n
     sep = _sep_swap_is_faster(d, n, q, held, pairs)
     sparse = not sep and _sparse_swap_is_faster(d, n, q, pairs)
-    if not sparse and _swap_dense_over(count, n, sep):
+    if not sparse and _swap_dense_over(count, n, sep, pairs):
         return False, True
     return sep, sparse
 
@@ -81,7 +97,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     # run is the cold move alone
     # (whose dense couplings fit: _swap_dense_over)
     cold = problem.q == 2 and counts.min() > 0 and not _cut_table(table) and \
-        not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs) and not _swap_dense_over(_count(A), n, True)
+        not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs) and not _swap_dense_over(_count(A), n, True, problem.pairs)
     rng = np.random.default_rng(seed)
     if start is not None:
         start = start.astype(np.int32)
@@ -314,6 +330,10 @@ def _swap_layout(A, counts, tabu_tenure):
         mirror = np.empty(len(col) + 1, dtype=np.int64)
         _lib.pfa_sparse_swap_mirror(ptr, col, n, mirror)
         uniq, pid = _pair_ids(row, col, mirror, n)
+        need = _swap_sparse_bytes(len(col), counts, len(uniq))
+        if need > _memory():   # no exchange kernel fits: the dense ones were over half of the memory or slower
+            raise MemoryError(f"the sparse exchange kernel needs about {need / 1e9:.1f} GB on {n} variables and {q} values (its "
+                              f"single-move tree padded per value to a power of 8), over this machine's {_memory() / 1e9:.1f} GB")
         lay.stored = (ptr, col, data, mirror, pid, len(uniq), (uniq // n).astype(np.int32), (uniq % n).astype(np.int32))
     else:
         lay.A = _array(A, n)
