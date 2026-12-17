@@ -7,7 +7,8 @@ workers: where /proc lists threads) and the BLAS thread counts are the caller's 
 maps at the end was mapped by pfa's import and is held while a call runs (_BLAS). Then each one's books["record"]
 at its smallest budget (its fields, unit, num_steps and why the run ended), and a routing entry point's stop() at a
 budget it would not spend: the run ends by it within STOP seconds and one more. With --cpu and no names, the cold move
-for exchanges at 4000 variables, whose steps read 4 million pairs each, within SLACK of a 1 s limit. No data.
+for exchanges at 4000 variables, whose steps read 4 million pairs each, within SLACK of a 1 s limit. First, every
+exported entry point with num_steps refuses num_steps 0. No data.
 Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu|--record] [names...]"""
 import inspect
 import os
@@ -596,6 +597,22 @@ def cold_clock():
 args = sys.argv[1:]
 parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu", "--record"}
 bad = []
+# every exported entry point with num_steps refuses num_steps 0 before it reads its problem (the arguments None)
+zero = [name for name in dir(pfa) if not name.startswith("_") and inspect.isfunction(getattr(pfa, name))
+        and "num_steps" in inspect.signature(getattr(pfa, name)).parameters]
+for name in zero:
+    f = getattr(pfa, name)
+    need = [p for p in inspect.signature(f).parameters.values() if p.default is inspect.Parameter.empty
+            and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+    try:
+        f(**{p.name: None for p in need}, num_steps=0)
+        bad.append((name, "num_steps 0 accepted"))
+    except ValueError as err:
+        if "num_steps must be at least 1" not in str(err):
+            bad.append((name, "num_steps 0", str(err)))
+    except Exception as err:
+        bad.append((name, "num_steps 0", repr(err)))
+print(f"num_steps 0 refused by {len(zero) - len(bad)} of {len(zero)} entry points", flush=True)
 for name in [a for a in args if not a.startswith("--")] or CASES:
     if "--steps" in parts:
         rows = spend(name)

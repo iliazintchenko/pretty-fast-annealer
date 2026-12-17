@@ -21,7 +21,8 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     best to the pool. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.
     """
     t0 = _entry_t0()
-    _check_budget(num_steps, seed, cpu_limit)
+    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
+    _check_seed(seed)
     machines, durations = np.asarray(machines), np.asarray(durations)
     if machines.ndim != 2 or machines.shape != durations.shape or machines.shape[0] < 2 or machines.shape[1] < 2:
         raise ValueError("machines and durations must be n x m with at least two jobs and two machines")
@@ -157,7 +158,8 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
-    _check_budget(num_steps, seed, cpu_limit)
+    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
+    _check_seed(seed)
     if len(jobs) < 1 or any(len(ops) < 1 for ops in jobs) or any(len(alt) < 1 for ops in jobs for alt in ops):
         raise ValueError("every job needs an operation and every operation a machine")
     m = 1 + max(int(k) for ops in jobs for alt in ops for k, _ in alt)

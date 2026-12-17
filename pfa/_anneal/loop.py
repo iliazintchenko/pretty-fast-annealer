@@ -337,6 +337,11 @@ def _check_cpu(cpu_limit):
         raise ValueError("cpu_limit must be finite and >= 0")
 
 
+def _check_seed(seed):
+    if not 0 <= int(seed) < 2**32:
+        raise ValueError("seed must be in 0 .. 2^32 - 1")
+
+
 UNBOUNDED = 10**15   # num_steps when cpu_limit > 0 is given and num_steps is not: the clock alone ends the run
 
 
@@ -473,7 +478,7 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
 
 def _clocked(f):
     """f, an entry point with num_steps and cpu_limit, as the library exports it: cpu_limit > 0 given without num_steps
-    runs num_steps UNBOUNDED; BLAS runs on one thread (_one_blas_thread); books, a dict when given (a keyword where f
+    runs num_steps UNBOUNDED; num_steps below 1 is refused (ValueError); BLAS runs on one thread (_one_blas_thread); books, a dict when given (a keyword where f
     takes none), gets "record", the budget and result record of the call (_record); a routing entry point (_ROUTING)
     also takes stop, a function read where the run reads its CPU limit in Python (at slice ends), which ends the run
     once true (sdvrp(): its kernel reads the CPU limit alone, so stop() ends only its start, tour())."""
@@ -488,6 +493,8 @@ def _clocked(f):
         a = sig.bind(*args, **kwargs).arguments
         if "num_steps" not in a and a.get("cpu_limit", 0) > 0:
             kwargs["num_steps"] = UNBOUNDED
+        if not kwargs.get("num_steps", a.get("num_steps", sig.parameters["num_steps"].default)) >= 1:
+            raise ValueError("num_steps must be at least 1")
         if own:
             books = a.get("books")
         st = _calls()

@@ -19,7 +19,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
     t0 = time.process_time()
-    _check_budget(num_steps, seed, cpu_limit)
+    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
+    _check_seed(seed)
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
         raise ValueError("edges must be E x 2 non-negative vertex indices")

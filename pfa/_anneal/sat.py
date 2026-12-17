@@ -35,7 +35,8 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     seconds of process CPU from the call (the loop's deadline); such a run depends on the machine. Returns early at a feasible cost <= target or
     on a proof of optimality. Returns (cost, assignment), one 0/1 per variable; cost -1 if no feasible assignment was found.
     """
-    _check_budget(num_steps, seed, cpu_limit)
+    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
+    _check_seed(seed)
     t0 = _entry_t0()
     hard, soft = list(hard), list(soft)
     weights = [1] * len(soft) if weights is None else [int(w) for w in weights]
