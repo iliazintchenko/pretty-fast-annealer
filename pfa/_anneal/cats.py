@@ -52,6 +52,11 @@ class _Form:
         tables = int(np.sum(width[left] * width[right]))                      # the sparse kernel stores these in full
         self.starts, self.grp = starts, grp.astype(np.int32)
         self.sparse = _use_sparse(tables / m, m, False, 8 * tables + 24 * count)   # the tables and the entries
+        need = 8 * tables + 24 * count if self.sparse else 8 * m * m
+        if need > _memory():
+            raise MemoryError(f"the categorical kernel needs about {need / 1e9:.1f} GB on {m} rows ("
+                              + ("full tables between coupled variables" if self.sparse else "the rows as an array")
+                              + f"), over this machine's {_memory() / 1e9:.1f} GB")
         vptr = np.searchsorted(left, np.arange(V + 1))
         if self.sparse:
             self.couplings = _entries(couplings)

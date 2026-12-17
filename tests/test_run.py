@@ -970,6 +970,24 @@ finally:
     anneal._memory = memory
 check("swap kernel by peak memory", {"90 MB: sparse": taken[90], "120 MB: sparse (the pair arrays counted)": taken[120],
                                      "160 MB: array": not taken[160]}, "n 2000 [1000, 1000]")
+# the categorical kernel says so before allocating where it would not fit: two variables of k + 1 values coupled only on
+# corresponding values; at k 50,000 the full tables between them take 40 GB (100,000 entries), over 1 GB of memory;
+# at k 2,000 the problem is laid out
+def cat_pair(k):
+    i = np.arange(k)
+    return sp.coo_matrix((np.ones(2 * k), (np.r_[i, k + i], np.r_[k + i, i])), shape=(2 * k, 2 * k)).tocsr(), np.array([k + 1, k + 1])
+said = ""
+try:
+    anneal._memory = lambda: 10**9
+    cat_fits = len(anneal._Form(*cat_pair(2000)).starts) == 3
+    try:
+        anneal._Form(*cat_pair(50000))
+    except MemoryError as e:
+        said = str(e)
+finally:
+    anneal._memory = memory
+check("categorical kernel by memory", {"laid out where it fits": cat_fits, "MemoryError before allocating": "categorical kernel needs" in said},
+      "two variables of 2,001 / 50,001 values at 1 GB")
 # where no exchange kernel fits, run() says so before allocating: 100 values of 65 variables, no couplings (the sparse
 # kernel's single-move trees, 97 entries a class of 65, about 50 MB in all) at 32 MB of memory; at 64 MB it is laid out
 z0, zc = sp.csr_matrix((6500, 6500)), np.full(100, 65)

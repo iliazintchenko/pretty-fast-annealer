@@ -372,7 +372,8 @@ recomputed when rejections have cost as much. Each entry of the tree sums under 
 that would leave a double's range takes a new one on the changed path alone, at any β. `run()` picks the kernel by
 the cheaper step (`d < n/30 − 7` for spins, d the mean neighbours; `v < n/9 − 20` for more values, v the rows a move
 changes), fitted on one machine; the input format plays no part. A seed gives a different result on the sparse
-kernels. If the array's 8n² bytes exceed half the machine's memory, the kernel needing less runs.
+kernels. If the array's 8n² bytes exceed half the machine's memory, the kernel needing less runs; for more values, if
+that kernel (the array, or full tables between coupled variables) exceeds the memory, `run()` raises MemoryError.
 
 **Elimination and recombination.** `eliminate.c` reads both layouts and re-tests only what changed. The fold is
 written once (`fold_one.c`): clusters by union-find, each taken when it lowers the cost by more than its own rounding;
