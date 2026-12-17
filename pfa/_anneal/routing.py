@@ -599,7 +599,8 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     their amount, a descent by moves between the routes touched, annealed; as many iterations again re-solve regions
     of routes linked by the customers they share or in a sector around the depot, each by a walk of its own.
     num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that many seconds of
-    process CPU instead. Returns the routes, each a list of (customer, amount) in visiting order.
+    process CPU instead (the start's tour and splits are left once it passes, the walk then recreating every
+    demand). Returns the routes, each a list of (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = time.process_time()
@@ -612,11 +613,13 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     d = np.hypot(*(points[:, None, :] - points[None, :, :]).transpose(2, 0, 1))
     d = {None: d, "nint": np.floor(d + 0.5), "ceil": np.ceil(d), "floor": np.floor(d)}[rounding]
     start = []
-    if len(points) >= 8:
+    late = lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+    if len(points) >= 8 and not late():   # past the limit the kernel's recreate is the start
         order = [int(c) for c in tour(points, num_steps=SDVRP_TOUR, seed=seed)]
         z = order.index(0)
         order = order[z + 1:] + order[:z]
-        start = min((_sd_split(d, demands, int(capacity), o) for o in (order, order[::-1])), key=lambda x: x[0])[1]
+        splits = [s for s in (_sd_split(d, demands, int(capacity), o, late) for o in (order, order[::-1])) if s is not None]
+        start = min(splits, key=lambda x: x[0])[1] if splits else []
     end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     out = _sd_visits(d, demands.astype(np.int64), int(capacity), start, seed, end,
                      10**15 if cpu_limit > 0 else int(num_steps) * SDVRP_ITERS)
@@ -631,14 +634,16 @@ SDVRP_REGION = 40   # visits in a region re-solved by a walk of its own (as many
 SDVRP_TOUR = 200   # tour()'s steps for the giant tour whose exact split starts the walk
 
 
-def _sd_split(d, demands, Q, seq):
+def _sd_split(d, demands, Q, seq, late=None):
     """The shortest routes that take seq's customers in its order, each route a run of consecutive customers, a
     customer split between consecutive routes: a shortest path over states (i, a), the next route starting at seq[i]
     with a of its demand delivered; a route ending inside a customer takes all it can (the next visits it anyway).
-    Returns the length and the routes as dicts customer -> amount."""
+    Returns the length and the routes as dicts customer -> amount; None once late() is true (read at each i)."""
     m, best = len(seq), {(0, 0): (0.0, None)}
     at = [[0]] + [[] for _ in range(m)]
     for i in range(m):
+        if late is not None and late():
+            return None
         heapq.heapify(at[i])
         while at[i]:
             a = heapq.heappop(at[i])
@@ -682,7 +687,7 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     dem = np.ascontiguousarray(demands, dtype=np.int32)
     K = min(N - 2, 40)
     far = d[:, 1:] + np.where(np.eye(N, dtype=bool)[:, 1:], np.inf, 0.0)
-    nn = np.ascontiguousarray(1 + np.argsort(far, axis=1, kind="stable")[:, :K], dtype=np.int32).ravel()
+    nn = np.ascontiguousarray(1 + _least_k(far, K), dtype=np.int32).ravel()
     M = len(routes) + int(np.ceil(demands.sum() / Q)) + N
     start = np.zeros(len(routes) + 1, dtype=np.int32)
     start[1:] = np.cumsum([len(a) for a in routes])
@@ -697,6 +702,17 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
         raise RuntimeError("sdvrp(): no delivery of every demand found")
     assert done.value <= iters, f"sdvrp(): {done.value} iterations made of {iters}"
     return [{int(oc[k]): int(oa[k]) for k in range(os_[r], os_[r + 1])} for r in range(nr)]
+
+
+def _least_k(a, K):
+    """Per row of a, the columns of its K least entries in np.argsort(a, axis=1, kind="stable")'s order (by value, then
+    column): the columns at or below the row's K-th least value (np.partition), sorted, the first K kept."""
+    if K == 0:
+        return np.zeros((a.shape[0], 0), dtype=np.int64)
+    r, c = np.nonzero(a <= np.partition(a, K - 1, axis=1)[:, K - 1:K])
+    o = np.lexsort((c, a[r, c], r))
+    r, c = r[o], c[o]
+    return c[np.arange(len(r)) - np.searchsorted(r, np.arange(a.shape[0]))[r] < K].reshape(a.shape[0], K)
 
 
 def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amount in visiting order

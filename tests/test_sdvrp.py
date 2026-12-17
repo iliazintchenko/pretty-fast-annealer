@@ -102,4 +102,15 @@ finally:
     anneal._lib.pfa_sdvrp_rr = rr
 assert made and all(m <= b for m, b in made), made
 print(f"budget: {len(made)} searches, each within its iterations (three customers: {made[0][0]} of {made[0][1]})")
+# cpu_limit past the start: one route of 1500 unit demands (two split DPs of about a million Python steps each) at
+# 0.3 s: the tour and splits are left once the limit passes and the search recreates every demand
+import time
+rng = np.random.default_rng(7)
+pts, dem = rng.uniform(0, 1000, (1501, 2)), np.r_[0, np.ones(1500, dtype=np.int64)]
+t = time.process_time()
+routes = pfa.sdvrp(pts, dem, 1500, seed=1, cpu_limit=0.3)
+spent = time.process_time() - t
+check(routes, dem, 1500, np.hypot(*(pts[:, None, :] - pts[None, :, :]).transpose(2, 0, 1)))
+assert spent < 0.3 + 0.4, spent
+print(f"cpu_limit 0.3 on one long route: {spent:.2f} s, every demand delivered")
 print("ok: every test passed")

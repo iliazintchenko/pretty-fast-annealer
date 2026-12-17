@@ -813,7 +813,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
 - `pfa.sdvrp(points, demands, capacity, num_steps, seed, rounding, cpu_limit)`: split-delivery routes as lists of
   (customer, amount): a customer may be served by several routes and a demand may exceed the capacity. The start: a
   giant tour (`tour()`) split exactly into runs of consecutive customers, a customer split between consecutive routes
-  (a shortest path over the customer reached and the amount of it delivered). A search over whole visits with the
+  (a shortest path over the customer reached and the amount of it delivered; once `cpu_limit` passes, none: the search
+  recreates every demand). A search over whole visits with the
   amounts free: ruin (a customer and its nearest with all their visits, or strings of visits on
   the routes through them) and recreate (each amount by its cheapest cover by routes, a route already visiting the
   customer adding to its visit), a visit dropped when the customer's other routes absorb its amount, directly or
