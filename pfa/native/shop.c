@@ -37,7 +37,6 @@ static _Thread_local int shop_all_ends = 0; // 1: no front/back exclusion of N7 
 // The clock counts memory traffic in sixteenths of a 64-byte line: a value of a sequential sweep over an int array is
 // 1, a value at a computed index (a neighbour, a queue or heap entry, a machine position) is a whole line, 16. Per step:
 //   SHOP_C_PASS   a full head/tail pass, per operation: 6 sequential, 14 lines
-//   SHOP_C_SET    a pass over a set (incremental recompute, a window), per operation: 6 sequential, 18 lines
 //   SHOP_C_EST    an estimate: 6 lines, and per operation of the block 4 sequential, 3 lines
 //   SHOP_C_CRIT   the critical path, per operation: 4 lines; SHOP_C_CRITJOB per job scanned for its end: 2 lines
 //   SHOP_C_STEP   a relink step's scan, per operation: 3 sequential, 2 lines
@@ -60,7 +59,6 @@ static _Thread_local int shop_all_ends = 0; // 1: no front/back exclusion of N7 
 #define SHOP_C_ZJOB 2
 #define SHOP_C_REIDX 64
 #define SHOP_C_PASS 230
-#define SHOP_C_SET 294
 #define SHOP_C_EST(len) (96 + 52 * (uint64_t)(len))
 #define SHOP_C_CRIT 64
 #define SHOP_C_CRITJOB 32
@@ -506,34 +504,54 @@ static int shop_segment_in(const Shop *S, int x, int stamp, int *path_out) {
     return len;
 }
 
-// The window search's worklist and max-tree. The worklist is keyed by the stored head or tail (a topological key, as
-// durations are positive, so repeats are rare; an empty worklist means every value is consistent with its neighbours),
-// a bucket queue: O(1) push and pop, the next non-empty bucket found by a bitmap word scan; an operation is queued at
-// most once at a time, a key below the sweep pointer is clamped to it. The tree is a segment tree over W's local
-// indices holding r + p + q, the maximum and its operation at the root.
-typedef struct { int *bucket, *next; char *in; uint64_t *bits; int cap, ptr, n; } WQueue;
+// A radix heap of heads or tails, one entry per queued operation regardless of the makespan. Keys at the sweep
+// pointer form a stack. Larger keys wait in insertion order by the highest bit where they differ from the pointer.
+// Advancing to the lowest bucket's minimum moves all its keys down and preserves last-in-first-out ties.
+typedef struct { int first, last, low; } WBucket;
+typedef struct {
+    int *key, *next, top, cap, ptr, n;
+    WBucket bucket[32];
+    unsigned bits;
+} WQueue;
 static void wq_init(WQueue *Q, int cap, int nloc) {
-    Q->cap = cap; Q->bucket = malloc(sizeof(int) * cap); for (int k = 0; k < cap; k++) Q->bucket[k] = -1;
-    Q->bits = calloc((cap + 63) / 64, sizeof(uint64_t)); Q->next = malloc(sizeof(int) * nloc); Q->in = calloc(nloc, 1); Q->ptr = 0; Q->n = 0;
+    Q->cap = cap; Q->top = -1;
+    Q->key = malloc(sizeof(int) * nloc); Q->next = malloc(sizeof(int) * nloc);
+    for (int i = 0; i < nloc; i++) Q->key[i] = -1;
 }
-static void wq_free(WQueue *Q) { free(Q->bucket); free(Q->bits); free(Q->next); free(Q->in); }
+static void wq_free(WQueue *Q) { free(Q->key); free(Q->next); }
+static inline void wq_link(WQueue *Q, int i) {
+    const int key = Q->key[i];
+    if (key == Q->ptr) { Q->next[i] = Q->top; Q->top = i; return; }
+    const int b = 31 - __builtin_clz((unsigned)(key ^ Q->ptr));
+    WBucket *B = &Q->bucket[b];
+    if (Q->bits & (1u << b)) {
+        Q->next[B->last] = i;
+        if (key < B->low) B->low = key;
+    } else {
+        Q->bits |= 1u << b;
+        B->first = i; B->low = key;
+    }
+    B->last = i; Q->next[i] = -1;
+}
 static inline void wq_push(WQueue *Q, int key, int i) {
-    if (Q->in[i]) return;
-    if (key >= Q->cap) key = Q->cap - 1;   // the search can go above the start's makespan; the order only keeps repeats rare
+    if (Q->key[i] >= 0) return;
+    if (key > Q->cap) key = Q->cap;
     if (Q->n == 0) Q->ptr = key; else if (key < Q->ptr) key = Q->ptr;
-    Q->in[i] = 1; Q->next[i] = Q->bucket[key]; Q->bucket[key] = i; Q->bits[key >> 6] |= 1ull << (key & 63);
-    Q->n++;
+    Q->key[i] = key; Q->n++;
+    wq_link(Q, i);
 }
 static inline int wq_pop(WQueue *Q) {
-    int w = Q->ptr >> 6;
-    uint64_t word = Q->bits[w] & (~0ull << (Q->ptr & 63));
-    while (!word) word = Q->bits[++w];
-    int key = (w << 6) + __builtin_ctzll(word), i = Q->bucket[key];
-    Q->bucket[key] = Q->next[i];
-    if (Q->bucket[key] < 0) Q->bits[w] &= ~(1ull << (key & 63));
-    Q->in[i] = 0; Q->ptr = key; Q->n--;
+    if (Q->top < 0) {
+        const WBucket *B = &Q->bucket[__builtin_ctz(Q->bits)];
+        Q->bits &= Q->bits - 1;
+        Q->ptr = B->low;
+        for (int i = B->first, next; i >= 0; i = next) { next = Q->next[i]; wq_link(Q, i); }
+    }
+    int i = Q->top;
+    Q->top = Q->next[i]; Q->key[i] = -1; Q->n--;
     return i;
 }
+// The maximum r + p + q and its operation at the root of a segment tree over W's local indices.
 typedef struct { int size, *val, *op; } WTree;
 static inline void wt_up(WTree *T, int x) {
     for (x >>= 1; x >= 1; x >>= 1) { int l = 2 * x, r = l + 1; if (T->val[l] >= T->val[r]) { T->val[x] = T->val[l]; T->op[x] = T->op[l]; } else { T->val[x] = T->val[r]; T->op[x] = T->op[r]; } }
@@ -634,8 +652,6 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
 }
 
 
-static inline long shop_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000L + t.tv_nsec; }
-
 // The tabu search in time windows (for large instances). An interval [T0, T1) of width `width` on the current heads is
 // a window; P = operations ending by T0, F = those starting at or after T1, W = the rest. P is predecessor-closed and F
 // successor-closed, so a move among W's arcs changes no head on P and no tail on F, and the makespan after it is
@@ -649,15 +665,15 @@ static inline long shop_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTO
 // binary searches; only the tails of the new W's old-P members are stale, which one pass over W at entry fixes.
 // The full pass runs once per sweep and checks the tracked makespan (stats[3] counts mismatches, which must be 0).
 // Each window is searched for at most `win_iters` iterations and left after
-// `win_idle` without a window best; the tabu list, the best and the kick carry across windows. Stops after `seconds`
-// of CPU time or `iters` iterations, or exhausted: at the lower bound (the longest job, the most loaded machine), or
+// `win_idle` without a window best. The tabu list, the best and the kick carry across windows. Stops at the process
+// CPU deadline or after `iters` iterations, at the lower bound (the longest job, the most loaded machine), or
 // after a whole sweep without an iteration (no window had a move: the state, tabu and stream are unchanged, so every
 // later sweep is the same). seq_io: the trajectory (in and out); best_seq: the best; t0_io: the sweep
 // position carried across calls. stats (17): iterations, moves evaluated, windows searched, mismatches at the sweep
-// assertion, sweeps, new bests, |W| summed, the start's makespan, heads changed, tails changed, entry ns, recompute ns,
-// windows left by the iteration cap, segment+moves+selection ns, windows skipped (the path jumps them), worklist pops,
+// assertion, sweeps, new bests, |W| summed, the start's makespan, heads changed, tails changed, 0, 0,
+// windows left by the iteration cap, 0, windows skipped (the path jumps them), worklist pops,
 // exhausted (1: no later call can lower the best).
-int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double seconds, long iters, uint64_t seed,
+int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double deadline, long iters, uint64_t seed,
                       int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
     Shop *S = shop_new(n, m, mach, dur, seq_io);
     if (!shop_eval(S)) { shop_free(S); return -1; }
@@ -669,7 +685,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     W.set = malloc(sizeof(int) * N); W.loc = malloc(sizeof(int) * N); W.cst = calloc(N, sizeof(int)); W.chg = malloc(sizeof(int) * N);
     int *lbuf = malloc(sizeof(int) * 11 * (size_t)N);   // the compact window's eleven arrays
     W.lr = lbuf; W.lq = lbuf + N; W.lp = lbuf + 2 * (size_t)N; W.ljp = lbuf + 3 * (size_t)N; W.ljs = lbuf + 4 * (size_t)N; W.lmp = lbuf + 5 * (size_t)N; W.lms = lbuf + 6 * (size_t)N; W.bjp = lbuf + 7 * (size_t)N; W.bjs = lbuf + 8 * (size_t)N; W.bmp = lbuf + 9 * (size_t)N; W.bms = lbuf + 10 * (size_t)N;
-    wq_init(&W.q, S->cmax + 1, N);   // keys are heads and tails, below the start's makespan
+    wq_init(&W.q, S->cmax, N);
     { int size = 1; while (size < N) size <<= 1; W.tree.val = malloc(sizeof(int) * 2 * size); W.tree.op = malloc(sizeof(int) * 2 * size); }
     int best = S->cmax;
     long st[17] = {0}; st[7] = S->cmax;
@@ -687,8 +703,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     int done = best <= lb;
     long it_wrap = -1;   // the iteration count at the last wrap of the sweep in this call
     S->rng = shop_seed(seed);
-    clock_t t_end = seconds > 0 ? clock() + (clock_t)(seconds * CLOCKS_PER_SEC) : 0;   // a clock limit, an iteration limit, or both
-#define WIN_OUT ((t_end && clock() >= t_end) || it >= iters)
+#define WIN_OUT ((deadline && cpu_now() >= deadline) || it >= iters)
     long since = 0, it = 0;
     typedef struct { int k, from, to; } Undo;   // a move as applied, absolute positions on the machine
     long ulen = 0, ucap = 1 << 16; Undo *ulog = malloc(sizeof(Undo) * ucap);
@@ -697,7 +712,6 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     double T0 = (t0_io && *t0_io > 0 && *t0_io < S->cmax) ? *t0_io : top;   // the sweep continues where the previous call left it
     for (;;) {
         if (done || WIN_OUT) break;
-        long t_entry = shop_ns();
         const double T1 = T0 + width;
         const int stamp = ++S->stamp;
         int ns = 0;
@@ -728,13 +742,11 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
         int cmW = 0;
         if (ns > 0) { win_build(S, &W); cmW = win_eval(S, &W, S->indeg, S->topo); }
         if (cmW < 0) { shop_all_ends = 0; shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); free(W.set); free(W.loc); free(W.cst); free(W.chg); free(lbuf); wq_free(&W.q); free(W.tree.val); free(W.tree.op); free(ulog); return -2; }
-        st[10] += shop_ns() - t_entry;
         if (ns > 0 && cmW > K) {
             st[2]++; st[6] += ns;
             int wbest = cmW; long widle = 0, wi = 0;
             for (; wi < win_iters && widle < win_idle; wi++, it++) {
-                if (it >= iters || ((it & 255) == 0 && t_end && clock() >= t_end)) break;
-                long t_seg = shop_ns();
+                if (it >= iters || ((it & 255) == 0 && deadline && cpu_now() >= deadline)) break;
                 int plen = shop_segment_in(S, W.tree.op[1], stamp, path);
                 *S->work += SHOP_C_SEG * (uint64_t)plen;
                 int nm = shop_moves(S, path, plen, moves, work);
@@ -755,10 +767,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
                 shop_apply(S, T, M, it + tenure, it);
                 if (ulen == ucap) { ucap *= 2; ulog = realloc(ulog, sizeof(Undo) * ucap); }
                 ulog[ulen++] = (Undo){M->k, M->pb + M->from, M->pb + M->to};
-                long t_rec = shop_ns();
-                st[13] += t_rec - t_seg;
                 win_recompute(S, &W, M->k, M->pb, M->len, &st[8], &st[9]);
-                st[11] += shop_ns() - t_rec;
                 int cmW2 = W.tree.val[1];
                 long cm = cmW2 > K ? cmW2 : K;
                 S->cmax = (int)cm;

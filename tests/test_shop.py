@@ -85,12 +85,32 @@ def test_fjsp_budget():
         pfa.fjsp([[[(0, 1)]]], num_steps=0)
 
 
-test_waiting_keys()
+def test_window_queue():
+    # Changing time units must preserve both the trajectory and the processing order of tied heads and tails.
+    rng = np.random.default_rng(7)
+    n, m = 8, 7
+    mach = np.array([rng.permutation(m) for _ in range(n)], dtype=np.int32)
+    dur = rng.choice([1, 17], (n, m)).astype(np.int32)
 
+    def search(unit):
+        seq = np.tile(np.arange(n, dtype=np.int32), m)
+        best, st = np.empty_like(seq), np.zeros(17, dtype=np.int64)
+        ms = pfa.anneal._lib.pfa_shop_tabu_win(n, m, mach.ravel(), (dur * unit).ravel(), seq, 0., 500, 17,
+                                                best, 64 * unit, 25, 10, np.zeros(1), st)
+        assert st[0] > 0 and st[3] == 0 and st[15] > 0
+        assert ms == unit * span(mach, dur, best.reshape(m, n))
+        return seq.tolist(), best.tolist(), st[[0, 8, 9, 15]].tolist()
+
+    assert search(1) == search(2**15)
+
+
+test_waiting_keys()
 test_singleton_pool()
 test_shop_budget()
 test_durations()
 test_fjsp_budget()
+test_window_queue()
+print("waiting keys, singleton pool, restart budgets and window queue passed")
 
 rng = np.random.default_rng(13)
 for n, m in ((2, 4), (3, 3), (4, 2), (3, 4), (4, 3)):
@@ -131,7 +151,9 @@ print("refusals: one job, shapes that differ, a machine twice in a job, a zero d
 import time
 mach = np.array([[(2 * j + i) % 100 for i in range(100)] for j in range(50)]); dur = np.ones((50, 100), dtype=int)
 t = time.process_time()
-assert pfa.shop(mach, dur, num_steps=10**6, seed=1, cpu_limit=30.0)[0] == 100
+books = {}
+assert pfa.shop(mach, dur, num_steps=10**6, seed=1, cpu_limit=30.0, books=books)[0] == 100
+assert books["record"]["spent"] == 0, books["record"]
 assert time.process_time() - t < 10, "the time-window search ran on at the lower bound"
 assert check(mach, dur, 1, 10**6) == 100   # a budget no search could spend in this test's time
 print("time windows: a schedule at the lower bound ends the run (num_steps 10^6, and cpu_limit 30 s)")

@@ -782,13 +782,3 @@ def _pool_out(problem, routes=False):
         b = float(problem.plen.min())
         return _lower(energy, state, work, b, problem.best_routes() if routes and b < energy else None)
     return out
-
-
-def _pool_step(problem, restarts):
-    """The move of a class whose state is a pool held by the problem object and whose loop returns the pool's best cost
-    (the shops): a pull is `restarts` pool steps, at most what is left of the budget when given (_Move rest); reported
-    by _lower, the work the restarts."""
-    def go(energy, state, rng, left=restarts):
-        r = _within(restarts, left)
-        return _lower(energy, state, r, problem.loop(r, rng))
-    return go

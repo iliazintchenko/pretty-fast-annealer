@@ -35,7 +35,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
         problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
         cpu = _end(cpu_limit, t0)
-        _run(plan=n, cost=_Plan(n, dict(moves=[_Move(_pool_step(problem, min(10, num_steps)), rest=True)],
+        _run(plan=n, cost=_Plan(n, dict(moves=[_Move(problem.window_step, rest=True)],
                                             end=lambda: problem.done or cpu())), num_steps=num_steps, seed=rng)
     else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
         problem.budget, problem.pull = num_steps, min(10, num_steps)
@@ -112,22 +112,27 @@ class _Shop(_Relink):
         _lib.pfa_shop_relink_free(self.R)
         self.R = None
 
-    def loop(self, restarts, rng):
-        """A pull of the windowed search: one trajectory in time windows, continued across calls. Returns the best makespan."""
+    def window_step(self, energy, state, rng, left):
+        """Continue the window trajectory for up to ten restarts. Charge completed blocks of SHOP_CUTOFF iterations."""
         N = self.n * self.m
         if self.cost[0] == 0x7fffffff:
-            _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)), SHOP_STARTS, self.pool[:N])   # the best of the non-delay starts
+            self.cost[0] = _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)),
+                                               SHOP_STARTS, self.pool[:N])
             self.state, self.t0 = self.pool[:N].copy(), np.zeros(1)
+        if self.cpu_end and time.process_time() >= self.cpu_end:
+            return _lower(energy, state, 0, int(self.cost[0]))
         best = np.empty(N, dtype=np.int32)
         st = np.zeros(17, dtype=np.int64)
-        seconds = max(1e-6, self.cpu_end - time.process_time()) if self.cpu_end else 0.0   # the kernel's limit from its call
-        c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, seconds, restarts * SHOP_CUTOFF, int(rng.integers(1, 2**63)),
+        iters = _within(10, left) * SHOP_CUTOFF
+        c = _lib.pfa_shop_tabu_win(self.n, self.m, self.mach, self.dur, self.state, self.cpu_end, iters, int(rng.integers(1, 2**63)),
                                    best, SHOP_WIDTH * max(1.0, self.m / self.n) * float(self.dur.mean()), 300, 50, self.t0, st)
+        if c < 0 or st[3]:
+            raise RuntimeError("inconsistent job-shop window schedule")
         if c < self.cost[0]:
             self.pool[:N] = best
             self.cost[0] = c
         self.done = bool(st[16])
-        return int(self.cost[0])
+        return _lower(energy, state, int(st[0]) // SHOP_CUTOFF, int(self.cost[0]))
 
     def best(self):
         i = int(np.argmin(self.cost))
