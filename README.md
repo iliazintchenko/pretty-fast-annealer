@@ -692,7 +692,7 @@ routing problem's answer.
   (else `ValueError`), and a run whose energy leaves the float range ends there.
 - `cpu_limit` (0): seconds of process CPU from the call after which the run ends (spins and `sizes`: no walk slice
   begins past it, read between the moves' calls; with `counts` read after each restart, and within the exchanges' cold
-  move after about every 2^25 entries it reads (2^26 at most); by levels a cycle begins only while one more fits the
+  move after at most 2^22 entries it reads and a step; by levels a cycle begins only while one more fits the
   cycles' share of the time, the regions' solves are cut to the time left, and the coarsest's solve, a level's anneal,
   fragment moves and flows and a slice of the sparse exchange walk stop at the limit; with `counts` off the cold move
   and the levels, a limit that buys fewer steps than a full scan at the kernel's modelled step cost makes those steps

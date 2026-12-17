@@ -88,8 +88,10 @@ def _swap_cold_move(problem, rng, end=None, start=None):
     slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel (problem.pairs +
     7 n entries each) from the entries the walk reads. The first walk starts at `start` when given; after SWAP_WALK n
     steps a walk restarts from a random state. end(), when given, is read after each call of at most 2^25 entries (by
-    the last call's entries a step; the kernel itself stops at the CPU limit) and ends the slice once true (a slice is
-    sized in the scan's steps: seconds of the walk on large problems)."""
+    the last call's entries a step; the kernel itself stops at the CPU limit, read after at most 2^22 entries and a
+    step) and ends the slice once true (a slice is sized in the scan's steps: seconds of the walk on large problems).
+    The kernel makes no step whose entries would take the charged work past the run's end (pfa_cap): a step refused
+    ends the slice and the run."""
     n, q, T = problem.n, problem.q, np.ascontiguousarray(problem.table, dtype=np.float64)
     A = problem.A_arr
     span = _span(A)
@@ -111,6 +113,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
 
     def go(energy, state, rng, left):
         done = 0
+        cap = _lib.pfa_cap_get()   # what is left of the run's budget in the scan's steps (-1: none)
         while done < max(left, 1):
             k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
             if end is not None:   # end() read after at most 2^25 entries
@@ -118,11 +121,14 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             first_c, late_c, marks = ctypes.c_double(w["e"].value), ctypes.c_double(), np.empty(2)
             p_first, p_late = w["pos"].copy(), np.empty(n, dtype=np.int32)
             i0 = int(w["it"][0])
+            # the entries that keep the charged work within the run's end: done + (carry + read) // per_step <= cap
+            most = -1 if cap < 0 else max(0, (cap - done + 1) * per_step - carry[0] - 1)
+            refused = _lib.pfa_cap_refused()
             _lib.pfa_swap_sep_stats(stats)
             _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
                                      ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
                                      int(rng.integers(1, 2**63)), 0.0, tenure, SWAP_PERIOD, span, w["until"], w["it"],
-                                     ctypes.byref(w["low"]))
+                                     ctypes.byref(w["low"]), most)
             _lib.pfa_swap_sep_stats(stats)
             got = int(stats[3]) + carry[0]
             rate[0] = max(1.0, int(stats[3]) / max(1, int(w["it"][0]) - i0))
@@ -133,6 +139,8 @@ def _swap_cold_move(problem, rng, end=None, start=None):
                 energy = value
                 state = np.empty(n, dtype=np.int32)
                 state[p] = val
+            if _lib.pfa_cap_refused() > refused:   # a step refused at the run's end
+                break
             if w["it"][0] >= SWAP_WALK * n:   # the walk's end: a restart from a random state
                 reset(problem.start(rng))
             if end is not None and end():
@@ -354,7 +362,7 @@ def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, 
     elif lay.sep:
         _lib.pfa_anneal_swap_sep(lay.A, table, n, q, lay.val, pos, F, steps, b0, b1, *args, 0, lay.span,
                                  np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                 ctypes.byref(ctypes.c_double(energy_c.value)))
+                                 ctypes.byref(ctypes.c_double(energy_c.value)), -1)
     else:
         _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args, ws)
 

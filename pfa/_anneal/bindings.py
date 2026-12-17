@@ -219,6 +219,7 @@ _lib.pfa_anneal_swap_sep.argtypes = _swap_args[:4] + [_swap_args[4], _swap_args[
     _i64,  # n x q: the walk's last step at which each variable's return to each value is tabu (in place)
     _i64,  # the walk's steps (in place)
     ctypes.POINTER(ctypes.c_double),  # the walk's lowest energy (in place; the zero-temperature aspiration)
+    ctypes.c_long,  # zero temperature: the entries the call may read (-1: no end)
 ]
 _lib.pfa_anneal_swap_sep.restype = None
 # draws, steps enumerated, steps, and the entries the zero-temperature steps read, since the last read (out)

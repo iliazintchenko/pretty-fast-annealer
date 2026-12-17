@@ -6,7 +6,8 @@ unbounded) unless it ends at a bound or a proof its books report; no thread but 
 workers: where /proc lists threads) and the BLAS thread counts are the caller's after it. Every OpenBLAS the process
 maps at the end was mapped by pfa's import and is held while a call runs (_BLAS). Then each one's books["record"]
 at its smallest budget (its fields, unit, num_steps and why the run ended), and a routing entry point's stop() at a
-budget it would not spend: the run ends by it within STOP seconds and one more. No data.
+budget it would not spend: the run ends by it within STOP seconds and one more. With --cpu and no names, the cold move
+for exchanges at 4000 variables, whose steps read 4 million pairs each, within SLACK of a 1 s limit. No data.
 Usage: PYTHONPATH=. python tests/test_budget.py [--steps|--cpu|--record] [names...]"""
 import inspect
 import os
@@ -452,6 +453,9 @@ rc_h = rc_r.normal(0, 0.5, len(rc_var))
 rs_r = R(79)   # swap: a bisection of 40 vertices, counts 20 / 20, the cut table
 rs_J = np.triu(rs_r.random((40, 40)) < 0.15, 1).astype(float); rs_J = rs_J + rs_J.T
 rs_T = np.array([[0.0, 1.0], [1.0, 0.0]])
+# swap-cold: the cold move for exchanges (two values, a table not a cut's) on 100 variables, every pair coupled 1, the
+# identity table, zero fields, from a start: every exchange ties and reads every pair, 25 times a first call's estimate
+sc_J = np.ones((100, 100)) - np.eye(100); sc_T = np.eye(2); sc_x = np.repeat([0, 1], 50)[R(81).permutation(100)]
 rl_r = R(80)   # labels: correlation clustering on 40 variables, a fifth of the pairs coupled with either sign
 rl_J = np.triu(rl_r.normal(0, 1, (40, 40)) * (rl_r.random((40, 40)) < 0.2), 1); rl_J = rl_J + rl_J.T
 
@@ -482,6 +486,8 @@ CASES.update({   # the entry points the loop does not drive, or drives elsewhere
     "binary_program-mkp": (lambda **k: anneal.binary_program(-mk_v, mk_rows, seed=1, **k), WORK(10_000_000)),
     "categorical": (lambda **k: anneal.run(rc_J, rc_h, sizes=rc_sizes, seed=1, **k), RUN_STEPS),
     "swap": (lambda **k: anneal.run(rs_J, counts=np.array([20, 20]), table=rs_T, seed=1, **k), RUN_STEPS),
+    "swap-cold": (lambda **k: anneal.run(sc_J, np.zeros((100, 2)), counts=np.array([50, 50]), table=sc_T, start=sc_x,
+                                         seed=1, **k), (1600, 3200, 6400)),
     "labels": (lambda **k: anneal.run(rl_J, labels=4, seed=1, **k), RUN_STEPS),
 })
 
@@ -577,6 +583,16 @@ def recorded(name):
 STOP = 0.1   # a routing entry point's stop() is true after this many seconds of CPU
 
 
+def cold_clock():
+    """The cold move for exchanges at 4000 variables (swap-cold's form): each step reads 4 million pairs, so a limit read
+    by steps alone comes late; the call's process CPU over its cpu_limit of 1 s."""
+    n = 4000
+    J = np.ones((n, n)) - np.eye(n)
+    t = time.process_time()
+    anneal.run(J, np.zeros((n, 2)), counts=np.array([n // 2, n // 2]), table=np.eye(2), seed=1, cpu_limit=1.0)
+    return time.process_time() - t
+
+
 args = sys.argv[1:]
 parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu", "--record"}
 bad = []
@@ -601,6 +617,11 @@ for name in [a for a in args if not a.startswith("--")] or CASES:
     if "--record" in parts:
         print(f"{name} record: " + "; ".join(f"{r['num_steps']} {r['unit']}: spent {r['spent']}, {r['why']}"
                                              + ("" if r["feasible"] else ", infeasible") for r in recorded(name)), flush=True)
+if "--cpu" in parts and not [a for a in args if not a.startswith("--")]:
+    r = cold_clock()
+    print(f"swap-cold at 4000 variables cpu_limit 1.0: {r:.3f}", flush=True)
+    if r > SLACK:
+        bad.append(("swap-cold-4000", "cpu", r))
 assert blas_libs() == MAPPED, ("an OpenBLAS mapped by a call, not held", blas_libs() - MAPPED)
 assert not bad, bad
 print("ok")

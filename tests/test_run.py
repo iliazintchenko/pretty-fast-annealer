@@ -646,7 +646,7 @@ for seed in range(6):
         first, late, pf, pl = ctypes.c_double(ec.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
         anneal._lib.pfa_anneal_swap_sep(J, T, n, q, val, pos, F, 1, np.inf, np.inf, ctypes.byref(ec), ctypes.byref(first), pf,
                                         ctypes.byref(late), pl, np.empty(2), 7 + step, 0.0, tenure, period, anneal._span(J),
-                                        until, clock, ctypes.byref(low))
+                                        until, clock, ctypes.byref(low), -1)
         y = np.empty(n, dtype=np.int64); y[pos] = val
         assert np.bincount(y, minlength=q).tolist() == counts.tolist(), (seed, step)
         assert abs(ec.value - (swap_energy(J, T, y) + f[np.arange(n), y].sum())) < 1e-6, (seed, step)
@@ -809,7 +809,7 @@ def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):
     anneal._lib.pfa_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
                                     ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64), 0,
                                     anneal._span(A), np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                    ctypes.byref(ctypes.c_double(e.value)))
+                                    ctypes.byref(ctypes.c_double(e.value)), -1)
     y = np.empty(n, dtype=np.int64)
     y[pos] = lay.val
     return y, e.value, F

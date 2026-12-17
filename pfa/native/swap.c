@@ -261,7 +261,7 @@ static void swap_tabu(Swap *S, Tabu *tb, long *out, int t, int u, long step, dou
 }
 
 static _Thread_local double ss_cpu_end;   // the process CPU time past which an exchange walk stops, read every 256 steps and
-                                          // after every 2^22 pairs scored (0: none)
+                                          // after every 2^22 pairs scored or entries read (0: none)
 
 void pfa_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
 
@@ -376,12 +376,14 @@ static inline long sep_find_l(const double *c, long hi, double z) {
 // step's place in each period of that many steps (OBMA's ruler); arange, the least and largest coupling (the zero
 // diagonal among them); until, n x q, the walk's last step at which the return of variable v to value c is tabu (set
 // when v leaves c: the step plus the tenure there; -1: none), and clock, the walk's steps before this call (both in
-// place: the tabu outlives the call); low_io, the walk's lowest (in place).
+// place: the tabu outlives the call); low_io, the walk's lowest (in place); most, at zero temperature, the entries
+// (as counted in pfa_swap_sep_stats) the call may read, -1 for no end: a step whose entries, known once its candidates
+// are, would pass it is not made, the refusal counted (common.c's cap) and the call returns.
 void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const int *val, int *pos, double *F,
                          long nsteps, double beta_start, double beta_max, double *E_io, double *best_io, int *best_pos,
                          double *late_io, int *late_pos, double *marks, uint64_t seed, double lambda,
                          const int64_t *tenure, long period, const double *arange, int64_t *until, int64_t *clock,
-                         double *low_io) {
+                         double *low_io, long most) {
     static const int ruler[15] = {1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1};
     const int cold = !(beta_start < __builtin_inf());
     int *at = malloc(sizeof(int) * n), *vs = malloc(sizeof(int) * (q + 1)), *lo = malloc(sizeof(int) * q),
@@ -419,6 +421,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     char *fr = malloc((size_t)h * n), *ca = malloc((size_t)h * h);
     int *kix = malloc(sizeof(int) * 2 * h * h), *coff = malloc(sizeof(int) * h * h);
     double *dB = malloc(sizeof(double) * q);
+    char *mk = cold ? calloc(n, 1) : NULL;   // zero temperature: the candidates' variables, for their order by variable
     for (int i = 0, k = 0, o = 0; i < h; i++)
         for (int j = 0; j < h; j++) {
             if (j > i) kix[i * h + j] = kix[j * h + i] = k++;
@@ -428,8 +431,9 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     uint64_t rng = seed | 1;
     int at_best = 0;
     long step = 0, now = *clock;   // now: the walk's step
+    long read = 0, since = 0;      // zero temperature: the entries read in the call; work of any step since the deadline was read
     for (; step < nsteps && nb > 0; step++, now++) {
-        if (ss_cpu_end > 0 && step % 256 == 255 && cpu_now() >= ss_cpu_end) break;
+        if (ss_cpu_end > 0 && (step % 256 == 255 || since >= 1L << 22)) { since = 0; if (cpu_now() >= ss_cpu_end) break; }
         if (step == 3 * nsteps / 4) marks[1] = best;
         if (step == nsteps / 2) {
             marks[0] = E;
@@ -486,14 +490,26 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                     const char *fj = fr + (long)j * n;
                     int *out = sv + coff[c], m = 0;
                     for (int t2 = lo[i]; t2 < hi[i]; t2++) if (Lj[t2] <= th[!fj[t2]]) out[m++] = t2;
-                    for (int e = 1; e < m; e++) {   // by variable, so a row of A is read in order
-                        const int v = out[e], pv_ = pos[v];
-                        int g = e;
-                        while (g > 0 && pos[out[g - 1]] > pv_) { out[g] = out[g - 1]; g--; }
-                        out[g] = v;
+                    if ((long)m * m > 4L * n) {   // by variable, so a row of A is read in order: many by a pass over
+                        for (int e = 0; e < m; e++) mk[pos[out[e]]] = 1;   // the variables (the same order, in O(n))
+                        int w = 0;
+                        for (int r = 0; r < n; r++) if (mk[r]) { mk[r] = 0; out[w++] = at[r]; }
+                        since += n;
+                    } else {
+                        for (int e = 1; e < m; e++) {   // few by insertion
+                            const int v = out[e], pv_ = pos[v];
+                            int g = e;
+                            while (g > 0 && pos[out[g - 1]] > pv_) { out[g] = out[g - 1]; g--; }
+                            out[g] = v;
+                        }
+                        since += (long)m * m / 4;
                     }
                     cnt[c] = m;
                 }
+            long cost = (long)n * h + (long)n * (h - 1) + 2L * n * q;   // the step's entries, as sep_stat[3] counts them
+            for (int kk = 0; kk < nb; kk++) cost += (long)cnt[bi[kk] * h + bj[kk]] * cnt[bj[kk] * h + bi[kk]];
+            if (most >= 0 && cost > most - read) { cap_refused++; break; }   // past the call's end: not made
+            read += cost; since += cost;
             double bd = __builtin_inf();
             int ties = 0;
             for (int kk = 0; kk < nb; kk++) {
@@ -572,6 +588,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                 for (int x = lo[i]; x < hi[i]; x++) if (Lj[x] >= ri) R[nr++] = x;
                 int *Q = R + nr, nc = 0;
                 for (int y = lo[j]; y < hi[j]; y++) if (Li[y] >= cj) Q[nc++] = y;
+                since += (long)nr * nc;
                 for (int e = 0; e < nr; e++)
                     for (int g = 0; g < nc; g++) {
                         const int x = R[e], y = Q[g];
@@ -619,6 +636,6 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
     if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
     *E_io = E; *late_io = best; *clock = now;
-    free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
+    free(mk); free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
     free(C); free(lz); free(mx); free(sv); free(pv); free(pt); free(pu); free(pk);
 }
