@@ -146,8 +146,9 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     machinery without windows with its routes the trips (_Trips): each trip in a slot of a vehicle (MTVRP_SLOTS per
     vehicle), every move of the descent and of SWAP* priced with the vehicles' overtime (their trips' durations over
     the duration, from per-vehicle sums and per-trip prefix sums in O(1)) as time warp under the loop's second
-    penalty, a vehicle's changed sum making its trips' tests again; when SWAP* stalls a trip moves whole to another
-    vehicle or two vehicles' trips are exchanged; Split's trips go to the vehicles longest first to the least busy
+    penalty (read only where the move's change less the vehicles' overtime could still gain), a vehicle's changed sum
+    making its trips' tests again; when SWAP* stalls a trip moves whole to another vehicle or two vehicles' trips are
+    exchanged; Split's trips go to the vehicles longest first to the least busy
     (LPT); the group fold keeps the slots and takes no child over the duration (the multi-trip memetic algorithm's
     assignment, trip moves, vehicle stamps and duration penalty: imports); route()'s iterated local search in
     AILS-II's adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its

@@ -813,9 +813,10 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   per vehicle its trips (each a list of customers): every trip within the capacity, a vehicle's trips within
   `duration` in all. `route()`'s machinery without windows with its routes the trips, each in a slot of a vehicle:
   every move of the descent and SWAP* prices the vehicles' overtime (their trips' durations over `duration`, from
-  per-vehicle sums and per-trip prefix sums) beside the length; when SWAP* stalls a trip moves to another vehicle or
-  two vehicles' trips are exchanged; Split's trips go to the vehicles longest first to the least busy (LPT, the
-  multi-trip memetic algorithm's; an import); the fold keeps each trip's vehicle; the adaptive search runs beside.
+  per-vehicle sums and per-trip prefix sums) beside the length, read only where the move could still gain (its
+  length and load less the vehicles' overtime still under the least gain); when SWAP* stalls a trip moves to another
+  vehicle or two vehicles' trips are exchanged; Split's trips go to the vehicles longest first to the least busy (LPT,
+  the multi-trip memetic algorithm's; an import); the fold keeps each trip's vehicle; the adaptive search runs beside.
   The descent reads 20 candidates per customer (HGS-CVRP's granularity; an import), not `route()`'s 40.
 - `pfa.evrp(points, demands, capacity, stations, battery, consumption, num_steps, seed, cpu_limit)`: electric
   vehicle routes, each the customers and stations it visits in order: load within the capacity, the travel between

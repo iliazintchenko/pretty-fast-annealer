@@ -346,6 +346,14 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     const int P = ls_city(RU, i - 1), N = ls_city(RU, i + 1), N2 = ls_city(RU, i + 2);
     const int v = ls_city(RV, j), Nv = ls_city(RV, j + 1), Pv = ls_city(RV, j - 1);
     if (v == u) return 0;   // a customer against itself (a candidate list may hold it when coordinates coincide)
+    // vehicles: their sums and overtime prices read once (VT2: the change of the two vehicles' price, as ls_vt2); VTG: g
+    // with that change added, or, where g plus the least it can be (lo: overtime can at most fall to zero) already fails,
+    // that bound (the same decision: the sums are monotone), the price not read
+    const int va = S->vof ? S->vof[ru] : 0, vb = S->vof ? S->vof[rv] : 0;
+    const double VA = S->vof ? S->vd[va] : 0.0, VB = S->vof ? S->vd[vb] : 0.0, oA = S->vof ? ls_ot(S, VA) : 0.0, oB = S->vof ? ls_ot(S, VB) : 0.0;
+    const double lo = va == vb ? -oA : -(oA + oB);
+#define VT2(da, db) (va == vb ? ls_ot(S, VA + (da) + (db)) - oA : ls_ot(S, VA + (da)) - oA + ls_ot(S, VB + (db)) - oB)
+#define VTG(g, da, db) ((g) + lo >= -S->eps ? (g) + lo : (g) + VT2(da, db))
     const int du = S->dem[u], dv = j >= 0 ? S->dem[v] : 0;
     const int x = i + 1 < RU->len ? RU->seq[i + 1] : 0, dx = x ? S->dem[x] : 0;
     const double *EU = RU->e, *EV = RV->e;
@@ -364,8 +372,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = ls_d(S, P, N) - EU[i] - EU[i + 1] + ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1];
         if (inter) { g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du); if (S->rf) g += ls_fx(S, ru, RU->len, RU->len - 1) + ls_fx(S, rv, RV->len, RV->len + 1); }
-        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, N) - EU[i] - EU[i + 1] - S->vs[u], ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1] + S->vs[u])
-                               : ls_vt2(S, ru, ru, g, 0.0);
+        if (S->vof) g = inter ? VTG(g, ls_d(S, P, N) - EU[i] - EU[i + 1] - S->vs[u], ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1] + S->vs[u])
+                               : VTG(g, g, 0.0);
         if (S->ra) g += (aU - 1.0) * ls_d(S, P, N) + (aV - 1.0) * (ls_d(S, v, u) + ls_d(S, u, Nv));
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -383,8 +391,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         double g1 = base + ls_d(S, v, u) + ls_d(S, x, Nv), g2 = base + ls_d(S, v, x) + ls_d(S, u, Nv);
         if (S->vof && inter) {   // the pair's edge and service go along
             const double sx = S->vs[u] + S->vs[x], dU = ls_d(S, P, N2) - EU[i] - EU[i + 1] - EU[i + 2] - sx, dV = EU[i + 1] + sx - EV[j + 1];
-            g1 += ls_vt2(S, ru, rv, dU, dV + ls_d(S, v, u) + ls_d(S, x, Nv)); g2 += ls_vt2(S, ru, rv, dU, dV + ls_d(S, v, x) + ls_d(S, u, Nv));
-        } else if (S->vof) { g1 += ls_vt2(S, ru, ru, g1, 0.0); g2 += ls_vt2(S, ru, ru, g2, 0.0); }
+            g1 = VTG(g1, dU, dV + ls_d(S, v, u) + ls_d(S, x, Nv)); g2 = VTG(g2, dU, dV + ls_d(S, v, x) + ls_d(S, u, Nv));
+        } else if (S->vof) { g1 = VTG(g1, g1, 0.0); g2 = VTG(g2, g2, 0.0); }
         if (S->ra) {
             const double c = (aU - 1.0) * ls_d(S, P, N2) + (aV - aU) * ls_d(S, u, x);
             g1 += c + (aV - 1.0) * (ls_d(S, v, u) + ls_d(S, x, Nv)); g2 += c + (aV - 1.0) * (ls_d(S, v, x) + ls_d(S, u, Nv));
@@ -410,7 +418,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->rf) g += ls_fx(S, rv, RV->len, RU->len - i - 1);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, Nv) + (aV - 1.0) * ls_d(S, RV->dep, N) + (aU - aV) * ls_tail(S, rv, 1) + (aV - aU) * ls_tail(S, ru, i + 2);
         const double hu = S->vof ? RU->dc[i + 1] : 0.0;   // vehicles: u's head's duration
-        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, Nv) + RV->du - EV[0] - RU->du, ls_d(S, RV->dep, N) + RU->du - hu - EU[i + 1] - RV->du);
+        if (S->vof) g = VTG(g, hu + ls_d(S, u, Nv) + RV->du - EV[0] - RU->du, ls_d(S, RV->dep, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps) {   // u's head takes v's route; v's route becomes u's tail
             int *b = S->buf, lenT = RU->len - i - 1;
@@ -426,7 +434,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->rf) g += ls_fx(S, rv, RV->len, RV->len + RU->len - i - 1);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, RU->dep) + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, lastU) - ls_d(S, lastU, RU->dep) : 0.0))
                         + (aV - aU) * ls_tail(S, ru, i + 2);
-        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, RU->dep) - RU->du,
+        if (S->vof) g = VTG(g, hu + ls_d(S, u, RU->dep) - RU->du,
                                 N != RU->dep ? ls_d(S, RU->dep, lastU) + RU->du - hu - EU[i + 1] - EU[RU->len] + ls_d(S, N, Nv) - EV[0] : 0.0);
         if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, RU->dep),
                                                      ls_d(S, RU->dep, lastU) + RU->bw[i + 1].dur - ls_d(S, lastU, RU->dep) + ls_d(S, N, Nv) + RV->bw[0].dur))) {
@@ -447,8 +455,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (!(ru == rv && (j == i - 1 || j == i + 1 || j == i))) {
         g = ls_d(S, P, v) + ls_d(S, v, N) - EU[i] - EU[i + 1] + ls_d(S, Pv, u) + ls_d(S, u, Nv) - EV[j] - EV[j + 1];
         if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du - dv);
-        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, v) + ls_d(S, v, N) - EU[i] - EU[i + 1] + S->vs[v] - S->vs[u],
-                                         ls_d(S, Pv, u) + ls_d(S, u, Nv) - EV[j] - EV[j + 1] + S->vs[u] - S->vs[v]) : ls_vt2(S, ru, ru, g, 0.0);
+        if (S->vof) g = inter ? VTG(g, ls_d(S, P, v) + ls_d(S, v, N) - EU[i] - EU[i + 1] + S->vs[v] - S->vs[u],
+                                         ls_d(S, Pv, u) + ls_d(S, u, Nv) - EV[j] - EV[j + 1] + S->vs[u] - S->vs[v]) : VTG(g, g, 0.0);
         if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, v, N)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, u, Nv));
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -466,8 +474,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (x && !(ru == rv && (j >= i - 1 && j <= i + 2))) {
         g = ls_d(S, P, v) + ls_d(S, v, N2) - EU[i] - EU[i + 2] + ls_d(S, Pv, u) + ls_d(S, x, Nv) - EV[j] - EV[j + 1];
         if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx - dv);
-        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, v) + ls_d(S, v, N2) - EU[i] - EU[i + 1] - EU[i + 2] + S->vs[v] - S->vs[u] - S->vs[x],
-                                         ls_d(S, Pv, u) + EU[i + 1] + ls_d(S, x, Nv) - EV[j] - EV[j + 1] + S->vs[u] + S->vs[x] - S->vs[v]) : ls_vt2(S, ru, ru, g, 0.0);
+        if (S->vof) g = inter ? VTG(g, ls_d(S, P, v) + ls_d(S, v, N2) - EU[i] - EU[i + 1] - EU[i + 2] + S->vs[v] - S->vs[u] - S->vs[x],
+                                         ls_d(S, Pv, u) + EU[i + 1] + ls_d(S, x, Nv) - EV[j] - EV[j + 1] + S->vs[u] + S->vs[x] - S->vs[v]) : VTG(g, g, 0.0);
         if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, v, N2)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, x, Nv)) + (aV - aU) * ls_d(S, u, x);
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -483,9 +491,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
     if (x && y && !(ru == rv && (j >= i - 2 && j <= i + 2))) {
         g = ls_d(S, P, v) + ls_d(S, y, N2) - EU[i] - EU[i + 2] + ls_d(S, Pv, u) + ls_d(S, x, Ny) - EV[j] - EV[j + 2];
         if (inter) g += ls_dpen2r(S, ru, rv, RU->load, RV->load, du + dx - dv - dy);
-        if (S->vof) g += inter ? ls_vt2(S, ru, rv, ls_d(S, P, v) + EV[j + 1] + ls_d(S, y, N2) - EU[i] - EU[i + 1] - EU[i + 2] + S->vs[v] + S->vs[y] - S->vs[u] - S->vs[x],
+        if (S->vof) g = inter ? VTG(g, ls_d(S, P, v) + EV[j + 1] + ls_d(S, y, N2) - EU[i] - EU[i + 1] - EU[i + 2] + S->vs[v] + S->vs[y] - S->vs[u] - S->vs[x],
                                          ls_d(S, Pv, u) + EU[i + 1] + ls_d(S, x, Ny) - EV[j] - EV[j + 1] - EV[j + 2] + S->vs[u] + S->vs[x] - S->vs[v] - S->vs[y])
-                               : ls_vt2(S, ru, ru, g, 0.0);
+                               : VTG(g, g, 0.0);
         if (S->ra) g += (aU - 1.0) * (ls_d(S, P, v) + ls_d(S, y, N2)) + (aV - 1.0) * (ls_d(S, Pv, u) + ls_d(S, x, Ny)) + (aV - aU) * (ls_d(S, u, x) - ls_d(S, v, y));
         if (T) {
             if (!TWOK(g)) g = 0.0;
@@ -505,7 +513,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         int ca = RU->seq[a], cb = RU->seq[b], na = RU->seq[a + 1], nb = ls_city(RU, b + 1);
         g = ls_d(S, ca, cb) + ls_d(S, na, nb) - EU[a + 1] - EU[b + 1];
         if (S->ra) g += (aU - 1.0) * (ls_d(S, ca, cb) + ls_d(S, na, nb));
-        if (S->vof) g += ls_vt2(S, ru, ru, g, 0.0);
+        if (S->vof) g = VTG(g, g, 0.0);
         if (T && TWOK(g) && !FLAT(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
         else if (T) g = 0.0;
         if (g < -S->eps) {
@@ -520,7 +528,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         g = ls_d(S, u, Nv) + ls_d(S, v, N) - EU[i + 1] - EV[j + 1] + ls_penr(S, ru, headU + tailV) + ls_penr(S, rv, headV + tailU) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load);
         if (S->ra) g += (aU - 1.0) * ls_d(S, u, Nv) + (aV - 1.0) * ls_d(S, v, N) + (aU - aV) * ls_tail(S, rv, j + 2) + (aV - aU) * ls_tail(S, ru, i + 2);
         const double hu = S->vof ? RU->dc[i + 1] : 0.0, hv = S->vof ? RV->dc[j + 1] : 0.0;   // vehicles: the heads' durations
-        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, Nv) + RV->du - hv - EV[j + 1] - RU->du, hv + ls_d(S, v, N) + RU->du - hu - EU[i + 1] - RV->du);
+        if (S->vof) g = VTG(g, hu + ls_d(S, u, Nv) + RV->du - hv - EV[j + 1] - RU->du, hv + ls_d(S, v, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps) {   // the tails exchanged
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
@@ -535,7 +543,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->ra) g += (aU - 1.0) * (ls_d(S, u, v) + ls_d(S, RV->seq[0], RV->dep) - ls_d(S, RV->dep, RV->seq[0]))
                         + (aV - 1.0) * (ls_d(S, N, Nv) + (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) - ls_d(S, RU->seq[RU->len - 1], RU->dep) : 0.0))
                         + (aU - aV) * RV->dc[j + 1] / aV + (aV - aU) * ls_tail(S, ru, i + 2);
-        if (S->vof) g += ls_vt2(S, ru, rv, hu + ls_d(S, u, v) + hv - EV[0] + ls_d(S, RV->seq[0], RV->dep) - RU->du,
+        if (S->vof) g = VTG(g, hu + ls_d(S, u, v) + hv - EV[0] + ls_d(S, RV->seq[0], RV->dep) - RU->du,
                                 (N != RU->dep ? ls_d(S, RU->dep, RU->seq[RU->len - 1]) + RU->du - hu - EU[i + 1] - EU[RU->len] + ls_d(S, N, Nv)
                                               : ls_d(S, RU->dep, Nv)) - hv - EV[j + 1]);
         if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, v) + RV->fw[j + 1].dur - ls_d(S, RV->dep, RV->seq[0]) + ls_d(S, RV->seq[0], RV->dep),
@@ -562,6 +570,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 #undef FLAT2
     return 0;
 }
+#undef VT2
+#undef VTG
 
 // SWAP* (Vidal): for two routes, a customer of each exchanged, each inserted at its best place in the other route
 // (its three best insertion points, or the place the other leaves), or one customer moved to its best place in the
@@ -621,6 +631,11 @@ static inline void ls_ins3c(LS *S, int u, int r, Ins3 *I) {
 static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     Route *A = &S->R[r1], *B = &S->R[r2];
     if (A->len == 0 || B->len == 0) return 0;
+    const int va = S->vof ? S->vof[r1] : 0, vb = S->vof ? S->vof[r2] : 0;   // vehicles: as in ls_try_ (VTB: past best, not read)
+    const double VA = S->vof ? S->vd[va] : 0.0, VB = S->vof ? S->vd[vb] : 0.0, oA = S->vof ? ls_ot(S, VA) : 0.0, oB = S->vof ? ls_ot(S, VB) : 0.0;
+    const double lo = va == vb ? -oA : -(oA + oB);
+#define VT2(da, db) (va == vb ? ls_ot(S, VA + (da) + (db)) - oA : ls_ot(S, VA + (da)) - oA + ls_ot(S, VB + (db)) - oB)
+#define VTB(g, da, db) ((g) + lo >= best ? (g) + lo : (g) + VT2(da, db))
     for (int i = 0; i < A->len; i++) ls_ins3c(S, A->seq[i], r2, &I1[i]);
     for (int j = 0; j < B->len; j++) ls_ins3c(S, B->seq[j], r1, &I2[j]);
     double best = -S->eps, *remB = S->sw, *pnB = S->sw + S->nc + 1;   // per customer of B: its removal's saving, its neighbours' distance
@@ -655,12 +670,12 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
             const double lu = inpl_u < I1[i].c[0] ? inpl_u : I1[i].c[0], lv = inpl_v < I2[j].c[0] ? inpl_v : I2[j].c[0];
             double bound = -rem_u - rem_v + pen + lu + lv;
             const double sw = S->vof ? S->vs[v] - S->vs[u] : 0.0;   // vehicles: the service A gains (the overtime rises with the durations, so the bound's are a bound)
-            if (S->vof) bound += ls_vt2(S, r1, r2, lv - rem_u + sw, lu - rem_v - sw);
+            if (S->vof) bound = VTB(bound, lv - rem_u + sw, lu - rem_v - sw);
             if (bound >= best) continue;
             int pu, pv;
             const double iu = ls_best_ins(S, u, B, &I1[i], j, pnB[j], &pu), iv = ls_best_ins(S, v, A, &I2[j], i, pnA, &pv);
             double g = -rem_u - rem_v + pen + iu + iv;
-            if (S->vof) g += ls_vt2(S, r1, r2, iv - rem_u + sw, iu - rem_v - sw);
+            if (S->vof) g = VTB(g, iv - rem_u + sw, iu - rem_v - sw);
             if (g < best) { best = g; bi = i; bj = j; bpu = pu; bpv = pv; }
         }
     }
@@ -677,7 +692,7 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
                    + ls_penr(S, r1, A->load - S->dem[u]) + ls_penr(S, r2, B->load + S->dem[u]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r1, r2, S->dem[u]);
         if (S->rf) g += ls_fx(S, r1, A->len, A->len - 1);
         if (S->ra) g += (aA - 1.0) * ls_d(S, Pu, Nu);
-        if (S->vof) g += ls_vt2(S, r1, r2, ls_d(S, Pu, Nu) - A->e[i] - A->e[i + 1] - S->vs[u], I1[i].c[0] + S->vs[u]);
+        if (S->vof) g = VTB(g, ls_d(S, Pu, Nu) - A->e[i] - A->e[i + 1] - S->vs[u], I1[i].c[0] + S->vs[u]);
         if (g < best) { best = g; bi = i; bj = -1; bpu = I1[i].p[0]; reloc = 1; }
     }
     for (int j = 0; j < B->len; j++) {
@@ -689,7 +704,7 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
 #endif
                    + ls_penr(S, r2, B->load - S->dem[v]) + ls_penr(S, r1, A->load + S->dem[v]) - ls_penr(S, r1, A->load) - ls_penr(S, r2, B->load) + ls_ddep(S, r2, r1, S->dem[v]);
         if (S->rf) g += ls_fx(S, r2, B->len, B->len - 1);
-        if (S->vof) g += ls_vt2(S, r1, r2, I2[j].c[0] + S->vs[v], pnB[j] - B->e[j] - B->e[j + 1] - S->vs[v]);
+        if (S->vof) g = VTB(g, I2[j].c[0] + S->vs[v], pnB[j] - B->e[j] - B->e[j + 1] - S->vs[v]);
         if (g < best) { best = g; bj = j; bi = -1; bpv = I2[j].p[0]; reloc = 2; }
     }
     if (bi < 0 && bj < 0) return 0;
@@ -717,6 +732,8 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     ls_update(S, r1); ls_update(S, r2); S->moves++;
     return 1;
 }
+#undef VT2
+#undef VTB
 
 #include "route_arcs.c"
 
