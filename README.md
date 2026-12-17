@@ -263,7 +263,7 @@ them; the result is the best of them. Projects, facility location and the p-medi
 ## Each class against its own solver
 
 The claim PFA is built to test: one solver, with the problem mapped to its native state and moves, matches or beats
-the best solver of each class of hard problem at equal wall time on one core. What carries over is the loop, a kernel
+the best solver of each class of hard problem at equal CPU on one core. What carries over is the loop, a kernel
 run cold, restarts that keep what the best state has, a fold of two states, and one budget number. The kernel is the
 move the class demands, usually the one its best solver uses (the measurements live with the problem sets):
 
