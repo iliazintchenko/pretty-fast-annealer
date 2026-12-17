@@ -583,8 +583,9 @@ an import: tabu searches over swaps one item above the local best's size, its de
 With `continuous`, flagged variables are real and move exactly. Where a variable is outside 0-1 the walk restarts
 from the best after a stall fitted to its last descent, three objective variables first made one unit
 cheaper (`BINARY_STALL`, `BINARY_KICKS`). A program of parity rows (each "=" with one slack of coefficient ±2 in no
-other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`); a cover whose variables are
-0-1 or fixed by their bounds goes to `setcover()` like any other, and an independent set (every row x_u + x_v <= 1,
+other row, the rest 0-1 terms) is solved exactly by elimination mod 2 (`BINARY_PARITY`; past `cpu_limit` its best
+point so far, the search without one); a cover whose variables are 0-1 or fixed by their bounds goes to `setcover()`
+like any other, and an independent set (every row x_u + x_v <= 1,
 one negative cost) to `cover()` on its conflict graph, the set the cover's complement. An integer program with a
 variable outside 0-1 of nonzero cost in an "=" row of integers has its defined integers (a variable outside 0-1 fixed
 by such a row whose other coefficients and side its coefficient divides) first substituted out of the cost and the

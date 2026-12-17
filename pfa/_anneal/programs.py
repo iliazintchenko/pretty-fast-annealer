@@ -519,7 +519,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         cost = float(problem.cost @ x)
         whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
         return (int(round(cost)) if whole else cost), x, None if bound is None else bound + (int(round(off)) if whole else off)
-    par = _parity_solve(problem) if BINARY_PARITY else None
+    par = _parity_solve(problem, lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit) if BINARY_PARITY else None
     if par is not None:
         if books is not None:
             books.update(path="parity")
@@ -784,10 +784,12 @@ def _aggregate(c, rows, lo, up, cont):
     return cost[keep], out, (lo2, up2), cont[keep], off, post
 
 
-def _parity_solve(problem):
+def _parity_solve(problem, late):
     """a program of parity rows (_Binary.parity) solved exactly: the rows mod 2 by Gauss-Jordan elimination over bit sets,
     then every point of the solution space (Gray code order, one basis vector a step) priced; the cheapest whose slacks
-    are in their bounds. None: not such a program, or the space above 2^BINARY_PARITY points; False: no point."""
+    are in their bounds. None: not such a program, or the space above 2^BINARY_PARITY points; False: no point. late()
+    (the CPU limit passed) is read at each row and every 256 points: then the cheapest point so far, None without one
+    (the search takes the program, as after any setup past the limit)."""
     par = problem.parity()
     if par is None:
         return None
@@ -795,6 +797,8 @@ def _parity_solve(problem):
     pos = np.full(problem.n, -1); pos[xs] = np.arange(len(xs))
     piv, mask = {}, 0   # pivot column -> its row, a bit set over the 0-1 variables, the right-hand side's parity at bit len(xs)
     for (v, a), b in zip(rows, problem.rhs):
+        if late():
+            return None
         r = sum(1 << int(pos[u]) for u, q in zip(v, a) if int(q) % 2) | ((int(b) % 2) << len(xs))
         t = r & mask   # reduced rows hold no other pivot column, so each pivot of r is cleared once
         while t:
@@ -828,6 +832,10 @@ def _parity_solve(problem):
 
     best, bx, x, cost = np.inf, None, x0.copy(), float(cx @ x0)
     for g in range(1 << len(free)):
+        if g & 255 == 0 and g and late():
+            if bx is None:
+                return None
+            break
         if g:
             k = (g & -g).bit_length() - 1   # Gray code: basis vector k flips
             m = basis[k] == 1

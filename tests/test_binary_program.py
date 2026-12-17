@@ -398,4 +398,18 @@ try:
 except ValueError:
     pass
 print("no unit of work for the LP tree: the pipeline skipped at num_steps 1-12 (257 binaries), lptree() refuses it")
+# cpu_limit read by the parity path: 1000 parity rows in echelon form over 1016 0-1 variables (2^16 points, about a
+# second of elimination and enumeration) at 0.05 s: its best point so far, or the search without one
+g = np.random.default_rng(77); m_ = 1000
+R = [(sorted({i, min(i + 1, m_ - 1)} | set((m_ + g.choice(16, 2, replace=False)).tolist())) + [m_ + 16 + i], None, "=",
+      int(g.integers(0, 2))) for i in range(m_)]
+R = [(v, [1] * (len(v) - 1) + [-2], s, b) for v, _, s, b in R]
+C = np.concatenate([g.integers(1, 9, m_ + 16), np.zeros(m_, dtype=np.int64)])
+lo, up = np.zeros(2 * m_ + 16), np.concatenate([np.ones(m_ + 16), np.full(m_, np.inf)])
+t = time.process_time()
+k, xx, _ = pfa.binary_program(C, R, bounds=(lo, up), seed=1, cpu_limit=0.05)
+spent = time.process_time() - t
+assert k is None or feasible(C, R, xx) == k, k
+assert spent < 0.05 + 0.3, spent
+print(f"parity rows at cpu_limit 0.05: {k} in {spent:.2f} s")
 print("ok: every test passed")
