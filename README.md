@@ -1182,7 +1182,9 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   start from the LP: its Lagrangian dual by a volume algorithm gives the bound (the run's target), dives fixing
   facilities by the averaged openings give the start and a lane of their own, and facilities whose opening lifts the
   bound above the start are dropped. Single source, when few, the start's exchanges (up to two facilities closed and
-  two opened, each set bounded by its exact transportation cost) improve it before the walks.
+  two opened, each set bounded by its exact transportation cost) improve it before the walks. A dive whose rounded
+  flows descend to no feasible state is repaired (its set descended multi-source, rounded, descended until feasible);
+  with capacities that tight, a second kick lane of its own stream takes the multi-source relaxation's lane.
 - `pfa.pmedian(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the least cost and the open set of exactly
   `p` facilities, 1 ≤ `p` ≤ n − 1; the keywords are `locate()`'s.
 - `pfa.pcenter(costs, p, *, num_steps, seed, cpu_limit, target, books)`: the p-center, the least largest distance from

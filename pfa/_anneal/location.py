@@ -571,6 +571,7 @@ CFLP_EXACT = 4                  # multi-source: the screened flips solved exactl
 CFLP_RELAX = 0.5                # single source: > 0, a lane spends this share of its slices on the multi-source walk and descends from its open sets
 CFLP_RELAX_LANE = 3             # that lane (1 to 3)
 CFLP_MSTALL = 10                # multi-source: a descent's stall in steps
+CFLP_REPAIR = 40                # single source: a dive's repair, at most this many descents (CFLP_STALL each)
 CFLP_LP_ITERS = 600             # the LP's Lagrangian dual: volume steps at the root
 CFLP_DIVES, CFLP_DIVE_TOP = 4, 3  # dives from the root prices; after the first, the facility opened drawn among the top
 CFLP_DIVE_ITERS = 60            # a dive's volume steps a round
@@ -597,10 +598,11 @@ def _cflp_arrays(f, s, d, c, ss):
     return near, K, Ks, rnp, rn, byf
 
 
-def _cflp_dive(hl, hm, hc, n, m, ub, top, seed):
+def _cflp_dive(hl, hm, hc, n, m, ub, top, seed, tight=None):
     """a dive (cflp.c) made a state: single source (hc given), the transportation's flows, each customer at its largest,
-    descended; multi-source, the open set descended. Returns (cost, state); (inf, None) when the run's end (cflp.c's cap)
-    refuses a part before the descent."""
+    descended; when that finds no feasible state, the open set descended multi-source, its flows rounded and descended
+    until one is (at most CFLP_REPAIR descents; tight[0] set True when given); multi-source, the open set descended.
+    Returns (cost, state); (inf, None) when the run's end (cflp.c's cap) refuses a part before the descent."""
     o, r0 = np.zeros(n, dtype=np.uint8), _lib.pfa_cap_refused()
     cut = lambda: _lib.pfa_cap_refused() != r0
     _lib.pfa_cflg_dive(hl, CFLP_DIVE_ITERS, ub, CFLP_DIVE_LO, CFLP_DIVE_HI, top, seed, o)
@@ -611,7 +613,19 @@ def _cflp_dive(hl, hm, hc, n, m, ub, top, seed):
         if not cut(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
         if cut():
             return np.inf, None
-        _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
+        e = _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
+        if e >= 1 << 60 and not cut():   # none feasible: the set descended multi-source, rounded, descents until one is
+            if tight is not None:
+                tight[0] = True
+            _lib.pfa_cflms_load(hm, o)
+            if not cut(): _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
+            if not cut(): _lib.pfa_cflms_held(hm, fl)
+            if not cut(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+            for _ in range(CFLP_REPAIR):
+                if cut() or _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP) < 1 << 60:
+                    break
+            if cut():
+                return np.inf, None
         y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
         return (float(e) if e < 1 << 60 else np.inf), y
     _lib.pfa_cflms_load(hm, o)
@@ -660,12 +674,12 @@ def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, se
         _lib.pfa_cflms_free(hm); _lib.pfa_cflp_free(hc)
 
 
-def _cflp_lp(f, s, d, c, ss, seed, stop):
+def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
     """cflp's LP: its Lagrangian dual (cflp.c) for the bound, dives from its prices to open sets, each made a state
     (single source: the transportation's flows, each customer at its largest, descended) and the best kept. A facility
     whose opening raises the bound above the best (less one when single source) is dropped unless the best opens it.
-    stop (process CPU, or None) ends the volume steps and the dives (past it none begins). Returns (bound, (cost, best
-    state over all facilities), the facilities kept)."""
+    stop (process CPU, or None) ends the volume steps and the dives (past it none begins). tight: _cflp_dive's flag.
+    Returns (bound, (cost, best state over all facilities), the facilities kept)."""
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
@@ -683,7 +697,7 @@ def _cflp_lp(f, s, d, c, ss, seed, stop):
                 break
             if q == 1:
                 lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, best[0])
-            e, y = _cflp_dive(hl, hm, hc, n, m, best[0], 1 if q == 0 else CFLP_DIVE_TOP, int(seed) * 7919 + q)
+            e, y = _cflp_dive(hl, hm, hc, n, m, best[0], 1 if q == 0 else CFLP_DIVE_TOP, int(seed) * 7919 + q, tight)
             if e < best[0]:
                 best = (e, y)
         if CFLP_DIVES == 1 and np.isfinite(best[0]):
@@ -719,9 +733,10 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     touch (so a group gives each of its facilities the other state's load and count exactly), that the other state
     has lower; a hybrid is descended. Lane CFLP_RELAX_LANE (with CFLP_RELAX > 0) runs the multi-source walk below for
     CFLP_RELAX of its slices; each new best open set's flows, each customer at its largest, are descended single-source,
-    else a kick from the lane's own best. Every start is a greedy open set (facilities priced by opening cost plus the
-    unserved customers they would take, cheapest a unit first, over the demand taken; one of the 3 least opened at
-    random) with the customers, largest first, at their cheapest open facility with room.
+    else a kick from the lane's own best. With tight capacities (a dive of the LP below needed its repair) that lane is
+    a second kick lane instead, of its own stream. Every start is a greedy open set (facilities priced by opening cost
+    plus the unserved customers they would take, cheapest a unit first, over the demand taken; one of the 3 least
+    opened at random) with the customers, largest first, at their cheapest open facility with room.
     Multi-source (single_source False): a customer's demand may be split. The state is the open set; for a fixed open
     set the serving cost is the transportation problem, solved exactly (costs per unit of demand c_ij / d_j; overflow
     pushed along shortest residual paths). A walk is a flip tabu search: every flip screened by an estimate from the
@@ -730,8 +745,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     Before the walks, the LP (cflp.c's pfa_cflg_*): its Lagrangian dual (the assignment rows relaxed, each facility a
     continuous knapsack) by a volume algorithm, its best value the bound; CFLP_DIVES dives from its prices, each begun
     within CFLP_LP_CPU of cpu_limit (facilities fixed open or closed by the averaged y, the dual solved again), each
-    open set made a state (single source: the transportation's flows, each customer at its largest, descended) and
-    the best walk 0's start. A facility whose
+    open set made a state (single source: the transportation's flows, each customer at its largest, descended; when
+    that reaches no feasible state, the open set descended multi-source, its flows rounded the same way and descended
+    until one is, at most CFLP_REPAIR descents) and the best walk 0's start. A facility whose
     opening lifts the bound above that start (less one, single source) is dropped unless the start opens it; the
     bound, rounded up when single source, is the run's target. Single source, the start is then improved by its open
     set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
@@ -762,7 +778,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     c = np.ascontiguousarray(c, dtype=np.int64)
     f0, s0, c0, n0 = f, s, c, len(f)
     ss = bool(single_source)
-    lb, start, keep = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None)
+    tight = [False]   # set when a dive's rounded state reaches no feasible state and _cflp_dive's repair makes it
+    lb, start, keep = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None, tight)
     f, s, c = (np.ascontiguousarray(v[keep]) for v in (f, s, c))
     goal = (float(np.ceil(lb - 1e-9 * abs(lb))) if ss else lb + 1e-9 * abs(lb)) if np.isfinite(lb) else None
     if goal is not None:
@@ -816,8 +833,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             h0.append(h)
         return h
 
-    def kicker():
-        h, i = opened(3)
+    def kicker(q=3):
+        h, i = opened(q)
 
         def go(e, x, rng, left):
             w0, bx, be = L("work")(h), x, e
@@ -933,10 +950,13 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         return [_Move(go, cut=True, own=lambda: own[0])]
 
     special = {1: kicker}
-    if ss:   # the kick, the fold, the dives and the relaxation's open sets in lanes 1 to 4 (the relaxation's at CFLP_RELAX_LANE)
+    if ss:   # the kick, the fold, the dives and the relaxation's open sets in lanes 1 to 4 (the relaxation's at
+             # CFLP_RELAX_LANE; with tight capacities a second kick there)
         moves = [kicker, folder, diver]
         if CFLP_RELAX > 0:
             moves.insert(CFLP_RELAX_LANE - 1, relaxer)
+        if tight[0]:   # tight capacities: a second kick lane, of its own stream, in the relaxation's place
+            moves[CFLP_RELAX_LANE - 1:CFLP_RELAX_LANE - 1 + (CFLP_RELAX > 0)] = [lambda: kicker(43)]
         special = {k + 1: g for k, g in enumerate(moves)}
     else:
         special = {1: kicker, 2: diver}
