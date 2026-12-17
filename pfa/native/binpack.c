@@ -35,7 +35,13 @@ typedef struct {
     uint64_t *dp;             // the pack's reachable sums, one row per item
     uint64_t rng;
     long work, drops, folds, fold_falls;
+    long end; int stop;       // the call's end (cap_open; LONG_MAX outside a slice or fold); a step stopped at it
 } Bin;
+
+// The run's end in a slice (common.c's cap): work is checked against the call's end before it is done. BIN_FITS: c more
+// fits (else the refusal is counted and the step stops: B->stop, nothing more moved); BIN_PAY: the same, and charged.
+#define BIN_FITS(B, c) (cap_fits((B)->work, (c), (B)->end) ? 1 : ((B)->stop = 1, 0))
+#define BIN_PAY(B, c) (BIN_FITS(B, c) ? ((B)->work += (c), 1) : 0)
 
 static inline long bin_ov(const Bin *B, long l) { return l > B->C ? l - B->C : 0; }
 
@@ -82,6 +88,7 @@ static void bin_found(Bin *B) {
     for (int b = 1; b < B->k; b++) if (B->load[b] < B->load[lb]) lb = b;
     int cnt = 0;
     for (int i = 0; i < B->n; i++) if (B->bin[i] == lb) B->tmp[cnt++] = i;
+    if (!BIN_FITS(B, (long)cnt * (B->k - 1) + B->n)) return;   // the drop past the end: the packing stays at k bins
     int last = B->k - 1;   // the last bin takes the dropped bin's index
     for (int i = 0; i < B->n; i++) if (B->bin[i] == last) B->bin[i] = lb;
     B->load[lb] = B->load[last]; B->load[last] = 0;
@@ -100,6 +107,7 @@ static int bin_split(Bin *B) {
     if (B->F > 2L * C) return 0;
     for (int i = 0; i < n; i++) if (B->bin[i] < 0) { if (m == BIN_PACK_MAX) return 0; S[m++] = i; }
     if (!m) return 0;
+    if (!BIN_FITS(B, (long)m * words + n)) return 0;
     uint64_t *dp = B->dp;
     memset(dp, 0, sizeof(uint64_t) * words);
     dp[0] = 1;
@@ -143,6 +151,7 @@ static void bin_drop_partial(Bin *B) {
         for (int b = 1; b < B->k; b++) if (B->load[b] < B->load[lb]) lb = b;
         int cnt = 0;
         for (int i = 0; i < n; i++) if (B->bin[i] == lb) B->tmp[cnt++] = i;
+        if (!BIN_FITS(B, (long)cnt * (B->k - 1) + n)) break;   // this drop past the end: the packing stays
         int last = B->k - 1;
         for (int i = 0; i < n; i++) if (B->bin[i] == last) B->bin[i] = lb;
         B->load[lb] = B->load[last]; B->load[last] = 0;
@@ -152,7 +161,7 @@ static void bin_drop_partial(Bin *B) {
         B->drops++;
         B->work += n;
     }
-    if (B->k == 0 && (used = bin_split(B))) {   // no bin left: the split is the whole search
+    if (!B->stop && B->k == 0 && (used = bin_split(B))) {   // no bin left: the split is the whole search
         if (used < B->kb) { B->kb = used; memcpy(B->best, B->bin, sizeof(int) * n); }
         for (int i = 0; i < n; i++) B->bin[i] = -1;
     }
@@ -161,14 +170,15 @@ static void bin_drop_partial(Bin *B) {
 
 // the region move on two bins: the items of overflowing bin a and of bin b (la + lb <= 2C, at most BIN_PAIR_MAX items)
 // split exactly by enumeration, b taking the fullest subset that leaves neither bin overflowing; bins b tried from a
-// random start, the first that splits is applied (its items tabu). Returns 1 when applied.
+// random start, the first that splits is applied (its items tabu). Returns 1 when applied (0 also when stopped at the
+// end: B->stop).
 #define BIN_PAIR_MAX 20
 static int bin_pair(Bin *B, int a) {
     int n = B->n, k = B->k, C = B->C, *bin = B->bin, *load = B->load;
     const int *w = B->w;
     int ia[BIN_PAIR_MAX], na = 0;
+    if (!BIN_PAY(B, n)) return 0;
     for (int i = 0; i < n && na <= BIN_PAIR_MAX; i++) if (bin[i] == a) { if (na == BIN_PAIR_MAX) { na++; break; } ia[na++] = i; }
-    B->work += n;
     if (na > BIN_PAIR_MAX) return 0;
     int s0 = rng_below(&B->rng, k);
     for (int r = 0; r < k; r++) {
@@ -176,11 +186,12 @@ static int bin_pair(Bin *B, int a) {
         if (b == a || (long)load[a] + load[b] > 2L * C) continue;
         int S[BIN_PAIR_MAX], m = na;
         memcpy(S, ia, sizeof(int) * na);
+        if (!BIN_PAY(B, n)) return 0;
         for (int i = 0; i < n && m <= BIN_PAIR_MAX; i++) if (bin[i] == b) { if (m == BIN_PAIR_MAX) { m++; break; } S[m++] = i; }
-        B->work += n;
         if (m > BIN_PAIR_MAX) continue;
         long T = (long)load[a] + load[b], lo = T - C, bx = -1;
         unsigned bm = 0, top = 1u << m;
+        if (!BIN_PAY(B, top)) return 0;
         long sum = 0;
         for (unsigned g = 1; g < top; g++) {   // Gray code: one item in or out per step
             int t = __builtin_ctz(g);
@@ -188,7 +199,6 @@ static int bin_pair(Bin *B, int a) {
             sum += (gm >> t & 1) ? w[S[t]] : -w[S[t]];
             if (sum >= lo && sum <= C && sum > bx) { bx = sum; bm = gm; if (sum == C) break; }
         }
-        B->work += top;
         if (bx < 0) continue;
         long ten = B->tmin + rng_below(&B->rng, B->trange + m);
         long F0 = bin_ov(B, load[a]) + bin_ov(B, load[b]);
@@ -218,10 +228,10 @@ static void bin_step(Bin *B) {
     const int *w = B->w;
     int *bin = B->bin, *load = B->load;
     int one = -1, nb = 0;
+    if (!BIN_PAY(B, k)) return;   // each part of the iteration paid before it is read (BIN_PAY): none moves an item
     for (int b = 0; b < k; b++) if (load[b] > C && rng_below(&B->rng, ++nb) == 0) one = b;
-    B->work += k;
+    if (!BIN_PAY(B, n)) return;
     for (int i = 0; i < n; i++) if (one >= 0 ? bin[i] == one : load[bin[i]] > C) B->ov_items[no++] = i;
-    B->work += n;
     long bd = 1L << 60, bg = 0; int bi = -1, bj = -1, bi2 = -1, bb = -1, ties = 0;
     long it = B->it;
 #define CAND(d, A, LA, I, J, I2, BB) do { long d_ = (d), g_ = 0; \
@@ -234,13 +244,14 @@ static void bin_step(Bin *B) {
         long la = load[a], oa = la - C;
         int ti = B->tabu[i] > it;
         long da = bin_ov(B, la - w[i]) - oa;
+        if (!BIN_PAY(B, k)) return;
         for (int b = 0; b < k; b++) {
             if (b == a) continue;
             long d = da + bin_ov(B, load[b] + w[i]) - bin_ov(B, load[b]);
             if (ti && B->F + d >= B->Fb) continue;
             CAND(d, a, la, i, -1, -1, b);
         }
-        B->work += k;
+        if (!BIN_PAY(B, n)) return;
         for (int j = 0; j < n; j++) {
             int b = bin[j];
             if (b == a || w[j] >= w[i]) continue;
@@ -248,12 +259,12 @@ static void bin_step(Bin *B) {
             if ((ti || B->tabu[j] > it) && B->F + d >= B->Fb) continue;
             CAND(d, a, la, i, j, -1, b);
         }
-        B->work += n;
         for (int y = x + 1; y < no; y++) {
             int i2 = B->ov_items[y];
             if (bin[i2] != a) continue;
             long wp = w[i] + w[i2];
             int tp = ti || B->tabu[i2] > it;
+            if (!BIN_PAY(B, n)) return;
             for (int j = 0; j < n; j++) {
                 int b = bin[j];
                 if (b == a || w[j] >= wp) continue;
@@ -261,14 +272,17 @@ static void bin_step(Bin *B) {
                 if ((tp || B->tabu[j] > it) && B->F + d >= B->Fb) continue;
                 CAND(d, a, la, i, j, i2, b);
             }
-            B->work += n;
         }
     }
 #undef CAND
     B->it++;
-    if (bd >= 0 && no && bin_pair(B, bin[B->ov_items[rng_below(&B->rng, no)]])) {
-        if (B->F == 0) bin_found(B);
-        return;
+    if (bd >= 0 && no) {
+        const int paired = bin_pair(B, bin[B->ov_items[rng_below(&B->rng, no)]]);
+        if (B->stop) return;
+        if (paired) {
+            if (B->F == 0) bin_found(B);
+            return;
+        }
     }
     if (bi < 0) return;   // every move tabu: the iteration passes
     int a = bin[bi], ten = B->tmin + rng_below(&B->rng, B->trange + no);
@@ -292,6 +306,7 @@ static long bin_pack_one(Bin *B, int b) {
     int nt = 0;
     for (int x = 0; x < B->nu && m < BIN_PACK_MAX; x++) { S[m++] = B->ub[B->nu - 1 - x]; nt++; }   // the trash's largest
     if (!nt) return 0;
+    if (!BIN_FITS(B, (long)m * words)) return 0;
     uint64_t *dp = B->dp;
     memset(dp, 0, sizeof(uint64_t) * words);
     dp[0] = 1;
@@ -326,6 +341,7 @@ static long bin_pack_one(Bin *B, int b) {
 
 // the trash's items by increasing size into ub (nu); with tabu, those not tabu only
 static void bin_trash(Bin *B, int all) {
+    if (!BIN_PAY(B, B->n)) return;
     int nu = 0;
     for (int i = 0; i < B->n; i++) if (B->bin[i] < 0 && (all || B->tabu[i] <= B->it)) B->ub[nu++] = i;
     for (int x = 1; x < nu; x++) {
@@ -334,7 +350,6 @@ static void bin_trash(Bin *B, int all) {
         B->ub[y] = v;
     }
     B->nu = nu;
-    B->work += B->n;
 }
 
 // every bin packed against the trash, in a random order
@@ -342,9 +357,9 @@ static void bin_pack_all(Bin *B) {
     int k = B->k, *ord = B->ord;
     for (int b = 0; b < k; b++) ord[b] = b;
     for (int b = k - 1; b > 0; b--) { int r = rng_below(&B->rng, b + 1), t = ord[b]; ord[b] = ord[r]; ord[r] = t; }
-    for (int x = 0; x < k && B->F > 0; x++) {
+    for (int x = 0; x < k && B->F > 0 && !B->stop; x++) {
         bin_trash(B, 1);
-        bin_pack_one(B, ord[x]);
+        if (!B->stop) bin_pack_one(B, ord[x]);
     }
     if (B->F < B->Fb) B->Fb = B->F;
 }
@@ -357,6 +372,7 @@ static void bin_pstep(Bin *B) {
     const int *w = B->w;
     int *bin = B->bin, *load = B->load;
     bin_trash(B, 0);
+    if (B->stop) return;
     int nu = B->nu, *ub = B->ub, np = 0;
     // the pairs of trash items by increasing sum (insertion into a sorted list: nu is small)
     for (int x = 0; x < nu && x < BIN_PACK_MAX; x++)
@@ -367,15 +383,15 @@ static void bin_pstep(Bin *B) {
             while (z > 0 && B->ps[z - 1] > v) { B->ps[z] = B->ps[z - 1]; B->pi[z] = B->pi[z - 1]; B->pj[z] = B->pj[z - 1]; z--; }
             B->ps[z] = v; B->pi[z] = ub[x]; B->pj[z] = ub[y];
         }
-    B->work += (long)np * 4 + nu;
+    if (!BIN_PAY(B, (long)np * 4 + nu)) return;   // the pairs (scratch) counted before they are read
+    if (!BIN_PAY(B, nu + np)) return;
     const long *wt = B->wt;
     for (int x = 0; x < nu; x++) B->pm[x] = x > 0 && wt[ub[B->pm[x - 1]]] > wt[ub[x]] ? B->pm[x - 1] : x;   // the last of the heaviest
     for (int z = 0; z < np; z++) { B->pw[z] = wt[B->pi[z]] + wt[B->pj[z]]; B->pmp[z] = z > 0 && B->pw[B->pmp[z - 1]] > B->pw[z] ? B->pmp[z - 1] : z; }
-    B->work += nu + np;
     // items by bin
+    if (!BIN_PAY(B, n)) return;
     for (int b = 0; b < k; b++) B->head[b] = -1;
     for (int i = n - 1; i >= 0; i--) if (bin[i] >= 0) { B->nxt[i] = B->head[bin[i]]; B->head[bin[i]] = i; }
-    B->work += n;
     long bd = 1L << 60; int bb = -1, s1 = -1, s2 = -1, t1 = -1, t2 = -1, ties = 0;
 #define PCAND(d, BB, S1, S2, T1, T2) do { long d_ = (d); \
         if (d_ < bd) { bd = d_; bb = (BB); s1 = (S1); s2 = (S2); t1 = (T1); t2 = (T2); ties = 1; } \
@@ -384,6 +400,7 @@ static void bin_pstep(Bin *B) {
     for (int b = 0; b < k; b++) {
         int cnt = 0;
         for (int i = B->head[b]; i >= 0; i = B->nxt[i]) bi[cnt++] = i;
+        if (!BIN_PAY(B, 8 * (1 + (long)cnt * (cnt + 1) / 2))) return;   // the bin's sets S, 8 each
         for (int x = -1; x < cnt; x++)
             for (int y = x < 0 ? -1 : x; y < cnt; y++) {   // S = {}, {bi[x]} (y == x) or {bi[x], bi[y]}
                 int a = x < 0 ? -1 : bi[x], c = y > x ? bi[y] : -1;
@@ -395,7 +412,6 @@ static void bin_pstep(Bin *B) {
                 lo = 0; hi = np;
                 while (lo < hi) { int md = (lo + hi) / 2; if (B->ps[md] <= cap) lo = md + 1; else hi = md; }
                 if (lo > 0) { int z = B->pmp[lo - 1]; PCAND(vs - B->pw[z], b, a, c, B->pi[z], B->pj[z]); }
-                B->work += 8;
                 if (x < 0) break;
             }
     }
@@ -413,12 +429,13 @@ static void bin_pstep(Bin *B) {
         if (B->F < B->Fb) B->Fb = B->F;
     }
     if (B->F > 0 && B->pack > 0 && B->it % B->pack == 0) bin_pack_all(B);
-    if (B->partial ? B->F <= 2L * C : B->F == 0) bin_found(B);
+    if (!B->stop && (B->partial ? B->F <= 2L * C : B->F == 0)) bin_found(B);
 }
 
 // first fit decreasing, then drops while the overflow is zero
 void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trange, int partial, int goal, int pack) {
     Bin *B = calloc(1, sizeof(Bin));
+    B->end = LONG_MAX;   // the construction is the walk's first state: no end
     B->goal = goal; B->partial = partial != 0; B->pack = pack;
     B->ub = malloc(sizeof(int) * n); B->head = malloc(sizeof(int) * n); B->nxt = malloc(sizeof(int) * n);
     long npair = (long)BIN_PACK_MAX * BIN_PACK_MAX / 2 + 1;
@@ -718,24 +735,33 @@ int pfa_bin_best(void *h, int *out) {
     return B->kb;
 }
 
-// tabu iterations until `left` more counted work or the fewest bins at the goal; returns the fewest bins
+// tabu iterations until `left` more counted work, the fewest bins at the goal or an iteration stopped at the run's end
+// (pfa_cap: no work past it); returns the fewest bins
 int pfa_bin_slice(void *h, long left) {
     Bin *B = h;
-    long until = B->work + (left > 0 ? left : 1);
-    while (B->work < until && B->k > 1 - B->partial && B->kb > B->goal) bin_step(B);
-    if (B->kb <= B->goal) return B->kb;
-    if (B->work < until) B->work = until;   // one bin left: nothing to do
+    const long w0 = B->work, until = B->work + (left > 0 ? left : 1);
+    B->end = cap_open(w0); B->stop = 0;
+    while (B->work < until && !B->stop && B->k > 1 - B->partial && B->kb > B->goal) bin_step(B);
+    if (B->kb > B->goal && !B->stop && B->work < until)   // one bin left: nothing to do
+        B->work = until < B->end ? until : B->end;
+    cap_close(B->work - w0); B->end = LONG_MAX;
     return B->kb;
 }
 
 // the fold of the current packing with other (kb_o bins, no overflow) at k = min(k, kb_o - 1) bins: the bins of both
 // without overflow, fullest first (ties at random), each taken whole when it shares no item with a bin taken, up to k;
 // the rest put back largest first by best fit. Then tabu iterations for `left` work; the current packing comes back
-// when they reached neither a lower overflow nor fewer bins. Returns 1 when the fold was kept.
+// when they reached neither a lower overflow nor fewer bins. Returns 1 when the fold was kept. No work past the
+// run's end (pfa_cap): the fold is made only where its most work fits (else refused, 0), the iterations after it stop
+// short of the end less the restore's work.
 int pfa_bin_fold(void *h, const int *other, int kb_o, long left) {
     Bin *B = h;
     int n = B->n, k0 = B->k, k = kb_o - 1 - 2 * B->partial < k0 ? kb_o - 1 - 2 * B->partial : k0;
     if (k < 1) return 0;
+    const long w0 = B->work;
+    B->end = cap_open(w0); B->stop = 0;
+    // its most work: a pass over the items per candidate bin, the loads, every item put back, the restore's loads
+    if (!BIN_FITS(B, (long)(k0 + kb_o + 2) * n + (long)n * k)) { B->end = LONG_MAX; return 0; }
     long F0 = B->F;
     memcpy(B->keep, B->bin, sizeof(int) * n);
     // candidate bins: 0 .. k0 - 1 the current's (feasible ones), k0 .. k0 + kb_o - 1 the other's
@@ -776,15 +802,21 @@ int pfa_bin_fold(void *h, const int *other, int kb_o, long left) {
     B->Fb = B->F;
     B->folds++;
     for (int i = 0; i < n; i++) B->tabu[i] = 0;
+    B->end = B->end == LONG_MAX ? LONG_MAX : B->end - n;   // room kept for the restore's loads
     if (B->partial ? B->F <= 2L * B->C : B->F == 0) bin_found(B);
     long until = B->work + (left > 0 ? left : 1);
-    while (B->work < until && B->k > 1 - B->partial && B->k >= k && B->kb > B->goal) bin_step(B);
-    if (B->k < k || B->Fb < F0 || k < k0) { B->fold_falls++; return 1; }
-    memcpy(B->bin, B->keep, sizeof(int) * n);   // back to the packing before the fold
-    B->k = k0;
-    bin_loads(B);
-    B->Fb = B->F;
-    return 0;
+    while (B->work < until && !B->stop && B->k > 1 - B->partial && B->k >= k && B->kb > B->goal) bin_step(B);
+    int kept = 1;
+    if (B->k < k || B->Fb < F0 || k < k0) B->fold_falls++;
+    else {
+        memcpy(B->bin, B->keep, sizeof(int) * n);   // back to the packing before the fold
+        B->k = k0;
+        bin_loads(B);
+        B->Fb = B->F;
+        kept = 0;
+    }
+    cap_close(B->work - w0); B->end = LONG_MAX;
+    return kept;
 }
 
 // the bins of a packing (-1 when an item has no bin in 0 .. n - 1 or a bin overflows); loads into scratch

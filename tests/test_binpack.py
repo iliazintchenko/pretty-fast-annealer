@@ -55,6 +55,15 @@ for s in range(3):
     assert k == 40, f"a perfect packing of 40 bins: {k}"
 print("perfect packings: 40 bins on 3 of 3")
 
+# num_steps: no tabu iteration, fold or drop past it once a first packing is held (first fit decreasing's 14 units
+# of work here, a full iteration 68)
+for steps in (15, 100, 1000):
+    books = {}
+    k, x = pfa.binpack(np.arange(3_500_001, 3_500_009), 10_000_000, num_steps=steps, seed=1, books=books)
+    check(np.arange(3_500_001, 3_500_009), 10_000_000, k, x)
+    assert books["spent"] <= steps, (steps, books["spent"])
+print("num_steps: none past it: ok")
+
 # the same seed and budget twice; the target
 w = rng.integers(100, 500, size=120)
 a, b = pfa.binpack(w, 1000, num_steps=50_000_000, seed=3), pfa.binpack(w, 1000, num_steps=50_000_000, seed=3)

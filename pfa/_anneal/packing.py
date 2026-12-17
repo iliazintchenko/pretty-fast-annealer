@@ -881,10 +881,11 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     BIN_LP_STEEP or more, from its second pass, each from the root LP's own dictionary, a pruned child giving way to
     the next drawn, and there the dive and the tree fix a bin of the size above C / 2 whose gap has the fewest exact
     completions, by the LP's patterns holding it.
-    num_steps is the budget in counted work (move evaluations) over all lanes; cpu_limit > 0 also ends the run after that
-    many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by default the
-    larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each item in
-    0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound), "dive" (the dive's bins),
+    num_steps is the budget in counted work (move evaluations) over all lanes, none past it once a first packing is
+    held (binpack.c checks each part of an iteration, fold or drop before it is done); cpu_limit > 0 also ends the run
+    after that many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by
+    default the larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each
+    item in 0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound), "dive" (the dive's bins),
     "rf" (the relax-and-fix's bins, when it ran), "spent", "log" ((work, bins) at each fall), "lanes" and "walks"
     (iterations, drops, folds, kept folds, work, bins and overflow now per walk).
     """
@@ -970,11 +971,11 @@ class _BinAssign(_Assign):
         bx = np.empty(self.n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
 
     def fold(self, h, e, x, left):   # the fold with the run's best, then the tabu search for the rest of the slice
-        w0 = _lib.pfa_bin_work(h)
+        w0, r0 = _lib.pfa_bin_work(h), _lib.pfa_cap_refused()   # (none after a step refused at the run's end)
         if x is not None:
             _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
         r = left - (_lib.pfa_bin_work(h) - w0)
-        if r > 0:
+        if r > 0 and _lib.pfa_cap_refused() == r0:
             _lib.pfa_bin_slice(h, r)
 
     def moves(self, k, mv):   # the walk; ahead of lane 0's the tree over the dives (_lp_tree), an idle move in the others
