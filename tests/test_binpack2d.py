@@ -1,7 +1,11 @@
 """binpack2d(): planted packings (bins cut into rectangles, so the area bound is the optimum), rotation, determinism, refusals."""
+import subprocess
+import sys
+
 import numpy as np
 
 import pfa
+from pfa import anneal
 
 
 def planted(rng, k, W, H, cuts):   # k bins each cut guillotine-wise into rectangles: k bins is optimal (the area bound)
@@ -51,4 +55,20 @@ for label, args in (("too wide", ([11], [1], 10, 10)), ("zero side", ([0], [1], 
     except ValueError:
         pass
 print("refusals: an item fitting no bin, a zero side, non-integer sizes")
+# storage follows the free rectangles a bin holds, and the overlap check is a sweep: 30,000 unit squares in a
+# 30,000 x 1 bin (one bin, the area bound) in a child process held to 3 GB of address space and 60 s, where room for
+# 4 n + 16 rectangles in each of n bins (57.6 GB) and an n x n overlap matrix were once asked for; and the check
+# refuses two items that overlap, accepts two that touch
+code = ("import resource, numpy as np, pfa; resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30)); n = 30000\n"
+        "bins, pl = pfa.binpack2d(np.ones(n, dtype=np.int64), np.ones(n, dtype=np.int64), n, 1, num_steps=10**6, seed=1)\n"
+        "assert bins == 1 and sorted(pl[:, 1].tolist()) == list(range(n)), bins\n")
+subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+one = np.array([2, 2]); touch = np.array([[0, 0, 0, 0], [0, 2, 0, 0]]); over = np.array([[0, 0, 0, 0], [0, 1, 1, 0]])
+anneal._bp2_check(touch, one, one, 4, 4, False)
+try:
+    anneal._bp2_check(over, one, one, 4, 4, False)
+    raise AssertionError("an overlap passed the check")
+except RuntimeError:
+    pass
+print("30,000 unit squares in one bin within 3 GB and 60 s; the sweep's check refuses an overlap, passes a touch")
 print("ok: every test passed")

@@ -79,12 +79,25 @@ def _bp2_check(pl, w, h, W, H, rotation):
     x0, y0, x1, y1 = pl[:, 1], pl[:, 2], pl[:, 1] + ww, pl[:, 2] + hh
     if (x0 < 0).any() or (y0 < 0).any() or (x1 > W).any() or (y1 > H).any():
         raise RuntimeError("an item outside its bin")
-    for b in np.unique(pl[:, 0]):
-        i = np.flatnonzero(pl[:, 0] == b)
-        ov = (x0[i, None] < x1[None, i]) & (x0[None, i] < x1[i, None]) & (y0[i, None] < y1[None, i]) & (y0[None, i] < y1[i, None])
-        np.fill_diagonal(ov, False)
-        if ov.any():
+    # a sweep over x per bin: the items an x crosses hold disjoint y intervals, kept sorted by their lower ends, so an
+    # item entering overlaps one of them only if it overlaps the one below or above its lower end (an item leaving at
+    # an x leaves before those entering there: touching sides do not overlap)
+    import bisect
+    n = len(pl)
+    ev = np.concatenate([np.stack([pl[:, 0], x1, np.zeros(n, dtype=np.int64), np.arange(n)], 1),
+                         np.stack([pl[:, 0], x0, np.ones(n, dtype=np.int64), np.arange(n)], 1)])
+    ev = ev[np.lexsort((ev[:, 3], ev[:, 2], ev[:, 1], ev[:, 0]))]
+    lows, ids, cur = [], [], None
+    for b, _, enter, i in ev.tolist():
+        if b != cur:
+            lows, ids, cur = [], [], b
+        k = bisect.bisect_left(lows, (int(y0[i]), i))
+        if not enter:
+            del lows[k], ids[k]
+            continue
+        if (k > 0 and y1[ids[k - 1]] > y0[i]) or (k < len(lows) and lows[k][0] < y1[i]):
             raise RuntimeError(f"two items overlap in bin {int(b)}")
+        lows.insert(k, (int(y0[i]), i)); ids.insert(k, i)
 
 
 def _bin_bound(w, C, d=None):

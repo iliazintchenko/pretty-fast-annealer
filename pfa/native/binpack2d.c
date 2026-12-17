@@ -21,13 +21,24 @@ typedef struct {
     long *used;
     int *seq2, *sol;               // a scratch order; the best packing's order (kbest bins)
     int *pl, *outq, nout;          // a decode's placement; the kick's items left out
-    int fcap, *fr, *nf;            // maximal free rectangles per bin (x, y, w, h), at most fcap a bin
+    int **fr, *fcp, *nf;           // maximal free rectangles per bin (x, y, w, h): fcp[b] of room, nf[b] held
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
 } Bp2;
 
+// bin b's free rectangles given room for at least `need` (grown by doubling, from 16)
+static int *bp2_room(Bp2 *B, int b, int need) {
+    if (need > B->fcp[b]) {
+        int c = B->fcp[b] ? B->fcp[b] : 16;
+        while (c < need) c *= 2;
+        B->fr[b] = realloc(B->fr[b], sizeof(int) * 4 * (long)c); B->fcp[b] = c;
+        if (!B->fr[b]) abort();
+    }
+    return B->fr[b];
+}
+
 // maximal rectangles: the lowest, then leftmost, free rectangle's corner that holds w x h in bin b
 static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
-    int *f = B->fr + (long)b * B->fcap * 4, nf = B->nf[b], by = B->H + 1, bx = 0;
+    int *f = B->fr[b], nf = B->nf[b], by = B->H + 1, bx = 0;
     for (int i = 0; i < nf; i++, f += 4) if (f[2] >= w && f[3] >= h && (f[1] < by || (f[1] == by && f[0] < bx))) { by = f[1]; bx = f[0]; }
     B->P.work += nf + 1;
     if (by > B->H) return 0;
@@ -36,12 +47,12 @@ static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
 }
 // w x h placed at (x, y) in bin b: every free rectangle it meets split into the parts beside it, those inside another dropped
 static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
-    int *f = B->fr + (long)b * B->fcap * 4, nf = B->nf[b], m = nf;
+    int nf = B->nf[b], m = nf, *f = bp2_room(B, b, 5 * nf);   // each rectangle met leaves at most 4 parts
     for (int i = 0; i < nf; i++) {
         int *r = f + 4 * i;
         if (r[0] >= x + w || r[0] + r[2] <= x || r[1] >= y + h || r[1] + r[3] <= y) continue;
         int p[4][4] = {{r[0], r[1], x - r[0], r[3]}, {x + w, r[1], r[0] + r[2] - x - w, r[3]}, {r[0], r[1], r[2], y - r[1]}, {r[0], y + h, r[2], r[1] + r[3] - y - h}};
-        for (int q = 0; q < 4; q++) if (p[q][2] > 0 && p[q][3] > 0 && m < B->fcap) { memcpy(f + 4 * m, p[q], sizeof p[q]); m++; }
+        for (int q = 0; q < 4; q++) if (p[q][2] > 0 && p[q][3] > 0) { memcpy(f + 4 * m, p[q], sizeof p[q]); m++; }
         r[2] = 0;   // dropped below
     }
     int k = 0;
@@ -63,7 +74,7 @@ static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
 static long bp2_decode(Bp2 *B, const int *seq, int k, int *out) {
     int K = B->K;
     long c = 0;
-    for (int b = 0; b < K; b++) { B->used[b] = 0; int *f = B->fr + (long)b * B->fcap * 4; f[0] = f[1] = 0; f[2] = B->W; f[3] = B->H; B->nf[b] = 1; }
+    for (int b = 0; b < K; b++) { B->used[b] = 0; int *f = bp2_room(B, b, 1); f[0] = f[1] = 0; f[2] = B->W; f[3] = B->H; B->nf[b] = 1; }
     for (int q = 0; q < k; q++) {
         int i = seq[q], w = B->iw[i], h = B->ih[i], placed = 0;
         for (int b = 0; b < K && !placed; b++) {
@@ -139,7 +150,7 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
     B->used = malloc(sizeof(long) * n);
     B->area = malloc(sizeof(long) * n); B->wt = malloc(sizeof(long) * n); B->seq2 = malloc(sizeof(int) * n); B->sol = malloc(sizeof(int) * n);
     B->pl = malloc(sizeof(int) * 4 * n); B->outq = malloc(sizeof(int) * n);
-    B->fcap = 4 * n + 16; B->nf = malloc(sizeof(int) * n); B->fr = malloc(sizeof(int) * 4 * (long)n * B->fcap);
+    B->nf = malloc(sizeof(int) * n); B->fr = calloc(n, sizeof(int *)); B->fcp = calloc(n, sizeof(int));
     double mean = 0;
     for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; P->ord[i] = i; }
     P->T = Tp * mean / n;
@@ -164,8 +175,10 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
 
 void pfa_bp2_free(void *h) {
     Bp2 *B = h;
+    for (int b = 0; b < B->P.n; b++) free(B->fr[b]);
     perm_release(&B->P);
-    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->outq); free(B->nf); free(B->fr);
+    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->outq); free(B->nf);
+    free(B->fr); free(B->fcp);
     free(B);
 }
 
