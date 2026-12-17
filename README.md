@@ -1026,8 +1026,10 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   multiplicity. Few pieces go to `binpack()`'s walks; many stay on the types: the dive's bins of most waste are
   released and their pieces repacked by `binpack()` aiming at the bound, then the tree over the dives runs.
 - `pfa.clique(edges, weights, num_steps, seed, vertices, books, cpu_limit)`: the largest (or heaviest) clique's size
-  or weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside a clique walk
-  (add, swap, drop; LSCC's move set, an import); a peeling bound (FastWClq's, an import) reduces the graph first.
+  or weight and the clique (0/1 per vertex). One loop runs `cover()`'s moves on the complement beside SCCWalk's search
+  (an import: add and swap sets kept along the complement's lists, strong configuration checking, drops from a random
+  half of the clique, walk perturbations); a peeling bound (FastWClq's, an import) reduces the graph first. Beyond
+  CLIQUE_DENSE complement edges the clique walk (add, swap, drop; LSCC's move set, an import) runs alone.
 - `pfa.cluster_edit(edges, n, *, num_steps, seed, cpu_limit)`: cluster editing, the fewest edge edits to disjoint
   cliques: the labels kernel with edges at -2 and one unit factor per vertex (non-edges never stored), the critical-
   clique kernel, a kick-and-repair move and lanes from a plateau walk (imports from the PACE solvers), the loop.

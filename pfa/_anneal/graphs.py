@@ -216,6 +216,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
 
 CLIQUE_WORK = 64        # the reductions' greedy growth: this many adjacency entries read per adjacency entry
 CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many edges is searched with the complement's covers
+CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: SCCWalk's dense rule and the weighted exchange's lead
 
 
 def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
@@ -226,10 +227,13 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
     cliques and peel every vertex whose weight plus its kept neighbours' cannot exceed the best clique's; the kept
     vertices (the kernel) hold every heavier clique. An empty kernel proves the greedy clique optimal. Otherwise a clique
     of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges, one loop
-    (_cover's, weighted when weights are given) runs the complement's cover moves beside the clique walk (clique.c: adds,
-    swaps and drops on the clique, read from the neighbours of its members) for num_steps; above, the walk alone runs
-    (_clique_walk). The best replaces the greedy clique when heavier. cpu_limit > 0 also ends the run after that many
-    seconds of process CPU from the call, read after each sixteenth of a slice. books, a dict when given,
+    (_cover's, weighted when weights are given) runs the complement's cover moves beside SCCWalk's search (clique.c's
+    pfa_sccw_*, an import: add and swap sets kept along the complement's lists, strong configuration checking, drops
+    from a random half of the clique, walk perturbations, restarts; on a kernel of density CLIQUE_DENSE_RULE or more,
+    its dense rule and the weighted exchange's lead) for num_steps; above, the clique walk alone runs
+    (_clique_walk: adds, swaps and drops read from the neighbours of the clique's members). The best replaces the greedy
+    clique when heavier. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call, read
+    after each sixteenth of a slice and inside SCCWalk's slices. books, a dict when given,
     gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
     clique one 0/1 per vertex.
     """
@@ -278,12 +282,15 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
         else:   # the walk beside the complement's cover moves, in one loop
             cu, cv = cu.astype(np.int32), cv.astype(np.int32)
             koff, kadj = _clique_csr(k, pu, pv)
-            run = _lib.pfa_cwalk_open(k, koff, kadj, wk, int(g.integers(1, 2**63)))
+            coff, cadj = _clique_csr(k, cu, cv)
+            dense = 2 * len(pu) >= CLIQUE_DENSE_RULE * k * (k - 1)
+            run = _lib.pfa_sccw_open(k, koff, kadj, coff, cadj, wk, int(dense), int(g.integers(1, 2**63)))
+            _lib.pfa_sccw_deadline(run, until)
             try:
                 _, c = _cover(k, cu, cv, num_steps, seed, 0, books, vw=None if weights is None else wk,
-                              extra=[_cwalk_move(run)], until=until)
+                              extra=[_cwalk_move(run, "sccw")], until=until, lead=dense)
             finally:
-                _lib.pfa_cwalk_close(run)
+                _lib.pfa_sccw_close(run)
             indep = np.asarray(c) == 0
     if int(wk[indep].sum()) > L:
         x[:] = 0
@@ -609,23 +616,25 @@ def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
     return np.asarray(x, dtype=np.int32)
 
 
-def _cwalk_move(run):
-    """The clique walk `run` as a move of the loop over the complement's covers."""
-    best = np.empty(_lib.pfa_cwalk_size(run), dtype=np.int32)
+def _cwalk_move(run, pre="cwalk"):
+    """The clique walk `run` (pfa_<pre>_*: the clique walk, or SCCWalk's search "sccw") as a move of the loop over the
+    complement's covers."""
+    lib = lambda nm: getattr(_lib, f"pfa_{pre}_{nm}")
+    best = np.empty(lib("size")(run), dtype=np.int32)
 
     def step(size, x, rng, left):
-        w0 = _lib.pfa_cwalk_counted(run)
-        b = _lib.pfa_cwalk_slice(run, int(left))
-        work = _lib.pfa_cwalk_counted(run) - w0
+        w0 = lib("counted")(run)
+        b = lib("slice")(run, int(left))
+        work = lib("counted")(run) - w0
         if b < size:
-            _lib.pfa_cwalk_best(run, best)
+            lib("best")(run, best)
             return int(b), best.copy(), work
         return size, x, work
 
     def taken(size, x, rng):
-        w0 = _lib.pfa_cwalk_counted(run)
-        t = _lib.pfa_cwalk_take(run, np.ascontiguousarray(x, dtype=np.int32))
-        return t, _lib.pfa_cwalk_counted(run) - w0
+        w0 = lib("counted")(run)
+        t = lib("take")(run, np.ascontiguousarray(x, dtype=np.int32))
+        return t, lib("counted")(run) - w0
     return _Move(step, take=taken, cut=True)
 
 
@@ -674,16 +683,18 @@ class _KernelSubset(_Subset):
             self.after()
 
 
-def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False, until=0.0):
+def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False, until=0.0,
+           lead=True):
     """cover()'s search on the graph of V vertices and the unique edges (eu[i], ev[i]), eu[i] < ev[i], in order. start,
     when given, is a cover (one 0/1 per vertex) used as the loop's first state in place of the greedy cover, taken by
     every move at its first slice; budget, when given, is the loop's budget in counted work in place of num_steps times
     one exchange step's. vw, when given, the vertex weights: _wsearch's run instead. extra: further moves of the loop on
-    the same covers (clique()'s walk). alone: the exchange is the loop's only move (with extra's). until > 0: the process
+    the same covers (clique()'s walk). alone: the exchange is the loop's only move (with extra's). lead: with weights,
+    whether the weighted exchange leads (_wsearch). until > 0: the process
     CPU at which the loop ends, read after each sixteenth of a slice; or a function of the run's counted work so far
     and one exchange step's work giving that CPU, read there each time (_deadline). Returns (size, cover)."""
     if vw is not None:
-        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra, until)
+        return _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra, until, lead)
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
@@ -755,13 +766,13 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     return int(c.result), np.asarray(x, dtype=np.int32)
 
 
-def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0):
+def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0, lead=True):
     """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
-    of the budget, then the loop over the weighted region move (wcover.c) from the exchange's best; the size is the
-    cover's weight. From the greedy cover (no start) and with no extra moves, the region move's queue first holds every
-    vertex in random order (a first descent before the first kick). until > 0, a process CPU deadline (or _cover's
-    deadline function, the exchange then sized by its horizon): the exchange ends at 1 / WCOVER_LEAD of the time left at
-    its start, the loop at until. Returns (weight, cover)."""
+    of the budget (none when lead is false), then the loop over the weighted region move
+    (wcover.c) from the exchange's best; the size is the cover's weight. From the greedy cover (no start) and with no
+    extra moves, the region move's queue first holds every vertex in random order (a first descent before the first
+    kick). until > 0, a process CPU deadline (or _cover's deadline function, the exchange then sized by its horizon):
+    the exchange ends at 1 / WCOVER_LEAD of the time left at its start, the loop at until. Returns (weight, cover)."""
     E = len(eu)
     if start is None:
         first = np.empty(V, dtype=np.int32)
@@ -776,10 +787,12 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         if budget is None:   # num_steps exchange steps
             _report(per=sw)
         budget = min(int(num_steps) * sw, 2**62) if budget is None else int(budget)
-        if until:   # in sixteenths of a nominal second, to its share of the time left
+        if not lead:   # the loop from the first cover
+            pass
+        elif until:   # in sixteenths of a nominal second, to its share of the time left
             cut = _deadline(until, lambda: _lib.pfa_wcover_counted(run), sw)[2]
-            lead, w0 = time.process_time() + (cut - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
-            while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < lead and not st[8]:
+            stop, w0 = time.process_time() + (cut - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
+            while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < stop and not st[8]:
                 rest = budget // WCOVER_LEAD - (_lib.pfa_wcover_counted(run) - w0)
                 _lib.pfa_wcover_slice(run, 1 << 62, int(min(_piece(COVER_UNIT, cut - time.process_time()), rest)), st)
         else:

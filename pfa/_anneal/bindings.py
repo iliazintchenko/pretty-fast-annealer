@@ -569,6 +569,20 @@ _lib.pfa_cwalk_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_cwalk_counted.restype = ctypes.c_uint64
 _lib.pfa_cwalk_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_cwalk_size.argtypes = [ctypes.c_void_p]
+# SCCWalk's search (clique.c): open (V, CSR offsets and neighbours, the complement's CSR, weights, the dense rule's flag,
+# seed); a slice's process CPU deadline (0: none); the rest as the clique walk's
+_lib.pfa_sccw_open.argtypes = [ctypes.c_int, _i64, _i32, _i64, _i32, _i64, ctypes.c_int, ctypes.c_uint64]
+_lib.pfa_sccw_open.restype = ctypes.c_void_p
+_lib.pfa_sccw_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_sccw_slice.restype = ctypes.c_int64
+_lib.pfa_sccw_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_sccw_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_sccw_take.restype = ctypes.c_int
+_lib.pfa_sccw_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_sccw_counted.restype = ctypes.c_uint64
+_lib.pfa_sccw_close.argtypes = [ctypes.c_void_p]
+_lib.pfa_sccw_size.argtypes = [ctypes.c_void_p]
+_lib.pfa_sccw_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double]
 _lib.pfa_wmis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i64]
 _lib.pfa_wmis_reduce.restype = ctypes.c_void_p
 _lib.pfa_wmis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32, _i64]
