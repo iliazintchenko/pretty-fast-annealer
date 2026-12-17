@@ -63,6 +63,9 @@ class _Labels:
         self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.all = q <= LABEL_ALL   # every value a candidate of every move
+        # a factor of both signs: a variable alone at its value may lower the energy by joining a value no neighbour
+        # holds (with every factor of one sign the factor term only rises), so the kernel draws one (pfa_labels' join)
+        self.join = any(c.min() < 0 < c.max() for c in self.U.T)
         self.yields = np.zeros((4, 2))   # (fall, cost) of kicks' and evolve steps' slices (tail), of whole cycles
         # from a lane's state (ties), and of swaps' slices (tail, ties), decayed; the cost CPU seconds under an end
         # (end > 0), else steps: without one the moves are chosen by counted work only
@@ -118,7 +121,7 @@ class _Labels:
         energy, low = ctypes.c_double(0.0), ctypes.c_double(0.0)
         best = x.copy()
         steps = _lib.pfa_labels(n, self.ptr, self.idx, self.w, f, U.reshape(-1), q, x, sig, cnt, sweeps,
-                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all),
+                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all) | 4 * self.join,
                                 None if runs is None else runs.ctypes.data, cap or 64 * n, ctypes.byref(energy), best,
                                 ctypes.byref(low), self.end)
         if sweeps > 0:
@@ -322,7 +325,8 @@ class _Labels:
             cnt = np.bincount(x)
             runs = np.r_[0, np.cumsum(cnt[cnt > 0])].astype(np.int32)
         inner = _Labels(inner, self.U if perm is None else self.U[perm], self.n, self.end)
-        inner.scale, inner.all = self.scale, False   # a cluster takes a coupled cluster's value or an unused one, never another value's
+        # a cluster takes a coupled cluster's value or an unused one, never another value's
+        inner.scale, inner.all, inner.join = self.scale, False, False
         y = np.arange(self.n, dtype=np.int32)
         if lone:
             inner.all = 2   # the kernel moves a variable only while it is alone at its value

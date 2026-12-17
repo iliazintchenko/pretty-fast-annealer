@@ -6,7 +6,9 @@
 // J(r, v) the couplings of r to the variables at v, Sig[a] including r. The candidates of r are the values of its
 // neighbours and one unused value, or while every value is held and r is not alone at its own, one held by no
 // neighbour, the first from a random one on (every value when all is 1; with all 2, r moves only while alone at its value: a
-// singleton joins a cluster, a cluster never sheds a member); r draws its next value among them and its own by
+// singleton joins a cluster, a cluster never sheds a member); with all's bit 4 (join), r alone at its value also has
+// one value held by no neighbour, found so (its factor term alone can lower the energy only where factors of
+// two variables have a negative product, which no coupling shows); r draws its next value among them and its own by
 // Gumbel-max at beta, or at beta < 0 takes the lowest when it is below 0; at an infinite beta it takes the lowest, ties
 // (its own value among them) drawn uniformly. The low-rank term couples every variable, so the draw is per variable,
 // not over all moves at once.
@@ -65,6 +67,8 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, const int *runs, long cap,
                 double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
+    const int join = all & 4;   // a variable alone at its value also draws one value held by no neighbour
+    all &= 3;
     const int lone = all == 2;
     if (lone) all = 0;
     lab_acc *va = aligned_alloc(64, (sizeof(lab_acc) * q + 63) & ~(size_t)63);
@@ -180,6 +184,15 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 for (int k = 0; k < q; k++) {
                     const int b = z + k < q ? z + k : z + k - q;
                     if (b == a || va[b].seen == t) continue;
+                    LAB_TRY(b, lab_dot(Ur, S + b * ss, f) + base)
+                    break;
+                }
+            }
+            if (join && cnt[a] == 1) {   // alone (join): one held value no neighbour holds, the first from a random one on
+                const int z = (int)(rng_next(&rng) % (uint64_t)q);
+                for (int k = 0; k < q; k++) {
+                    const int b = z + k < q ? z + k : z + k - q;
+                    if (b == a || cnt[b] == 0 || va[b].seen == t) continue;
                     LAB_TRY(b, lab_dot(Ur, S + b * ss, f) + base)
                     break;
                 }

@@ -73,7 +73,8 @@ def run(
     with factors n x f (default none): a low-rank coupling between every two variables at the same value, kept as one
     running sum per value and factor. Modularity is couplings -A and factors the degrees over sqrt(2m) (the energy is
     -m times the modularity, up to a constant). A move of r draws its value among its neighbours' values and one
-    unused value, or with every value held one held by no neighbour (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels), with at most one
+    unused value, or with every value held one held by no neighbour, as does a variable alone at its value where a
+    factor takes both signs (every value with labels at most LABEL_ALL). Solved by levels in cycles (_run_labels), with at most one
     factor each ending in kicks (with one factor, shared with evolve steps, _Labels.tail). Labels above n
     are n: any number of values, as in correlation clustering (minimum-cost multicut: couplings minus the cut costs, no
     factors), where each cycle ends in chains on every two coupled values (LABEL_PAIRS).

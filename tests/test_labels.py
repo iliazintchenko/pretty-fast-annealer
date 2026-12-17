@@ -1,5 +1,6 @@
 """run() with labels: the kernel's running energy against a recount, modularity on Zachary's karate club (its optimum,
-0.4198), a proper 3-colouring of an odd cycle with every value a candidate, input refusals and determinism. No data.
+0.4198), a proper 3-colouring of an odd cycle with every value a candidate, input refusals and determinism; factors
+of both signs with no couplings at their optimum. No data.
 Usage: PYTHONPATH=. python tests/test_labels.py"""
 import ctypes
 
@@ -265,3 +266,14 @@ for steps, wide in ((20 * 34, True), (400 * 34, False)):
     assert tops and set(tops) == {wide} and np.array_equal(x1, x2) and modularity(A, x1) > 0.3, (steps, tops)
 anneal._label_cycle = f0
 print("budget gate: wide where the first cycle reaches the budget, coarse levels on the same budget: ok")
+
+# factors of both signs with no couplings: 17 variables and values, four factor rows (1, 0), (-1, 0), (0, 1), (0, -1),
+# the rest zero; every variable alone has energy 2, the opposite pairs together 0. A variable alone at its value joins a
+# value no neighbour holds (it has none), so every seed reaches 0
+U2 = np.zeros((17, 2))
+U2[:4] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+for s in (1, 2, 3):
+    x = pfa.run(np.zeros((17, 17)), labels=17, factors=U2, num_steps=200_000, seed=s)
+    sig = np.stack([np.bincount(x, weights=U2[:, j], minlength=17) for j in range(2)], axis=1)
+    assert 0.5 * float((sig * sig).sum()) == 0.0, (s, x)
+print("factors of both signs, no couplings: the optimum 0 on seeds 1-3: ok")

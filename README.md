@@ -155,7 +155,8 @@ soft-balanced cuts are other cases; with `q` above n any move may open an empty 
 (minimum-cost multicut) with signed couplings and no factors. Solved by levels (clusters within a value coarsened, an
 import of Leiden's refinement idea; the clusters drawn by a one-sweep anneal, `LABEL_SPLIT_SWEEPS`, so each cycle's
 coarse levels move different pieces), the coarse level annealed (the finest where none forms above it, as on a palette
-of repulsive couplings; with every value held a move also tries one held by no neighbour), and lanes. With no factors
+of repulsive couplings; with every value held a move also tries one held by no neighbour, as does a variable alone at
+its value where a factor takes both signs, whose term alone can then pay for a join), and lanes. With no factors
 (or `cluster_edit()`'s one) each cycle ends in pair chains and kicks repaired at zero temperature, `LABEL_KICKS` a
 variable at most as many steps as the cycle's own; a run cut by `cpu_limit` spends the time a cycle would overrun on
 kicks of the best. From `LABEL_BIG` variables only the run's end has kicks (more cycles pay there) and the run's
