@@ -962,6 +962,24 @@ try:
 finally:
     anneal._memory = memory
 check("swap sparse kernel by memory", {"laid out where it fits": fits, "MemoryError where it would not": refused}, "n 6500, 100 values")
+# the sparse kernel's estimate counts its whole layout: on 2,000 values of one variable each, no couplings, the walk's
+# peak is 0.56 GB (measured), so at 0.5 GB of memory run() says so before allocating, and at 0.7 GB it is laid out
+sparse_faster, sep_faster = anneal._sparse_swap_is_faster, anneal._sep_swap_is_faster
+z0, zc = sp.csr_matrix((2000, 2000)), np.ones(2000, dtype=np.int64)
+try:
+    anneal._sparse_swap_is_faster, anneal._sep_swap_is_faster = (lambda *a: True), (lambda *a: False)
+    anneal._memory = lambda: 7 * 10**8
+    fits = anneal._swap_layout(z0, zc, 0.0).sparse
+    anneal._memory = lambda: 5 * 10**8
+    try:
+        anneal._swap_layout(z0, zc, 0.0)
+        refused = False
+    except MemoryError:
+        refused = True
+finally:
+    anneal._memory = memory
+    anneal._sparse_swap_is_faster, anneal._sep_swap_is_faster = sparse_faster, sep_faster
+check("swap sparse kernel by its whole layout", {"laid out at 0.7 GB": fits, "MemoryError at 0.5 GB": refused}, "n 2000, 2000 values")
 # the single-move trees are sized to the moves: 200 values of 513 variables, no couplings (39,800 classes: 24.6 million
 # entries; peak 4.9 GB of address space, not the 163 million leaves of classes padded to 4096, 10.8 GB) run in a process
 # of at most 7 GB of address space

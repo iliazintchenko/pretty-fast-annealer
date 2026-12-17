@@ -59,11 +59,13 @@ def _swap_sparse_bytes(count, counts, pairs_stored):
     """The bytes the sparse exchange kernel takes on `count` stored couplings (pairs_stored of them pairs) and these
     counts: the couplings with their mirrors, pairs and pair ids, the fields and table (n x q twice), its three sampling
     trees at 40 bytes an entry (the single moves' a tree per value held and other value, _class_entries) and 28 bytes
-    a class."""
+    a class, the walk's penalties and tabu times (n x q twice), the values' exchange gains (q x q), 48 bytes a block
+    (a pair of values) and 64 bytes a variable of scratch."""
     n, q = int(np.sum(counts)), len(counts)
     entries = (q - 1) * sum(_class_entries(c) for c in counts[counts > 0].tolist())
     leaves = entries + 1 + q * (q - 1) // 2 + int(pairs_stored)
-    return 32 * int(count) + 8 * n + 16 * n * q + 40 * leaves + 28 * q * (q - 1)
+    return (32 * int(count) + 8 * n + 16 * n * q + 40 * leaves + 28 * q * (q - 1)
+            + 16 * n * q + 8 * q * q + 48 * (q * (q - 1) // 2) + 64 * n)
 
 
 def _swap_kernels(count, n, q, held, pairs):
