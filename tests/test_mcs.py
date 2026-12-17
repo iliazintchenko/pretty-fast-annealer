@@ -1,7 +1,7 @@
 """mcs()'s tests: optima by enumeration of injective maps on small random graphs (unlabelled and labelled, either
 graph the larger), a graph hidden in a larger one under a permutation (found whole), a complete graph against an
-empty one, determinism for a seed and a budget, validation. Every returned map is checked here to be a common induced
-subgraph of the size returned.
+empty one, an edge and a vertex in a path of a million vertices, determinism for a seed and a budget, validation.
+Every returned map is checked here to be a common induced subgraph of the size returned.
 Usage: PYTHONPATH=. python tests/test_mcs.py"""
 import itertools
 
@@ -79,6 +79,11 @@ assert a[0] == b[0] and np.array_equal(a[1], b[1])   # determinism
 bk = {}
 solve(n1, E1, n2, E2, num_steps=20_000_000, seed=4, books=bk)
 assert bk["walks"] and bk["spent"] > 0
+
+n2 = 1_000_000   # an edge and a vertex into a path of a million: the larger graph by its neighbour lists, no n2 x n2 matrix
+P2 = np.stack([np.arange(n2 - 1), np.arange(1, n2)], axis=1)
+s, f = pfa.mcs(3, [[0, 1]], n2, P2, num_steps=10**9, seed=1)
+assert s == 3 and abs(f[0] - f[1]) == 1 and min(abs(f[2] - f[0]), abs(f[2] - f[1])) > 1, (s, f)
 
 for bad in (lambda: pfa.mcs(0, [], 3, []), lambda: pfa.mcs(3, [[0, 0]], 3, []), lambda: pfa.mcs(3, [[0, 3]], 3, []),
             lambda: pfa.mcs(3, [], 3, [], labels1=[0, 1, 2]),

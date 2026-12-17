@@ -1120,7 +1120,7 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
   induced subgraph, as `(size, f)` with `f[u]` the vertex of the second graph for `u` (-1 unmapped); vertex labels
   optional. The modular product's clique walk without the product: an n1 x n2 table counts each pair's conflicts
   with the mapped pairs (adds at 0, swaps at 1), an add chosen by McSplit's bound one step ahead; fresh walks as
-  lanes.
+  lanes. The larger graph is read from its neighbour lists, the smaller from its adjacency matrix, shared by lanes.
 - `pfa.kdc(edges, k, *, vertices, num_steps, seed, cpu_limit, books)`: a maximum k-defective clique (a vertex set
   missing at most k of its edges): kDC's degeneracy and ego-degeneracy starts peel the graph to the matching core,
   then `clique()`'s add/swap/drop walk with the missing edges priced (swaps by the misses they leave), each new best

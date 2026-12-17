@@ -3,6 +3,8 @@
 // cnt[u n2 + v] counts the mapped pairs (a, b) in conflict with (u, v) (u = a, v = b, or a ~ u in G but b !~ v in H
 // or the converse), so (u, v) may be added at 0 and swapped in for its one conflict at 1; an add or drop changes
 // every row of G by one of two byte rows of H (n1 n2 counts). A pair with different vertex labels starts at MCS_OFF.
+// G is read in the caller's n1 x n1 byte matrix, H (whose order may be far above G's) in the caller's neighbour
+// lists, a row of H set from them where it is read.
 // A step adds, of up to MCS_SAMPLE drawn addable pairs, the one leaving the largest bound: free vertices of G and H
 // fall into classes by their adjacency to the mapped vertices (a 64-bit key per mapped vertex XORed into its
 // neighbours' hashes; (u, v) is addable exactly when its hashes match), and the bound sums, over classes split by
@@ -22,7 +24,8 @@
 
 typedef struct {
     int n1, n2, k, na, ns, nbest, nfu, nfv;
-    uint8_t *A1, *A2, *r0, *r1;
+    const uint8_t *A1; const int64_t *hp; const int32_t *hi;   // G's matrix; H's neighbours of v: hi[hp[v] .. hp[v + 1])
+    uint8_t *r0, *r1, *hrow;                                    // scratch rows of H (hrow zero between uses)
     int16_t *cnt;
     int *f, *g, *mu, *pos, *best, *addl, *swl, *fu, *fv, *cu, *cv, *tl, *tr;
     uint64_t *key, *h1, *h2, *srt;
@@ -41,8 +44,8 @@ static int mcs_fits(Mcs *R, int64_t cost) {
 
 static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s (+1 add, -1 drop) for the pair (a, b)
     int n1 = R->n1, n2 = R->n2;
-    const uint8_t *hb = R->A2 + (int64_t)b * n2;
-    for (int v = 0; v < n2; v++) { R->r1[v] = (uint8_t)(1 - hb[v]); R->r0[v] = hb[v]; }
+    for (int v = 0; v < n2; v++) { R->r1[v] = 1; R->r0[v] = 0; }
+    for (int64_t e = R->hp[b]; e < R->hp[b + 1]; e++) { R->r1[R->hi[e]] = 0; R->r0[R->hi[e]] = 1; }
     R->r1[b] = R->r0[b] = 1;
     const uint8_t *ga = R->A1 + (int64_t)a * n1;
     for (int u = 0; u < n1; u++) {
@@ -54,7 +57,7 @@ static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s
     }
     uint64_t z = R->key[a];
     for (int u = 0; u < n1; u++) if (ga[u]) R->h1[u] ^= z;
-    for (int v = 0; v < n2; v++) if (hb[v]) R->h2[v] ^= z;
+    for (int64_t e = R->hp[b]; e < R->hp[b + 1]; e++) R->h2[R->hi[e]] ^= z;
     R->work += (uint64_t)n1 * n2;
 }
 
@@ -122,25 +125,32 @@ static int mcs_classes(Mcs *R) {   // class ids of the free vertices (cu[u], cv[
     return c;
 }
 
+// H's row of v in hrow (on = 1), or hrow cleared again (on = 0)
+static const uint8_t *mcs_hrow(Mcs *R, int v, int on) {
+    for (int64_t e = R->hp[v]; e < R->hp[v + 1]; e++) R->hrow[R->hi[e]] = (uint8_t)on;
+    return R->hrow;
+}
+
 static int mcs_bound(Mcs *R, int u, int v, int C) {   // the bound after adding (u, v): classes split by adjacency
     memset(R->tl, 0, sizeof(int) * 2 * C); memset(R->tr, 0, sizeof(int) * 2 * C);
-    const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = R->A2 + (int64_t)v * R->n2;
+    const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = mcs_hrow(R, v, 1);
     for (int i = 0; i < R->nfu; i++) { int x = R->fu[i]; if (x != u) R->tl[2 * R->cu[x] + gu[x]]++; }
     for (int i = 0; i < R->nfv; i++) { int y = R->fv[i]; if (y != v) R->tr[2 * R->cv[y] + hv[y]]++; }
+    mcs_hrow(R, v, 0);
     int b = 0;
     for (int j = 0; j < 2 * C; j++) b += R->tl[j] < R->tr[j] ? R->tl[j] : R->tr[j];
     R->work += (uint64_t)(R->nfu + R->nfv + 2 * C);
     return b;
 }
 
-void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const uint8_t *A2, const int32_t *l1, const int32_t *l2,
-                  uint64_t seed) {
+// A1: G's n1 x n1 0/1 matrix; hp, hi: H's neighbour lists; both read in place while the walk lives
+void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const int64_t *hp, const int32_t *hi, const int32_t *l1,
+                  const int32_t *l2, uint64_t seed) {
     Mcs *R = calloc(1, sizeof(Mcs));
     int64_t P = (int64_t)n1 * n2;
     R->n1 = n1; R->n2 = n2; R->rng = seed;
-    R->A1 = malloc((size_t)n1 * n1); memcpy(R->A1, A1, (size_t)n1 * n1);
-    R->A2 = malloc((size_t)n2 * n2); memcpy(R->A2, A2, (size_t)n2 * n2);
-    R->r0 = malloc(n2); R->r1 = malloc(n2);
+    R->A1 = A1; R->hp = hp; R->hi = hi;
+    R->r0 = malloc(n2); R->r1 = malloc(n2); R->hrow = calloc(n2, 1);
     R->cnt = malloc(sizeof(int16_t) * P);
     for (int u = 0; u < n1; u++)
         for (int v = 0; v < n2; v++) R->cnt[(int64_t)u * n2 + v] = l1[u] == l2[v] ? 0 : MCS_OFF;
@@ -160,7 +170,7 @@ void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const uint8_t *A2, const in
 
 void pfa_mcs_free(void *p) {
     Mcs *R = p;
-    free(R->A1); free(R->A2); free(R->r0); free(R->r1); free(R->cnt); free(R->f); free(R->g);
+    free(R->r0); free(R->r1); free(R->hrow); free(R->cnt); free(R->f); free(R->g);
     free(R->mu); free(R->pos); free(R->best); free(R->addl); free(R->swl); free(R->fu); free(R->fv); free(R->cu);
     free(R->cv); free(R->tl); free(R->tr); free(R->key); free(R->h1); free(R->h2); free(R->srt); free(R->tabu);
     free(R);
@@ -211,11 +221,12 @@ int64_t pfa_mcs_slice(void *p, int64_t left) {
         if (sq >= 0) {   // the one mapped pair in conflict leaves, (u, v) enters
             if (!mcs_fits(R, R->k + 2 * P)) break;
             int u = sq / n2, v = sq % n2, out = -1;
-            const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = R->A2 + (int64_t)v * n2;
+            const uint8_t *gu = R->A1 + (int64_t)u * R->n1, *hv = mcs_hrow(R, v, 1);
             for (int i = 0; i < R->k && out < 0; i++) {
                 int a = R->mu[i], b = R->f[a];
                 if (a == u || b == v || gu[a] != hv[b]) out = a;
             }
+            mcs_hrow(R, v, 0);
             R->work += R->k;
             R->tabu[(int64_t)out * n2 + R->f[out]] = st + tt;
             mcs_drop(R, out); mcs_add(R, u, v);

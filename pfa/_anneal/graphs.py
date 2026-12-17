@@ -1699,8 +1699,9 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
 MCS_UNIT = 3e9          # counted work (cells of the conflict table read or changed) in the loop's nominal second
 
 
-def _mcs_adj(n, edges, name):
-    """An n x n 0/1 uint8 adjacency matrix of the undirected edges (an m x 2 integer array), self-loops refused."""
+def _mcs_edges(n, edges, name):
+    """The undirected edges (an m x 2 integer array) as an int64 m x 2 array, checked: vertices in 0 .. n - 1, no
+    self-loop."""
     E = np.asarray(edges)
     if E.size == 0:
         E = np.zeros((0, 2), dtype=np.int64)
@@ -1708,10 +1709,25 @@ def _mcs_adj(n, edges, name):
         raise ValueError(f"{name} must be an m x 2 integer array of vertices in 0 .. n - 1")
     if (E[:, 0] == E[:, 1]).any():
         raise ValueError(f"{name} has a self-loop")
+    return E.astype(np.int64)
+
+
+def _mcs_adj(n, edges, name):
+    """An n x n 0/1 uint8 adjacency matrix of the undirected edges (an m x 2 integer array), checked (_mcs_edges)."""
+    E = _mcs_edges(n, edges, name)
     A = np.zeros((n, n), dtype=np.uint8)
     A[E[:, 0], E[:, 1]] = 1
     A[E[:, 1], E[:, 0]] = 1
     return A
+
+
+def _mcs_lists(n, E):
+    """The neighbour lists of the checked edges E (_mcs_edges), each ascending and once: (ptr int64 n + 1, the
+    neighbours int32), v's in [ptr[v], ptr[v + 1])."""
+    key = np.unique(np.concatenate((E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0])))
+    ptr = np.zeros(n + 1, dtype=np.int64)
+    np.cumsum(np.bincount(key // n, minlength=n), out=ptr[1:])
+    return ptr, np.ascontiguousarray(key % n, dtype=np.int32)
 
 
 def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int = 10**14, seed: int = 42,
@@ -1735,7 +1751,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     if min(n1, n2) > 16000 or n1 * n2 > 2**25:
         raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
     _check_budget(num_steps, seed, cpu_limit)
-    A1, A2 = _mcs_adj(n1, edges1, "edges1"), _mcs_adj(n2, edges2, "edges2")
+    E1, E2 = _mcs_edges(n1, edges1, "edges1"), _mcs_edges(n2, edges2, "edges2")
     if (labels1 is None) != (labels2 is None):
         raise ValueError("labels1 and labels2 come together")
     l1 = np.zeros(n1, dtype=np.int64) if labels1 is None else np.asarray(labels1, dtype=np.int64)
@@ -1746,17 +1762,19 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     l1, l2 = li[:n1], li[n1:]
     flip = n1 > n2   # the smaller graph as the table's rows
     if flip:
-        n1, n2, A1, A2, l1, l2 = n2, n1, A2, A1, l2, l1
+        n1, n2, E1, E2, l1, l2 = n2, n1, E2, E1, l2, l1
     c1, c2 = np.bincount(l1, minlength=li.max() + 1), np.bincount(l2, minlength=li.max() + 1)
     top = int(np.minimum(c1, c2).sum())
-    a1, a2 = np.ascontiguousarray(A1), np.ascontiguousarray(A2)
+    a1, h2 = _mcs_adj(n1, E1, "edges"), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
     i1, i2 = np.ascontiguousarray(l1, dtype=np.int32), np.ascontiguousarray(l2, dtype=np.int32)
     log = {}
-    f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, a2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+    f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, h2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
              target=float(n1 - top), books=log)
     u = np.flatnonzero(f >= 0)
     v = f[u]
-    same = np.array_equal(A1[np.ix_(u, u)], A2[np.ix_(v, v)])
+    from scipy.sparse import csr_matrix
+    H = csr_matrix((np.ones(len(h2[1]), dtype=np.uint8), h2[1], h2[0]), shape=(n2, n2))
+    same = np.array_equal(a1[np.ix_(u, u)], H[v][:, v].toarray())
     if len(np.unique(v)) != len(v) or (l1[u] != l2[v]).any() or not same:
         raise RuntimeError("the best map is not a common induced subgraph")
     if flip:
@@ -1774,12 +1792,14 @@ class _McsSubset(_Subset):
     u maps to or -1; the cost the vertices left unmapped, the first state the empty map."""
     pre, unit, take, keys = "mcs", MCS_UNIT, True, ("steps", "best", "work")
 
-    def __init__(self, n1, n2, a1, a2, i1, i2):
-        self.n, self.n2, self.a1, self.a2, self.i1, self.i2 = n1, n2, a1, a2, i1, i2
+    def __init__(self, n1, n2, a1, h2, i1, i2):   # a1: G's n1 x n1 0/1 matrix; h2: H's neighbour lists (_mcs_lists) or matrix
+        if getattr(h2, "ndim", 0) == 2:
+            h2 = _mcs_lists(n2, np.argwhere(h2).astype(np.int64))
+        self.n, self.n2, self.a1, self.h2, self.i1, self.i2 = n1, n2, np.ascontiguousarray(a1, dtype=np.uint8), h2, i1, i2
         self.first = (float(n1), np.full(n1, -1, dtype=np.int32), 0)
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
-        return _lib.pfa_mcs_new(self.n, self.n2, self.a1.ctypes.data, self.a2.ctypes.data, self.i1, self.i2, seed)
+        return _lib.pfa_mcs_new(self.n, self.n2, self.a1.ctypes.data, self.h2[0], self.h2[1], self.i1, self.i2, seed)
 
     def valid(self, f):
         return bool(((f >= -1) & (f < self.n2)).all())

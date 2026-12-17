@@ -690,7 +690,7 @@ _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _D]
       ("undo", [_I, _L, _i64, _i64, _i64, _i64, _i64]), ("sorted", [_I, _i64, _i64, _L, _i64, _i64]),
       ("listed", [_I, _i64, _i64], _L))
 # maximum common induced subgraph (mcs.c): the modular product's clique walk on an n1 x n2 table of conflict counts
-_bind("mcs", ("new", [_I, _I, ctypes.c_void_p, ctypes.c_void_p, _i32, _i32, ctypes.c_uint64], _V), *_WALK,
+_bind("mcs", ("new", [_I, _I, ctypes.c_void_p, _i64, _i32, _i32, _i32, ctypes.c_uint64], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
 _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
