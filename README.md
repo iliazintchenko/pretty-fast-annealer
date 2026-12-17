@@ -897,11 +897,12 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
 - `pfa.openshop(p, *, num_steps, seed, cpu_limit, target, books)`: the open shop's makespan and start times, `p` n ×
   m processing times, each job's order free as well as each machine's. `fjsp()`'s search on machine and job blocks,
   its reassignment carried to both orders (an operation out of its machine and its job, back at the best pair of
-  places); the relink over a pool and lanes run in the loop. Up to 100 operations, half of each slice goes to the
-  decision form one below the best by lazy clause generation on `cd.c` (a Boolean per pair of operations on a job or
-  a machine, longest paths over the decided orders as the theory, their arcs as the reasons); its refutation proves
-  the best optimal and ends the run. For the run's first nominal second it goes first, down while it finds (from a
-  dense schedule before any), so a small instance is proven before the first tabu search ends.
+  places); the relink over a pool and lanes run in the loop. Up to 2500 operations each slice is shared with the
+  decision form one below the best (a search's in flight included) by lazy clause generation on `cd.c` (a Boolean per
+  pair of operations on a job or a machine, heads and tails over the decided orders kept incrementally as the theory,
+  their arcs as the reasons), down while it finds; its finds join the pool and the search in flight, its share follows
+  the two's recent gain per work, and its refutation proves the best optimal and ends the run. For the run's first
+  nominal second it goes first (from a dense schedule before any), so a small instance is proven early.
 - `pfa.pmsetup(p, s, *, first, num_steps, seed, cpu_limit, target, books)`: unrelated parallel machines with sequence-
   dependent setups, makespan: all jobs and machine separators in one sequence, so `flowshop()`'s insertion kernel
   moves a job within or between machines; total load over a target below the best makespan is the cost.

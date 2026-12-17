@@ -104,6 +104,7 @@ typedef struct CD {
     int most;                      // the longest trail that propagated without conflict, never forgotten
     uint32_t (*theory)(struct CD *, void *); void *tctx;   // pfa_cd_theory's propagator and its context (NULL: none)
     uint64_t deadw;                // arena words of dead clauses (the theory's reasons) since the last rebuild
+    int tlow;                      // the lowest trail place undone or moved since the theory last set it (an incremental theory's mark)
 } CD;
 
 #define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
@@ -182,6 +183,7 @@ static void cd_newlevel(CD *S) {
 static void cd_cancel(CD *S, int lev, int save) {
     if (S->nlim <= lev) return;
     int cut = S->lim[lev], stay = 0;
+    if (cut < S->tlow) S->tlow = cut;
     CD_WORK(S, UNDO, S->ntrail - cut);
     for (int i = S->ntrail - 1; i >= cut; i--) {
         int32_t p = S->trail[i];

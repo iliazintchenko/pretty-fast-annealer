@@ -197,8 +197,10 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     return mk, orders
 
 OSP_CUTOFF = SHOP_CUTOFF   # the relink's long search's cutoff, iterations without a new best; the short one a 25th of it
-OSP_LCG = 100              # instances of at most this many operations share every slice with the decision form,
-OSP_LCG_SHARE = 0.5        # this much of it
+OSP_LCG = 2500             # instances of at most this many operations share every slice with the decision form,
+OSP_LCG_SHARE = 0.5        # this much of it at first, then the form's share of the two's recent gain per work,
+OSP_LCG_DECAY = 0.9        # gains and work decayed by this much a slice,
+OSP_LCG_FLOOR = 1 / 16     # within [OSP_LCG_FLOOR, 1 - OSP_LCG_FLOOR]
 OSP_LCG_LEAD = 1.0         # the run's first this many nominal seconds give it its share first, descending while it finds
 
 
@@ -214,17 +216,18 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     by a branch and bound over insertions, bounded by heads, tails and each one's shortest path, to a different schedule
     of no greater makespan) and goes on from there; the loop is shop()'s path relinking
     over a pool (SHOP_FIT), its step an adjacent pair inverted toward the other member on a machine or in a job; fresh
-    relinks as lanes. Up to OSP_LCG operations, OSP_LCG_SHARE of each lane's slice goes to the decision form at one below
-    the best of all lanes, searched from its orders by lazy clause generation (openshop.c on cd.c: a Boolean per pair of
-    operations on a job or a machine, conflicts and propagations from longest paths over the decided orders explained by
-    their arcs, clauses learned): a schedule it finds joins the lane's pool, and a search that finds none proves the
-    best optimal. For the run's first OSP_LCG_LEAD nominal seconds it goes first in each slice (before any schedule, from
-    the best of SHOP_STARTS dense ones), down while it finds, its lowest joining the pool once a slice: a small instance
-    is proven before the first tabu search ends. The run ends (a slice cut there) at target, the lower bound (the
-    largest job or machine total) or that proof, after
-    num_steps restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU. Returns (makespan,
-    start): start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts", "iterations",
-    "steps", "lanes", "proven".
+    relinks as lanes. Up to OSP_LCG operations each lane's slice is shared with the decision form one below the best
+    of all lanes (a search's in flight included), searched from its orders by lazy clause generation (openshop.c on
+    cd.c: a Boolean per pair of operations on a job or a machine, heads and tails over the decided orders kept
+    incrementally as the theory, conflicts and propagations explained by their arcs, clauses learned), down while it
+    finds: its lowest joins the lane's pool and the lane's search in flight goes on from it, and a search that finds
+    none proves the best optimal. Its share starts at OSP_LCG_SHARE and follows the two's recent gain per work
+    (OSP_LCG_DECAY, OSP_LCG_FLOOR). For the run's first OSP_LCG_LEAD nominal seconds it goes first in each slice
+    (before any schedule, from the best of SHOP_STARTS dense ones): a small instance is proven before the first tabu
+    search ends. The run ends (a slice cut there) at target, the lower bound (the largest job or machine total) or
+    that proof, after num_steps restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU.
+    Returns (makespan, start): start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts",
+    "iterations", "steps", "lanes", "proven".
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
     p = np.asarray(p)
@@ -240,7 +243,27 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
     rls = []
     lcg = _lib.pfa_openshop_lcg_new(n, m, pp) if N <= OSP_LCG else None
-    proven, found, led = [False], np.zeros(2 * N, dtype=np.int32), [0]
+    proven, found, led, sh, tmp = [False], np.zeros(2 * N, dtype=np.int32), [0], [OSP_LCG_SHARE], np.zeros(2 * N, dtype=np.int32)
+    ad = [0.0, 0.0, 0.0, 0.0]   # decayed gains and work: the tabu's, the decision form's
+
+    def best():   # the lowest schedule of all lanes, a search's in flight included: (makespan, orders)
+        b, st = 0x7fffffff, None
+        for r in rls:
+            c = _lib.pfa_openshop_relink_best(r.R, tmp)
+            if c < b:
+                b, st = c, tmp.copy()
+        return b, st
+
+    def descend(st, T, until, w):   # the decision form from st at T, down while it finds, until the slice's work reaches until
+        w0, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, 0
+        while mk >= 0 and w < until:
+            mk = _lib.pfa_openshop_lcg_run(lcg, T, st, until - w, found)
+            w += int(_lib.pfa_openshop_lcg_work(lcg) - w0); w0 = _lib.pfa_openshop_lcg_work(lcg)
+            if mk >= 0:
+                st, T, low = found, mk - 1, mk
+        proven[0] = mk == -2
+        return w, low, mk
+
     tg = lb if target is None else max(lb, int(target))
 
     def lane(k):   # lane k: a fresh relink over its own pool
@@ -251,38 +274,34 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         rls.append(rl)
 
         def go(e, x, rng, left):
-            if lcg is not None and led[0] < OSP_LCG_LEAD * SHOP_UNIT:   # the run's lead: the decision form first, one below
-                top = min(rls, key=lambda r: int(r.cost.min()))   # the best of all lanes (before any, at the best dense
-                b, i = int(top.cost.min()), int(np.argmin(top.cost))   # schedule's makespan), down while it finds
+            if lcg is not None and led[0] < OSP_LCG_LEAD * SHOP_UNIT:   # the run's lead: the decision form first
+                b, st = best()
                 T = b - 1 if b < 0x7fffffff else _lib.pfa_openshop_start(n, m, pp, seed, found)
-                st = np.ascontiguousarray(top.pool[i * 2 * N:(i + 1) * 2 * N]) if b < 0x7fffffff else found
-                w0, mk, low, w = _lib.pfa_openshop_lcg_work(lcg), 0, 0, 0
-                while mk >= 0 and w < left * OSP_LCG_SHARE:
-                    mk = _lib.pfa_openshop_lcg_run(lcg, T, st, int(left * OSP_LCG_SHARE) - w, found)
-                    w = int(_lib.pfa_openshop_lcg_work(lcg) - w0)
-                    if mk >= 0:
-                        st, T, low = found, mk - 1, mk
+                w, low, mk = descend(st if b < 0x7fffffff else found.copy(), T, int(left * OSP_LCG_SHARE), 0)
                 if low:   # its lowest joins the pool, once a slice
                     _lib.pfa_openshop_relink_offer(rl.R, found, low)
-                proven[0] = mk == -2
                 c = float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
                 if not proven[0]:
                     c, _, wr = rl.relink_go(e, x, rng, left - w)
                     w += wr
                 led[0] += w
                 return (c, None, w) if c < e else (e, x, w)
-            c, _, w = rl.relink_go(e, x, rng, left if lcg is None else int(left * (1 - OSP_LCG_SHARE)))
-            top = min(rls, key=lambda r: int(r.cost.min()))
-            b = int(top.cost.min())
-            if lcg is not None and b < 0x7fffffff and w < left:
-                i = int(np.argmin(top.cost))
-                w0 = _lib.pfa_openshop_lcg_work(lcg)
-                mk = _lib.pfa_openshop_lcg_run(lcg, b - 1, np.ascontiguousarray(top.pool[i * 2 * N:(i + 1) * 2 * N]), left - w, found)
-                w += int(_lib.pfa_openshop_lcg_work(lcg) - w0)
-                if mk >= 0:
-                    _lib.pfa_openshop_relink_offer(rl.R, found, mk)
-                    c = float(rl.cost.min())
-                proven[0] = mk == -2
+            b0 = best()[0] if lcg is not None else 0
+            c, _, w = rl.relink_go(e, x, rng, left if lcg is None else int(left * (1 - sh[0])))
+            wt = w
+            if lcg is not None and w < left:
+                b, st = best()
+                if b < 0x7fffffff:
+                    w, low, mk = descend(st, b - 1, left, w)
+                    if low:   # its lowest joins the pool and the search in flight goes on from it
+                        _lib.pfa_openshop_relink_offer(rl.R, found, low)
+                        _lib.pfa_openshop_relink_adopt(rl.R, found, low)
+                        c = float(rl.cost.min())
+                    ad[0] = OSP_LCG_DECAY * ad[0] + (b0 - b if b0 < 0x7fffffff else 0); ad[1] = OSP_LCG_DECAY * ad[1] + wt
+                    ad[2] = OSP_LCG_DECAY * ad[2] + (b - low if low else 0); ad[3] = OSP_LCG_DECAY * ad[3] + (w - wt)
+                    rt, rf = ad[0] / max(ad[1], 1), ad[2] / max(ad[3], 1)
+                    if rt + rf > 0:
+                        sh[0] = min(max(rf / (rt + rf), OSP_LCG_FLOOR), 1 - OSP_LCG_FLOOR)
             return (c, None, w) if c < e else (e, x, w)
 
         own = lambda: float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
