@@ -7,6 +7,7 @@
 // exactly from its items and the trash, and the trash counts as packed when it splits into two bins. The swap prices
 // items by weights: their sizes, raised by the walk's rise as an item enters the trash, so the
 // items that keep returning to it are packed first. pfa_bin_*().
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
@@ -593,6 +594,72 @@ double pfa_lp_knap(int m, const int64_t *s, const double *v, const int64_t *cap,
     double best = V[C];
     free(V); free(take); free(pj); free(pq);
     return best;
+}
+
+// Exact cover of the remaining counts r by rows of A. The live rows form one list in stable reduced-cost
+// order, headed and ended by n. Each link change removes at least one row until undone on backtracking.
+// A chosen row can repeat below that choice, then drops out for its later siblings.
+typedef struct { double used; int size, prev, mark; } BinCoverNode;
+typedef struct { int prev, row; } BinLink;
+
+// Each choice covers at least one item and consumes one node. levels bounds both stack and path by the
+// smaller of the item and node counts. Return the path length, zero without a cover, -1 on allocation failure.
+int pfa_bin_cover(int m, int n, const int64_t *A, int64_t *r, const double *rc, const int *order, double gap,
+                  int limit, double end, int levels, int *path) {
+    if (!levels || limit < 2) return 0;
+    BinCoverNode *stack = malloc(sizeof(*stack) * levels);
+    BinLink *undo = malloc(sizeof(*undo) * n);
+    int *next = malloc(sizeof(int) * (n + 1)), *count = malloc(sizeof(int) * m);
+    int found = -1;
+    if (!stack || !undo || !next || !count) goto done;
+    int depth = 0, top = 0, step = 1;   // the root counts as one node
+    found = 0;
+    next[n] = n;
+    for (int t = n - 1; t >= 0; t--) { next[order[t]] = next[n]; next[n] = order[t]; }
+    stack[0] = (BinCoverNode){0.0, -1, n, 0};
+    while (step < limit) {
+        BinCoverNode *f = stack + depth;
+        if (f->size < 0) {   // enter the node, keeping the parent's exclusions even if a price rounds below zero
+            double room = gap - f->used;
+            memset(count, 0, sizeof(int) * m);
+            for (int prev = n; next[prev] != n;) {
+                int i = next[prev], j = 0;
+                const int64_t *a = A + (long)i * m;
+                int affordable = rc[i] <= room;
+                if (affordable) while (j < m && a[j] <= r[j]) j++;
+                if (j < m) {
+                    undo[top++] = (BinLink){prev, i};
+                    next[prev] = affordable ? next[i] : n;   // over the price limit: drop the whole suffix
+                } else {
+                    for (j = 0; j < m; j++) count[j] += a[j] > 0;
+                    prev = i;
+                }
+            }
+            // Choose the size in the fewest live patterns, largest on ties.
+            for (int j = 0; j < m; j++) if (r[j] && (f->size < 0 || count[j] <= count[f->size])) f->size = j;
+        }
+        int i = next[f->prev];
+        while (i != n && !A[(long)i * m + f->size]) { f->prev = i; i = next[i]; }
+        if (i == n) {
+            if (!depth) break;
+            while (top > f->mark) { BinLink l = undo[--top]; next[l.prev] = l.row; }
+            i = path[--depth];
+            for (int j = 0; j < m; j++) r[j] += A[(long)i * m + j];
+            int prev = stack[depth].prev;
+            undo[top++] = (BinLink){prev, i};
+            next[prev] = next[i];
+            continue;
+        }
+        if (++step % 256 == 0 && end < INFINITY && cpu_now() > end) break;
+        path[depth++] = i;
+        int left = 0;
+        for (int j = 0; j < m; j++) { r[j] -= A[(long)i * m + j]; left |= r[j] != 0; }
+        if (!left) { found = depth; break; }
+        stack[depth] = (BinCoverNode){f->used + rc[i], -1, n, top};
+    }
+done:
+    free(stack); free(undo); free(next); free(count);
+    return found;
 }
 
 // The relax-and-fix's pricing (an import of SSBCP's, da Silva and Schouery, IJOC 2024): a 0-1 DP over copies of the

@@ -819,6 +819,8 @@ _lib.pfa_lp_primal.argtypes = [_f64_2dw, _I, _I, _i64w, _i64w, _i64w, _i64w, _I,
 _lib.pfa_lp_dual.argtypes = _lib.pfa_lp_primal.argtypes[:-1] + [_I, _i32]
 _lib.pfa_lp_primal.restype = _lib.pfa_lp_dual.restype = _I
 _lib.pfa_lp_knap.argtypes = [_I, _i64, _f64, _i64, _I, _i64]; _lib.pfa_lp_knap.restype = _D
+_lib.pfa_bin_cover.argtypes = [_I, _I, _i64_2d, _i64w, _f64, _i32, _D, _I, _D, _I, _i32]
+_lib.pfa_bin_cover.restype = _I
 _f64w = np.ctypeslib.ndpointer(dtype=np.float64, flags=("C_CONTIGUOUS", "WRITEABLE"))
 _lib.pfa_rf_price.argtypes = [_I, _i64, _f64, _i64] + [_I] * 4 + [ctypes.c_void_p, _I, _i32, _f64, _f64w, _i64w, _f64w,
                                                                     _i64w]

@@ -526,34 +526,12 @@ def _bin_cover(sz, d, C, pi, k, end=None):
     if not pats or len(pats) > BIN_ENUM or steps[0] > BIN_ENUM_NODES: return None
     A = np.array(pats)
     rc = 1.0 - A @ pi
-
-    def children(r, u, al):
-        # Each level holds one exclusion mask. Remove a choice after exploring its subtree so
-        # that choice can be used again below it, but never in a later sibling's subtree.
-        al = al[(A[al] <= r).all(axis=1) & (rc[al] <= g - u)]
-        need = np.flatnonzero(r)
-        cnt = (A[np.ix_(al, need)] > 0).sum(axis=0)
-        if cnt.min() == 0: return
-        j = need[len(cnt) - 1 - int(np.argmin(cnt[::-1]))]   # the size with the fewest patterns left, the largest
-        on = np.flatnonzero(A[al, j])
-        live = np.ones(len(al), dtype=bool)
-        for t in on[np.argsort(rc[al[on]], kind="stable")]:
-            i = al[t]
-            yield r - A[i], u + rc[i], al[live], i
-            live[t] = False
-
-    stack, path = [children(d, 0., np.arange(len(A)))], []
-    for step in range(2, BIN_ENUM_NODES + 1):   # the root is step one
-        while stack and (child := next(stack[-1], None)) is None:
-            stack.pop()
-            if path: path.pop()
-        if not stack or (end is not None and step % 256 == 0 and time.process_time() > end):
-            return None
-        r, u, al, q = child
-        path.append(q)
-        if not r.any(): return [(A[i], 1) for i in path]
-        stack.append(children(r, u, al))
-    return None
+    order = np.argsort(rc, kind="stable").astype(np.int32)
+    path = np.empty(min(int(d.sum()), BIN_ENUM_NODES), dtype=np.int32)
+    length = _lib.pfa_bin_cover(m, len(A), A, np.array(d, dtype=np.int64), rc, order, g, BIN_ENUM_NODES,
+                                np.inf if end is None else end, len(path), path)
+    if length < 0: raise MemoryError("cannot allocate the pattern cover search")
+    return [(A[i], 1) for i in path[:length]] if length else None
 
 
 def _bin_rf(sz, d, C, start, bound, budget, end=None):
