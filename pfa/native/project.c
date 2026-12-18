@@ -563,6 +563,8 @@ static int pj_back_child(PjGA *g, const int *rev, int *out, int relax) {
 // deadline no further list is begun.
 int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n; long until = p->work + left;
+    // With lags the forward schedule can stand alone. Reserve both decodes before a backward pass.
+    long back_cap = cap - (p->lag != NULL);
     PjP pr = *p; pr.ps = p->ss; pr.pl = p->sl; pr.ss = p->ps; pr.sl = p->pl;   // the reversed project, for the moves' windows
     int *rm = malloc(sizeof(int) * n), *rf = malloc(sizeof(int) * n), *rc = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n);
     if (!g->started) {
@@ -579,7 +581,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             }
             if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
-            if (p->count < cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi, g->mk[i]);
+            if (p->count < back_cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi, g->mk[i]);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
             if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)i * n, sizeof(int) * n); }
             g->np = i + 1;
@@ -587,7 +589,9 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     }
     while (p->work < until && p->count < cap && !pj_late(p)) {
         int nc = 0, back = g->gen & 1;
-        for (int c = 0; c < g->pop && p->work < until && p->count < cap && !pj_late(p); c++) {
+        long child_cap = back ? back_cap : cap;
+        if (p->count >= child_cap) { pfa_cap_refuse(); break; }
+        for (int c = 0; c < g->pop && p->work < until && p->count < child_cap && !pj_late(p); c++) {
             int jm = pj_below(p, g->np), jf = pj_below(p, g->np), *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
             int peak = g->peak && pj_below(p, 100) < g->peak;
             if (g->M) { pj_child_modes(g, jm, jf, g->np + nc); pj_on(g, jf); }   // the father's requests for the peak
@@ -619,7 +623,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 v = pj_back_child(g, rc, ch, g->slack > 0);
             }
             if (g->drop > 0 && g->np == g->pop && v > g->mk[g->np - 1] * (1 + g->drop)) continue;
-            if (p->count < cap) v = pj_fbi(p, ch, g->st, g->fi, v);
+            if (p->count < back_cap) v = pj_fbi(p, ch, g->st, g->fi, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
             if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)(g->np + nc - 1) * n, sizeof(int) * n); }
