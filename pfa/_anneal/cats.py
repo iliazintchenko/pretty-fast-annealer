@@ -39,13 +39,15 @@ class _Form:
         m = int(starts[-1])
         grp = np.repeat(np.arange(V), width)
         if isinstance(couplings, np.ndarray):   # the variables with any coupling between their rows
+            entries = None
             nonzero = couplings != 0
             count = np.count_nonzero(nonzero)
             some = np.logical_or.reduceat(np.logical_or.reduceat(nonzero, starts[:-1], axis=1), starts[:-1], axis=0)
             pairs = np.flatnonzero(some)
             del nonzero, some
         else:
-            row, col, data = _entries(couplings)
+            entries = _entries(couplings)
+            row, col, data = entries
             count = len(data)
             pairs = np.unique(grp[row].astype(np.int64) * V + grp[col])       # coupled (variable, neighbour), as one number
         left, right = pairs // V, pairs % V
@@ -59,13 +61,21 @@ class _Form:
                               + f"), over this machine's {_memory() / 1e9:.1f} GB")
         vptr = np.searchsorted(left, np.arange(V + 1))
         if self.sparse:
-            self.couplings = _entries(couplings)
+            self.couplings = entries if entries is not None else _entries(couplings)
             seg, line, rows, vals = _tables(*self.couplings, pairs, grp, starts)
         else:
             self.couplings = _array(couplings, m)
             seg, line, rows, vals = starts[right], np.full(V, m), starts[:-1] * m, self.couplings.reshape(-1)
         self.lines = (starts.astype(np.int32), V, vptr.astype(np.int32), right.astype(np.int32), seg.astype(np.int64),
                       rows.astype(np.int64), line.astype(np.int64), vals)
+
+    @functools.cached_property
+    def _region_rows(self):
+        """Index the nonzeros once for sparse re-anneals, with a reusable map to local rows."""
+        row, col, data = self.couplings
+        m = int(self.starts[-1])
+        ptr = np.concatenate(([0], np.cumsum(np.bincount(row, minlength=m))))
+        return (ptr, col, data), np.full(m, -1, dtype=np.int32)
 
 
 def _tables(row, col, data, pairs, grp, starts):
@@ -397,24 +407,20 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
     if _walk_over():
         return [(energy0, cur0.copy()), (energy0, cur0.copy())]
     whole_starts = form.starts
-    V, m = len(whole_starts) - 1, int(whole_starts[-1])
-    sizes = np.diff(whole_starts) + 1
-    on = cur0[np.setdiff1d(np.arange(V), S, assume_unique=True)]
-    on = on[on >= 0]                                                      # rows of the fixed variables
-    keep = np.flatnonzero(np.repeat(np.isin(np.arange(V), S), sizes - 1))   # rows of S
-    if isinstance(form.couplings, tuple):
-        row, col, data = form.couplings
-        at = np.full(m, -1)
-        at[keep] = np.arange(len(keep))
-        taken = np.zeros(m, dtype=bool)
-        taken[on] = True
-        both, out = (at[row] >= 0) & (at[col] >= 0), (at[row] >= 0) & taken[col]
-        sub = (at[row[both]], at[col[both]], data[both])
-        fixed = np.bincount(at[row[out]], weights=data[out], minlength=len(keep))
+    lo = whole_starts[S]
+    width = whole_starts[S + 1] - lo
+    keep = np.arange(width.sum()) + np.repeat(lo + width - np.cumsum(width), width)   # rows of S
+    if form.sparse:
+        stored, at = form._region_rows
+        sub, (row, col, data) = _sparse_region(stored, keep, at)
+        on = cur0[form.grp[col]] == col   # only the chosen row of a fixed variable contributes
+        fixed = np.bincount(row[on], weights=data[on], minlength=len(keep))
     else:
+        on = cur0[np.setdiff1d(np.arange(len(cur0)), S, assume_unique=True)]
+        on = on[on >= 0]
         sub = np.ascontiguousarray(form.couplings[np.ix_(keep, keep)])
         fixed = form.couplings[np.ix_(keep, on)].sum(axis=1)
-    form, fields = _Form(sub, sizes[S]), np.ascontiguousarray(fields[keep] + fixed)
+    form, fields = _Form(sub, width + 1), np.ascontiguousarray(fields[keep] + fixed)
     starts = form.starts
     V, m = len(S), int(starts[-1])
     grp, sparse, couplings = form.grp, form.sparse, form.couplings

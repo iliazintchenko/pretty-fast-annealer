@@ -41,6 +41,23 @@ def _spin_weight(couplings, fields):
     return np.abs(couplings).sum(axis=1) + np.abs(fields)
 
 
+def _sparse_region(stored, S, at):
+    """Gather sorted rows S in CSR order, so each field's additions stay in order. Return the internal
+    entries in local indices and the outgoing entries with their original columns. at is scratch, all -1."""
+    ptr, col, data = stored
+    starts = ptr[S]
+    sizes = ptr[S + 1] - starts
+    ids = np.arange(len(S))
+    row = np.repeat(ids, sizes)
+    pos = np.arange(len(row)) + (starts - (np.cumsum(sizes) - sizes))[row]
+    cols = col[pos]
+    at[S] = ids
+    local = at[cols]
+    at[S] = -1
+    keep, out = local >= 0, local < 0
+    return (row[keep], local[keep], data[pos[keep]]), (row[out], cols[out], data[pos[out]])
+
+
 class _Spins:
     """A spin problem as the loop reads it, the couplings as _spin_form() returns them."""
 
@@ -134,21 +151,8 @@ class _Spins:
         the kernel is chosen again."""
         n, m = self.n, len(S)
         if self.sparse:
-            # Gather just the selected rows, preserving the order of each field's additions.
-            ptr, col, data = self.stored
-            starts = ptr[S]
-            sizes = ptr[S + 1] - starts
-            ids = np.arange(m)
-            row = np.repeat(ids, sizes)
-            pos = np.arange(len(row)) + (starts - (np.cumsum(sizes) - sizes))[row]
-            cols = col[pos]
-            at = self._local
-            at[S] = ids
-            local = at[cols]
-            at[S] = -1
-            keep, out = local >= 0, local < 0
-            sub = row[keep], local[keep], data[pos[keep]]
-            fixed = np.bincount(row[out], weights=data[pos[out]] * x[cols[out]], minlength=m)
+            sub, (row, col, data) = _sparse_region(self.stored, S, self._local)
+            fixed = np.bincount(row, weights=data * x[col], minlength=m)
         else:
             T = np.setdiff1d(np.arange(n), S, assume_unique=True)
             sub = np.ascontiguousarray(self.couplings[np.ix_(S, S)])
