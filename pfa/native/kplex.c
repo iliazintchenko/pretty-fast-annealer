@@ -432,36 +432,37 @@ void pfa_kp_best(void *p, int32_t *x) {
 }
 
 // Reductions: greedy k-plexes from the `starts` vertices of highest core number (each grown by the addable vertex of
-// most neighbours in S), then peeling to the (L + 1 - k)-core, repeated while L rises. keep out (0/1), the best greedy
-// k-plex in best (its size returned).
+// most neighbours in S). Return the size L of the best greedy k-plex in best and mark the (L + 1 - k)-core in keep.
 int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, double end, int32_t *keep, int32_t *best) {
-    int *deg = malloc(sizeof(int) * V), *core = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
+    int *deg = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
     int maxd = 0;
     for (int v = 0; v < V; v++) { deg[v] = (int)(off[v + 1] - off[v]); if (deg[v] > maxd) maxd = deg[v]; }
-    {   // core numbers by bucket peeling (Batagelj and Zaversnik)
-        int *bin = calloc(maxd + 2, sizeof(int)), *pos = malloc(sizeof(int) * V), *vert = malloc(sizeof(int) * V), *d = malloc(sizeof(int) * V);
-        memcpy(d, deg, sizeof(int) * V);
-        for (int v = 0; v < V; v++) bin[d[v]]++;
+    {   // Bucket peeling (Batagelj and Zaversnik) leaves ord in nondecreasing core order.
+        int *bin = calloc(maxd + 2, sizeof(int));
+        int32_t *pos = keep;   // The core mask is written only after the greedy starts.
+        for (int v = 0; v < V; v++) bin[deg[v]]++;
         for (int s = 0, i = 0; i <= maxd; i++) { int c = bin[i]; bin[i] = s; s += c; }
-        for (int v = 0; v < V; v++) { pos[v] = bin[d[v]]; vert[pos[v]] = v; bin[d[v]]++; }
+        for (int v = 0; v < V; v++) { pos[v] = bin[deg[v]]++; ord[pos[v]] = v; }
         for (int i = maxd; i > 0; i--) bin[i] = bin[i - 1];
         bin[0] = 0;
         for (int i = 0; i < V; i++) {
-            int v = vert[i];
+            int v = ord[i];
             for (int64_t q = off[v]; q < off[v + 1]; q++) {
                 int u = adj[q];
-                if (d[u] > d[v]) { int du = d[u], pu = pos[u], pw = bin[du], w = vert[pw]; if (u != w) { pos[u] = pw; vert[pu] = w; pos[w] = pu; vert[pw] = u; } bin[du]++; d[u]--; }
+                if (deg[u] > deg[v]) {
+                    int pu = pos[u], pw = bin[deg[u]]++, w = ord[pw];
+                    if (u != w) { pos[u] = pw; ord[pu] = w; pos[w] = pu; ord[pw] = u; }
+                    deg[u]--;
+                }
             }
         }
-        memcpy(core, d, sizeof(int) * V);
-        for (int i = 0; i < V; i++) ord[i] = vert[V - 1 - i];   // highest core first
-        free(bin); free(pos); free(vert); free(d);
+        free(bin);
     }
     KPlex *R = kp_new(V, k, off, adj, seed);
     int L = 0;
     for (int s = 0; s < starts && s < V && !(s && end > 0 && cpu_now() >= end); s++) {
         while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
-        kp_add(R, ord[s], 0);
+        kp_add(R, ord[V - 1 - s], 0);
         for (;;) {
             kp_sets(R, R->k);
             int pick = -1, pc = -1;
@@ -472,12 +473,8 @@ int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
         if (R->nc > L) { L = R->nc; memcpy(best, R->S, sizeof(int) * L); }
     }
     pfa_kp_close(R);
-    int need = L + 1 - k, *queue = malloc(sizeof(int) * V), nq = 0;   // the (L + 1 - k)-core
-    for (int v = 0; v < V; v++) { keep[v] = 1; if (deg[v] < need) { keep[v] = 0; queue[nq++] = v; } }
-    for (int i = 0; i < nq; i++) {
-        int v = queue[i];
-        for (int64_t q = off[v]; q < off[v + 1]; q++) { int u = adj[q]; if (keep[u] && --deg[u] < need) { keep[u] = 0; queue[nq++] = u; } }
-    }
-    free(queue); free(deg); free(core); free(ord);
+    // The bucket pass left each vertex's core number in deg.
+    for (int v = 0; v < V; v++) keep[v] = deg[v] >= L + 1 - k;
+    free(deg); free(ord);
     return L;
 }

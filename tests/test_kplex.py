@@ -1,5 +1,6 @@
 """kplex(): maximum k-plex against brute force on small random graphs, k = 1 against clique(), refusals."""
 import itertools
+from unittest.mock import patch
 
 import numpy as np
 
@@ -18,6 +19,23 @@ def brute(A, k):
                 return s
     return 0
 
+
+def test_unpeeled_graph():
+    # In a cycle each vertex has the two neighbours needed to improve on an edge.
+    # The walk and the reductions can share the original adjacency lists.
+    edges = np.array([(i, (i + 1) % 6) for i in range(6)])
+    lib = pfa.anneal._lib
+    for solve, limit in ((pfa.kplex, 1), (pfa.kdc, 0), (pfa.qclique, 1.0)):
+        books = {}
+        with patch.object(lib, "pfa_clique_csr", wraps=lib.pfa_clique_csr) as build:
+            size, x = solve(edges, limit, num_steps=10_000, books=books)
+        assert books[solve.__name__] == (6, 6, 2)
+        assert size == x.sum() == 2 and any(x[u] and x[v] for u, v in edges)
+        assert build.call_count == 1, (solve.__name__, build.call_count)
+
+
+test_unpeeled_graph()
+print("kplex, kdc and qclique each built the unpeeled graph once")
 
 rng = np.random.default_rng(5)
 cases = 0

@@ -321,46 +321,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
-    t0 = _entry_t0()   # the setup counts against cpu_limit
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
-        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
-    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 1:
-        raise ValueError("k must be an integer >= 1")
-    V = int(edges.max()) + 1 if vertices is None else int(vertices)
-    if V <= int(edges.max()):
-        raise ValueError("vertices must exceed every index")
-    _check_budget(num_steps, seed, cpu_limit)
-    e = _edges(edges)
-    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
-    g = np.random.default_rng(seed)
-    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
-    L = int(_lib.pfa_kp_reduce(V, int(k), off, adj, KPLEX_STARTS, int(g.integers(1, 2**63)), t0 + cpu_limit if cpu_limit > 0 else 0.0,
-                               keep, best))
-    x = np.zeros(V, dtype=np.int32)
-    x[best[:L]] = 1
-    K = np.flatnonzero(keep)
-    nk = len(K)
-    if books is not None:
-        books["kplex"] = (V, nk, L)
-    if nk > L:
-        pos = np.full(V, -1, dtype=np.int64)
-        pos[K] = np.arange(nk)
-        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
-        inner = (pu >= 0) & (pv >= 0)
-        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
-        c = _CliqueSubset("kp", KPLEX_UNIT, nk, int(k), koff, kadj, g, L, None)
-        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
-        if xb is not None and -c.result > L:
-            x[:] = 0
-            x[K[xb != 0]] = 1
-            L = int(x.sum())
-    m = np.flatnonzero(x)   # the check: every member misses at most k - 1 others
-    inS = x.astype(bool)
-    deg_in = np.array([int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m], dtype=np.int64)
-    if len(m) != L or (len(m) - 1 - deg_in > k - 1).any():
-        raise RuntimeError("the best set is not a k-plex")
-    return L, x
+    return _relaxed_clique("kplex", edges, k, vertices, num_steps, seed, cpu_limit, books)
 
 
 class _CliqueSubset(_Subset):
@@ -410,46 +371,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     Returns (size, x), x one 0/1 per vertex, checked to miss at most k edges. books gets "kdc" (vertices, kernel
     vertices, the greedy size), "spent", "log", "lanes".
     """
-    t0 = _entry_t0()   # the setup counts against cpu_limit
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
-        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
-    if not isinstance(k, (int, np.integer)) or isinstance(k, bool) or k < 0:
-        raise ValueError("k must be an integer >= 0")
-    V = int(edges.max()) + 1 if vertices is None else int(vertices)
-    if V <= int(edges.max()):
-        raise ValueError("vertices must exceed every index")
-    _check_budget(num_steps, seed, cpu_limit)
-    e = _edges(edges)
-    off, adj = _clique_csr(V, e[:, 0], e[:, 1])
-    g = np.random.default_rng(seed)
-    keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
-    kb = np.full(V + 2, int(k), dtype=np.int64)   # the missing edges allowed at each size
-    L = int(_lib.pfa_kd_reduce(V, kb, off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
-    x = np.zeros(V, dtype=np.int32)
-    x[best[:L]] = 1
-    K = np.flatnonzero(keep)
-    nk = len(K)
-    if books is not None:
-        books["kdc"] = (V, nk, L)
-    if nk > L:
-        pos = np.full(V, -1, dtype=np.int64)
-        pos[K] = np.arange(nk)
-        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
-        inner = (pu >= 0) & (pv >= 0)
-        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
-        c = _CliqueSubset("kd", KDC_UNIT, nk, kb, koff, kadj, g, L, t0 + cpu_limit if cpu_limit > 0 else 0.0)
-        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
-        if xb is not None and -c.result > L:
-            x[:] = 0
-            x[K[xb != 0]] = 1
-            L = int(x.sum())
-    m = np.flatnonzero(x)   # the check: at most k edges missing among the members
-    inS = x.astype(bool)
-    inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
-    if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > k:
-        raise RuntimeError("the best set misses more than k edges")
-    return L, x
+    return _relaxed_clique("kdc", edges, k, vertices, num_steps, seed, cpu_limit, books)
 
 
 def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
@@ -466,47 +388,77 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
     books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
-    t0 = _entry_t0()   # the setup counts against cpu_limit
+    return _relaxed_clique("qclique", edges, gamma, vertices, num_steps, seed, cpu_limit, books)
+
+
+def _induced_csr(V, e, K):
+    """Renumber the retained vertices in increasing order to preserve the walk's neighbour order."""
+    pos = np.full(V, -1, dtype=np.int32)
+    pos[K] = np.arange(len(K), dtype=np.int32)
+    u, v = pos[e[:, 0]], pos[e[:, 1]]
+    inner = (u >= 0) & (v >= 0)
+    return _clique_csr(len(K), u[inner], v[inner])
+
+
+def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, books):
+    """Bound missing edges per member (k-plex) or in total at each size (defective and quasi-cliques).
+    The greedy set stays in original vertex numbers. Only a larger set needs lifting from the kernel."""
+    t0 = _entry_t0()
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
         raise ValueError("edges must be E x 2 non-negative integer vertex indices")
-    if not 0.0 < float(gamma) <= 1.0:
-        raise ValueError("gamma must lie in (0, 1]")
-    V = int(edges.max()) + 1 if vertices is None else int(vertices)
-    if V <= int(edges.max()):
+    plex = name == "kplex"
+    if name == "qclique":
+        if not 0.0 < float(limit) <= 1.0:
+            raise ValueError("gamma must lie in (0, 1]")
+    else:
+        minimum = 1 if plex else 0
+        if not isinstance(limit, (int, np.integer)) or isinstance(limit, bool) or limit < minimum:
+            raise ValueError(f"k must be an integer >= {minimum}")
+    last = int(edges.max())
+    V = last + 1 if vertices is None else int(vertices)
+    if V <= last:
         raise ValueError("vertices must exceed every index")
     _check_budget(num_steps, seed, cpu_limit)
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
-    pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
-    kb = pairs - np.ceil(float(gamma) * pairs - 1e-9).astype(np.int64)   # missing edges allowed at each size
     g = np.random.default_rng(seed)
+    draw = int(g.integers(1, 2**63))
+    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
-    L = int(_lib.pfa_kd_reduce(V, kb, off, adj, KDC_STARTS, int(g.integers(1, 2**63)), keep, best))
-    x = np.zeros(V, dtype=np.int32)
-    x[best[:L]] = 1
+    if plex:
+        bound = int(limit)
+        L = int(_lib.pfa_kp_reduce(V, bound, off, adj, KPLEX_STARTS, draw, end, keep, best))
+        pre, unit, deadline = "kp", KPLEX_UNIT, None
+    else:
+        if name == "kdc":
+            bound = np.full(V + 2, int(limit), dtype=np.int64)
+        else:
+            pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
+            bound = pairs - np.ceil(float(limit) * pairs - 1e-9).astype(np.int64)
+        L = int(_lib.pfa_kd_reduce(V, bound, off, adj, KDC_STARTS, draw, keep, best))
+        pre, unit, deadline = "kd", KDC_UNIT, end
+    members = best[:L]
     K = np.flatnonzero(keep)
     nk = len(K)
     if books is not None:
-        books["qclique"] = (V, nk, L)
+        books[name] = (V, nk, L)
     if nk > L:
-        pos = np.full(V, -1, dtype=np.int64)
-        pos[K] = np.arange(nk)
-        pu, pv = pos[e[:, 0]], pos[e[:, 1]]
-        inner = (pu >= 0) & (pv >= 0)
-        koff, kadj = _clique_csr(nk, pu[inner], pv[inner])
-        kk = np.ascontiguousarray(kb[:nk + 2])
-        c = _CliqueSubset("kd", KDC_UNIT, nk, kk, koff, kadj, g, L, t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        koff, kadj = (off, adj) if nk == V else _induced_csr(V, e, K)
+        c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, deadline)
         xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
         if xb is not None and -c.result > L:
-            x[:] = 0
-            x[K[xb != 0]] = 1
-            L = int(x.sum())
-    m = np.flatnonzero(x)   # the check: at most kb[L] edges missing among the members
-    inS = x.astype(bool)
-    inner_edges = sum(int(inS[adj[off[v]:off[v + 1]]].sum()) for v in m) // 2
-    if len(m) != L or len(m) * (len(m) - 1) // 2 - inner_edges > kb[L]:
-        raise RuntimeError("the best set is below gamma")
+            members, L = K[xb != 0], -c.result
+    x = np.zeros(V, dtype=np.int32)
+    x[members] = 1
+    degrees = (np.count_nonzero(x[adj[off[v]:off[v + 1]]]) for v in members)
+    if np.count_nonzero(x) != L:
+        raise RuntimeError("the best set has the wrong size")
+    if plex:
+        if any(d < L - bound for d in degrees):
+            raise RuntimeError("the best set is not a k-plex")
+    elif L * (L - 1) // 2 - sum(degrees) // 2 > bound[L]:
+        raise RuntimeError("the best set misses more than k edges" if name == "kdc" else "the best set is below gamma")
     return L, x
 
 
