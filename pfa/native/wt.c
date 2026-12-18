@@ -32,8 +32,8 @@ typedef struct {
                              // it or ending before its due date
     int *rs;                 // with release dates: the order without the job moved
     int win, plo, phi;       // with release dates: a move's positions within win of its own (0: any); wt_pos's range
-    long *C, *pc, *G;        // per position: completion, cost of the prefix before it, shifted suffix cost from it
-    long *Ws;                // per position: the weight of the tardy jobs from it on (bounds a shifted suffix's change)
+    long *C, *pc;            // per position: completion, cost of the prefix before it
+    long *Ws;                // per position: tardy suffix weight, or with release dates, setup end minus release
     long *Le, *Lw, *Lv;      // with setups, row q (n + 1 wide) for the jobs from position q on: their lateness C - d
                              // falling, the running sums of their weights and of weight times lateness
     int seg;                 // block moves carry segments of 1 .. seg jobs from one end to the other
@@ -72,6 +72,7 @@ static long wt_scan(Wt *W, const int *seq, int k) {
             int x = seq[t];
             long a = C + wt_set(W, prev, x);
             W->pc[t] = c;
+            W->Ws[t] = a - W->r[x];
             nx[t] = a < W->r[x];   // an idle gap before t
             C = (a < W->r[x] ? W->r[x] : a) + W->p[x];
             W->C[t] = C;
@@ -111,16 +112,19 @@ static inline long wt_end(const Wt *W, int a, int x, long Cp) {
 // reaches cap (*Ce then not set).
 static long wt_ripple(Wt *W, const int *seq, int lo, int hi, int a, long Cp, long cap, long *Ce) {
     const long *C = W->C, *pc = W->pc, *TW = W->TW;
-    long v = 0, e = Cp;
+    long v = 0, dl = 0;
     if (lo >= hi) { *Ce = Cp; return 0; }
     for (int u = lo; u < hi;) {
         if (!perm_fits(&W->P, 1)) return v;
-        int x = seq[u];
-        e = wt_end(W, u > lo ? seq[u - 1] : a, x, e);
-        v += wt_tard(W, x, e) - (pc[u + 1] - pc[u]);
         W->P.work++;
-        long dl = e - C[u];
-        if (!dl) { *Ce = C[hi - 1]; return v; }
+        if (u == lo) dl = wt_end(W, a, seq[u], Cp) - C[u];
+        else {
+            // Later jobs keep their setup. Relative to release, the start shifts from max(0,m) to max(0,m+dl).
+            long m = W->Ws[u];
+            dl = (m + dl > 0 ? m + dl : 0) - (m > 0 ? m : 0);
+        }
+        if (!dl) break;
+        v += wt_tard(W, seq[u], C[u] + dl) - (pc[u + 1] - pc[u]);
         u++;
         if (dl > 0) {
             if (v >= cap) return v;
@@ -128,12 +132,11 @@ static long wt_ripple(Wt *W, const int *seq, int lo, int hi, int a, long Cp, lon
             if (!perm_fits(&W->P, 1)) return v;
             v += dl * (TW[j] - TW[u]);
             W->P.work++;
-            if (j > u) e = C[j - 1] + dl;
             u = j;
             if (v >= cap) return v;
         }
     }
-    *Ce = e;
+    *Ce = C[hi - 1] + dl;
     return v;
 }
 
@@ -347,13 +350,15 @@ static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
             if (bp < 0 || v < bv) { bv = v; bp = pos; }
         }
     } else if (!W->s) {
-        long px = W->p[x], *G = W->G;
         if (!perm_fits(P, 2L * k + 1)) return 0;
-        G[k] = 0;
-        for (int t = k - 1; t >= 0; t--) G[t] = G[t + 1] + wt_tard(W, seq[t], C[t] + px);
-        for (int pos = 0; pos <= k; pos++) {
-            long v = pc[pos] + wt_tard(W, x, (pos ? C[pos - 1] : 0) + px) + G[pos];
-            if (bp < 0 || v < bv) { bv = v; bp = pos; }
+        // Moving x left by one makes the job it passes finish at x's old end. Ties keep the earliest position.
+        long px = W->p[x], suffix = 0;
+        bv = LONG_MAX;
+        for (int pos = k; pos >= 0; pos--) {
+            long end = (pos ? C[pos - 1] : 0) + px;
+            long v = pc[pos] + wt_tard(W, x, end) + suffix;
+            if (v <= bv) { bv = v; bp = pos; }
+            if (pos) suffix += wt_tard(W, seq[pos - 1], end);
         }
         P->work += 2L * k + 1;
     } else {
@@ -391,21 +396,11 @@ static long wt_move(Perm *P, const int *seq, int at, int *to) {
     return v - c;
 }
 
+// Charge the removal. The next insertion prices the whole order without reading its base cost.
 static long wt_out(Perm *P, const int *seq, int k, int at, long base) {
-    Wt *W = (Wt *)P;
-    (void)base;
-    long C = 0, c = 0;
-    int prev = -1;
-    if (!perm_fits(P, k)) return 0;
-    for (int t = 0; t < k; t++) {
-        if (t == at) continue;
-        int x = seq[t];
-        C = W->r ? wt_end(W, prev, x, C) : C + wt_set(W, prev, x) + W->p[x];
-        c += wt_tard(W, x, C);
-        prev = x;
-    }
-    P->work += k;
-    return c;
+    (void)seq; (void)at;
+    if (perm_fits(P, k)) P->work += k;
+    return base;
 }
 
 // Price each block starting at i. The moves reorder the head and tail around an intact middle. With release
@@ -532,7 +527,7 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
         W->rs = malloc(sizeof(int) * n);
         P->move = wt_move; P->dl = calloc(n, 1); P->dl_reach = reach; W->win = win; W->phi = n;
     }
-    W->C = malloc(sizeof(long) * (n + 1)); W->pc = malloc(sizeof(long) * (n + 1)); W->G = malloc(sizeof(long) * (n + 1));
+    W->C = malloc(sizeof(long) * (n + 1)); W->pc = malloc(sizeof(long) * (n + 1));
     W->Ws = malloc(sizeof(long) * (n + 1));
     if (vnd) {   // wt_late's tables
         W->Le = malloc(sizeof(long) * (n + 1) * (n + 1)); W->Lw = malloc(sizeof(long) * (n + 1) * (n + 1));
@@ -578,7 +573,7 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
 
 void pfa_wt_free(void *h) {
     Wt *W = h;
-    free(W->C); free(W->pc); free(W->G); free(W->Ws); free(W->TW); free(W->nx); free(W->rs);
+    free(W->C); free(W->pc); free(W->Ws); free(W->TW); free(W->nx); free(W->rs);
     free(W->Le); free(W->Lw); free(W->Lv); free(W->nb); perm_release(&W->P);
     for (int v = 0; v < 17; v++) free(W->lv[v]);
     free(W);
@@ -626,8 +621,10 @@ long pfa_wt_cost(int n, const int *p, const int *w, const int *d, const int *s, 
     Wt W = {0};
     W.P.n = n; W.P.end = LONG_MAX; W.p = p; W.w = w; W.d = d; W.s = setups ? s : NULL; W.s0 = setups ? s0 : NULL; W.r = release ? r : NULL;
     W.C = malloc(sizeof(long) * (n + 1)); W.pc = malloc(sizeof(long) * (n + 1));
-    W.TW = malloc(sizeof(long) * (n + 1)); W.nx = malloc(sizeof(int) * (n + 1));
+    if (release) {
+        W.Ws = malloc(sizeof(long) * n); W.TW = malloc(sizeof(long) * (n + 1)); W.nx = malloc(sizeof(int) * (n + 1));
+    }
     long c = wt_scan(&W, seq, n);
-    free(W.C); free(W.pc); free(W.TW); free(W.nx);
+    free(W.C); free(W.pc); free(W.Ws); free(W.TW); free(W.nx);
     return c;
 }
