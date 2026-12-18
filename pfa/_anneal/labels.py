@@ -7,6 +7,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _CALL
+from .loop import _report
 
 LABEL_SWEEPS = 8    # a cycle after the first anneals each level for this many sweeps before its zero-temperature pass
 LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest) up; with ties (_Labels.ties), on all;
@@ -66,6 +67,7 @@ class _Labels:
     def __init__(self, A, U, q, end=0.0, budget=(0.0, np.inf)):
         self.U, self.q, self.n, self.end = np.ascontiguousarray(U, dtype=np.float64), q, A.shape[0], end
         self.budget = budget   # the run's (cpu_limit, num_steps): 0.0 no limit
+        self.split_steps = 0   # moves that build levels, separate from the search's stopping clock
         self.chained = self.U.shape[1] <= 1
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
         self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
@@ -338,11 +340,11 @@ class _Labels:
         y = np.arange(self.n, dtype=np.int32)
         if lone:
             inner.all = 2   # the kernel moves a variable only while it is alone at its value
-            inner.move(y, rng, 0, cap=self.n, runs=runs)
+            self.split_steps += inner.move(y, rng, 0, cap=self.n, runs=runs)
         else:
             if LABEL_SPLIT_SWEEPS:
-                inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs)
-            inner.move(y, rng, 0, cap=0 if perm is None else self.n, runs=runs)
+                self.split_steps += inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs)
+            self.split_steps += inner.move(y, rng, 0, cap=0 if perm is None else self.n, runs=runs)
         if perm is None:
             return y
         z = np.empty_like(y)
@@ -433,6 +435,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         return y
     from .levels import _descend, _ladder
     levels, maps = _ladder(top, coarsen)
+    top.split_steps += sum(p.split_steps for p in levels[1:])
     x = _descend(levels, maps, x, 0, refine)
     if LABEL_PAIRS and top.chained and not top.late() and top.n < LABEL_BIG:
         if top.u is None:
@@ -457,7 +460,8 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     best); after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts; after one, the
     next cycle splits its finest level lone where its coarse levels are (_label_cycle's fine). With the kicks, a run
     ended by cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
-    Returns the best state and its energy."""
+    Report all label steps, including the splits that build the levels, plateau walks and the final tail.
+    A cycle can finish past num_steps. Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time() if clock is None else clock
     log = []
@@ -486,6 +490,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         last = time.process_time() - begun
         cast = LABEL_FIT * last if best is None and n >= LABEL_BIG else last
         if not np.isfinite(e):   # an energy past the float range orders no state: the run ends
+            _report(spent + top.split_steps, why="done")
             return (x, e) if best is None else (best, low)
         if lane is not None and top.ties:
             top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last if top.end > 0 else s)
@@ -500,9 +505,11 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
                 lane, lane_low, stall = None, np.inf, 0
         if e < low:
             best, low = x, e
-    if LABEL_PAIRS and top.chained and spent < num_steps and not top.late():   # a cycle's overrun: the tail on the best
+    if LABEL_PAIRS and top.chained and spent < num_steps and not top.late():
+        # Use the time left on the best state, reserving one last energy reading.
         best = best.copy()
-        (top.tail if top.u is not None else top.kicks)(   # ended an energy reading before the limit, for its last
+        spent += (top.tail if top.u is not None else top.kicks)(
             best, rng, lambda s: spent + s >= num_steps or time.process_time() - clock > cpu_limit - top.read)
         low = top.energy(best)
+    _report(spent + top.split_steps)
     return best, low
