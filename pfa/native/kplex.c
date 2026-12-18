@@ -163,8 +163,20 @@ static void kp_drop(KPlex *R, int v) {
 
 static void kp_saturated(KPlex *R) {
     R->nsat = 0;
-    for (int i = 0; i < R->nc; i++) { int u = R->S[i]; if (R->nc - 1 - R->cnt[u] >= R->k - 1) R->sat[R->nsat++] = u; }
+    for (int i = 0; i < R->nc; i++) {
+        int u = R->S[i];
+        if (R->nc - R->cnt[u] >= R->k) R->sat[R->nsat++] = u;
+    }
     R->work += R->nc;
+}
+
+static inline int kp_candidate(KPlex *R, int n, int v) {
+    R->cand[n] = v;
+    if (R->pos[v] < 0) {
+        n += R->mark[v] != R->stamp;
+        R->mark[v] = R->stamp;
+    }
+    return n;
 }
 
 // v outside S: 0 addable, 1 swappable (*out: the saturated member it misses, or -1: any member it misses), -1 neither
@@ -190,31 +202,35 @@ static void kp_sets(KPlex *R, int kk) {
     R->na = R->ns = 0;
     if (!kp_fits(R, R->nc)) return;
     kp_saturated(R);
-    int nca = 0;
     R->stamp++;
-    if (R->nc < kk) {   // the members' neighbours and drawn vertices
-        for (int i = 0; i < R->nc; i++) { int c = R->S[i];
-            if (!kp_fits(R, kp_deg(R, c))) return;
-            for (int64_t q = R->off[c]; q < R->off[c + 1]; q++) { int v = R->adj[q]; if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
-            R->work += R->off[c + 1] - R->off[c]; }
-        for (int d = 0; d < KP_SAMPLE; d++) { int v = R->live && R->nlive > 0 ? R->live[split_next(&R->rng) % (uint64_t)R->nlive] : (int)(split_next(&R->rng) % (uint64_t)R->V); if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
-    } else {
-        int low[65], nl = 0;
+    int low[65], *src = R->S, ns = R->nc, nca = 0;
+    if (R->nc >= kk) {
         if (kk > 65) kk = 65;
         if (!kp_fits(R, (int64_t)R->nc * kk)) return;
-        for (int i = 0; i < R->nc; i++) {   // the kk members of least degree
-            int c = R->S[i]; int64_t d = R->off[c + 1] - R->off[c];
-            if (nl < kk) { low[nl++] = c; continue; }
-            int wi = 0;
-            for (int j = 1; j < nl; j++) if (R->off[low[j] + 1] - R->off[low[j]] > R->off[low[wi] + 1] - R->off[low[wi]]) wi = j;
-            if (d < R->off[low[wi] + 1] - R->off[low[wi]]) low[wi] = c;
+        memcpy(low, R->S, sizeof(int) * kk);
+        int wi = -1;   // first maximum degree, valid until replaced
+        for (int i = kk; i < R->nc; i++) {
+            if (wi < 0) {
+                wi = 0;
+                for (int j = 1; j < kk; j++) if (kp_deg(R, low[j]) > kp_deg(R, low[wi])) wi = j;
+            }
+            int c = R->S[i];
+            if (kp_deg(R, c) < kp_deg(R, low[wi])) { low[wi] = c; wi = -1; }
         }
         R->work += (uint64_t)R->nc * kk;
-        for (int j = 0; j < nl; j++) {
-            int c = low[j];
-            if (!kp_fits(R, kp_deg(R, c))) return;
-            for (int64_t q = R->off[c]; q < R->off[c + 1]; q++) { int v = R->adj[q]; if (R->pos[v] < 0 && R->mark[v] != R->stamp) { R->mark[v] = R->stamp; R->cand[nca++] = v; } }
-            R->work += R->off[c + 1] - R->off[c];
+        src = low; ns = kk;
+    }
+    for (int j = 0; j < ns; j++) {
+        int c = src[j];
+        if (!kp_fits(R, kp_deg(R, c))) return;
+        for (int64_t q = R->off[c]; q < R->off[c + 1]; q++) nca = kp_candidate(R, nca, R->adj[q]);
+        R->work += kp_deg(R, c);
+    }
+    if (R->nc < kk) {
+        int live = R->live && R->nlive > 0;
+        for (int d = 0; d < KP_SAMPLE; d++) {
+            int v = (int)(split_next(&R->rng) % (uint64_t)(live ? R->nlive : R->V));
+            nca = kp_candidate(R, nca, live ? R->live[v] : v);
         }
     }
     for (int i = 0; i < nca; i++) {
