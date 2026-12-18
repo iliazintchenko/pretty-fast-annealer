@@ -26,10 +26,10 @@ typedef struct {
     long it;                  // tabu iterations
     int tmin, trange;         // tenure: tmin + U[0, trange + overflowing items)
     int partial, pack, rise;  // partial packing: bin -1 is the trash, F its weight, pack iterations between packs
-    int *ub, *pi, *pj, *head, *nxt, nu, np;   // the partial search's scratch: trash items by size, their pairs, items by bin
+    int *ub, *pi, *pj, *head, *nxt, nu;   // the partial search's scratch: trash items by size, their pairs, items by bin
     long *ps, *wt, *pw;       // wt: each item's weight in the partial search (its size, raised); pw: the pairs' weights
     int *pm, *pmp;            // prefix argmax of the weight over the trash items by size and over the pairs by sum
-    uint64_t *dp;             // the pack's reachable sums, one row per item
+    uint64_t *dp; int dp_items;   // reachable sums for up to dp_items items, plus the empty set's row
     uint64_t rng;
     long work, drops, folds, fold_falls;
     long end; int stop;       // the call's end (cap_open; LONG_MAX outside a slice or fold); a step stopped at it
@@ -97,14 +97,18 @@ static void bin_found(Bin *B) {
     B->work += B->n;
 }
 
-// the partial packing's test: the trash splits into two bins (subset sums; the trash at most BIN_PACK_MAX items, its
-// weight at most 2C). On success its items take bins k and k + 1 in B->bin; returns the bins used (0: no split)
-static int bin_split(Bin *B) {
-    int n = B->n, C = B->C, m = 0, words = C / 64 + 1, S[BIN_PACK_MAX];
-    if (B->F > 2L * C) return 0;
-    for (int i = 0; i < n; i++) if (B->bin[i] < 0) { if (m == BIN_PACK_MAX) return 0; S[m++] = i; }
-    if (!m) return 0;
-    if (!BIN_FITS(B, (long)m * words + n)) return 0;
+// The fullest subset of S that fits, skipping the latest item on ties. The pack and split charge
+// m bitset rows before calling. Save one row per prefix only when the full set does not fit.
+static int bin_subset(Bin *B, const int *S, int m, uint8_t *take) {
+    int C = B->C, words = C / 64 + 1, total = 0;
+    for (int x = 0; x < m; x++) total += B->w[S[x]];
+    if (total <= C) { memset(take, 1, m); return total; }
+    if (m > B->dp_items) {
+        free(B->dp);
+        B->dp = malloc(sizeof(uint64_t) * (m + 1) * words);
+        if (!B->dp) abort();
+        B->dp_items = m;
+    }
     uint64_t *dp = B->dp;
     memset(dp, 0, sizeof(uint64_t) * words);
     dp[0] = 1;
@@ -118,20 +122,32 @@ static int bin_split(Bin *B) {
             dst[q] |= v;
         }
     }
-    B->work += (long)m * words + n;
-    long T = B->F;
-    int top = C;
+    // Positive sizes only shift sums up, so the capacity mask is needed only on the last row.
     uint64_t *last = dp + (long)m * words;
-    while (top >= T - C && top >= 0 && !(last[top >> 6] >> (top & 63) & 1)) top--;
-    if (top < T - C || top < 0) return 0;
-    int used = 1 + (top != T);
+    int k = words - 1;
+    last[k] &= UINT64_MAX >> (63 - (C & 63));
+    while (!last[k]) k--;   // zero is always reachable
+    int top = 64 * k + 63 - __builtin_clzll(last[k]), best = top;
     for (int x = m - 1; x >= 0; x--) {
         uint64_t *row = dp + (long)x * words;
-        int in = !(row[top >> 6] >> (top & 63) & 1);
-        B->bin[S[x]] = in ? B->k : B->k + 1;
-        if (in) top -= B->w[S[x]];
+        take[x] = !(row[top >> 6] >> (top & 63) & 1);
+        if (take[x]) top -= B->w[S[x]];
     }
-    return used;
+    return best;
+}
+
+// Split the trash into at most two bins. On success its items take bins k and k + 1 in B->bin.
+// Return the bins used (0 on failure).
+static int bin_split(Bin *B) {
+    int n = B->n, C = B->C, m = 0, S[BIN_PACK_MAX];
+    uint8_t take[BIN_PACK_MAX];
+    if (B->F > 2L * C) return 0;
+    for (int i = 0; i < n; i++) if (B->bin[i] < 0) { if (m == BIN_PACK_MAX) return 0; S[m++] = i; }
+    if (!m || !BIN_PAY(B, (long)m * (C / 64 + 1) + n)) return 0;
+    int top = bin_subset(B, S, m, take);
+    if (top < B->F - C) return 0;
+    for (int x = 0; x < m; x++) B->bin[S[x]] = B->k + !take[x];
+    return 1 + (top != B->F);
 }
 
 // the partial packing's drop: with the trash split into two bins, the packing (k + the bins used) is kept; the trash
@@ -297,38 +313,19 @@ static void bin_step(Bin *B) {
 // b takes the heaviest subset of its items and the trash that fits (subset sums, one bitset row per item, at most
 // BIN_PACK_MAX items: b's and the trash's largest), the rest goes to the trash. Returns the fall of the trash's weight.
 static long bin_pack_one(Bin *B, int b) {
-    int n = B->n, C = B->C, m = 0, words = C / 64 + 1;
+    int n = B->n, m = 0;
     int S[BIN_PACK_MAX];
+    uint8_t take[BIN_PACK_MAX];
     for (int i = 0; i < n && m < BIN_PACK_MAX; i++) if (B->bin[i] == b) S[m++] = i;
     int nt = 0;
     for (int x = 0; x < B->nu && m < BIN_PACK_MAX; x++) { S[m++] = B->ub[B->nu - 1 - x]; nt++; }   // the trash's largest
-    if (!nt) return 0;
-    if (!BIN_FITS(B, (long)m * words)) return 0;
-    uint64_t *dp = B->dp;
-    memset(dp, 0, sizeof(uint64_t) * words);
-    dp[0] = 1;
-    for (int x = 0; x < m; x++) {   // row x + 1: sums reachable with items 0 .. x
-        uint64_t *src = dp + (long)x * words, *dst = src + words;
-        int sh = B->w[S[x]], ws = sh >> 6, bs = sh & 63;
-        memcpy(dst, src, sizeof(uint64_t) * words);
-        for (int q = words - 1; q >= ws; q--) {
-            uint64_t v = src[q - ws] << bs;
-            if (bs && q - ws - 1 >= 0) v |= src[q - ws - 1] >> (64 - bs);
-            dst[q] |= v;
-        }
-        dst[words - 1] &= (C % 64 == 63) ? ~0ULL : ((1ULL << (C % 64 + 1)) - 1);
-    }
-    B->work += (long)m * words;
-    int top = C;
-    uint64_t *last = dp + (long)m * words;
-    while (top > B->load[b] && !(last[top >> 6] >> (top & 63) & 1)) top--;
+    if (!nt || !BIN_PAY(B, (long)m * (B->C / 64 + 1))) return 0;
+    int top = bin_subset(B, S, m, take);
     if (top <= B->load[b]) return 0;
     long gain = top - B->load[b];
-    for (int x = m - 1; x >= 0; x--) {   // walk back: item x is in when top is not reachable without it
-        uint64_t *row = dp + (long)x * words;
-        int in = !(row[top >> 6] >> (top & 63) & 1);
+    for (int x = 0; x < m; x++) {
         int i = S[x];
-        if (in) { if (B->bin[i] != b) B->bin[i] = b; top -= B->w[i]; }
+        if (take[x]) B->bin[i] = b;
         else if (B->bin[i] == b) { B->bin[i] = -1; B->tabu[i] = B->it + B->tmin; }
     }
     B->load[b] += (int)gain;
@@ -434,18 +431,23 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
     Bin *B = calloc(1, sizeof(Bin));
     B->end = LONG_MAX;   // the construction is the walk's first state: no end
     B->goal = goal; B->partial = partial != 0; B->pack = pack; B->rise = rise;
-    B->ub = malloc(sizeof(int) * n); B->head = malloc(sizeof(int) * n); B->nxt = malloc(sizeof(int) * n);
-    long npair = (long)BIN_PACK_MAX * BIN_PACK_MAX / 2 + 1;
-    B->ps = malloc(sizeof(long) * npair); B->pi = malloc(sizeof(int) * npair); B->pj = malloc(sizeof(int) * npair);
-    B->pw = malloc(sizeof(long) * npair); B->pmp = malloc(sizeof(int) * npair); B->pm = malloc(sizeof(int) * n);
-    B->wt = malloc(sizeof(long) * n);
-    for (int i = 0; i < n; i++) B->wt[i] = w[i];
-    B->dp = malloc(sizeof(uint64_t) * (BIN_PACK_MAX + 1) * (C / 64 + 1));
+    if (B->partial) {
+        int m = n < BIN_PACK_MAX ? n : BIN_PACK_MAX, npair = m * (m - 1) / 2 + 1;
+        B->ub = malloc(sizeof(int) * n); B->head = malloc(sizeof(int) * n); B->nxt = malloc(sizeof(int) * n);
+        B->ps = malloc(sizeof(long) * npair); B->pi = malloc(sizeof(int) * npair); B->pj = malloc(sizeof(int) * npair);
+        B->pw = malloc(sizeof(long) * npair); B->pmp = malloc(sizeof(int) * npair); B->pm = malloc(sizeof(int) * n);
+        B->wt = malloc(sizeof(long) * n);
+        if (!B->ub || !B->head || !B->nxt || !B->ps || !B->pi || !B->pj || !B->pw || !B->pmp || !B->pm || !B->wt) abort();
+        for (int i = 0; i < n; i++) B->wt[i] = w[i];
+    } else {
+        B->ov_items = malloc(sizeof(int) * n);
+        if (!B->ov_items) abort();
+    }
     B->n = n; B->w = w; B->C = C; B->tmin = tmin; B->trange = trange > 0 ? trange : 1;
     B->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&B->rng);
     B->bin = malloc(sizeof(int) * n); B->load = calloc(n, sizeof(int)); B->best = malloc(sizeof(int) * n);
-    B->keep = malloc(sizeof(int) * n); B->ov_items = malloc(sizeof(int) * n); B->tabu = calloc(n, sizeof(long));
+    B->keep = malloc(sizeof(int) * n); B->tabu = calloc(n, sizeof(long));
     B->tmp = malloc(sizeof(int) * n); B->used = malloc(sizeof(int) * n); B->ord = malloc(sizeof(int) * n);
     for (int i = 0; i < n; i++) B->ord[i] = i;
     rng_shuffle(&B->rng, B->ord, n);
