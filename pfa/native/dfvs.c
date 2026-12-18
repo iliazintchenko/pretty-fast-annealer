@@ -279,6 +279,7 @@ typedef struct {
     long *fl;                 // scratch: (key, vertex) pairs sorted
     uint64_t rng;
     long work, moves, accepted;
+    WorkLimit limit;
     int *poff, *padj, *dg;            // 2-cycle neighbours (CSR), degrees
     char *tx;                         // kept vertices opened in the closing tried
     int *ms, mss, *vs, vss;           // stamps: u's kept predecessors; searched
@@ -301,19 +302,18 @@ static void df_unlink(Dfvs *D, int v) {
 static void df_relabel(Dfvs *D, int a) {   // spread the labels after a until the gap after a is at least 2
     int n = D->n, x = D->nx[a];
     long base = D->lab[a], j = 1;
-    while (x != n && D->lab[x] - base <= j * j) { x = D->nx[x]; j++; }
+    WORK_ADD(D, 1);
+    while (x != n && D->lab[x] - base <= j * j) { WORK_ADD(D, 1); x = D->nx[x]; j++; }
     long gap = ((x == n ? DF_TOP : D->lab[x]) - base) / j;
     if (x == n && gap > (1L << 32)) gap = 1L << 32;
     int y = D->nx[a];
     for (long i = 1; i < j; i++) { D->lab[y] = base + i * gap; y = D->nx[y]; }
-    D->work += j;
 }
 
 static void df_spread(Dfvs *D) {   // every label respaced
     int n = D->n;
     long i = 0;
-    for (int v = D->nx[n]; v != n; v = D->nx[v]) D->lab[v] = ++i << 32;
-    D->work += i;
+    for (int v = D->nx[n]; v != n; v = D->nx[v]) { WORK_ADD(D, 1); D->lab[v] = ++i << 32; }
 }
 
 static void df_insert_after(Dfvs *D, int a, int v) {   // v, of the set, into the order after a
@@ -393,13 +393,13 @@ static inline int df_out(Dfvs *D, int w) { return D->ri[w] >= 0 || D->tx[w]; }  
 
 // u's kept predecessors stamped (ms == mss); returns the largest of their labels, -1 when none
 static long df_marks(Dfvs *D, int u) {
+    WORK_ADD(D, D->ioff[u + 1] - D->ioff[u] + 1L);
     int s = df_bump(D->ms, &D->mss, D->n);
     long R = -1;
     for (int e = D->ioff[u]; e < D->ioff[u + 1]; e++) {
         int w = D->iadj[e];
         if (!df_out(D, w)) { D->ms[w] = s; if (D->lab[w] > R) R = D->lab[w]; }
     }
-    D->work += D->ioff[u + 1] - D->ioff[u] + 1;
     return R;
 }
 
@@ -414,8 +414,8 @@ static int df_cycle(Dfvs *D, int u, int want) {
     while (sp) {
         int v = D->dstk[sp - 1];
         if (D->dit[sp - 1] == D->off[v + 1]) { sp--; continue; }
+        WORK_ADD(D, 1);
         int w = D->adj[D->dit[sp - 1]++];
-        D->work++;
         if (w == u || df_out(D, w) || D->vs[w] == s || D->lab[w] > R) continue;
         D->vs[w] = s;
         if (D->ms[w] == D->mss) { memcpy(D->cyc, D->dstk, sizeof(int) * sp); D->cyc[sp] = w; D->ncyc = sp + 1; return 1; }
@@ -427,10 +427,10 @@ static int df_cycle(Dfvs *D, int u, int want) {
 
 static void df_draw(Dfvs *D, const int *c, int m) {   // vc <- c shuffled, or (half the time) by descending degree, stable
     if (rng_below(&D->rng, 2)) { memcpy(D->vc, c, sizeof(int) * m); rng_shuffle(&D->rng, D->vc, m); return; }
+    WORK_ADD(D, m);
     for (int i = 0; i < m; i++) { D->fl[2 * i] = -(long)D->dg[c[i]] * m + i; D->fl[2 * i + 1] = c[i]; }
     qsort(D->fl, m, 2 * sizeof(long), df_cmp);
     for (int i = 0; i < m; i++) D->vc[i] = (int)D->fl[2 * i + 1];
-    D->work += m;
 }
 
 static void df_open(Dfvs *D, int v) { D->tx[v] = 1; D->op[D->nop++] = v; }
@@ -452,12 +452,12 @@ static int df_flow(Dfvs *D, int u, int cap) {
     for (int paths = 0; paths < cap; paths++) {
         if (++D->fvis == 0x7fffffff) { memset(D->vin, 0, sizeof(int) * D->n); memset(D->vout, 0, sizeof(int) * D->n); D->fvis = 1; }
         int vs = D->fvis, sp = 0, end = -1;
+        WORK_ADD(D, D->off[u + 1] - D->off[u]);
         for (int e = D->off[u]; e < D->off[u + 1]; e++) {
             int w = D->adj[e];
             if (w == u || df_out(D, w) || D->lab[w] > R || df_fp(D, w) == DF_SRC || D->vin[w] == vs) continue;
             D->vin[w] = vs; D->fpar[2 * w] = -1; D->fstk[sp++] = 2 * w;
         }
-        D->work += D->off[u + 1] - D->off[u];
         while (sp && end < 0) {
             int st = D->fstk[--sp], v = st >> 1;
             if (!(st & 1)) {   // v in: to v out, or back along the flow into v
@@ -467,7 +467,7 @@ static int df_flow(Dfvs *D, int u, int cap) {
             } else {           // v out: the sink, a successor's in, or back to v in when v carries flow
                 int f = df_fs(D, v);
                 if (D->ms[v] == mk && f != DF_SNK) { end = st; break; }
-                D->work += D->off[v + 1] - D->off[v];
+                WORK_ADD(D, D->off[v + 1] - D->off[v]);
                 for (int e = D->off[v]; e < D->off[v + 1]; e++) {
                     int w = D->adj[e];
                     if (w == u || df_out(D, w) || D->lab[w] > R || w == f || D->vin[w] == vs) continue;
@@ -538,7 +538,7 @@ static int df_one(Dfvs *D, int u) {
         D->ost[sp++] = cyc[i];
         while (sp && reach <= m) {
             int v = D->ost[--sp];
-            D->work += D->off[v + 1] - D->off[v];
+            WORK_ADD(D, D->off[v + 1] - D->off[v]);
             for (int e = D->off[v]; e < D->off[v + 1]; e++) {
                 int w = D->adj[e];
                 if (w == u || df_out(D, w) || D->lab[w] > R) continue;
@@ -563,9 +563,9 @@ static void df_place(Dfvs *D, int u, int searched) {   // searched: rch holds th
     if (!searched) df_cycle(D, u, 1);
     for (int e = D->ioff[u]; e < D->ioff[u + 1]; e++) { int w = D->iadj[e]; if (D->ri[w] < 0 && D->lab[w] > R) { R = D->lab[w]; a = w; } }
     int k = D->nrch;
+    WORK_ADD(D, k + 1);
     for (int i = 0; i < k; i++) { D->fl[2 * i] = D->lab[D->rch[i]]; D->fl[2 * i + 1] = D->rch[i]; }
     if (k > 1) qsort(D->fl, k, 2 * sizeof(long), df_cmp);
-    D->work += k + 1;
     for (int i = 0; i < k; i++) { int x = (int)D->fl[2 * i + 1]; D->nx[D->pv[x]] = D->nx[x]; D->pv[D->nx[x]] = D->pv[x]; }
     df_insert_after(D, a, u);
     for (int i = 0, b = u; i < k; i++) {   // back in after u, as kept vertices
@@ -604,6 +604,7 @@ static double df_left(Dfvs *D) {   // the budget's fraction left: the CPU limit'
 }
 
 static void df_pass(Dfvs *D) {   // the next pass: its threshold and its order of the set
+    work_check(&D->limit, D->work, D->n);
     if (D->it == DF_CITER) {
         D->it = 0;
         if (D->bc < D->fstar) { D->fstar = D->bc; D->cT *= DF_CALPHA; D->unimp = 0; }
@@ -651,16 +652,19 @@ void *pfa_dfvs_new(int n, const int *off, const int *adj, const int *ioff, const
                    double tend, double tlen, double wbud) {
     Dfvs *D = calloc(1, sizeof(Dfvs));
     D->n = n; D->off = off; D->adj = adj; D->ioff = ioff; D->iadj = iadj;
+    D->bk = malloc(n); memset(D->bk, 1, n); D->bc = n;
+    long setup = n + 2L * off[n];
+    if (!pfa_cap_fits(setup)) return D;
+    cap_close(setup);
+    D->work = setup;
     D->lab = malloc(sizeof(long) * (n + 1)); D->nx = malloc(sizeof(int) * (n + 1)); D->pv = malloc(sizeof(int) * (n + 1));
     D->rem = malloc(sizeof(int) * n); D->ri = malloc(sizeof(int) * n);
-    D->bk = malloc(n); D->dirty = calloc(n, 1); D->dl = malloc(sizeof(int) * n);
+    D->dirty = calloc(n, 1); D->dl = malloc(sizeof(int) * n);
     D->ord = malloc(sizeof(int) * n); D->deg = malloc(sizeof(int) * n); D->fl = malloc(sizeof(long) * 2 * n);
     D->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&D->rng);
     D->cT = T0; D->tend = tend; D->tlen = tlen; D->wbud = wbud;
-    memset(D->bk, 1, n);
-    df_load(D, D->bk);   // every vertex in the set
-    D->bc = n;
+    D->nx[n] = D->pv[n] = n; D->lab[n] = 0; D->nr = n;
     D->dg = malloc(sizeof(int) * n); D->poff = malloc(sizeof(int) * (n + 1));
     D->tx = calloc(n, 1); D->ms = calloc(n, sizeof(int)); D->vs = calloc(n, sizeof(int));
     D->dstk = malloc(sizeof(int) * n); D->dit = malloc(sizeof(int) * n); D->cyc = malloc(sizeof(int) * (n + 1));
@@ -672,24 +676,20 @@ void *pfa_dfvs_new(int n, const int *off, const int *adj, const int *ioff, const
     D->ost = malloc(sizeof(int) * n); D->onf = calloc(n, sizeof(int)); D->iscut = malloc(n + 2);
     D->ps = malloc(sizeof(int) * n); D->pool = malloc(sizeof(int) * n); D->pos = malloc(sizeof(int) * n);
     D->bydeg = malloc(sizeof(int) * n); D->tried = calloc(n, 1);
+    D->padj = malloc(sizeof(int) * (off[n] ? off[n] : 1));
     int np = 0, s = 0;
     for (int v = 0; v < n; v++) {   // 2-cycle neighbours: out-neighbours that are in-neighbours
+        D->rem[v] = D->ri[v] = v;
         D->poff[v] = np; s = df_bump(D->ms, &D->mss, n);
         for (int e = D->ioff[v]; e < D->ioff[v + 1]; e++) D->ms[D->iadj[e]] = s;
-        for (int e = D->off[v]; e < D->off[v + 1]; e++) if (D->ms[D->adj[e]] == s) { D->ms[D->adj[e]] = 0; np++; }
+        for (int e = D->off[v]; e < D->off[v + 1]; e++) if (D->ms[D->adj[e]] == s) { D->ms[D->adj[e]] = 0; D->padj[np++] = D->adj[e]; }
         D->dg[v] = D->off[v + 1] - D->off[v] + D->ioff[v + 1] - D->ioff[v];
     }
-    D->poff[n] = np; D->padj = malloc(sizeof(int) * (np ? np : 1));
-    for (int v = 0, k = 0; v < n; v++) {
-        s = df_bump(D->ms, &D->mss, n);
-        for (int e = D->ioff[v]; e < D->ioff[v + 1]; e++) D->ms[D->iadj[e]] = s;
-        for (int e = D->off[v]; e < D->off[v + 1]; e++) if (D->ms[D->adj[e]] == s) { D->ms[D->adj[e]] = 0; D->padj[k++] = D->adj[e]; }
-    }
+    D->poff[n] = np;
     for (int v = 0; v < n; v++) { D->fl[2 * v] = (long)D->dg[v] * n + v; D->fl[2 * v + 1] = v; }   // ascending degree, stable
     qsort(D->fl, n, 2 * sizeof(long), df_cmp);
     for (int v = 0; v < n; v++) { D->bydeg[v] = (int)D->fl[2 * v + 1]; D->pool[v] = D->pos[v] = v; }
     D->npool = n; D->init = n > 0;
-    D->work += 2 * (long)D->off[n] + n;
     return D;
 }
 
@@ -723,9 +723,11 @@ long pfa_dfvs_best(void *h, int *out) {
 // closings until `left` more counted work; returns the best size
 long pfa_dfvs_slice(void *h, long left) {
     Dfvs *D = h;
-    long until = D->work + (left > 0 ? left : 1);
-    if (!D->bc) { D->work = until; return 0; }
-    df_close_slice(D, until);
+    long w0 = D->work;
+    D->limit.end = cap_open(w0);
+    if (setjmp(D->limit.stop)) pfa_cap_refuse();
+    else df_close_slice(D, w0 + (left > 0 ? left : 1));
+    cap_close(D->work - w0);
     return D->bc;
 }
 
@@ -733,6 +735,9 @@ long pfa_dfvs_slice(void *h, long left) {
 int pfa_dfvs_take(void *h, const int *x, long s) {
     Dfvs *D = h;
     if (s >= D->nr) return 0;
+    long load = (long)D->n + D->off[D->n];
+    if (!pfa_cap_fits(load)) return 0;
+    cap_close(load);
     char *c = malloc(D->n);
     for (int v = 0; v < D->n; v++) c[v] = x[v] != 0;
     int ok = df_load(D, c);

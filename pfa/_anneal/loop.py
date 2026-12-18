@@ -373,10 +373,11 @@ def _lane(pre, hs, owns, h, best, fold=None, take=None, renew=None):
     def taken(e, x, rng):
         if x is None:
             return False, 0
+        left = _lib.pfa_cap_get()
         t = take(hs[i], np.ascontiguousarray(x, dtype=np.int32), int(e))
         if t:
             owns[i] = min(owns[i], float(e))
-        return bool(t), 0
+        return bool(t), left - _lib.pfa_cap_get()
 
     mv = [_Move(walk, take=taken if take else None, cut=True, own=lambda: owns[i])]
     if fold:

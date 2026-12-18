@@ -2,6 +2,7 @@
 #ifndef PFA_COMMON_C
 #define PFA_COMMON_C
 #include <limits.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -55,4 +56,17 @@ static inline int cap_start_fits(long work, long cost, long end) { return cap_ba
 int pfa_cap_fits(long cost) { return cap_fits(0, cost, cap_left < 0 ? LONG_MAX : cap_left); }
 void pfa_cap_count(long counted) { cap_close(counted); }
 void pfa_cap_refuse(void) { cap_refused++; }
+
+// A variable-cost search can stop deep inside a move if its scratch space belongs to the walk and
+// its saved solution stays intact. Only the last slice can jump. Discard the unfinished walk afterwards.
+typedef struct { jmp_buf stop; uint64_t end; } WorkLimit;
+static inline void work_check(WorkLimit *limit, uint64_t work, uint64_t cost) {
+    if (limit->end && (work > limit->end || cost > limit->end - work)) longjmp(limit->stop, 1);
+}
+
+#define WORK_ADD(walk, units) do { \
+    uint64_t charge_ = (units); \
+    work_check(&(walk)->limit, (walk)->work, charge_); \
+    (walk)->work += charge_; \
+} while (0)
 #endif

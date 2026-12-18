@@ -7,10 +7,10 @@ import numpy as np
 
 from ..utils import validate
 from .bindings import _lib
-from .drive import _CALL
+from .drive import _CALL, _opening
 from .core import K, W
 from .loop import (_check_budget, _check_cpu, _clock, _clocked, _drive, _entry_t0, _exact, _lane, _perm_fold,
-    _walk_books)
+    _report, _walk_books)
 
 
 def run(
@@ -516,17 +516,26 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
     deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # the walks stop there
     try:
         try:
-            moves = lane(0)
-            if first is None:   # lane 0's first walk's best
-                first = (*c.best(hs[0]), 0)
-            elif callable(first):
-                first = first(hs)
+            with _opening(num_steps) as refused:
+                before = _lib.pfa_cap_get()
+                moves = lane(0)
+                if first is None:   # lane 0's first walk's best
+                    first = (*c.best(hs[0]), 0)
+                elif callable(first):
+                    first = first(hs)
+                elif first[1] is None:
+                    first = (*first[:2], first[2] + before - _lib.pfa_cap_get())
+                cut = refused()
             e, x = first[:2]
             clocked = c.clocked(cpu_limit, t0)
             if c.done is not None:   # the pricer's own end, read with the clock's
                 end0 = clocked["end"]
                 clocked["end"] = lambda: c.done() or end0()
-            if not (c.settle and target is not None and e <= target):
+            if c.settle and target is not None and e <= target:
+                _report(first[2], why="target")
+            elif cut:
+                _report(first[2], why="num_steps")
+            else:
                 e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else _exact(target),
                               books=log, lanes=lane if c.lanes else None, **clocked)
             if books is not None and not c.drive_books and c.keys is not None:
@@ -547,7 +556,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
     if books is not None and c.drive_books:   # the loop's own books, whole
         books.update(log)
     elif books is not None:
-        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"),
+        books.update(spent=log.get("spent", first[2]), log=log.get("log", []), lanes=log.get("lanes"),
                      **({} if walks is None else dict(walks=walks)))
     return x if x is None or isinstance(x, tuple) else x.astype(np.int64)
 

@@ -126,6 +126,7 @@ typedef struct {
     int fails, max_fail, stage_fell;
     uint64_t rng;
     long work, moves, accepted, restarts;
+    WorkLimit limit;
 } Fvs;
 
 static void fv_flip(Fvs *F, int v) { if (!F->dirty[v]) { F->dirty[v] = 1; F->dl[F->nd++] = v; } }
@@ -133,18 +134,18 @@ static void fv_flip(Fvs *F, int v) { if (!F->dirty[v]) { F->dirty[v] = 1; F->dl[
 // x's root, the walk stopped at a vertex already rooted in this move
 static int fv_root(Fvs *F, int x) {
     int k = 0, r;
-    while (F->st[x] != F->sst && F->par[x] >= 0) { F->path[k++] = x; x = F->par[x]; }
+    WORK_ADD(F, 1);
+    while (F->st[x] != F->sst && F->par[x] >= 0) { WORK_ADD(F, 1); F->path[k++] = x; x = F->par[x]; }
     r = F->st[x] == F->sst ? F->rt[x] : x;
     F->st[x] = F->sst; F->rt[x] = r;
     for (int i = 0; i < k; i++) { F->st[F->path[i]] = F->sst; F->rt[F->path[i]] = r; }
-    F->work += k + 1;
     return r;
 }
 
 // v's forest neighbours split into kept (one per tree) and out; returns the out count
 static int fv_price(Fvs *F, int v, int *nk) {
     int a = F->off[v], d = F->off[v + 1] - a, no = 0, k = 0;
-    F->work += d;
+    WORK_ADD(F, d);
     for (int i = 0; i < d; i++) { int w = F->adj[a + i]; if (F->in[w]) F->cnt[w]++; }
     F->sst++;
     int s = d ? rng_below(&F->rng, d) : 0;
@@ -161,11 +162,11 @@ static int fv_price(Fvs *F, int v, int *nk) {
 }
 
 static void fv_leave(Fvs *F, int x) {   // x from the forest to the set; its children become roots
+    WORK_ADD(F, F->off[x + 1] - F->off[x]);
     for (int e = F->off[x]; e < F->off[x + 1]; e++) {
         int c = F->adj[e];
         if (F->in[c] && F->par[c] == x) F->par[c] = -1;
     }
-    F->work += F->off[x + 1] - F->off[x];
     F->in[x] = 0; F->par[x] = -1;
     F->ri[x] = F->nr; F->rem[F->nr++] = x;
     fv_flip(F, x);
@@ -175,7 +176,7 @@ static void fv_apply(Fvs *F, int v, int no, int nk) {
     for (int i = 0; i < no; i++) fv_leave(F, F->out[i]);
     for (int i = 0; i < nk; i++) {   // re-root the kept neighbour's tree at it, hang it below v
         int prev = v, cur = F->keep[i];
-        while (cur >= 0) { int nx = F->par[cur]; F->par[cur] = prev; prev = cur; cur = nx; F->work++; }
+        while (cur >= 0) { WORK_ADD(F, 1); int nx = F->par[cur]; F->par[cur] = prev; prev = cur; cur = nx; }
     }
     int j = F->ri[v], last = F->rem[--F->nr];
     F->rem[j] = last; F->ri[last] = j; F->ri[v] = -1;
@@ -207,7 +208,7 @@ static int fv_load(Fvs *F, const char *x) {
             }
         }
     }
-    F->work += n + F->off[n];
+    F->work += (long)n + F->off[n];
     if (!ok) return 0;
     F->nr = 0;
     for (int v = 0; v < n; v++) {
@@ -222,22 +223,27 @@ void *pfa_fvs_new(int n, const int *off, const int *adj, uint64_t seed, double T
                   int max_fail) {
     Fvs *F = calloc(1, sizeof(Fvs));
     F->n = n; F->off = off; F->adj = adj;
+    F->bk = malloc(n); memset(F->bk, 1, n); F->bc = n;
+    if (!pfa_cap_fits(n)) return F;
+    cap_close(n);
+    F->work = n;
     F->in = calloc(n, 1); F->par = malloc(sizeof(int) * n);
     F->rem = malloc(sizeof(int) * n); F->ri = malloc(sizeof(int) * n);
-    F->bk = malloc(n); F->dirty = calloc(n, 1); F->dl = malloc(sizeof(int) * n);
+    F->dirty = calloc(n, 1); F->dl = malloc(sizeof(int) * n);
     F->cnt = calloc(n, sizeof(int)); F->rt = malloc(sizeof(int) * n);
     F->st = calloc(n, sizeof(int)); F->rs = calloc(n, sizeof(int));
     F->path = malloc(sizeof(int) * n);
     int dmax = 1;
-    for (int v = 0; v < n; v++) if (off[v + 1] - off[v] > dmax) dmax = off[v + 1] - off[v];
+    F->nr = n;
+    for (int v = 0; v < n; v++) {
+        F->rem[v] = F->ri[v] = v; F->par[v] = -1;
+        if (off[v + 1] - off[v] > dmax) dmax = off[v + 1] - off[v];
+    }
     F->out = malloc(sizeof(int) * dmax); F->keep = malloc(sizeof(int) * dmax);
     F->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&F->rng);
     F->T0 = F->T = T0; F->alpha = alpha; F->stage = (long)(stage * n) > 1 ? (long)(stage * n) : 1;
     F->max_fail = max_fail;
-    memset(F->bk, 1, n);
-    fv_load(F, F->bk);   // every vertex in the set
-    F->bc = n;
     return F;
 }
 
@@ -261,10 +267,7 @@ long pfa_fvs_best(void *h, int *out) {
     return F->bc;
 }
 
-// annealing moves until `left` more counted work; returns the best size
-long pfa_fvs_slice(void *h, long left) {
-    Fvs *F = h;
-    long until = F->work + (left > 0 ? left : 1);
+static void fv_anneal(Fvs *F, long until) {
     while (F->work < until && F->bc > 0) {
         int v = F->rem[rng_below(&F->rng, F->nr)], nk;
         int c = fv_price(F, v, &nk);
@@ -279,12 +282,22 @@ long pfa_fvs_slice(void *h, long left) {
             F->fails = F->stage_fell ? 0 : F->fails + 1;
             F->stage_fell = 0;
             if (F->fails >= F->max_fail) {   // back to the best, reheated
+                work_check(&F->limit, F->work, (long)F->n + F->off[F->n]);
                 fv_load(F, F->bk);
                 F->T = F->T0; F->fails = 0; F->restarts++;
             }
         }
     }
-    if (!F->bc) F->work = until;
+}
+
+// The saved set changes only after a complete move, even if the budget cuts a parent walk short.
+long pfa_fvs_slice(void *h, long left) {
+    Fvs *F = h;
+    long w0 = F->work;
+    F->limit.end = cap_open(w0);
+    if (setjmp(F->limit.stop)) pfa_cap_refuse();
+    else fv_anneal(F, w0 + (left > 0 ? left : 1));
+    cap_close(F->work - w0);
     return F->bc;
 }
 
@@ -292,6 +305,9 @@ long pfa_fvs_slice(void *h, long left) {
 int pfa_fvs_take(void *h, const int *x, long s) {
     Fvs *F = h;
     if (s >= F->nr) return 0;
+    long load = (long)F->n + F->off[F->n];
+    if (!pfa_cap_fits(load)) return 0;
+    cap_close(load);
     char *c = malloc(F->n);
     for (int v = 0; v < F->n; v++) c[v] = x[v] != 0;
     int ok = fv_load(F, c);

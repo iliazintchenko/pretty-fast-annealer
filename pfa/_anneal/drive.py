@@ -1,6 +1,7 @@
 """The Python moves and callbacks of the native work scheduler."""
 import ctypes
 import threading
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -62,6 +63,19 @@ _CALL = _Calls()
 def _refused():
     """The refusals (pfa_cap_refused) of the loops still running."""
     return _lib.pfa_cap_refused() - _CALL.hidden
+
+
+@contextmanager
+def _opening(left):
+    """Limit native work before the first slice. Keep refusals local to this opening."""
+    outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
+    before = _refused()
+    _lib.pfa_cap(min(int(left), 2**62), 0)
+    try:
+        yield lambda: _refused() > before
+    finally:
+        _lib.pfa_cap(*outer)
+        _CALL.hidden += _refused() - before
 
 
 def _loop(f, *args):
@@ -211,9 +225,16 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
         return int(m.stalled is not None and bool(m.stalled()))
 
     def opened(ctx, k):
+        nonlocal spent, capped
         if energy < np.inf and budget - spent < start[k - 1]:
             return 0
-        new = list(lanes(k))
+        with _opening(budget - spent) as refused:
+            before = _lib.pfa_cap_get()
+            new = list(lanes(k))
+            spent += before - _lib.pfa_cap_get()
+            capped = refused()
+        if capped:
+            return 0
         if len(new) != n or not all(m.own and m.take is None and has_flag(m) == has_flag(b)
                                     for m, b in zip(new, moves)):
             raise ValueError("lane moves must match the first lane's slots and stall or done flags, with own() and no take")
