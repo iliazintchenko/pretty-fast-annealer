@@ -117,15 +117,19 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
     n = len(C)
     if C.ndim != 2 or C.shape != (n, n) or n < 4:
         raise ValueError("matrix must be n x n with n at least 4")
-    off = ~np.eye(n, dtype=bool)
-    C -= C[off].min()   # lengths from 0: every tour shorter by n times the least entry
+    diagonal = C.diagonal().copy()
+    np.fill_diagonal(C, np.inf)
+    least = C.min()
+    np.fill_diagonal(C, diagonal)
+    C -= least   # lengths from 0: every tour shorter by n times the least entry
     sym = n > ATSP_SCHEDULE_K and np.array_equal(C, C.T)   # a symmetric matrix: toured on its n cities, no transform
+    np.fill_diagonal(C, 0.0)
     if sym:
-        D, base = np.where(off, C, 0.0), 0.0
+        D, base = C.copy(), 0.0
         lift = lambda o: o
         order = lambda t: np.array(t, dtype=np.int32)   # a copy: or3 changes its order in place
     else:
-        M = float(np.ceil(np.where(off, C, 0.0).max(axis=1).sum())) + 1.0   # above any tour's length, integral
+        M = float(np.ceil(C.max(axis=1).sum())) + 1.0   # above any tour's length, integral
         D, base = np.full((2 * n, 2 * n), M), n * M   # cities 0..n-1 the entries, n..2n-1 the exits
         D[n:, :n] = C
         D[:n, n:] = C.T
@@ -150,11 +154,10 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
     problem.stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
     # the native asymmetric move on the n cities: the best read as an order, kicked and descended
     K = min(ATSP_OR3_K, n - 1)
-    r = np.random.default_rng(seed).random((n, n))
     Cf = np.ascontiguousarray(C)
-    big = np.where(off, Cf, np.inf)
-    out = _least(big, r, K).astype(np.int32).ravel()
-    inn = _least(big.T, r.T, K).astype(np.int32).ravel()
+    np.fill_diagonal(Cf, np.inf)
+    out, inn = _tour_neighbours(Cf, np.random.default_rng(seed), K)
+    np.fill_diagonal(Cf, diagonal - least)
 
     def or3(energy, best, rng):
         o = order(best)
@@ -314,14 +317,12 @@ def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: f
     ss = np.concatenate([[0], np.cumsum(imm.sum(axis=0))]).astype(np.int32)   # immediate successors
     sv = np.ascontiguousarray(np.nonzero(imm.T)[1], dtype=np.int32)
     big = float(np.abs(C).max()) * n + 1.0
-    W = np.where(C == -1, big, C)
+    W = np.ascontiguousarray(C)
+    W[W == -1] = big
     np.fill_diagonal(W, big)
-    W = np.ascontiguousarray(W)
     K = min(ATSP_OR3_K, n - 1)
     rng = np.random.default_rng(seed)
-    r = rng.random((n, n))
-    out = _least(W, r, K).astype(np.int32).ravel()
-    inn = _least(W.T, r.T, K).astype(np.int32).ravel()
+    out, inn = _tour_neighbours(W, rng, K)
     npred = imm.sum(axis=1)
     work = ctypes.c_long(0)
     heat, run = [1.0], {"e": np.inf, "pulls": 0, "fall": 0}
@@ -639,6 +640,35 @@ def _ttp_cost(D, S):
             viol += run > 3
             viol += opp[i, r] == opp[i, r - 1]
     return travel, int(viol)
+
+
+def _tour_neighbours(cost, rng, K):
+    """Rank outgoing and incoming edges with the same random tie key per edge, drawn in row order.
+    For multiple blocks, save the generator at each row start so columns can replay the keys in strips."""
+    from copy import deepcopy
+    n = len(cost)
+    width = max(1, (1 << 18) // n)
+    out, inn = np.empty((2, n, K), dtype=np.int32)
+    if n <= width:
+        keys = rng.random((n, n))
+        out[:] = _least(cost, keys, K)
+        inn[:] = _least(cost.T, keys.T, K)
+    else:
+        streams = []
+        for i in range(0, n, width):
+            rows = slice(i, i + width)
+            keys = np.empty_like(cost[rows], order="C")
+            for row in keys:
+                streams.append(deepcopy(rng))
+                rng.random(out=row)
+            out[rows] = _least(cost[rows], keys, K)
+        for i in range(0, n, width):
+            cols = slice(i, i + width)
+            keys = np.empty_like(cost[:, cols], order="C")
+            for stream, row in zip(streams, keys):
+                stream.random(out=row)
+            inn[cols] = _least(cost.T[cols], keys.T, K)
+    return out.ravel(), inn.ravel()
 
 
 def _least(big, r, K):
