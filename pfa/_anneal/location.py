@@ -110,17 +110,17 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
 
 
 class _Live:
-    """A facility-location lane's guard over a slice: mark() at the slice's start; true while no step has been refused
-    at the run's end since (common.c's cap): once one is, no kernel call follows in the slice."""
+    """A facility-location slice may continue until its deadline or the first refusal of work since mark()."""
 
-    def __init__(self):
-        self.r0 = 0
+    def __init__(self, deadline=0.0):
+        self.deadline = deadline
+        self.mark()
 
     def mark(self):
         self.r0 = _lib.pfa_cap_refused()
 
     def __call__(self):
-        return _lib.pfa_cap_refused() == self.r0
+        return _lib.pfa_cap_refused() == self.r0 and (not self.deadline or time.process_time() < self.deadline)
 
 
 def _lanes_with(special, walk):
@@ -622,51 +622,52 @@ def _cflp_arrays(f, s, d, c, ss):
     return near, K, Ks, rnp, rn, byf
 
 
-def _cflp_dive(hl, hm, hc, n, m, ub, top, seed, tight=None):
+def _cflp_dive(hl, hm, hc, n, m, ub, top, seed, deadline, tight=None):
     """a dive (cflp.c) made a state: single source (hc given), the transportation's flows, each customer at its largest,
     descended; when that finds no feasible state, the open set descended multi-source, its flows rounded and descended
     until one is (at most CFLP_REPAIR descents; tight[0] set True when given); multi-source, the open set descended.
     Returns (cost, state); (inf, None) when the run's end (cflp.c's cap) refuses a part before the descent."""
-    o, r0 = np.zeros(n, dtype=np.uint8), _lib.pfa_cap_refused()
-    cut = lambda: _lib.pfa_cap_refused() != r0
+    o, live = np.zeros(n, dtype=np.uint8), _Live(deadline)
     _lib.pfa_cflg_dive(hl, CFLP_DIVE_ITERS, ub, CFLP_DIVE_LO, CFLP_DIVE_HI, top, seed, o)
-    if cut():
+    if not live():
         return np.inf, None
     if hc is not None:
         fl = np.zeros(n * m, dtype=np.int64); _lib.pfa_cflms_flows(hm, o, fl)
-        if not cut(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
-        if cut():
+        if live(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+        if not live():
             return np.inf, None
         e = _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
-        if e >= 1 << 60 and not cut():   # none feasible: the set descended multi-source, rounded, descents until one is
+        if e >= 1 << 60 and live():   # none feasible: the set descended multi-source, rounded, descents until one is
             if tight is not None:
                 tight[0] = True
             _lib.pfa_cflms_load(hm, o)
-            if not cut(): _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
-            if not cut(): _lib.pfa_cflms_held(hm, fl)
-            if not cut(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
+            if live(): _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
+            if live(): _lib.pfa_cflms_held(hm, fl)
+            if live(): _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
             for _ in range(CFLP_REPAIR):
-                if cut() or _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP) < 1 << 60:
+                if not live() or _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP) < 1 << 60:
                     break
-            if cut():
+            if not live():
                 return np.inf, None
         y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
         return (float(e) if e < 1 << 60 else np.inf), y
     _lib.pfa_cflms_load(hm, o)
-    if cut():
+    if not live():
         return np.inf, None
     _lib.pfa_cflms_descend(hm, CFLP_MSTALL, CFLP_CAP)
     y = np.zeros(n, dtype=np.uint8); return float(_lib.pfa_cflms_best(hm, y.ctypes.data)), y
 
 
-def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, seed):
+def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, seed, deadline):
     """single source: best's open set's exchanges (every set with up to two of its facilities closed and two opened, two
     flips at least, that holds the demand), each bounded by its exact transportation cost; those below the best, lowest
     first, made states as a dive's open set is; from a lower one its exchanges in turn. Searched when their count times
     n x m is at most CFLP_XWORK and CFLP_XSHARE of the budget. Returns (cost, state)."""
     C, D = np.ascontiguousarray(c.ravel(), dtype=np.int64), int(d.sum())
     hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (31 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
-    hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (37 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)
+    _lib.pfa_cflms_deadline(hm, deadline, 0)
+    hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (37 << 32),
+                           CFLP_TMIN, CFLP_TMAX, CFLP_TARGET, deadline)
     fl = np.zeros(n * m, dtype=np.int64)
     try:
         while True:
@@ -679,13 +680,16 @@ def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, se
                 for out in itertools.combinations(Os, a):
                     for b in range(max(0, 2 - a), 3):
                         for into in itertools.combinations(Cs, b):
+                            if deadline and time.process_time() >= deadline:
+                                return best
                             q = o.copy(); q[list(out)] = 0; q[list(into)] = 1
                             if int(s[q == 1].sum()) >= D:
                                 sets.append((_lib.pfa_cflms_flows(hm, q, fl), q))
             for v, q in sorted(sets, key=lambda t: t[0]):
-                if v > best[0] - 1 + 1e-9 * abs(best[0]):
+                if (deadline and time.process_time() >= deadline) or v > best[0] - 1 + 1e-9 * abs(best[0]):
                     return best
-                _lib.pfa_cflms_flows(hm, q, fl)
+                if np.isnan(_lib.pfa_cflms_flows(hm, q, fl)):
+                    return best
                 _lib.pfa_cflp_load(hc, np.ascontiguousarray(fl.reshape(n, m).argmax(axis=0), dtype=np.int32))
                 _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
                 y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
@@ -702,7 +706,7 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
     """cflp's LP: its Lagrangian dual (cflp.c) for the bound, dives from its prices to open sets, each made a state
     (single source: the transportation's flows, each customer at its largest, descended) and the best kept. A facility
     whose opening raises the bound above the best (less one when single source) is dropped unless the best opens it.
-    stop (process CPU, or None) ends the volume steps and the dives (past it none begins). tight: _cflp_dive's flag.
+    stop (process CPU, or None) ends the volume steps and the dives. tight: _cflp_dive's flag.
     Returns (bound, (cost, best state over all facilities), the facilities kept)."""
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
@@ -712,7 +716,8 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
         _lib.pfa_cflg_deadline(hl, stop)
     hm = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (17 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
     _lib.pfa_cflms_deadline(hm, 0.0 if stop is None else stop, 0)
-    hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (19 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
+    hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (19 << 32),
+                           CFLP_TMIN, CFLP_TMAX, CFLP_TARGET, stop or 0.0) if ss else None
     best = (np.inf, None)
     try:
         lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, np.inf)
@@ -721,7 +726,7 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
                 break
             if q == 1:
                 lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, best[0])
-            e, y = _cflp_dive(hl, hm, hc, n, m, best[0], 1 if q == 0 else CFLP_DIVE_TOP, int(seed) * 7919 + q, tight)
+            e, y = _cflp_dive(hl, hm, hc, n, m, best[0], 1 if q == 0 else CFLP_DIVE_TOP, int(seed) * 7919 + q, stop, tight)
             if e < best[0]:
                 best = (e, y)
         if CFLP_DIVES == 1 and np.isfinite(best[0]):
@@ -736,6 +741,10 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
         used = np.zeros(n, dtype=bool); used[best[1] if ss else best[1] != 0] = True
         keep = np.flatnonzero(used | (lb + np.maximum(v, 0) <= best[0] - (1 if ss else 0) + 1e-9 * abs(best[0])))
     return lb, best, keep
+
+
+class _NoAssignment(RuntimeError):
+    """The facility search ran out of budget without a feasible assignment."""
 
 
 @_clocked
@@ -768,8 +777,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     current flows, the CFLP_EXACT best admissible solved exactly, the best taken, from the greedy open set. Lane 1 is
     the kick (random flips from the run's best, a descent); no fold.
     Before the walks, the LP (cflp.c's pfa_cflg_*): its Lagrangian dual (the assignment rows relaxed, each facility a
-    continuous knapsack) by a volume algorithm, its best value the bound; CFLP_DIVES dives from its prices, each begun
-    within CFLP_LP_CPU of cpu_limit (facilities fixed open or closed by the averaged y, the dual solved again), each
+    continuous knapsack) by a volume algorithm, its best value the bound; CFLP_DIVES dives from its prices, within
+    CFLP_LP_CPU of cpu_limit (facilities fixed open or closed by the averaged y, the dual solved again), each
     open set made a state (single source: the transportation's flows, each customer at its largest, descended; when
     that reaches no feasible state, the open set descended multi-source, its flows rounded the same way and descended
     until one is, at most CFLP_REPAIR descents) and the best walk 0's start. A facility whose
@@ -803,6 +812,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     c = np.ascontiguousarray(c, dtype=np.int64)
     f0, s0, c0, n0 = f, s, c, len(f)
     ss = bool(single_source)
+    deadline = t0 + cpu_limit if cpu_limit > 0 else 0.0
     tight = [False]   # set when a dive's rounded state reaches no feasible state and _cflp_dive's repair makes it
     lb, start, keep = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None, tight)
     f, s, c = (np.ascontiguousarray(v[keep]) for v in (f, s, c))
@@ -819,24 +829,27 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     L = lambda nm: getattr(_lib, pre + nm)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
     if ss and start[1] is not None:
-        start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed)
+        start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed, deadline)
 
     def ms(k):   # a multi-source walk, its solves ending at the run's end (walk 0's once its start is solved)
         h = _lib.pfa_cflms_new(n, m, f, s, d, C, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_EXACT)
         if k:
-            _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, 1)
+            _lib.pfa_cflms_deadline(h, deadline, 1)
         held.append(h)
         return h
 
-    new = (lambda k: _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET)) if ss \
-        else ms
+    def new(k):
+        if not ss:
+            return ms(k)
+        return _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (int(k) << 32),
+                                 CFLP_TMIN, CFLP_TMAX, CFLP_TARGET, deadline)
 
     def state(h):
         if ss:
             x = np.zeros(m, dtype=np.int32); v = L("best")(h, x.ctypes.data); return (float(v) if v < 1 << 60 else np.inf), x
         x = np.zeros(n, dtype=np.uint8); v = L("best")(h, x.ctypes.data); return float(v), x
 
-    live = _Live()   # the lanes' walks' slices (cflp.c's cap, on for them once built)
+    live = _Live(deadline)
 
     def opened(k):
         h = new(k)
@@ -852,7 +865,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         elif not ss:
             _lib.pfa_cflms_random(h)
         if k == 0 and not ss:
-            _lib.pfa_cflms_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, 1)
+            _lib.pfa_cflms_deadline(h, deadline, 1)
         L("capon")(h, 1)
         if k == 0:
             h0.append(h)
@@ -872,7 +885,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                 v, y = state(h)
                 if v < be:
                     be, bx = v, y
-                if L("work")(h) - w0 >= left or 0 < cpu_limit <= time.process_time() - t0:
+                if L("work")(h) - w0 >= left:
                     break
             owns[i] = min(owns[i], be)
             return be, bx, int(L("work")(h) - w0)
@@ -950,9 +963,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     def diver():   # dives from the kept facilities' LP prices, each made a state; its cost the next dives' target
         hl = _lib.pfa_cflg_new(n, m, f, s, d, C)
-        _lib.pfa_cflg_deadline(hl, t0 + cpu_limit if cpu_limit > 0 else 0.0)   # a solve or dive ends at the run's end
+        _lib.pfa_cflg_deadline(hl, deadline)
         hm = ms(23)
-        hc = _lib.pfa_cflp_new(n, m, f, s, d, C, near, K, Ks, rnp, rn, byf, int(seed) + (29 << 32), CFLP_TMIN, CFLP_TMAX, CFLP_TARGET) if ss else None
+        hc = new(29) if ss else None
         gone.append(lambda: (_lib.pfa_cflg_free(hl), _lib.pfa_cflms_free(hm), hc is not None and _lib.pfa_cflp_free(hc)))
         _lib.pfa_cflg_capon(hl, 1); _lib.pfa_cflms_capon(hm, 1)
         if hc is not None: _lib.pfa_cflp_capon(hc, 1)
@@ -967,7 +980,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
                 if not st["root"]:
                     _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, e); st["root"] = True; continue
                 st["q"] += 1
-                v, y = _cflp_dive(hl, hm, hc, n, m, e, CFLP_DIVE_TOP, int(seed) * 7919 + 1000 + st["q"])
+                v, y = _cflp_dive(hl, hm, hc, n, m, e, CFLP_DIVE_TOP, int(seed) * 7919 + 1000 + st["q"], deadline)
                 own[0] = min(own[0], v)
                 if v < be:
                     be, bx = v, y
@@ -990,6 +1003,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         if not ss:
             flows, o = np.zeros(n * m, dtype=np.int64), np.zeros(n, dtype=np.uint8)
             _lib.pfa_cflms_capon(h0[0], 0)
+            _lib.pfa_cflms_deadline(h0[0], 0.0, 0)
             g = next((g for g in held if _lib.pfa_cflms_best(g, o.ctypes.data) == e and np.array_equal(o, x)), None)
             got["cost"] = _lib.pfa_cflms_held(g, flows) if g is not None else _lib.pfa_cflms_flows(h0[0], np.ascontiguousarray(x, dtype=np.uint8), flows)
             got["flows"] = flows
@@ -1006,7 +1020,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     bk = {}
     x = _run(assign=c_.n, cost=c_, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=bk)
     if x is None:
-        raise RuntimeError("no feasible state found within the budget")
+        raise _NoAssignment("no feasible state found within the budget")
     e = c_.result
     flows, cost = got.get("flows"), got.get("cost")
     out = dict(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, float(start[0]), n))

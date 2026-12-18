@@ -27,7 +27,7 @@
 typedef struct {
     int n, m, K, Ks, tmin, tmax; const long *f, *s, *d, *c; const int *near, *rnp, *rn, *byf;
     int *a, *ba, *cnt, *hd, *nx, *pv, *tabu, *ftabu, *lj, *li, nl, *sj, *si, ns; long *load, F, C, O, best, step, work, stop;
-    double P, target; long wst, wfe; uint64_t rs;
+    double P, target, deadline; long wst, wfe; uint64_t rs;
     long end; int capon, capped;   // common.c's cap: the count this call may reach (LONG_MAX: none), on, a unit refused
 } Cf;
 #define CF_OPEN(u) long w0_ = (u)->work; (u)->end = (u)->capon ? cap_open((u)->work) : LONG_MAX; (u)->capped = 0
@@ -118,10 +118,10 @@ out:
     free(op); free(ix); free(a); free(L); return ok;
 }
 void *pfa_cflp_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *near, int K, int Ks,
-                   const int *rnp, const int *rn, const int *byf, uint64_t seed, int tmin, int tmax, double target) {
+                   const int *rnp, const int *rn, const int *byf, uint64_t seed, int tmin, int tmax, double target, double deadline) {
     Cf *u = calloc(1, sizeof(Cf));
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->near = near; u->K = K; u->Ks = Ks; u->rnp = rnp; u->rn = rn; u->byf = byf;
-    u->tmin = tmin; u->tmax = tmax; u->target = target; u->end = LONG_MAX;
+    u->tmin = tmin; u->tmax = tmax; u->target = target; u->end = LONG_MAX; u->deadline = deadline;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 5; if (!u->rs) u->rs = 1;
     u->a = malloc(sizeof(int) * m); u->ba = malloc(sizeof(int) * m); u->nx = malloc(sizeof(int) * m); u->pv = malloc(sizeof(int) * m);
     u->cnt = calloc(n, sizeof(int)); u->hd = malloc(sizeof(int) * n); u->load = calloc(n, sizeof(long)); u->ftabu = calloc(n, sizeof(int));
@@ -199,6 +199,8 @@ static int cf_step(Cf *u) {
 #define CF_CAND(t_, j_, k_, d_) do { double d__ = (d_); if (typ < 0 || d__ < bd) { typ = t_; bj = j_; bk = k_; bd = d__; ties = 1; } \
         else if (d__ == bd && rng_mod(&u->rs, ++ties) == 0) { typ = t_; bj = j_; bk = k_; } } while (0)
     for (int j = 0; j < m; j++) {
+        // A swap scan can visit every pair of customers. No move has been applied yet.
+        if (!(j & 63) && u->deadline > 0 && cpu_now() >= u->deadline) return 0;
         int i1 = u->a[j]; long dj = u->d[j], c1 = u->c[i1 * m + j], L1 = u->load[i1];
         long o1 = cf_ov(u, i1, L1 - dj) - cf_ov(u, i1, L1); long f1 = u->cnt[i1] == 1 ? u->f[i1] : 0;
         const int *nr = u->near + j * (long)K;
@@ -329,7 +331,7 @@ static int tr_pop(Tr *t, int *hn) {
         t->heap[k] = v; t->hp[v] = k; }
     return r;
 }
-static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilities 0..n-1, customers n..n+m-1
+static double tr_solve(Tr *t, const unsigned char *open, double deadline) {   // nodes: facilities 0..n-1, customers n..n+m-1
     int n = t->n, m = t->m, V = n + m; t->no = 0;
     for (int i = 0; i < n; i++) { t->L[i] = 0; t->pi[i] = 0; if (open[i]) t->opl[t->no++] = i; }
     if (!tr_fits(t, (long)m * t->no)) return NAN;
@@ -342,6 +344,7 @@ static double tr_solve(Tr *t, const unsigned char *open) {   // nodes: facilitie
     for (;;) {
         int any = 0; for (int q = 0; q < t->no; q++) any |= t->L[t->opl[q]] > t->s[t->opl[q]];
         if (!any) break;
+        if (deadline > 0 && cpu_now() >= deadline) { t->capped = 1; return NAN; }
         if (!tr_fits(t, V + 2L * m * t->no)) return NAN;   // each node popped once: a facility's reverse arcs, a customer's forward ones
         int hn = 0;
         for (int v = 0; v < V; v++) { t->dist[v] = INFINITY; t->done[v] = 0; t->hp[v] = -1; t->prev[v] = -1; }
@@ -398,6 +401,7 @@ typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *e
 static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() + (M->hard ? M->last : 0) >= M->end; }
 void *pfa_cflms_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *byf, uint64_t seed, int tmin, int tmax, int R) {
     Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R; u->end = LONG_MAX;
+    M->best = INFINITY;   // the first transportation can be interrupted
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->byf = byf; u->tmin = tmin; u->tmax = tmax;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 9; if (!u->rs) u->rs = 1;
     Tr *t = &M->t; t->n = n; t->m = m; t->f = f; t->s = s; t->d = d; t->c = c;
@@ -413,7 +417,7 @@ static double ms_eval(Ms *M, const unsigned char *open) {   // NAN and u->capped
     double F = 0, t0 = M->hard && M->end > 0 ? cpu_now() : 0; for (int i = 0; i < M->u->n; i++) if (open[i]) F += (double)M->u->f[i];
     if (M->u->capped) return NAN;
     long w0 = M->t.work; M->t.end = M->u->end == LONG_MAX ? LONG_MAX : M->u->end - M->u->work + w0; M->t.capped = 0;
-    double v = F + tr_solve(&M->t, open); M->u->work += M->t.work - w0; M->u->capped = M->t.capped;
+    double v = F + tr_solve(&M->t, open, M->end); M->u->work += M->t.work - w0; M->u->capped = M->t.capped;
     if (M->hard && M->end > 0) M->last = cpu_now() - t0;
     return v;
 }
@@ -446,7 +450,9 @@ void pfa_cflms_capon(void *h, int on) { ((Ms *)h)->u->capon = on; }   // the run
 long pfa_cflms_work(void *h) { return ((Ms *)h)->u->work; }
 double pfa_cflms_best(void *h, unsigned char *out) { Ms *M = h; if (out) memcpy(out, M->bopen, M->u->n); return M->best; }
 double pfa_cflms_flows(void *h, const unsigned char *open, long *x) {   // the exact transportation of an open set: cost (opening included), x n x m (NAN: refused)
-    Ms *M = h; CF_OPEN(M->u); double v = ms_eval(M, open); memcpy(x, M->t.x, sizeof(long) * (size_t)M->u->n * M->u->m); CF_CLOSE(M->u); return v;
+    Ms *M = h; CF_OPEN(M->u); double v = ms_eval(M, open);
+    if (!M->u->capped) memcpy(x, M->t.x, sizeof(long) * (size_t)M->u->n * M->u->m);
+    CF_CLOSE(M->u); return v;
 }
 double pfa_cflms_held(void *h, long *x) {   // the best set's kept flows into x (n x m, zero elsewhere): its cost
     Ms *M = h; memset(x, 0, sizeof(long) * (size_t)M->u->n * M->u->m); for (long k = 0; k < M->kf[0].n; k++) x[M->kf[0].i[k]] = M->kf[0].x[k]; return M->best;

@@ -7,7 +7,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move
-from .location import cflp
+from .location import _NoAssignment, cflp
 from .loop import (_check_budget, _check_cpu, _clocked, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
     _within)
 from .packing import _ffd_types
@@ -1420,7 +1420,8 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     indices into points.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
+    t0 = _entry_t0()
+    deadline = t0 + cpu_limit if cpu_limit > 0 else 0.0
     pts = np.ascontiguousarray(points, dtype=np.float64)
     q = _whole(demands)
     k, n = int(depots), len(pts)
@@ -1465,7 +1466,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         def go(energy, state, r, left):   # the restarts in one pull, the depots' capacities and the vehicles' cost set
             _lib.pfa_route_types(p.cq.ctypes.data, p.cf.ctypes.data, None)
             _lib.pfa_route_depots(p.cdep.ctypes.data, p.dk.ctypes.data, len(S), p.demand.ctypes.data)
-            _lib.pfa_route_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            _lib.pfa_route_deadline(deadline)
             try:
                 _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, left, int(r.integers(1, 2**63)),
                                     WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, p.par,
@@ -1502,12 +1503,21 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
                 return float(p.plen[b]) + O[load > 0].sum(), routes
         return np.inf, None
 
+    def place(opening, cap, loads, costs, draw):
+        # Each nested solve owns a fresh clock. A zero limit means unlimited, even at expiry.
+        remaining = deadline - time.process_time() if deadline else 0.0
+        if deadline and remaining <= 0:
+            raise _NoAssignment("no feasible state found within the budget")
+        return cflp(opening, cap, loads, costs, num_steps=LRP_CFLP, seed=draw, cpu_limit=remaining)[1]
+
     def locate(routes, forbid=(), force=()):   # cflp() over the routes as customers: (cost, set, routes)
         cyc = [np.array(r) for _, r in routes]
         load = np.array([q[r].sum() for r in cyc])
         cost = np.zeros((k, len(cyc)))
         at = []
         for j, r in enumerate(cyc):
+            if deadline and time.process_time() >= deadline:
+                return np.inf, None, None
             a, b = r, np.roll(r, -1)
             add = dist(np.arange(k)[:, None], a[None, :]) + dist(np.arange(k)[:, None], b[None, :]) - dist(a, b)[None, :]
             at.append(add.argmin(1))
@@ -1520,8 +1530,8 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
             return np.inf, None, None
         oi[list(forbid)] = 2 ** 39
         try:
-            _, assign = cflp(oi, cap, load, ci, num_steps=LRP_CFLP, seed=int(rng.integers(2**31)))
-        except RuntimeError:   # no packing of the routes into the depots found within the budget
+            assign = place(oi, cap, load, ci, int(rng.integers(2**31)))
+        except _NoAssignment:
             return np.inf, None, None
         if any(cap[assign] == 0):
             return np.inf, None, None
@@ -1562,18 +1572,24 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
 
     radial = 2.0 * dist(np.arange(k)[:, None], np.arange(k, n)[None, :]) * q[k:] / Q   # a customer's share of its route's ends
     big = 1e9 / max(radial.max(), O.max(), 1.0)
-    _, assign = cflp(np.round(O * big).astype(np.int64), W, q[k:], np.round(radial * big).astype(np.int64), num_steps=LRP_CFLP, seed=seed)
+    assign = place(np.round(O * big).astype(np.int64), W, q[k:], np.round(radial * big).astype(np.int64), seed)
     best = tuple(sorted(set(int(a) for a in assign)))
-    run(best, LRP_TRIAL)
-    bc, broutes = best_of(best)
+    bc, broutes = np.inf, None
+    if not out_of_time():
+        run(best, LRP_TRIAL)
+        bc, broutes = best_of(best)
     while left():   # (bc, broutes) the least found; a loose layout's pool may later drop it
         run(best, LRP_SLICE)
         c, r = best_of(best)
         if c < bc:
             bc, broutes = c, r
+        if out_of_time():
+            break
         if broutes is None:
             continue
         c, S, routes = locate(broutes)
+        if out_of_time():
+            break
         if S == best and exact(routes) < bc - 1e-9:
             seed_pool(best, routes, exact(routes))
             continue
@@ -1589,6 +1605,8 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
                 near = [near[i] for i in np.argsort(est, kind="stable")[:LRP_NEAR]]
             S = near[int(rng.integers(len(near)))]
             c, _, routes = locate(broutes, forbid=[j for j in range(k) if j not in S])   # the routes placed in S, if they fit
+            if out_of_time():
+                break
         if routes is not None:
             seed_pool(S, routes, exact(routes))
         run(S, LRP_TRIAL)

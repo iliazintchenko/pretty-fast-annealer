@@ -1,0 +1,67 @@
+"""The first facility dive and the route relocations share the caller's process CPU budget."""
+import time
+from unittest.mock import patch
+
+import numpy as np
+
+import pfa
+
+
+# The relaxed assignment is already integral. Its descent scans all pairs across the two depots.
+n = 3000
+cost = np.where(np.arange(2)[:, None] == np.arange(n) % 2, 0, 100)
+t = time.process_time()
+v, a = pfa.cflp(np.zeros(2, int), np.full(2, n), np.ones(n, int), cost, num_steps=20000, seed=1, cpu_limit=0.1)
+cpu = time.process_time() - t
+print("cflp limit 0.1 cpu", cpu, "cost", v, flush=True)
+assert v == 0 and np.array_equal(a, np.arange(n) % 2)
+
+rng = np.random.default_rng(7)
+k, n = 10, 1500
+points = rng.uniform(0, 100, (k + n, 2))
+q = np.r_[np.zeros(k, int), rng.integers(1, 10, n)]
+W = np.full(k, int(q.sum() * 0.6))
+O = rng.uniform(20, 80, k)
+t = time.process_time()
+try:
+    routes = pfa.lrp(points, q, 40, k, W, O, 10., seed=1, cpu_limit=0.25)
+except RuntimeError as error:
+    if str(error) != "no routes within the capacities were found in num_steps restarts":
+        raise
+    routes = None
+finally:
+    elapsed = time.process_time() - t
+    print("lrp limit 0.25 cpu", elapsed, flush=True)
+if routes is None:
+    assert elapsed >= 0.25
+else:
+    assert sorted(i for _, route in routes for i in route) == list(range(k, n + k))
+    loads = np.zeros(k, int)
+    for d, route in routes:
+        assert 0 <= d < k and q[route].sum() <= 40
+        loads[d] += q[route].sum()
+    assert (loads <= W).all()
+
+# A cancelled transportation must leave the output untouched. Assigning everyone to the cheaper
+# depot overloads it, so at least one augmenting path is needed.
+lib = pfa.anneal._lib
+f, s = np.zeros(2, np.int64), np.ones(2, np.int64)
+d, c = np.ones(2, np.int64), np.array([0, 0, 1, 1], np.int64)
+order = np.array([0, 1, 0, 1], np.int32)
+flows = np.full(4, -1, np.int64)
+h = lib.pfa_cflms_new(2, 2, f, s, d, c, order, 1, 5, 15, 4)
+try:
+    lib.pfa_cflms_deadline(h, time.process_time(), 1)
+    value = lib.pfa_cflms_flows(h, np.ones(2, np.uint8), flows)
+finally:
+    lib.pfa_cflms_free(h)
+print("expired transportation", value, "flows", flows)
+assert cpu <= 0.151 and elapsed <= 0.3025, (cpu, elapsed)
+assert np.isnan(value) and (flows == -1).all()
+
+# With time for several trials, check both the initial location and the reassignment of whole routes.
+with patch.object(pfa.anneal, "cflp", wraps=pfa.cflp) as locate:
+    pfa.lrp(points[:k + 20], q[:k + 20], 40, k, W, O, 10., num_steps=100, seed=1, cpu_limit=5)
+limits = [call.kwargs["cpu_limit"] for call in locate.call_args_list]
+assert len(limits) > 1 and 5 > limits[0] > limits[-1] > 0, limits
+print("ok")

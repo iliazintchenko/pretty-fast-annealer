@@ -849,8 +849,8 @@ _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WAL
       ("cg", [_V, _L, _I, _I, _D, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]), ("bound", [_V], _D))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation
-_bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D], _V),
-      # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target
+_bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D], _V),
+      # n, m, f, s, d, c, near, K, Ks, rnear CSR, byf, seed, tenure, target, process CPU deadline
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _L), ("stop", [_V, _L], None),
       ("load", [_V, _i32], None), ("random", [_V], None), ("slice", [_V, _L], _L), ("descend", [_V, _I, _I], _L),
       ("kick", [_V, _I, _I], _I), ("fold", [_V, _i32, _V, _V], _D), ("capon", [_V, _I], None))   # the run's end read (a lane's walk)
