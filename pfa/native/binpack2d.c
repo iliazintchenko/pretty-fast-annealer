@@ -13,6 +13,8 @@
 
 #define BP2_DRAW 6   // the positions drawn for an item's best position (the front among them)
 
+typedef struct { int x, y, w, h; } Bp2Rect;
+
 typedef struct {
     Perm P;                     // first: a Perm * is a Bp2 *
     int W, H, rot, K, kbest, lb;
@@ -21,30 +23,38 @@ typedef struct {
     long *used;
     int *seq2, *sol;               // a scratch order; the best packing's order (kbest bins)
     int *pl, *outq, nout;          // a decode's placement; the kick's items left out
-    int **fr, *fcp, *nf;           // maximal free rectangles per bin (x, y, w, h): fcp[b] of room, nf[b] held
+    Bp2Rect **fr;                  // maximal free rectangles per bin
+    int *fcp, *nf;                 // fcp[b] of room, nf[b] held
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
     int *pl0, k0;                  // the first decode's placement of the first order (P.ord), in its k0 bins
 } Bp2;
 
 // bin b's free rectangles given room for at least `need` (grown by doubling, from 16)
-static int *bp2_room(Bp2 *B, int b, int need) {
+static Bp2Rect *bp2_room(Bp2 *B, int b, int need) {
     if (need > B->fcp[b]) {
         int c = B->fcp[b] ? B->fcp[b] : 16;
         while (c < need) c *= 2;
-        B->fr[b] = realloc(B->fr[b], sizeof(int) * 4 * (long)c); B->fcp[b] = c;
+        B->fr[b] = realloc(B->fr[b], sizeof(Bp2Rect) * c); B->fcp[b] = c;
         if (!B->fr[b]) abort();
     }
     return B->fr[b];
 }
 
-// maximal rectangles: the lowest, then leftmost, free rectangle's corner that holds w x h in bin b
+// Lowest then leftmost fitting corner. A tie, even across rectangles, favours the unturned item.
+// Return 1 for turned, 0 for unturned, -1 for no fit. Work counts each allowed orientation.
 static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
-    int *f = B->fr[b], nf = B->nf[b], by = B->H + 1, bx = 0;
-    for (int i = 0; i < nf; i++, f += 4) if (f[2] >= w && f[3] >= h && (f[1] < by || (f[1] == by && f[0] < bx))) { by = f[1]; bx = f[0]; }
-    B->P.work += nf + 1;
-    if (by > B->H) return 0;
+    const Bp2Rect *f = B->fr[b];
+    int nf = B->nf[b], rot = B->rot && w != h, by = B->H, bx = 0, best = -1;
+    for (int i = 0; i < nf; i++, f++) {
+        int turn = f->w < w || f->h < h;
+        if (turn && (!rot || f->w < h || f->h < w)) continue;
+        if (f->y < by || (f->y == by && (f->x < bx || (f->x == bx && turn < best)))) {
+            by = f->y; bx = f->x; best = turn;
+        }
+    }
+    B->P.work += (nf + 1L) * (1 + rot);
     *ox = bx; *oy = by;
-    return 1;
+    return best;
 }
 // w x h placed at (x, y) in bin b: every free rectangle it meets split into the parts beside it, those inside another
 // dropped. The bin's rectangles are maximal and distinct before the put, so a rectangle the item misses stays (a part
@@ -52,29 +62,36 @@ static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
 // rectangle that stays holds it, another part holds it and is larger, or an earlier part is the same. The list after:
 // the ones that stay in their order, then the parts kept in theirs. The count charged is the all-pairs test's over
 // the m rectangles and parts (the work model's price of a put).
-static inline int bp2_holds(const int *o, const int *r) { return o[0] <= r[0] && o[1] <= r[1] && o[0] + o[2] >= r[0] + r[2] && o[1] + o[3] >= r[1] + r[3]; }
+static inline int bp2_holds(Bp2Rect o, Bp2Rect r) {
+    return o.x <= r.x && o.y <= r.y && o.x + o.w >= r.x + r.w && o.y + o.h >= r.y + r.h;
+}
 static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
-    int nf = B->nf[b], m = nf, *f = bp2_room(B, b, 5 * nf);   // each rectangle met leaves at most 4 parts
-    for (int i = 0; i < nf; i++) {
-        int *r = f + 4 * i;
-        if (r[0] >= x + w || r[0] + r[2] <= x || r[1] >= y + h || r[1] + r[3] <= y) continue;
-        int p[4][4] = {{r[0], r[1], x - r[0], r[3]}, {x + w, r[1], r[0] + r[2] - x - w, r[3]}, {r[0], r[1], r[2], y - r[1]}, {r[0], y + h, r[2], r[1] + r[3] - y - h}};
-        for (int q = 0; q < 4; q++) if (p[q][2] > 0 && p[q][3] > 0) { memcpy(f + 4 * m, p[q], sizeof p[q]); m++; }
-        r[2] = 0;   // met: dropped
-    }
-    int s = 0;   // the rectangles that stay, to the front in their order (the parts, from nf on, are not reached)
-    for (int i = 0; i < nf; i++) if (f[4 * i + 2] > 0) { if (s != i) memcpy(f + 4 * s, f + 4 * i, 4 * sizeof(int)); s++; }
-    for (int i = nf; i < m; i++) {
-        int *r = f + 4 * i, in = 0;
-        for (int j = 0; j < s && !in; j++) in = bp2_holds(f + 4 * j, r);
-        for (int j = nf; j < m && !in; j++) {
-            const int *o = f + 4 * j;
-            if (j != i && o[2] > 0 && bp2_holds(o, r) && (j < i || o[0] != r[0] || o[1] != r[1] || o[2] != r[2] || o[3] != r[3])) in = 1;
+    int nf = B->nf[b], m = nf, k = 0;
+    Bp2Rect *f = bp2_room(B, b, 5 * nf);   // each rectangle met leaves at most 4 parts
+    if (nf == 1) {   // placed at its corner: only right and upper strips, neither contains the other
+        Bp2Rect r = f[0];
+        if (w < r.w) f[k++] = (Bp2Rect){x + w, y, r.w - w, r.h};
+        if (h < r.h) f[k++] = (Bp2Rect){x, y + h, r.w, r.h - h};
+        m += k;
+    } else {
+        for (int i = 0; i < nf; i++) {
+            Bp2Rect r = f[i];
+            int right = r.x + r.w, top = r.y + r.h;
+            if (r.x >= x + w || right <= x || r.y >= y + h || top <= y) { f[k++] = r; continue; }
+            if (r.x < x) f[m++] = (Bp2Rect){r.x, r.y, x - r.x, r.h};
+            if (right > x + w) f[m++] = (Bp2Rect){x + w, r.y, right - x - w, r.h};
+            if (r.y < y) f[m++] = (Bp2Rect){r.x, r.y, r.w, y - r.y};
+            if (top > y + h) f[m++] = (Bp2Rect){r.x, y + h, r.w, top - y - h};
         }
-        if (in) r[2] = -1;   // a part dropped no longer holds a later one
+        for (int i = nf; i < m; i++) {
+            Bp2Rect r = f[i];
+            int in = 0;
+            for (int j = 0; j < k && !in; j++) in = bp2_holds(f[j], r);
+            for (int j = i + 1; j < m && !in; j++)
+                if (f[j].w > r.w || f[j].h > r.h) in = bp2_holds(f[j], r);
+            if (!in) f[k++] = r;
+        }
     }
-    int k = s;
-    for (int i = nf; i < m; i++) if (f[4 * i + 2] > 0) { if (k != i) memcpy(f + 4 * k, f + 4 * i, 4 * sizeof(int)); k++; }
     B->nf[b] = k;
     B->P.work += (long)m * m / 4 + m;
 }
@@ -83,14 +100,13 @@ static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
 static long bp2_decode(Bp2 *B, const int *seq, int k, int *out) {
     int K = B->K;
     long c = 0;
-    for (int b = 0; b < K; b++) { B->used[b] = 0; int *f = bp2_room(B, b, 1); f[0] = f[1] = 0; f[2] = B->W; f[3] = B->H; B->nf[b] = 1; }
+    for (int b = 0; b < K; b++) { B->used[b] = 0; *bp2_room(B, b, 1) = (Bp2Rect){0, 0, B->W, B->H}; B->nf[b] = 1; }
     for (int q = 0; q < k; q++) {
         int i = seq[q], w = B->iw[i], h = B->ih[i], placed = 0;
         for (int b = 0; b < K && !placed; b++) {
             if (B->used[b] + B->area[i] > B->abin) continue;
-            int x, y, x2, y2, r = 0, f = bp2_mr_fit(B, b, w, h, &x, &y);
-            if (B->rot && w != h && bp2_mr_fit(B, b, h, w, &x2, &y2) && (!f || y2 < y || (y2 == y && x2 < x))) { f = 1; r = 1; x = x2; y = y2; }
-            if (!f) continue;
+            int x, y, r = bp2_mr_fit(B, b, w, h, &x, &y);
+            if (r < 0) continue;
             bp2_mr_put(B, b, x, y, r ? h : w, r ? w : h);
             B->used[b] += B->area[i]; placed = 1;
             if (out) { out[4 * i] = b; out[4 * i + 1] = x; out[4 * i + 2] = y; out[4 * i + 3] = r; }
@@ -159,7 +175,7 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
     B->used = malloc(sizeof(long) * n);
     B->area = malloc(sizeof(long) * n); B->wt = malloc(sizeof(long) * n); B->seq2 = malloc(sizeof(int) * n); B->sol = malloc(sizeof(int) * n);
     B->pl = malloc(sizeof(int) * 4 * n); B->outq = malloc(sizeof(int) * n);
-    B->nf = malloc(sizeof(int) * n); B->fr = calloc(n, sizeof(int *)); B->fcp = calloc(n, sizeof(int));
+    B->nf = malloc(sizeof(int) * n); B->fr = calloc(n, sizeof(Bp2Rect *)); B->fcp = calloc(n, sizeof(int));
     double mean = 0;
     for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; P->ord[i] = i; }
     P->T = Tp * mean / n;
