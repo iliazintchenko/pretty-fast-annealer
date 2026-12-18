@@ -101,22 +101,23 @@ def _bp2_check(pl, w, h, W, H, rotation):
 
 
 def _bin_bound(w, C, d=None):
-    """Martello and Toth's L2: for each a in 0 .. C/2, the items above C - a each need a bin, those in (C/2, C - a] too,
-    and those in [a, C/2] fill what those leave free and then whole bins. d: the count of each size (default one each)."""
+    """Martello and Toth's L2. Items above C - a need a bin each. The remaining items of size at least
+    a need at least their total size in bins, and at least one bin per item above C/2. Only a = 0 and
+    item sizes up to C/2 need testing. d is the count of each size (default one each)."""
     w = np.asarray(w, dtype=np.int64)
     d = np.ones(len(w), dtype=np.int64) if d is None else np.asarray(d, dtype=np.int64)
     o = np.argsort(w, kind="stable")
     w, d = w[o], d[o]
-    t = w * d
-    best = int(-(-int(t.sum()) // C))
-    for a in np.unique(np.concatenate(([0], w[w <= C // 2]))):
-        j1 = w > C - a
-        j2 = (w > C / 2) & ~j1
-        j3 = (w >= a) & (w <= C / 2)
-        free = int(d[j2].sum()) * C - int(t[j2].sum())
-        rest = int(t[j3].sum()) - free
-        best = max(best, int(d[j1].sum() + d[j2].sum()) + max(0, -(-rest // C)))
-    return best
+    size = np.concatenate(([0], np.cumsum(w * d)))
+    if int(size[-1]) <= C:
+        return int(size[-1] > 0)
+    count = np.concatenate(([0], np.cumsum(d)))
+    a = np.concatenate(([0], w[w <= C // 2]))
+    lo, hi = np.searchsorted(w, a), np.searchsorted(w, C - a, side="right")
+    mid = np.count_nonzero(w <= C / 2)
+    end = np.maximum(hi, mid)   # the floating half-capacity can round past C - a
+    bins = -((size[lo] - size[end]) // C)
+    return int(np.max(count[-1] - count[hi] + np.maximum(count[end] - count[mid], bins)))
 
 
 def _ffd_types(sz, dem, C):
