@@ -44,4 +44,20 @@ print("public cpu", cpu, "limit", 1, "cost", cost, flush=True)
 assert cost == -1 and x.shape == (3,) and books["record"]["why"] == "cpu_limit", books
 assert cpu <= 1.06, cpu
 assert max(elapsed.values()) <= 1.01 * limit + 0.05, elapsed
+
+# Eliminating 1 gives (2 or 3), so each copy of the last clause loses -3 from the same long list.
+hard = [[1, 2], [-1, 3], [-2, 3, -4]] + [[2, -3, 4]] * 70_000
+t = time.process_time()
+cost, x = pfa.maxsat(hard, [], cpu_limit=.25)
+cpu = time.process_time() - t
+print("subsumption cpu", cpu, "limit", .25, "cost", cost, flush=True)
+assert cpu <= 1.01 * .25 + .02, cpu
+if cost >= 0:
+    assert cost == 0 and all(any(x[abs(v) - 1] == (v > 0) for v in c) for c in hard[:4])
+
+# Two interruptions inside the prefix charge, then the whole search.
+for budget, want, spent in ((100_000, -1, 99_998), (1_000_000, -1, 999_998), (10_000_000, 0, 4_144_354)):
+    books = {}
+    cost, x = pfa.maxsat(hard[:2003], [], num_steps=budget, books=books)
+    assert cost == want and books["record"]["spent"] == spent, (cost, books)
 print("ok")

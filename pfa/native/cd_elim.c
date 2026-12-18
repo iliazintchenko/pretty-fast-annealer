@@ -64,7 +64,7 @@ typedef struct EL {
     int32_t *touched; int ntouched; uint8_t *tflag;     // variables whose counts changed since the heap was put right
     uint32_t *queue; uint64_t nq, qat, qcap;            // clauses waiting for the backward check
     uint32_t *mark, stamp;         // per literal
-    int32_t *res; uint64_t nres, rescap;                // the resolvents of the variable being eliminated
+    int32_t *res; uint64_t nres, rescap;                // resolvents during elimination, occurrence index during subsumption
     uint64_t work, budget, sub_ticks, sub_budget;      // literals read and their limit; of them by the backward checks, and theirs
     WorkLimit limit; int cut;      // a cut discards the unfinished kernel
     uint32_t *graph;               // equivalence scratch, owned here so a cut can free it
@@ -379,6 +379,51 @@ close:
 }
 
 // ---- backward subsumption ---------------------------------------------------------------------------------------
+typedef struct { int32_t lit; uint32_t scanned, slots; } ELIndex;
+
+static inline void el_poll(EL *E, uint32_t i) {
+    if (i && ms_poll(E->deadline, i)) longjmp(E->limit.stop, 1);
+}
+// A clause's position in a literal's occurrence list. Keep the removed suffix in the index too, so
+// swapping a clause with the last one changes only the two positions and leaves the probe chains intact.
+static int32_t *el_slot(EL *E, uint32_t *list, uint32_t slots, uint32_t d) {
+    uint32_t i = (uint64_t)(d * 2654435769u) * slots >> 32;
+    while (E->res[i] >= 0 && list[E->res[i]] != d) {
+        el_poll(E, i);
+        if (++i == slots) i = 0;
+    }
+    return E->res + i;
+}
+// Index repeated deletions once finding them has cost a pass over this list.
+static void el_unlink(EL *E, ELIndex *idx, int32_t lit, uint32_t d) {
+    ELOcc *f = &E->occ[lit];
+    uint32_t *list = E->pool + f->at, at = 0, last = f->n - 1;
+    if (lit != idx->lit) *idx = (ELIndex){.lit = lit};
+    if (!idx->slots && idx->scanned >= f->n) {
+        idx->slots = 2 * f->n + 1;
+        EL_FIT(E->res, E->rescap, (uint64_t)idx->slots);
+        memset(E->res, -1, idx->slots * sizeof *E->res);
+        for (uint32_t i = 0; i < f->n; i++) {
+            el_poll(E, i);
+            *el_slot(E, list, idx->slots, list[i]) = i;
+        }
+    }
+    if (idx->slots) {
+        int32_t *pos = el_slot(E, list, idx->slots, d);
+        at = *pos;
+        assert(at < f->n);
+        // The charge is the skipped prefix, interruptible at any position.
+        if (at > E->limit.end - E->work) { E->work = E->limit.end; longjmp(E->limit.stop, 1); }
+        E->work += at;
+        *el_slot(E, list, idx->slots, list[last]) = at;
+        *pos = last;
+    } else {
+        while (list[at] != d) { WORK_ADD(E, 1); el_poll(E, ++at); }
+        idx->scanned += at;
+    }
+    list[at] = list[last]; list[last] = d; f->n = last;
+}
+
 // The clause c against every clause holding its least occurring variable: d dies if it holds every literal of c, and
 // loses a literal if it holds all of c but that one, negated. A clause shortened is queued; one left with a single
 // literal makes it a unit.
@@ -392,10 +437,12 @@ static void el_backward(EL *E, uint32_t c) {
         E->mark[l[i]] = st;
         if (E->cnt[l[i]] + E->cnt[l[i] ^ 1] < E->cnt[best] + E->cnt[best ^ 1]) best = l[i];
     }
+    ELIndex idx = {.lit = -1};
     for (int side = 0; side < 2 && E->ok; side++) {
         int32_t lit = best ^ side; ELOcc *o = &E->occ[lit]; uint32_t j = 0;
         WORK_ADD(E, o->n);
         for (uint32_t i = 0; i < o->n; i++) {
+            el_poll(E, i);
             uint32_t d = E->pool[o->at + i], *g = E->arena + d, m = g[0] >> EL_SHIFT; int32_t *r = (int32_t *)(g + 2);
             if (g[0] & EL_DEAD) continue;
             if (d != c && m >= n && m <= (uint32_t)el_sublen && !(sig & ~g[1]) && E->ok) {
@@ -410,10 +457,7 @@ static void el_backward(EL *E, uint32_t c) {
                     el_drop(E, d, fl);
                     if (m == 2) el_unit(E, r[0]); else el_queue(E, d);
                     if (fl == lit) continue;
-                    ELOcc *f = &E->occ[fl]; uint32_t at = 0;
-                    while (E->pool[f->at + at] != d) { WORK_ADD(E, 1); at++; }
-                    assert(at < f->n);
-                    E->pool[f->at + at] = E->pool[f->at + --f->n];
+                    el_unlink(E, &idx, fl, d);
                 }
             }
             E->pool[o->at + j++] = d;
