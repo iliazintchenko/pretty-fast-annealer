@@ -435,8 +435,15 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
     as_ = np.cumsum([0] + [len(x) for x in alt])
     al = np.array([w for x in alt for w in x], dtype=np.int32)
     d = dur.astype(np.int64)
-    sub = (able[None, :, :] <= able[:, None, :]).all(axis=2)   # sub[a, b]: b's workers are among a's
-    lb = max(problem.cp, int(max(-(-int(d[sub[a]].sum()) // int(able[a].sum())) for a in range(n))))
+    # A worker set must cover all work whose eligible workers are a subset of it.
+    load = {}
+    for row, duration in zip(np.packbits(able, axis=1), d):
+        mask = int.from_bytes(row, "little")
+        load[mask] = load.get(mask, 0) + int(duration)
+    lb = problem.cp
+    for mask in load:
+        work = sum(w for other, w in load.items() if other & mask == other)
+        lb = max(lb, -(-work // mask.bit_count()))
     t = lb if target is None else max(lb, int(target))
     mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, alt=(as_, al), slack=0, t0=t0 if cpu_limit > 0 else None)
     starts, workers = problem.starts(start), info["res"][inner].astype(np.int64)
