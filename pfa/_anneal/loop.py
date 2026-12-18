@@ -168,12 +168,14 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
     if spent is not None and call.get("per"):
         spent = spent / call["per"]
     why = call["why"]
-    if cpu_limit > 0 and cpu >= cpu_limit:
-        why = "cpu_limit"
-    elif why in (None, "end") and call["stopped"]:
-        why = "stop"
-    elif why in (None, "end"):
-        why = "num_steps" if spent is not None and spent >= num_steps else "done"
+    # Finalization counts toward CPU but cannot change a known reason the search ended.
+    if why in (None, "end"):
+        if call["stopped"]:
+            why = "stop"
+        elif cpu_limit > 0 and cpu >= cpu_limit:
+            why = "cpu_limit"
+        else:
+            why = "num_steps" if spent is not None and spent >= num_steps else "done"
     test = _FEASIBLE.get(name)
     unit = _UNITS.get(name, "work")
     if name == "run" and any(a.get(f) is not None for f in ("order", "subset", "assign")):

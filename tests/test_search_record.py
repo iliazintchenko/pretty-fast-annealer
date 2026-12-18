@@ -1,0 +1,45 @@
+"""Account for walks outside the scheduler and distinguish termination from cleanup."""
+from unittest.mock import patch
+
+import numpy as np
+import scipy.sparse as sp
+
+import pfa
+from pfa import anneal as A
+
+
+# Six neighbours per spin. Stop partway through a native batch's nominal length.
+n = 600
+u = np.arange(n)
+v = (u[:, None] + [1, 7, 31]) % n
+J = sp.csr_matrix((np.ones(v.size), (u.repeat(3), v.ravel())), shape=(n, n))
+books, flips = {}, []
+advance = A._lib.pfa_breakout
+
+
+def counted(*args):
+    flips.append(advance(*args))
+    return flips[-1]
+
+
+with patch.object(A._lib, "pfa_breakout", counted):
+    pfa.run(J + J.T, num_steps=12345, seed=1, books=books)
+r = books["record"]
+print("Native flips", sum(flips), "recorded", r["spent"], r["why"])
+
+
+@A._clocked
+def route(num_steps=10, cpu_limit=0.):
+    if not A._end(cpu_limit, 1.)():
+        A._report(3, why="target")
+
+
+reasons = []
+for stop in (True, False):
+    # The clock passes the limit between the final poll and the return.
+    with patch.object(A.time, "process_time", side_effect=[1., 3.] if stop else [1., 1.1, 3.]):
+        route(cpu_limit=1., stop=lambda: stop, books=books)
+    reasons.append(books["record"]["why"])
+print("Reasons after cleanup", reasons)
+assert r["spent"] == sum(flips) == 12345 and r["why"] == "num_steps"
+assert reasons == ["stop", "target"]

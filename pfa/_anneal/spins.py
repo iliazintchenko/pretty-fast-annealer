@@ -376,6 +376,7 @@ def _spin_walk(problem, budget, rng, until=0.0):
         done += _lib.pfa_breakout(walk.h, min(piece, budget - done), ctypes.byref(low), out)
         if low.value < energy:
             energy, x = low.value, out.copy()
+    _report(done)
     return x
 
 
