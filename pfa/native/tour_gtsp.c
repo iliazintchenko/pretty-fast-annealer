@@ -264,10 +264,12 @@ typedef struct {
 
 #define GI_D(i, j) tour_dist(G->x, G->y, G->rm, i, j)
 
-static inline int gi_at(const Gils *G, int p) { p %= G->m; return G->t[p < 0 ? p + G->m : p]; }
+// Positions in the descent are at most one turn outside the tour.
+static inline int gi_wrap(int p, int m) { return p < 0 ? p + m : p >= m ? p - m : p; }
+static inline int gi_at(const Gils *G, int p) { return G->t[gi_wrap(p, G->m)]; }
 static void gi_push(Gils *G, int c) {
     if (G->inq[c]) return;
-    G->inq[c] = 1; G->q[(G->qh + G->qn++) % G->m] = c;
+    G->inq[c] = 1; G->q[gi_wrap(G->qh + G->qn++, G->m)] = c;
 }
 static void gi_pos(Gils *G) { for (int p = 0; p < G->m; p++) G->pos[G->cl[G->t[p]]] = p; }
 
@@ -316,10 +318,10 @@ void pfa_gtsp_ils_close(void *h) {
 // Reverse the tour from position i forward to position j (cyclic), or the rest of it when that is shorter.
 static void gi_reverse(Gils *G, int i, int j) {
     const int m = G->m;
-    int len = ((j - i) % m + m) % m + 1;
-    if (2 * len > m) { int a = (j + 1) % m; j = (i - 1 + m) % m; i = a; len = m - len; }
+    int len = gi_wrap(j - i, m) + 1;
+    if (2 * len > m) { int a = gi_wrap(j + 1, m); j = gi_wrap(i - 1, m); i = a; len = m - len; }
     for (int s = 0; s < len / 2; s++) {
-        int a = (i + s) % m, b = ((j - s) % m + m) % m, ta = G->t[a];
+        int a = gi_wrap(i + s, m), b = gi_wrap(j - s, m), ta = G->t[a];
         G->t[a] = G->t[b]; G->t[b] = ta;
         G->pos[G->cl[G->t[a]]] = a; G->pos[G->cl[G->t[b]]] = b;
     }
@@ -348,7 +350,7 @@ static double gi_window(Gils *G, int p) {
     if (b0 < 0) return 0.0;
     int *w = (int[]){b0, b1, b2};
     for (int r = 0; r < 3; r++) {
-        int pp = ((p + r) % m + m) % m;
+        int pp = gi_wrap(p + r, m);
         if (G->t[pp] != w[r]) { G->t[pp] = w[r]; gi_push(G, G->cl[w[r]]); }
     }
     gi_push(G, G->cl[s]); gi_push(G, G->cl[e]);
@@ -364,7 +366,7 @@ static double gi_reinsert(Gils *G, int c) {
     double best = gain - 1e-9; int bw = -1, bq = -1;   // bq: the new place is after the city at position bq (a: own place)
     for (int k = cs[c]; k < cs[c + 1]; k++) {
         const int w = cv[k];
-        if (w != v) { double d = GI_D(a, w) + GI_D(w, b) - ab; if (d < best) { best = d; bw = w; bq = (p - 1 + m) % m; } }
+        if (w != v) { double d = GI_D(a, w) + GI_D(w, b) - ab; if (d < best) { best = d; bw = w; bq = gi_wrap(p - 1, m); } }
         const int *L = G->cn + (size_t)w * K; const double *Ld = G->cd + (size_t)w * K;
         for (int j = 0; j < K; j++) {
             if (Ld[j] >= best) break;
@@ -372,11 +374,11 @@ static double gi_reinsert(Gils *G, int c) {
             if (qd == p) continue;
             const double wu = GI_D(w, u);
             for (int side = 0; side < 2; side++) {   // the edge (u, next) or (prev, u), with v out of the tour
-                int qa = side ? (qd - 1 + m) % m : qd, qb = (qa + 1) % m;
-                if (qb == p) qb = (qb + 1) % m;
+                int qa = gi_wrap(qd - side, m), qb = gi_wrap(qa + 1, m);
+                if (qb == p) qb = gi_wrap(qb + 1, m);
                 if (qa == p) continue;
                 const int ua = G->t[qa], ub = G->t[qb];
-                const double d = GI_D(ua, w) + GI_D(w, ub) - GI_D(ua, ub);
+                const double d = wu + GI_D(w, side ? ua : ub) - GI_D(ua, ub);
                 if (d < best) { best = d; bw = w; bq = qa; }
             }
             G->work += 2;
@@ -385,14 +387,14 @@ static double gi_reinsert(Gils *G, int c) {
     if (bw < 0) return 0.0;
     // remove position p, insert bw after the city at bq
     int at = bq;
-    if (bq == (p - 1 + m) % m) { G->t[p] = bw; at = p; }
-    else if (((bq - p + m) % m) < ((p - bq + m) % m)) {   // bq ahead of p: shift p + 1 .. bq back by one
-        for (int s = p; s != bq; s = (s + 1) % m) { int nx = (s + 1) % m; G->t[s] = G->t[nx]; G->pos[G->cl[G->t[s]]] = s; G->work++; }
+    if (bq == gi_wrap(p - 1, m)) { G->t[p] = bw; at = p; }
+    else if (gi_wrap(bq - p, m) < gi_wrap(p - bq, m)) {   // bq ahead of p: shift p + 1 .. bq back by one
+        for (int s = p; s != bq; s = gi_wrap(s + 1, m)) { int nx = gi_wrap(s + 1, m); G->t[s] = G->t[nx]; G->pos[G->cl[G->t[s]]] = s; G->work++; }
         G->t[bq] = bw;
         at = bq;
     } else {   // bq behind p: shift bq + 1 .. p - 1 forward by one
-        for (int s = p; s != (bq + 1) % m; s = (s - 1 + m) % m) { int pr = (s - 1 + m) % m; G->t[s] = G->t[pr]; G->pos[G->cl[G->t[s]]] = s; G->work++; }
-        at = (bq + 1) % m;
+        at = gi_wrap(bq + 1, m);
+        for (int s = p; s != at; s = gi_wrap(s - 1, m)) { int pr = gi_wrap(s - 1, m); G->t[s] = G->t[pr]; G->pos[G->cl[G->t[s]]] = s; G->work++; }
         G->t[at] = bw;
     }
     G->pos[c] = at;
@@ -416,8 +418,8 @@ static double gi_two_opt(Gils *G, int c) {
             if (cc == b || dd == a) continue;
             const double delta = GI_D(a, cc) + GI_D(b, dd) - ab - GI_D(cc, dd);
             if (delta < -1e-9) {
-                if (dir == 0) gi_reverse(G, (p + 1) % m, qc);      // a b ... c d -> a c ... b d
-                else gi_reverse(G, qc, (p - 1 + m) % m);           // d c ... b a -> d b ... c a
+                if (dir == 0) gi_reverse(G, gi_wrap(p + 1, m), qc);      // a b ... c d -> a c ... b d
+                else gi_reverse(G, qc, gi_wrap(p - 1, m));               // d c ... b a -> d b ... c a
                 gi_push(G, c); gi_push(G, G->cl[b]); gi_push(G, G->cl[cc]); gi_push(G, G->cl[dd]);
                 return delta;
             }
@@ -434,9 +436,9 @@ static double gi_descend(Gils *G) {
             if (tour_late()) break;
             tick = G->work + (1L << 16);
         }
-        const int c = G->q[G->qh]; G->qh = (G->qh + 1) % G->m; G->qn--; G->inq[c] = 0;
+        const int c = G->q[G->qh]; G->qh = gi_wrap(G->qh + 1, G->m); G->qn--; G->inq[c] = 0;
         double d;
-        if (G->m >= 5 && (d = gi_window(G, (G->pos[c] - 1 + G->m) % G->m)) < 0) { change += d; continue; }
+        if (G->m >= 5 && (d = gi_window(G, gi_wrap(G->pos[c] - 1, G->m))) < 0) { change += d; continue; }
         if ((d = gi_reinsert(G, c)) < 0) { change += d; continue; }
         if (G->m >= 4 && (d = gi_two_opt(G, c)) < 0) { change += d; continue; }
     }
