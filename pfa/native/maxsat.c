@@ -63,6 +63,7 @@ static inline void sat_charge(SatClock *clock, uint64_t *count, uint64_t cost) {
     *count += cost;
 }
 
+enum { MS_BACK = 54 };
 typedef struct {
     SatClock *clock;
     uint32_t n, m, nh;             // variables, clauses in use (hard first), hard clauses
@@ -122,7 +123,7 @@ typedef struct {
     int prob; double ptab[5][65], *pw;              // ms_solve_hard picks by probSAT's rule (ms_prob); its weights by clause length and break count; a clause's candidates
     int init_set;                  // a given start assignment stands in for the first random one
     uint64_t *stamp;               // the flip a variable was last flipped at (unweighted partial only)
-    double *cscore; uint32_t *ctimes; uint32_t sel[54]; uint64_t ltimes, pre_cost;   // the bandit
+    double *cscore, discount[MS_BACK]; uint32_t *ctimes, sel[MS_BACK]; uint64_t ltimes, pre_cost;   // the bandit
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
     // the fold (ms_fold, opened by ms_fold_open): its arrays, the state each try ends in (kept), the copies made
     PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int kept_set, f_skipped; uint64_t kept_copies;
@@ -477,9 +478,9 @@ static int ms_init_algo(MS *S) {
 
 // SPB-MaxSAT-c-Band's clause at a local optimum with the hard clauses holding (pick_var, update_clause_scores)
 static uint32_t ms_bandit(MS *S) {
-    enum { ARMS = 12, BACK = 54 }; const double lambda = 0.15, gamma = 0.72, cap = 81 * 20;
+    enum { ARMS = 12 }; const double lambda = 0.15, cap = 81 * 20;
     uint32_t smp[ARMS];
-    MS_WORK(S, PICK, (ARMS + BACK));
+    MS_WORK(S, PICK, (ARMS + MS_BACK));
     for (int i = 0; i < ARMS; i++) smp[i] = S->fs[ms_rnd(S, S->nfs)];
     double mn = S->cscore[smp[0]], mx = mn;
     for (int i = 1; i < ARMS; i++) { double x = S->cscore[smp[i]]; if (x < mn) mn = x; if (x > mx) mx = x; }
@@ -496,24 +497,19 @@ static uint32_t ms_bandit(MS *S) {
             if (x > best) { best = x; c = smp[i]; }
         }
     }
-    uint64_t slot = S->ltimes % BACK;
+    uint64_t slot = S->ltimes % MS_BACK;
     S->sel[slot] = c; S->ctimes[c]++;
     if (S->ltimes > 0) {
         uint64_t opt = S->best_cost < S->cost ? S->best_cost : S->cost;
         double r = (double)((int64_t)S->pre_cost - (int64_t)S->cost) / (double)((int64_t)S->pre_cost - (int64_t)opt + 1);
         int exceed = 0;
-        if (S->ltimes < BACK) {
-            for (uint64_t i = 0; i < S->ltimes; i++) {
-                S->cscore[S->sel[i]] += pow(gamma, (double)(S->ltimes - 1 - i)) * r;
-                if (fabs(S->cscore[S->sel[i]]) > cap) exceed = 1;
-            }
-        } else {
-            for (uint64_t i = 0; i < BACK; i++) {
-                if (i == slot) continue;
-                double d = i < slot ? pow(gamma, (double)(slot - 1 - i)) : pow(gamma, (double)(slot + BACK - 1 - i));
-                S->cscore[S->sel[i]] += d * r;
-                if (fabs(S->cscore[S->sel[i]]) > cap) exceed = 1;
-            }
+        // A clause may occur repeatedly. Apply its rewards in slot order, with age measured around the ring.
+        uint64_t n = S->ltimes < MS_BACK ? S->ltimes : MS_BACK;
+        for (uint64_t i = 0; i < n; i++) if (i != slot) {
+            uint64_t age = (i < slot ? slot : slot + MS_BACK) - 1 - i;
+            double *score = S->cscore + S->sel[i];
+            *score += S->discount[age] * r;
+            if (fabs(*score) > cap) exceed = 1;
         }
         if (exceed) for (uint32_t k = S->nh; k < S->m; k++) S->cscore[k] /= 2.0;
     }
@@ -559,37 +555,55 @@ static uint32_t ms_select(MS *S) {
     return b;
 }
 
-static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, const int lazy) {
+// probSAT uses only break counts and the false hard list. The full score search initializes its
+// own scores when it takes over. Both charge the same transitions of each clause.
+static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, const int lazy, const int prob) {
     MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]);
     S->val[v] = !S->val[v];
     const uint32_t *vcl = S->vcl; const uint32_t now = S->val[v];
     ms_due(S, v, lazy);
     for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {
         uint32_t c = vcl[i] >> 1; int tr = now != (vcl[i] & 1);
-        if (c >= S->m) continue;
+        if (c >= S->m) break;   // occurrences in clause order, soft suffix inactive during the hard search
         struct MSCl *k = S->cl + c;
         k->satx ^= v;
-        int64_t cs = (int64_t)ms_cw(S, c, lazy);
+        int64_t cs = prob ? 0 : (int64_t)ms_cw(S, c, lazy);
         if (tr) {
             if (++k->nsat == 1) {
-                S->score[v] -= cs; MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 0, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); }
-                ms_kr(S, v, c, 1, lazy);
-                if (ms_hard(S, c)) { S->brk[v]++; ms_ldel(c, S->fh, S->fpos, &S->nfh); }
+                MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
+                if (prob) S->brk[v]++;
+                else {
+                    S->score[v] -= cs;
+                    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) {
+                        uint32_t u = ms_var(S->lits[p]);
+                        ms_due(S, u, lazy); ms_ka(S, u, c, 0, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy);
+                    }
+                    ms_kr(S, v, c, 1, lazy);
+                }
+                if (prob || ms_hard(S, c)) ms_ldel(c, S->fh, S->fpos, &S->nfh);
                 else { S->cost -= (uint64_t)S->w[c]; ms_ldel(c, S->fs, S->fpos, &S->nfs); }
             } else if (k->nsat == 2) {
-                uint32_t u = k->satx ^ v; ms_due(S, u, lazy); ms_kr(S, u, c, 0, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy);
-                if (ms_hard(S, c)) S->brk[u]--;
+                uint32_t u = k->satx ^ v;
+                if (prob) S->brk[u]--;
+                else { ms_due(S, u, lazy); ms_kr(S, u, c, 0, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
             }
         } else {
             if (--k->nsat == 1) {   // the one left: the XOR (the work counted as the scan to it, half the clause)
                 MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1);
-                uint32_t u = k->satx; ms_due(S, u, lazy); ms_kr(S, u, c, 1, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy);
-                if (ms_hard(S, c)) S->brk[u]++;
+                uint32_t u = k->satx;
+                if (prob) S->brk[u]++;
+                else { ms_due(S, u, lazy); ms_kr(S, u, c, 1, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); }
             } else if (k->nsat == 0) {
-                ms_kr(S, v, c, 0, lazy); S->score[v] += cs; MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
-                for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 1, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
-                if (ms_hard(S, c)) { S->brk[v]--; ms_ladd(c, S->fh, S->fpos, &S->nfh); }
+                MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
+                if (prob) S->brk[v]--;
+                else {
+                    ms_kr(S, v, c, 0, lazy); S->score[v] += cs;
+                    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) {
+                        uint32_t u = ms_var(S->lits[p]);
+                        ms_due(S, u, lazy); ms_ka(S, u, c, 1, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy);
+                    }
+                }
+                if (prob || ms_hard(S, c)) ms_ladd(c, S->fh, S->fpos, &S->nfh);
                 else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fpos, &S->nfs); }
             }
         }
@@ -599,7 +613,7 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
     if (S->stamp) S->stamp[v] = S->total_flips;
     S->fo += (uint64_t)(S->voff[v + 1] - S->voff[v]);
 }
-static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1); else ms_flip_k(S, v, 0); }
+static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1, 0); else ms_flip_k(S, v, 0, 0); }
 
 // Poll by work as well as flips because one variable may occur in most clauses.
 static inline int ms_stop(MS *S) {
@@ -675,7 +689,9 @@ static int ms_solve_hard(MS *S, int force_random) {
         }
         for (; S->hf < S->max_flips && !ms_done(S) && !ms_stop(S); S->hf++) {
             uint32_t v = S->prob ? ms_prob(S) : ms_select(S); if (v == MS_NONE) break;
-            ms_flip(S, v); if (S->nfh < S->fh_least) S->fh_least = S->nfh;
+            if (S->prob) ms_flip_k(S, v, 0, 1);
+            else ms_flip(S, v);
+            if (S->nfh < S->fh_least) S->fh_least = S->nfh;
         }
         if (S->hf < S->max_flips && !ms_done(S)) break;   // stopped inside the try
         S->tries++; S->hard = 0;
@@ -751,6 +767,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     }
     if (spb) {
         if (S->weighted || !S->partial) abort();
+        for (int i = 0; i < MS_BACK; i++) S->discount[i] = pow(0.72, (double)i);
         S->stamp = calloc(n, sizeof(uint64_t));
         S->cscore = malloc(m * sizeof(double)); S->ctimes = malloc(m * sizeof(uint32_t));
         if (!S->stamp || !S->cscore || !S->ctimes) abort();
