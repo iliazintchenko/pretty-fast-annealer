@@ -1265,4 +1265,24 @@ check("dense spins, restarts", {"the brute-force optimum on 3 seeds": all(abs(g 
                                 "restarts made": anneal.SPIN_RESTARTS[0] > r0,
                                 "a seed and budget give the same state": np.array_equal(got[0], pfa.run(J, h, num_steps=40_000, seed=1))},
       f"n 18, optimum {low:.0f}, {anneal.SPIN_RESTARTS[0] - r0} restarts")
+# ---- dense spins: aspiration in the cold move's kernel (pfa_anneal_spin_asp)
+rng = np.random.default_rng(2209)
+n = 200
+J = sym_dense(rng, n, 0.5, -20, 20)
+h = rng.integers(-20, 21, n).astype(np.float64)
+P = anneal._Spins(anneal._spin_form(J, n), h, 3.0, 0.25)
+P.lam, P.tenure = 4e10, -2   # the cold move's hard tabu, drawn tenure 3-12 flips
+x0 = P.start(rng)
+beta = 1e6 * P.scale(x0)
+def walked(aspire):
+    w = P.walk(x0, np.random.default_rng(5), aspire=aspire)
+    return [w.step(beta, beta, 4 * n) for _ in range(3)]
+plain, never, aspired = walked(None), walked(lambda: -1e300), walked(lambda: 1e300)
+E = lambda x: 0.5 * x @ J @ x + h @ x
+check("dense spins, aspiration", {
+    "a level nothing goes below flips as without aspiration": all(a[0] == b[0] and np.array_equal(a[1], b[1]) for a, b in zip(plain, never)),
+    "tabu flips below the lowest change the trajectory": any(not np.array_equal(a[1], b[1]) for a, b in zip(plain, aspired)),
+    "each step's lowest is its state's energy": all(abs(e - E(x.astype(np.float64))) < 1e-6 for e, x in aspired),
+    "no higher than without aspiration": min(e for e, _ in aspired) <= min(e for e, _ in plain)},
+      f"n {n}, lowest {min(e for e, _ in aspired):.0f} with, {min(e for e, _ in plain):.0f} without")
 print("ok: every test passed")

@@ -96,7 +96,8 @@ spins whose flips lose least and runs a cold walk for 200 flips per free spin. R
 double after failures up to a quarter of the spins. Two defaults change the search without `start`.
 
 - On the array kernel the cold and region moves run alone. The walk restarts at random after
-  `SPIN_RESTART` (5) flips per spin without improvement.
+  `SPIN_RESTART` (5) flips per spin without improvement, and takes a tabu flip that sets a new low
+  (aspiration, as in Lü, Glover and Hao's tabu search).
 - With `SPIN_LEVELS=1` and at least 256 remaining sparse spins, budgets below `SPIN_WALK_UNDER` (128)
   flips per spin use breakout search, alternating steepest descent with perturbations. Up to but excluding
   `SPIN_LEVEL_UNDER` (1000), PFA otherwise coarsens strongly coupled pairs and refines the projected state

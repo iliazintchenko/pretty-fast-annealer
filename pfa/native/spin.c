@@ -50,12 +50,14 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
                                     double beta_start, double beta_max, int bi, double *E_io, double *best_io,
                                     float *sbest, double *late_io, float *slate, double *marks,
                                     uint64_t seed,
-                                    double lambda, int tenure, double *pen, long *last, int *recent, long *rat, int *rcnt) {
+                                    double lambda, int tenure, double *pen, long *last, int *recent, long *rat, int *rcnt,
+                                    double asp) {
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t x = seed | 1;   // xorshift64* generator for the offsets
     uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // and for the drawn tenures
     const int c = tenure < 0 ? -tenure : 0, R = c + 11;
     int at_best = 0;         // the current state is the best one of this half and sbest does not hold it yet
+    double low = E < asp ? E : asp;   // aspiration (drawn tenure only): the lowest energy a tabu flip must go below
     for (long t = 0; t < nflips; t++) {
         if (t == 3 * nflips / 4) marks[1] = best;   // the half's lowest at three quarters
         if (t == nflips / 2) {   // the second half starts: its lowest state so far is the current one
@@ -93,6 +95,17 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
         x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
         int offset = (int)(((x * 2685821657736338717ULL) >> 32) * (uint64_t)n >> 32);   // uniform in [0, n)
         bi = flip_pass(J + (long)i * n, phi, s, noise + offset, n, si, (float)(0.25 / beta));
+        if (asp < __builtin_inf() && tenure < 0) {   // aspiration: a tabu spin below the lowest, lower than the pass's
+            if (E < low) low = E;
+            double dbest = -4.0 * (double)s[bi] * (phi[bi] + (double)s[bi] * pen[bi]);
+            for (int a = 0; a < R; a++)
+                for (int k = 0; k < rcnt[a]; k++) {
+                    const int j = recent[a * 10 + k];
+                    if (last[j] != rat[a * 10 + k]) continue;   // flipped again since: listed at a later slot
+                    const double d = -4.0 * (double)s[j] * (phi[j] + (double)s[j] * pen[j]);
+                    if (E + d < low && d < dbest) { dbest = d; bi = j; }
+                }
+        }
     }
     if (at_best) __builtin_memcpy(sbest, s, sizeof(float) * n);
     for (int j = 0; j < n; j++) phi[j] += (double)s[j] * pen[j];   // leave the true local fields
@@ -106,9 +119,13 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // second half's lowest at three quarters of them.
 // beta rises linearly from beta_start to beta_max; seed: for the random noise offsets; tabu: penalty lambda in
 // temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see above).
-PINNED void pfa_anneal_spin(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
+// asp: aspiration for a drawn tenure (Lü, Glover and Hao 2010, an import): after each pass, a tabu spin whose flip
+// takes the energy below the lowest of asp and the states met in this call is flipped next when its flip lowers the
+// energy more than the pass's choice (O(tenure) a flip); +inf: none.
+PINNED void pfa_anneal_spin_asp(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                      double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
-                     double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure) {
+                     double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure,
+                     double asp) {
     double *pen = calloc(n, sizeof(double));
     long *last = malloc(sizeof(long) * n);
     const int R = tenure < 0 ? -tenure + 11 : 1;
@@ -116,6 +133,14 @@ PINNED void pfa_anneal_spin(const double *J, double *phi, float *s, const float 
     long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
     for (int j = 0; j < n; j++) last[j] = -1;
     anneal_loop(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate, marks,
-                seed, lambda, tenure, pen, last, recent, rat, rcnt);
+                seed, lambda, tenure, pen, last, recent, rat, rcnt, asp);
     free(pen); free(last); free(recent); free(rat); free(rcnt);
+}
+
+// pfa_anneal_spin_asp without aspiration.
+PINNED void pfa_anneal_spin(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
+                     double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
+                     double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure) {
+    pfa_anneal_spin_asp(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate,
+                        marks, seed, lambda, tenure, __builtin_inf());
 }

@@ -2,7 +2,7 @@
 // the target flags (see the Makefile) and includes the rest; common.c, alternating.c, fold_one.c, loop.c, fw.c and perm.c
 // are included by the first file that uses each.
 //   huge.c                 large arrays on huge pages (Linux); first, so the kernels' malloc/calloc/realloc use it
-//   spin.c                 spins: pfa_anneal_spin()
+//   spin.c                 spins: pfa_anneal_spin(), pfa_anneal_spin_asp()
 //   categorical.c          categorical variables: pfa_anneal_categorical(), pfa_from_one_hot()
 //   swap.c                 variables that exchange values, a fixed count per value: pfa_anneal_swap(), and by
 //                          a separable draw for dense couplings, pfa_anneal_swap_sep() (also at zero temperature:

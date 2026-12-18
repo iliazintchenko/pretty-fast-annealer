@@ -35,6 +35,8 @@ _lib.pfa_anneal_spin.argtypes = [
     ctypes.c_int,  # tabu tenure, in flips
 ]
 _lib.pfa_anneal_spin.restype = None
+_lib.pfa_anneal_spin_asp.argtypes = _lib.pfa_anneal_spin.argtypes + [ctypes.c_double]   # the trajectory's lowest
+_lib.pfa_anneal_spin_asp.restype = None
 _lib.pfa_anneal_categorical.argtypes = [
     _f64_2d,  # couplings between the values other than 0
     _f64,  # fields of those values, plus their couplings to the current values (updated in place)

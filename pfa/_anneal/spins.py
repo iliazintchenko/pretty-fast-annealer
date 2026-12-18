@@ -94,10 +94,12 @@ class _Spins:
 
     fields_of = half_fields   # the name the levels read (_refine)
 
-    def walk(self, spins, rng, sweeps=None, counted=False):
+    def walk(self, spins, rng, sweeps=None, counted=False, aspire=None):
         """A _Slicer of the kernel from spins. counted: each step's work is taken off what is left of the run's
         budget (_cap_count), and the sparse kernel makes no flip, computation of the weights or rejected draw past
-        what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made."""
+        what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made.
+        aspire: on the array kernel, a function giving the energy below which a tabu flip is taken (aspiration,
+        pfa_anneal_spin_asp), read at each step."""
         sweeps = W if sweeps is None else sweeps
         n, w = self.n, sweeps * self.n
         phi, energy = self.half_fields(spins)
@@ -135,7 +137,11 @@ class _Spins:
                 noise_vec = -np.log(-np.log(rng.random(n)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
                 first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + noise_vec))
-                _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
+                if aspire is None:
+                    _lib.pfa_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
+                else:
+                    _lib.pfa_anneal_spin_asp(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args,
+                                             min(aspire(), 1e300))
             return (first_c.value, s_first) if first_c.value <= late_c.value else (late_c.value, s_late)
 
         return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))
@@ -193,13 +199,18 @@ def _cold_move(problem, rng, restart=0):
     has found itself. It is stalled when its work since its last new lowest is at least its work from its start (or
     last take) to that lowest (the record law: chance 1/2 for exchangeable states). restart > 0: once the trajectory
     has made that many flips since its last new lowest (read after each step, of at most restart / 4 flips), it starts
-    again from a fresh random state, at n steps: the tabu search's stop in Lü, Glover and Hao 2010 (an import)."""
+    again from a fresh random state, at n steps: the tabu search's stop in Lü, Glover and Hao 2010 (an import), whose
+    aspiration it then takes too: a tabu flip that goes below the trajectory's lowest is allowed (on the array kernel)."""
     cold = copy.copy(problem)
     cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
+    own = [np.inf]   # the lowest energy the trajectory has found itself
+    if restart and not problem.sparse:   # aspiration below the trajectory's lowest
+        opened = lambda x: cold.walk(x, rng, counted=True, aspire=lambda: own[0])
+    else:
+        opened = lambda x: cold.walk(x, rng, counted=True)
     x0 = problem.start(rng)
     beta = 1e6 * problem.scale(x0)
-    walk = [cold.walk(x0, rng, counted=True)]
-    own = [np.inf]   # the lowest energy the trajectory has found itself
+    walk = [opened(x0)]
     age, low_at = [0], [0]   # its own work since its start or its last take, and that work at its last new lowest
     # flips of the next step, sized so that a step is charged one slice's work; the sparse kernel also charges tree
     # rebuilds, unknown in advance, so it starts at two flips (the fewest a kernel step takes)
@@ -230,7 +241,7 @@ def _cold_move(problem, rng, restart=0):
             if _lib.pfa_cap_refused() > r0:
                 break
             if restart and age[0] - low_at[0] >= restart and _cap_fits(problem.n):   # a fresh random start
-                walk[0] = cold.walk(problem.start(rng), rng, counted=True)
+                walk[0] = opened(problem.start(rng))
                 own[0], age[0], low_at[0], rate[0] = np.inf, 0, 0, 0.0
                 flips[0] = min(flips[0], problem.n)
                 done += problem.n
@@ -241,7 +252,7 @@ def _cold_move(problem, rng, restart=0):
     def take(energy, state, rng):
         if own[0] == np.inf or not energy < own[0] or not _cap_fits(problem.n):   # before its first slice it keeps its own start
             return False, 0
-        walk[0] = cold.walk(state, rng, counted=True)
+        walk[0] = opened(state)
         age[0] = low_at[0] = 0
         return True, problem.n
 
