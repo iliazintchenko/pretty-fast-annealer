@@ -363,8 +363,8 @@ static void scs_drop(Scs *S) {   // at a cover, a uniformly drawn column leaves
     S->tabu_add = v; S->drops++;
 }
 
-// The kernel's arrays, weights and stamps. Returns -1 for a bare row or -2 if the incidence cannot fit.
-static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget) {
+// The incidence and uncovered list. Returns -1 for a bare row or -2 if the incidence cannot fit.
+static long scs_rows(Scs *P, int m, int n, long nnz, const int *ri, const int *cj, uint64_t budget) {
     Scs S = {0};
     S.work = (uint64_t)nnz * (4 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)(m + n) * (3 * MEM_SEQ8);
     if (budget && S.work > budget) return -2;
@@ -380,11 +380,21 @@ static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *c
     free(fr); free(fc);
     long ret = 0;
     for (int i = 0; i < m; i++) if (S.roff[i + 1] == S.roff[i]) ret = -1;
-    S.inc = calloc(n, sizeof(int)); S.cnt = calloc(m, sizeof(int)); S.csum = calloc(m, sizeof(int64_t));
+    S.inc = calloc(n, sizeof(int)); S.cnt = calloc(m, sizeof(int));
+    S.ulist = malloc((m ? m : 1) * sizeof(int)); S.upos = malloc((m ? m : 1) * sizeof(int));
+    *P = S;
+    return ret;
+}
+
+static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget) {
+    long ret = scs_rows(P, m, n, nnz, ri, cj, budget);
+    if (ret) return ret;
+    Scs S = *P;
+    S.csum = calloc(m, sizeof(int64_t));
     S.sc = calloc(n, sizeof(int64_t));
     S.w = malloc((m ? m : 1) * sizeof(int64_t));
     for (int i = 0; i < m; i++) S.w[i] = SCS_W0;
-    S.ts = calloc(n, sizeof(long)); S.ulist = malloc((m ? m : 1) * sizeof(int)); S.upos = malloc((m ? m : 1) * sizeof(int));
+    S.ts = calloc(n, sizeof(long));
     S.heap = malloc(n * sizeof(int)); S.hpos = malloc(n * sizeof(int));
     int maxrow = 1;
     for (int i = 0; i < m; i++) if (S.roff[i + 1] - S.roff[i] > maxrow) maxrow = (int)(S.roff[i + 1] - S.roff[i]);
@@ -395,13 +405,35 @@ static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *c
     S.tabu = -1;
     S.rng = (seed << 1) | 1;
     *P = S;
-    return ret;
+    return 0;
 }
 
 static void scs_close(Scs *S) {
     free(S->roff); free(S->coff); free(S->rcol); free(S->crow); free(S->inc); free(S->cnt); free(S->csum); free(S->sc); free(S->w);
     free(S->rtouch); free(S->crem); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
     free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
+}
+
+// At expiry the open parts need only scs_greedy's first-column rule and dom_trim. Keep the same
+// uncovered-list order. With all stamps equal, redundant columns leave in ascending index order.
+int pfa_setcover_complete(int m, int n, long nnz, const int *ri, const int *cj, int *done) {
+    Scs S = {0};
+    if (scs_rows(&S, m, n, nnz, ri, cj, 0)) { scs_close(&S); return -1; }
+    for (int i = 0; i < m; i++) if (!done[S.rcol[S.roff[i]]]) scs_uncover(&S, i);
+    while (S.nu) {
+        int j = S.rcol[S.roff[S.ulist[0]]];
+        S.inc[j] = 1;
+        for (long p = S.coff[j]; p < S.coff[j + 1]; p++) {
+            int i = S.crow[p];
+            if (!S.cnt[i]++) scs_covered(&S, i);
+        }
+    }
+    for (int j = 0; j < n; j++) if (S.inc[j]) {
+        for (long p = S.coff[j]; p < S.coff[j + 1]; p++) if (S.cnt[S.crow[p]] == 1) { done[j] = 1; break; }
+        if (!done[j]) for (long p = S.coff[j]; p < S.coff[j + 1]; p++) S.cnt[S.crow[p]]--;
+    }
+    scs_close(&S);
+    return 0;
 }
 
 // The weighted exchange
@@ -548,9 +580,11 @@ long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int 
 // pairwise disjoint in their allowed columns, scanned fewest-first) reaches the best. A part whose search passes `nodes` nodes stays
 // open, and no part is searched once the parts' nodes pass `total` or the deadline (pfa_setcover_deadline) has passed. out[j]:
 // 0 open, 1 closed and in its part's optimum, 2 closed and out. Returns the parts closed.
-typedef struct { const uint64_t *mk; int nr; long nodes, cap; int best; uint64_t bestc; } Sxp;
+typedef struct { const uint64_t *mk; int nr; long nodes, cap; int best; uint64_t bestc; WorkClock clock; } Sxp;
 static void sxp_dfs(Sxp *X, uint64_t C, uint64_t F, int k) {
     if (++X->nodes > X->cap) return;
+    // Charge a full row scan per node for clock polling. A cut leaves the whole part open.
+    if (work_late(&X->clock, (uint64_t)X->nodes * X->nr)) { X->cap = 0; return; }
     int pick = -1, pc = 65, lb = 0; uint64_t used = 0;
     for (int r = 0; r < X->nr; r++) {
         if (X->mk[r] & C) continue;
@@ -590,19 +624,24 @@ long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *
     long *roff = calloc((size_t)m + 1, sizeof(long));
     for (long e = 0; e < nnz; e++) roff[ri[e] + 1]++;
     for (int i = 0; i < m; i++) roff[i + 1] += roff[i];   // entries ascending by row: row i is [roff[i], roff[i + 1])
-    uint64_t *mk = malloc(((size_t)m + 1) * sizeof(uint64_t));
+    uint64_t *mk = malloc((2 * (size_t)m + 1) * sizeof(uint64_t));
     long closed = 0, spent = 0;
-    for (int r = 0; r < n && spent <= total && !scs_late(); r++) {
+    for (int r = 0; r < n && spent <= total; r++) {
         long nc = cs[r + 1] - cs[r], nr = rs[r + 1] - rs[r];
         if (nc == 0 || nc > k || nc > 64) continue;
-        for (long t = 0; t < nr; t++) {   // the part's rows as masks, fewest columns first (insertion)
+        if (scs_late()) break;
+        // Stable counting sort by mask size keeps the first row of each size first in the search.
+        int end[65] = {0};
+        uint64_t *raw = mk + nr;
+        for (long t = 0; t < nr; t++) {
             int i = pr[rs[r] + t]; uint64_t v = 0;
             for (long e = roff[i]; e < roff[i + 1]; e++) v |= 1ULL << loc[cj[e]];
-            long s = t;
-            while (s > 0 && __builtin_popcountll(mk[s - 1]) > __builtin_popcountll(v)) { mk[s] = mk[s - 1]; s--; }
-            mk[s] = v;
+            raw[t] = v;
+            end[__builtin_popcountll(v)]++;
         }
-        Sxp X = { mk, (int)nr, 0, nodes, (int)nc + 1, 0 };
+        for (int i = 1; i <= nc; i++) end[i] += end[i - 1];
+        for (long t = nr; t-- > 0;) mk[--end[__builtin_popcountll(raw[t])]] = raw[t];
+        Sxp X = { mk, (int)nr, 0, nodes, (int)nc + 1, 0, {scs_cpu_end, 65536} };
         sxp_dfs(&X, 0, 0, 0);
         spent += X.nodes;
         if (X.nodes > X.cap || X.best > nc) continue;

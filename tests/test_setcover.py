@@ -986,15 +986,50 @@ def exact_parts():
 
 
 @section()
-def parts_deadline():   # no exact part search begins past cpu_limit: 2000 parts of 60 columns at 0.05 s (the parts'
-    g = np.random.default_rng(31)   # searches alone about a second); the parts left open stay in the walk
+def parts_deadline():
+    # The cost of finishing all open parts counts against the same limit as exact search.
+    g = np.random.default_rng(31)
     rows = [(p * 60 + g.choice(60, 3, replace=False)).tolist() for p in range(2000) for _ in range(60)]
     t = time.process_time()
     c, x = pfa.setcover(rows, seed=1, cpu_limit=0.05)
     spent = time.process_time() - t
     assert all(x[r].any() for r in rows) and c == x.sum(), "exact parts at cpu_limit: not a cover"
-    assert spent < 0.05 + 0.3, spent
-    print(f"exact parts at cpu_limit 0.05: a cover of {c} in {spent:.2f} s")
+    assert spent <= 1.01 * 0.05 + 0.02, spent
+    print(f"exact parts at cpu_limit 0.05: a cover of {c} in {spent:.6f} s")
+
+    def timed_part(n, ri, cj):
+        done = np.zeros(n, dtype=np.int32)
+        m = int(ri[-1]) + 1
+        t = time.process_time()
+        anneal._lib.pfa_setcover_deadline(t + 0.05)
+        try:
+            anneal._lib.pfa_setcover_small_parts(m, n, len(cj), ri, cj, 64, 1 << 20, 1 << 24, done)
+        finally:
+            anneal._lib.pfa_setcover_deadline(0.0)
+        elapsed = time.process_time() - t
+        assert elapsed <= 1.01 * 0.05 + 0.02, elapsed
+        print(f"one exact part, {m} rows, {n} columns: {elapsed:.6f} s")
+        return done
+
+    # One hard part can itself exhaust the clock. Its incumbent has no certificate yet.
+    g = np.random.default_rng(31)
+    ri = np.repeat(np.arange(400, dtype=np.int32), 3)
+    cj = np.concatenate([np.sort(g.choice(64, 3, replace=False)) for _ in range(400)]).astype(np.int32)
+    assert not timed_part(64, ri, cj).any()
+
+    # Wide rows before narrow rows require many shifts under insertion sorting.
+    r = np.repeat(np.arange(40000, dtype=np.int32), [4] * 20000 + [3] * 20000)
+    c = np.r_[np.tile(np.arange(4), 20000), np.tile(np.arange(3), 20000)].astype(np.int32)
+    assert timed_part(4, r, c).tolist() == [1, 2, 2, 2]
+
+    # The expired walk's first-column choices and redundant-column removals, beside a closed part.
+    want, _ = anneal._dom_walk(400, 64, ri, cj, 1, 1, 1e-9, 0.0, {})
+    done = np.zeros(66, dtype=np.int32)
+    done[:2] = 1, 2
+    r = np.r_[0, 0, ri + 1].astype(np.int32)
+    c = np.r_[0, 1, cj + 2].astype(np.int32)
+    assert not anneal._lib.pfa_setcover_complete(401, 66, len(c), r, c, done)
+    assert np.array_equal(done == 1, np.r_[1, 0, want])
 
 
 print("ok: every test passed")

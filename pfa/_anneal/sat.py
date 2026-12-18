@@ -229,17 +229,18 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
     SETCOVER_PART of the columns) its parts of at most SETCOVER_EXACT columns solved exactly (pfa_setcover_small_parts, not
-    counted in the budget; none begun past cpu_limit) and dom()'s walk (_dom_walk: the exchange with a best per part)
+    counted in the budget; interrupted parts stay open) and dom()'s walk (_dom_walk: the exchange with a best per part)
     on the rest, else the exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
     no cover can spend the remaining budget on the exchange. If its setup cannot fit, all kernel columns give a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
     also ends the run after that many seconds from the call: the presolve's work is capped at its share of them (about
     10^9 units a second) and its tests stop at SETCOVER_PRESOLVE_CPU of them; the loop reads what is left as its deadline
-    (wall time, never short of a single thread's CPU) and, when the exchange follows, takes SETCOVER_SPLIT of it; the
+    (process CPU) and, when the exchange follows, takes SETCOVER_SPLIT of it; the
     exchange reads process CPU every 1024 steps and its greedy every 1024 picks (past it, each uncovered row takes its
     first column). Returns early at a cover of cost <= target. Returns (cost, cover), one 0/1 per column.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()
+    deadline = t0 + cpu_limit if cpu_limit > 0 else 0.0
     from itertools import chain
     _check_budget(num_steps, seed, cpu_limit)
     rows = [r if type(r) is list else list(r) for r in rows]   # read twice, never written: lists are not copied
@@ -288,37 +289,43 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             swap = _setcover_floor(km, kn, len(kri), int(num_steps))
         else:
             swap = _setcover_gate(km, kn, len(kri), kc, int(num_steps) - nl)
-        if swap and loopless and _lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
-                                                                np.ascontiguousarray(kcj, dtype=np.int32)) <= SETCOVER_PART * kn:
+        parts = (km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
+                 np.ascontiguousarray(kcj, dtype=np.int32)) if swap and loopless else None
+        if parts and _lib.pfa_setcover_largest_part(*parts) <= SETCOVER_PART * kn:
             done = np.zeros(kn, dtype=np.int32)
-            if SETCOVER_EXACT:   # the parts left open at the run's end stay in the walk
-                _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
-                _lib.pfa_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
-                                              np.ascontiguousarray(kcj, dtype=np.int32), int(SETCOVER_EXACT), int(SETCOVER_EXACT_NODES[0]),
-                                              int(SETCOVER_EXACT_NODES[1]), done)
+            if SETCOVER_EXACT and (not deadline or time.process_time() < deadline):
+                _lib.pfa_setcover_deadline(deadline)
+                _lib.pfa_setcover_small_parts(*parts, int(SETCOVER_EXACT), *SETCOVER_EXACT_NODES, done)
                 _lib.pfa_setcover_deadline(0.0)
+            expired = deadline and time.process_time() >= deadline
+            if expired and _lib.pfa_setcover_complete(*parts, done):
+                raise RuntimeError("setcover: a kernel row with no column")
             x[cols[done == 1]] = True
+            if expired:
+                return finish()
             live = (done == 0)[kcj]   # a row's columns lie in one part: its entries are all open or all closed
-            orow = np.unique(kri[live]); ocol = np.flatnonzero(done == 0)
+            kr = kri[live]
             log = {"spent": 0}
-            if len(orow):
+            if len(kr):
+                orow = kr[np.r_[True, kr[1:] != kr[:-1]]]   # already sorted by row
+                ocol = np.flatnonzero(done == 0)
                 rmap = np.zeros(km, dtype=np.int64); rmap[orow] = np.arange(len(orow))
                 cmap = np.zeros(kn, dtype=np.int64); cmap[ocol] = np.arange(len(ocol))
                 from .graphs import _dom_walk
-                bx, _ = _dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed, hx, cpu_limit, t0, log,
+                bx, _ = _dom_walk(len(orow), len(ocol), rmap[kr], cmap[kcj[live]], seed, hx, cpu_limit, t0, log,
                                   target=kt // unit - int((done == 1).sum()) if kt > 0 else None)
                 x[cols[ocol[np.asarray(bx).astype(bool)]]] = True
             return finish(exchange=log["spent"])
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \
             and int(num_steps) - nl >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, len(kri))   # the weighted exchange follows
         ns = nl if swap or wswap else int(num_steps)
-        left = max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0
-        sec = left * SETCOVER_SPLIT[0] / SETCOVER_SPLIT[1] if (swap or wswap) and not loopless else left   # the loop's deadline
         if swap and loopless:   # no loop runs, so no clauses are built; best is never read on this path
             nv = kn
         else:
             off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc, ordered=True)
         best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
+        left = max(deadline - time.process_time(), 1e-9) if deadline else 0.0
+        sec = left * SETCOVER_SPLIT[0] / SETCOVER_SPLIT[1] if (swap or wswap) and not loopless else left
         if swap and loopless:   # no loop cover: the exchange builds its greedy start
             cost = -1
         elif np.all(kc == unit):
@@ -337,14 +344,15 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         hx = min(hx, (int(num_steps) - int(st[5])) * SETCOVER_RATE[0] // SETCOVER_RATE[1])
         goal = kt if wswap else kt // unit
         exchange = 0
-        if (swap or wswap) and hx > 0 and not st[3] and not (kt > 0 and 0 <= cost <= goal):
+        if ((swap or wswap) and hx > 0 and not st[3] and not (kt > 0 and 0 <= cost <= goal)
+                and (not deadline or time.process_time() < deadline)):
             start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
             kb, sst = np.zeros(kn, dtype=np.int32), np.zeros(13)
-            args = km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
+            args = parts or (km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
             if wswap:
                 args += (np.ascontiguousarray(kc, dtype=np.int64).ctypes.data_as(ctypes.c_void_p),)
             solve = _lib.pfa_setcover_wswap if wswap else _lib.pfa_setcover_swap
-            _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            _lib.pfa_setcover_deadline(deadline)
             got = solve(*args, rng, hx, goal, None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
             SETCOVER_SWAP_LAST[0] = sst.tolist()
             exchange = sst[8]
