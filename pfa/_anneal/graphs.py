@@ -115,8 +115,10 @@ def _cover_tree_step(V, E):
 
 def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
     """cover() with vertex weights: the weighted presolve (pfa_wmis_reduce: neighbourhood removal, folds of degree 1 and 2,
-    simplicial vertices with weight transfer, and domination), then _search on the kernel with its weights. until > 0:
-    the process CPU at which the search ends. Returns (weight, cover)."""
+    simplicial vertices with weight transfer, and domination), then _search on the kernel with its weights. A kernel
+    cover of weight c lifts to one of c plus the weight settled outside the kernel (the graph's, less the set's settled
+    part and the kernel's), so target > 0 reaches the kernel's search less that weight (no kernel cover meets it at or
+    below 0: none). until > 0: the process CPU at which the search ends. Returns (weight, cover)."""
     vw = np.ascontiguousarray(weights, dtype=np.int64)
     if vw.shape != (V,) or (vw <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
@@ -129,7 +131,8 @@ def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
         if books is not None:
             books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
         if ke > 0:
-            _, kx = _search(k, ke, num_steps, True, until)(k, ku, kv, num_steps, seed, 0, books, vw=kw)
+            kt = int(target) - (int(vw.sum()) - int(counts[5]) - int(kw.sum())) if target > 0 else 0
+            _, kx = _search(k, ke, num_steps, True, until)(k, ku, kv, num_steps, seed, max(kt, 0), books, vw=kw)
         x = np.empty(V, dtype=np.int32)
         _lib.pfa_wmis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
     finally:
@@ -198,8 +201,10 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
     vertex.
     weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
-    independent set), by _wcover: the weighted presolve, then the same loop and tree with the weighted exchange and the
-    weighted region move (re-solved by a minimum cut) as the moves and the crossover by minimum cut; returns (weight, cover).
+    independent set), by _wcover: the weighted presolve, then the same loop and tree with the weighted exchange, the
+    weighted region move (re-solved by a minimum cut) and HILS's local search (CHILS's, an import: (w, 1) and (1, 2)
+    swaps, alternating paths, perturbation, undo) as the moves and the crossover by minimum cut; returns (weight,
+    cover).
     """
     _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
@@ -744,11 +749,12 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0, lead=True):
     """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
-    of the budget (none when lead is false), then the loop over the weighted region move
-    (wcover.c) from the exchange's best; the size is the cover's weight. From the greedy cover (no start) and with no
-    extra moves, the region move's queue first holds every vertex in random order (a first descent before the first
-    kick). until > 0, a process CPU deadline (or _cover's deadline function, the exchange then sized by its horizon):
-    the exchange ends at 1 / WCOVER_LEAD of the time left at its start, the loop at until. Returns (weight, cover)."""
+    of the budget (none when lead is false), then the loop over the weighted region move (wcover.c) and, without extra
+    moves, HILS's local search (hils.c, an import) from the exchange's best; the size is the cover's weight. From the
+    greedy cover (no start) and with no extra moves, the region move's queue first holds every vertex in random order
+    (a first descent before the first kick). until > 0, a process CPU deadline (or _cover's deadline function, the
+    exchange then sized by its horizon): the exchange ends at 1 / WCOVER_LEAD of the time left at its start, the loop
+    at until. Returns (weight, cover)."""
     E = len(eu)
     if start is None:
         first = np.empty(V, dtype=np.int32)
@@ -776,29 +782,39 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         spent = int(_lib.pfa_wcover_counted(run))
     finally:
         _lib.pfa_wcover_close(run)
-    rbest = np.empty(V, dtype=np.int32)
+
+    def kernel(pre, h):   # a resumable kernel (pfa_<pre>_*) as a move of the loop
+        out = np.empty(V, dtype=np.int32)
+        lib = lambda nm: getattr(_lib, f"pfa_{pre}_{nm}")
+
+        def step(size, x, rng, left):
+            w0 = lib("counted")(h)
+            b = lib("slice")(h, int(left))
+            work = lib("counted")(h) - w0
+            if b >= size:
+                return size, x, work
+            lib("best")(h, out)
+            return int(b), out.copy(), work
+
+        def taken(size, x, rng):
+            w0 = lib("counted")(h)
+            t = lib("take")(h, x)
+            return t, lib("counted")(h) - w0
+        return _Move(step, take=taken, cut=True)
     region = _lib.pfa_wregion_open(V, E, eu, ev, vw, best, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
                                    2 if start is None and not extra else 1)
-
-    def step(size, x, rng, left):
-        w0 = _lib.pfa_wregion_counted(region)
-        b = _lib.pfa_wregion_slice(region, int(left))
-        work = _lib.pfa_wregion_counted(region) - w0
-        if b >= size:
-            return size, x, work
-        _lib.pfa_wregion_best(region, rbest)
-        return int(b), rbest.copy(), work
-
-    def taken(size, x, rng):
-        w0 = _lib.pfa_wregion_counted(region)
-        t = _lib.pfa_wregion_take(region, x)
-        return t, _lib.pfa_wregion_counted(region) - w0
+    kernels = [("wregion", region)]
     opened = [lambda: _lib.pfa_wregion_close(region)]   # closed by the run as it ends (else below)
+    if not extra:   # HILS's local search beside it
+        hils = _lib.pfa_hils_open(V, E, eu, ev, vw, best, int(g.integers(1, 2**63)))
+        kernels.append(("hils", hils))
+        opened.append(lambda: _lib.pfa_hils_close(hils))
     try:
-        end, _, cut = _deadline(until, lambda: spent + _lib.pfa_wregion_counted(region), sw)
+        counted = lambda: spent + sum(getattr(_lib, f"pfa_{pre}_counted")(h) for pre, h in kernels)
+        end, _, cut = _deadline(until, counted, sw)
         clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
-        c = _KernelSubset(V, (int(vw[best != 0].sum()), best, spent + _lib.pfa_wregion_counted(region)),
-                          [_Move(step, take=taken, cut=True)] + list(extra), clock)
+        c = _KernelSubset(V, (int(vw[best != 0].sum()), best, counted()),
+                          [kernel(pre, h) for pre, h in kernels] + list(extra), clock)
         c.close = lambda: [opened.pop(0)() for _ in range(len(opened))]
         x = _run(subset=V, cost=c, num_steps=budget, seed=0, target=int(target) if target > 0 else None, books=books)
     finally:
@@ -885,6 +901,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
             run = _lib.pfa_cover_open(V, E, eu, ev, greedy.copy(), w, 0, 1, best0, low0)   # one exchange step's work, as _cover reads it
             try:
                 budget = int(num_steps) * _lib.pfa_cover_step_work(run)
+                _report(per=_lib.pfa_cover_step_work(run))   # the record counts num_steps in exchange steps
                 spent = int(_lib.pfa_cover_counted(run))
             finally:
                 _lib.pfa_cover_close(run)
@@ -893,6 +910,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
             run = _lib.pfa_wcover_open(V, E, eu, ev, vw, greedy.copy(), w, 0, 1, best0)
             try:
                 budget = int(num_steps) * _lib.pfa_wcover_step_work(run)
+                _report(per=_lib.pfa_wcover_step_work(run))
                 spent = int(_lib.pfa_wcover_counted(run))
             finally:
                 _lib.pfa_wcover_close(run)

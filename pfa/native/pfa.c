@@ -45,6 +45,7 @@
 //   arw.c                  vertex cover: Andrade-Resende-Werneck iterated local search, pfa_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, pfa_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
+//   hils.c                 weighted vertex cover: HILS's local search (CHILS's, import), pfa_hils_*()
 //   clique.c               maximum weight clique: greedy bound and peeling, clique walk, SCCWalk's search (import)
 //   setpart.c              set partitioning: the partial form with weighted rows and ejection, pfa_sp_*()
 //   kplex.c                maximum k-plex: Nukplex's walk (an import), greedy bound and core peeling, pfa_kp_*()
@@ -281,6 +282,7 @@ uint64_t pfa_route_tries(void) { return route_tries; }
 #include "arw.c"
 #include "cover_region.c"
 #include "wcover.c"
+#include "hils.c"
 #include "clique.c"
 #include "kplex.c"
 #include "mcs.c"

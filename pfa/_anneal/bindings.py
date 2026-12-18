@@ -608,6 +608,18 @@ _lib.pfa_wregion_take.restype = ctypes.c_int
 _lib.pfa_wregion_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_wregion_counted.restype = ctypes.c_uint64
 _lib.pfa_wregion_close.argtypes = [ctypes.c_void_p]
+# HILS's local search (hils.c, an import): open (V, E, eu, ev, vertex weights, the start cover, seed); slice (work) -> the
+# best cover's weight; best, take, counted, close as the region move's
+_lib.pfa_hils_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32, ctypes.c_uint64]
+_lib.pfa_hils_open.restype = ctypes.c_void_p
+_lib.pfa_hils_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+_lib.pfa_hils_slice.restype = ctypes.c_int64
+_lib.pfa_hils_best.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_hils_take.argtypes = [ctypes.c_void_p, _i32]
+_lib.pfa_hils_take.restype = ctypes.c_int
+_lib.pfa_hils_counted.argtypes = [ctypes.c_void_p]
+_lib.pfa_hils_counted.restype = ctypes.c_uint64
+_lib.pfa_hils_close.argtypes = [ctypes.c_void_p]
 # the loop over the two kernels: n, m, hard clauses, off, lits, the soft weights or None (all one), work in all,
 # seconds of process CPU (0: none), target, seed, flags, the best assignment out, the trace out and its length, stats
 _lib.pfa_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,

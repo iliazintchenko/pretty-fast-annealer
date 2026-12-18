@@ -34,6 +34,39 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.```
 
+## CHILS (`pfa/native/hils.c`)
+
+The second move of `pfa.cover(weights=)`'s loop is HILS's local search as CHILS runs it (Großmann, Langedal and
+Schulz, "Accelerating Reductions Using Graph Neural Networks and a New Concurrent Local Search for the Maximum Weight
+Independent Set Problem", SEA 2025): the descent by (w, 1) and (1, 2) swaps and alternating augmenting paths, the
+perturbation, the undo log, transcribed into C from src/local_search.c. Source: github.com/KarlsruheMIS/CHILS, commit
+515952724cd3dcc6c4365a340ecf0f1da782119a. No code was copied; the logic was transcribed and changed (a resumable
+move with a counted clock, each step priced before it is made, the best set kept apart).
+
+```
+MIT License
+
+Copyright (c) 2025 Kenneth Langedal, Ernestine Großmann, and Christian Schulz
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## libc++, part of the LLVM Project (`pfa/native/mip01.c`, `mp_below()`)
 
 `pfa.binary_program()` draws its random numbers as Local-MIP does, from std::mt19937 through libc++'s

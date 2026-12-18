@@ -169,6 +169,60 @@ def test_combine():
         assert cw == best <= min(int(w[a != 0].sum()), int(w[b != 0].sum())), t
 
 
+def test_target_record():
+    """target: a cover at or below it returns at once (the optimum's weight on small graphs; on a grid the total weight,
+    which every cover meets), never above it; the record counts num_steps in exchange steps where the tree runs"""
+    rng = np.random.default_rng(7)
+    for t in range(30):
+        V = int(rng.integers(8, 17)); e = graph(rng, V, float(rng.uniform(0.15, 0.4)))
+        w = rng.integers(1, 201, size=V).astype(np.int64)
+        opt, b = optimum(V, e, w), {}
+        got = checked(e, V, w, *anneal.cover(e, num_steps=20_000, seed=t, vertices=V, weights=w, target=opt, books=b))
+        assert got == opt and (b["presolve"][1] == 0 or b["record"]["why"] == "target"), (t, b["record"])
+    i = np.arange(2500).reshape(50, 50)
+    e = np.concatenate([np.stack([i[:, :-1].ravel(), i[:, 1:].ravel()], 1), np.stack([i[:-1].ravel(), i[1:].ravel()], 1)])
+    w = np.random.default_rng(59).integers(1, 10, 2500)
+    b = {}
+    anneal.cover(e, num_steps=25_000, seed=1, weights=w, books=b)
+    assert "pool" in b and 12_500 <= b["record"]["spent"] <= 37_500, b["record"]
+    b = {}
+    got = checked(e, 2500, w, *anneal.cover(e, num_steps=25_000, seed=1, weights=w, target=int(w.sum()), books=b))
+    assert got <= int(w.sum()) and b["record"]["why"] == "target" and b["record"]["spent"] < 2_500, b["record"]
+
+
+def test_hils():
+    """HILS's local search (hils.c): from the all-vertex cover, a take of the greedy cover is kept and a heavier cover's
+    declined; each slice's best is a cover of the weight it returns, never heavier than the last; on small graphs the
+    slices reach the optimum; under a cap no slice counts past it"""
+    rng = np.random.default_rng(6)
+    for t in range(40):
+        V = int(rng.integers(8, 19)); e = np.unique(np.sort(graph(rng, V, float(rng.uniform(0.15, 0.5))), axis=1), axis=0)
+        w = rng.integers(1, 201, size=V).astype(np.int64)
+        eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
+        g, x, full = np.empty(V, np.int32), np.empty(V, np.int32), np.ones(V, np.int32)
+        L.pfa_wcover_greedy(V, len(eu), eu, ev, w, g)
+        h = L.pfa_hils_open(V, len(eu), eu, ev, w, full, t + 1)
+        try:
+            assert L.pfa_hils_take(h, g) == 1 and L.pfa_hils_take(h, full) == 0
+            last = int(w[g != 0].sum())
+            for _ in range(400):
+                b = int(L.pfa_hils_slice(h, 2000))
+                L.pfa_hils_best(h, x)
+                assert checked(e, V, w, b, x) == b <= last, t
+                last = b
+            assert last == optimum(V, e, w), t
+            for cap in (1, 500, 5000):
+                L.pfa_cap(cap, 0)
+                w0 = L.pfa_hils_counted(h)
+                L.pfa_hils_slice(h, 10**9)
+                assert L.pfa_hils_counted(h) - w0 <= cap, (t, cap)
+                L.pfa_cap(-1, 0)
+            L.pfa_hils_best(h, x)
+            checked(e, V, w, int(w[x != 0].sum()), x)
+        finally:
+            L.pfa_hils_close(h)
+
+
 if __name__ == "__main__":
     for name, f in list(globals().items()):
         if name.startswith("test_"):

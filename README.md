@@ -247,6 +247,8 @@ and exact bipartite region solves. The region move can remove an odd cycle trans
 From `COVER_POOL_MIN` (2000) vertices, a tree of pairwise merges can start with `COVER_POOL` (8) leaves,
 doubling up to 32 as work permits. The estimated openings (`COVER_POOL_OPEN` work per vertex per run)
 must fit `COVER_POOL_SHARE` of the budget. Under a CPU limit the first run estimates the work rate.
+With weights, KaMIS's weighted reductions come first; a weighted exchange, a region move solved by minimum
+cut and HILS's local search (CHILS's; imports) share the loop, and the tree's crossover is a minimum cut.
 
 ### Max-SAT and set covers
 
@@ -561,8 +563,8 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
 - `pfa.colour(edges, k, vertices=None)` returns the conflict count and a colour in 0 … k − 1 per vertex.
   It stops at zero conflicts.
 - `pfa.cover(edges, vertices=None, target=0, weights=None)` returns the size and mask of a vertex cover.
-  Without weights a cover of size at most `target` ends the search. With positive integer weights it
-  minimises total weight, returns weight in place of size and ignores `target`. The complement is an
+  A cover of size at most `target` ends the search. With positive integer weights it minimises total
+  weight, returns weight in place of size and reads `target` as a weight. The complement is an
   independent set. `num_steps` scales the work of an exchange at the greedy cover, with `COVER_UNIT`
   (2 × 10⁹ work units) per nominal second.
 - `pfa.clique(edges, weights=None, vertices=None)` maximises size or total positive integer weight
