@@ -334,6 +334,10 @@ static uint64_t cov_step_most(const CovRun *R, int rv) {
     return most;
 }
 
+static uint64_t cov_open_work(int V, int E) {   // the adjacency and scores
+    return 8 * MEM_SEQ * V + (8 * MEM_SEQ + MEM_SEQ8 + 4 * MEM_LINE) * E;
+}
+
 CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, int target, uint64_t seed,
                        int *best_out, int *low_out) {
     CovRun *R = calloc(1, sizeof *R);
@@ -344,7 +348,7 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     for (int v = 0; v < V; v++) { uint64_t d = (uint64_t)(R->S.off[v + 1] - R->S.off[v]); if (d > R->dmax) R->dmax = d; }
     R->lg = 1;
     while ((1ULL << R->lg) <= (uint64_t)V) R->lg++;
-    R->work = 6 * MEM_SEQ * (uint64_t)E + 8 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);   // the adjacency built; the scores from the weights
+    R->work = cov_open_work(V, E);
     // from the empty set (nothing to remove), the greedy cover by the run's own weights first; counted: the adds, and
     // per heap push or pop a line per heap level plus two (inc, ds)
     if (R->S.nc == 0 && R->S.nu > 0) {
@@ -443,14 +447,15 @@ uint64_t pfa_cover_counted(const CovRun *R) { return R->work; }
 // less), at the run's set as it stands (cover() reads it at the greedy start to scale num_steps): the removal scan of
 // C, the edge drawn and the stamps, and the two neighbour passes at the mean degree, each neighbour charged its fixed
 // reads and the larger of its two branches; no uncovered edge to raise.
-uint64_t pfa_cover_step_work(const CovRun *R) {
-    const Cov *S = &R->S;
-    uint64_t deg = S->V ? (2 * (uint64_t)S->E + S->V - 1) / S->V : 0;   // the mean degree, rounded up
-    return (uint64_t)S->nc * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE          // the scan and the tabu's place
+uint64_t pfa_cover_step(int V, int E, int size) {
+    uint64_t deg = V ? (2 * (uint64_t)E + V - 1) / V : 0;
+    return (uint64_t)size * (2 * MEM_SEQ + MEM_SEQ8) + 2 * MEM_LINE          // the scan and the tabu's place
            + 13 * MEM_LINE + deg * (2 * MEM_SEQ + 2 * MEM_LINE + 4 * MEM_LINE)   // the removal: its own reads, its neighbours
            + 13 * MEM_LINE                                                  // the edge drawn and the stamps
            + 8 * MEM_LINE + deg * (2 * MEM_SEQ + 2 * MEM_LINE + 7 * MEM_LINE);   // the addition: its own reads, its neighbours
 }
+
+uint64_t pfa_cover_step_work(const CovRun *R) { return pfa_cover_step(R->S.V, R->S.E, R->S.nc); }
 
 
 // cover()'s presolve: exact reductions for a maximum independent set (the complement of a minimum vertex cover) to a

@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .drive import _Move, _fits
+from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
 from .run import _Subset, _deadline, _ends, _planned, _run
@@ -109,8 +109,7 @@ def _cover_tree_step(V, E):
     """One exchange step's work as pfa_cover_step_work counts it, with the cover taken as all V vertices: the upper
     gate's step, from V and E alone so the gate opens nothing. It is never below the step at the greedy cover, so the
     gate never refuses a call the measured step would admit."""
-    deg = (2 * E + V - 1) // V   # the mean degree, rounded up, as cover.c
-    return 4 * V + 576 + 244 * deg
+    return _lib.pfa_cover_step(V, E, V)
 
 
 def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
@@ -230,6 +229,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
         if ke > 0:
             _, kx = _search(k, ke, num_steps, until=until)(k, ku, kv, num_steps, seed,
                                                            max(int(target) - settled, 0) if target > 0 else 0, books)
+        else:
+            _report(0)
         x = np.empty(V, dtype=np.int32)
         _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
         return int(x.sum()), x
@@ -679,15 +680,28 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     E = len(eu)
     greedy = np.empty(V, dtype=np.int32)
     _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
+    first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
+    sw = _lib.pfa_cover_step(V, E, int(greedy.sum()))
+    if budget is None:
+        _report(per=sw)
+        budget = min(int(num_steps) * sw, 2**62)
+
+    def short(spent, cover=first):
+        size = int(cover.sum())
+        if books is not None:
+            books.update(first=(spent, size), spent=spent, log=[], moves=[])
+        _report(why="target" if target > 0 and size <= target else "num_steps")
+        return size, cover
+
+    # Only the fills and swaps vary. Reserve both adjacencies and the structure test before starting them.
+    left = budget - _lib.pfa_cover_opening(V, E, alone)
+    if left < 0:
+        return short(0)
     inc, w = greedy.copy(), np.ones(E, dtype=np.uint64)
     best, low, arw_best, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
     g = np.random.default_rng(seed)
     kseed, aseed = int(g.integers(1, 2**63)), int(g.integers(1, 2**63))
     run = _lib.pfa_cover_open(V, E, eu, ev, inc, w, int(target), kseed, best, low)
-    sw = _lib.pfa_cover_step_work(run)
-    if budget is None:   # num_steps exchange steps
-        _report(per=sw)
-    budget = min(int(num_steps) * sw, 2**62) if budget is None else int(budget)
 
     def kernel(counted, slice_, take, best_of):   # a resumable kernel, cut into the slices the loop gives it
         def step(size, x, rng, left):
@@ -708,17 +722,24 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
     opened = [lambda: _lib.pfa_cover_close(run)]   # the kernels' closes, made by the run as it ends (else below)
     try:
         if not alone:
-            arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
-            opened.append(lambda: _lib.pfa_arw_close(arw))
+            with _opening(left) as refused:
+                arw = _lib.pfa_arw_open(V, E, eu, ev, greedy, aseed)
+                opened.append(lambda: _lib.pfa_arw_close(arw))
+                if refused():
+                    return short(_lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw))
+                region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
+                                              COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+                opened.append(lambda: _lib.pfa_region_close(region))
+                if refused():
+                    _lib.pfa_arw_best(arw, arw_best)
+                    spent = _lib.pfa_cover_counted(run) + _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region)
+                    return short(spent, arw_best if arw_best.sum() < first.sum() else first)
 
             def arw_best_of():
                 _lib.pfa_arw_best(arw, arw_best)
                 return arw_best.copy()
             moves.append(kernel(lambda: _lib.pfa_arw_counted(arw), lambda left: _lib.pfa_arw_slice(arw, left),   # the local search on the complement
                                 lambda x: _lib.pfa_arw_take(arw, x), arw_best_of))
-            region = _lib.pfa_region_open(V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
-                                          COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
-            opened.append(lambda: _lib.pfa_region_close(region))
             phase_x = int(_lib.pfa_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
             region_best = np.empty(V, dtype=np.int32)
 
@@ -727,7 +748,6 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
                 return region_best.copy()
             moves.append(kernel(lambda: _lib.pfa_region_counted(region), lambda left: _lib.pfa_region_slice(region, left),   # region steps
                                 lambda x: _lib.pfa_region_take(region, x), region_best_of))
-        first = greedy if start is None else np.ascontiguousarray(start, dtype=np.int32)
 
         def counted():   # the loop's clock: the moves' counted memory traffic, the openings included
             return _lib.pfa_cover_counted(run) + (0 if alone else _lib.pfa_arw_counted(arw) + _lib.pfa_region_counted(region))
@@ -831,9 +851,8 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
     Then d = log2 L levels: members paired in order (1-2, 3-4, ...), each pair crossed by pfa_combine (the parents'
     common vertices plus a maximum independent set of their symmetric difference, never larger than either parent)
     and _cover run from the child for (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
-    All runs' and crossovers' work, and the opening of the run that measures B, is counted in "spent" but not deducted
-    from the runs' budgets; greedy covers and pfa_combine_open are counted nowhere, so the tree spends somewhat more than
-    B. A cover of size target or smaller returns at once.
+    The tree divides B among the runs. Exact merges are additional work, included in "spent" along with
+    the runs. A cover of size target or smaller returns at once.
     until > 0, a process CPU deadline, T the time left at the call: the first leaf is the single run (_cover with the
     seed) until 1 / 2L of T, or the first read past its B / 2L of work. There its rate so far (counted work over CPU)
     gives the num_steps of T (num_steps if fewer), on which _search's upper gate is read again. Refused, the run goes
@@ -848,7 +867,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
     P = int(COVER_POOL if vw is None else WCOVER_POOL)
     assert P >= 2 and P & (P - 1) == 0, "COVER_POOL, WCOVER_POOL: a power of two, 2 or more"
     g = np.random.default_rng(seed)
-    greedy, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
+    greedy = np.empty(V, dtype=np.int32)
     log, best, kept, level = [], [None], [], []
 
     def one(start, b, end=0.0):
@@ -895,17 +914,13 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
             now = time.process_time()
             return min(until, now + max(end - now, 0.0) / runs)
     else:
-        best0, low0 = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
         if vw is None:
             _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
-            run = _lib.pfa_cover_open(V, E, eu, ev, greedy.copy(), w, 0, 1, best0, low0)   # one exchange step's work, as _cover reads it
-            try:
-                budget = int(num_steps) * _lib.pfa_cover_step_work(run)
-                _report(per=_lib.pfa_cover_step_work(run))   # the record counts num_steps in exchange steps
-                spent = int(_lib.pfa_cover_counted(run))
-            finally:
-                _lib.pfa_cover_close(run)
+            sw = _lib.pfa_cover_step(V, E, int(greedy.sum()))
+            _report(per=sw)   # the record counts num_steps in exchange steps
+            budget, spent = min(2**62, int(num_steps) * sw), 0
         else:
+            best0, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
             _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
             run = _lib.pfa_wcover_open(V, E, eu, ev, vw, greedy.copy(), w, 0, 1, best0)
             try:
@@ -930,6 +945,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
     seeded = [m[0] for m in level]
     if vw is None:
         comb, combine, counted, close = _lib.pfa_combine_open(V, E, eu, ev), _lib.pfa_combine, _lib.pfa_combine_counted, _lib.pfa_combine_close
+        spent += counted(comb)
     else:
         comb, combine, counted, close = _lib.pfa_wcombine_open(V, E, eu, ev), \
             (lambda h, a, b, c: _lib.pfa_wcombine(h, a, b, vw, c)), _lib.pfa_wcombine_counted, _lib.pfa_wcombine_close

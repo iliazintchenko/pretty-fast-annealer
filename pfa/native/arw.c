@@ -156,6 +156,8 @@ static int arw_set(Arw *A, const int *cover) {
     return 1;
 }
 
+static uint64_t arw_adjacency(int V, int E) { return 6 * MEM_SEQ * E + 3 * MEM_SEQ * V; }
+
 Arw *pfa_arw_open(int V, int E, const int *eu, const int *ev, const int *cover, uint64_t seed) {
     Arw *A = calloc(1, sizeof *A);
     A->V = V; A->off = calloc(V + 1, sizeof(int)); A->nbr = malloc(2L * E * sizeof(int));
@@ -169,11 +171,14 @@ Arw *pfa_arw_open(int V, int E, const int *eu, const int *ev, const int *cover, 
     A->fre = malloc(V * sizeof(int)); A->fpos = malloc(V * sizeof(int)); A->age = calloc(V, sizeof(long));
     A->q = malloc(V * sizeof(int)); A->lst = malloc(V * sizeof(int)); A->mark = calloc(V, sizeof(int));
     A->cap = 1024; A->log = malloc(A->cap * sizeof(int));
-    A->rng = (seed << 1) | 1; A->nbest = -1; A->end = LONG_MAX;
+    A->rng = (seed << 1) | 1; A->nbest = -1;
     A->nd2 = calloc(V, sizeof(uint64_t));
     for (int v = 0; v < V; v++) for (int i = A->off[v]; i < A->off[v + 1]; i++) A->nd2[v] += arw_deg(A, A->nbr[i]);
-    A->work = 6 * MEM_SEQ * (uint64_t)E + 3 * MEM_SEQ * (uint64_t)V;   // the adjacency built (its writes by index ignored: once)
+    A->work = arw_adjacency(V, E);
+    A->end = cap_open(A->work);
     arw_set(A, cover);
+    cap_close(A->work - arw_adjacency(V, E));
+    A->end = LONG_MAX;
     return A;
 }
 

@@ -58,6 +58,14 @@ static void phase_judge(Region *G) {   // the structure gate: far from bipartite
     G->dead = (double)G->nx > G->xmax * G->V;
 }
 
+static uint64_t phase_work(int V, int E) { return V * (9 * MEM_LINE) + E * (6 * (MEM_SEQ + MEM_LINE)); }
+static uint64_t region_stamps(int V) { return 3 * MEM_SEQ * V; }
+
+// Reserve the fixed costs before either local search starts from the greedy cover.
+uint64_t pfa_cover_opening(int V, int E, int alone) {
+    return cov_open_work(V, E) + (alone ? 0 : 2 * arw_adjacency(V, E) + region_stamps(V) + phase_work(V, E));
+}
+
 static void phase_setup(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
@@ -87,7 +95,7 @@ static void phase_setup(Region *G) {
     for (int v = 0; v < V; v++) nx += G->inX[v];
     G->nx = nx;
     phase_judge(G);
-    A->work += (uint64_t)V * 9 * MEM_LINE + (uint64_t)off[V] * 3 * (MEM_SEQ + MEM_LINE);
+    A->work += phase_work(V, off[V] / 2);
 }
 
 static void phase_step(Region *G) {
@@ -426,7 +434,7 @@ Region *pfa_region_open(int V, int E, const int *eu, const int *ev, const int *c
     G->poff = malloc((V + 1) * sizeof(int)); G->padj = malloc((2L * E + 1) * sizeof(int));
     G->mate = malloc(V * sizeof(int)); G->dist = malloc(V * sizeof(int)); G->itp = malloc(V * sizeof(int));
     G->qu = malloc(V * sizeof(int)); G->sk = malloc(V * sizeof(int));
-    G->A->work += 3 * MEM_SEQ * (uint64_t)V;   // the stamps zeroed
+    G->A->work += region_stamps(V);
     return G;
 }
 

@@ -494,6 +494,8 @@ _lib.pfa_cover_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_cover_counted.restype = ctypes.c_uint64
 _lib.pfa_cover_step_work.argtypes = [ctypes.c_void_p]
 _lib.pfa_cover_step_work.restype = ctypes.c_uint64
+_lib.pfa_cover_step.argtypes = _lib.pfa_cover_opening.argtypes = [ctypes.c_int] * 3
+_lib.pfa_cover_step.restype = _lib.pfa_cover_opening.restype = ctypes.c_uint64
 # covers' second move (arw.c): open (V, E, the edges' ends, the start cover, seed) -> a run; take (the run, a cover);
 # slice (the run, work) -> the best cover's size; best (the run, the cover out); counted; close
 _lib.pfa_arw_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_uint64]
