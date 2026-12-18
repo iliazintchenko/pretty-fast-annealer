@@ -77,4 +77,19 @@ for kind, want in (("line", ("b8fcc615937d5779", "c93a78eb6da1b8ac", 50262.92099
         assert n > 5000 or (sha(nn), sha(pi), bound) == want, f"(D) {kind}: {sha(nn)}, {sha(pi)}, {bound!r}"
         assert dt < 3.0, f"(D) {kind}, {n}: the sparse ascent took {dt:.1f} s"
     print(f"(D) collinear, a {kind}: the lists as expected at 5,000 cities, 20,000 in {dt:.2f} s")
+
+# Distinct points can tie at zero after rounding. Each late copy still has its own point's nearest cities first.
+nn, pi, bound = alpha(np.tile([[0., 0.], [.25, 0.], [0., .25]], (20, 1)), sparse=True)
+assert bound == 0 and not pi.any() and lists_ok(nn)
+assert np.array_equal(nn[-3:], np.arange(3)[:, None] + 3 * np.arange(anneal.CANDIDATES))
+
+# With one location all edges tie, so every list starts in city order, skipping only the city itself.
+n = 50_000
+t = time.process_time()
+nn, pi, bound = alpha(np.zeros((n, 2)), sparse=True)
+dt = time.process_time() - t
+ids = np.arange(anneal.CANDIDATES)
+assert bound == 0 and not pi.any() and np.array_equal(nn, ids + (ids >= np.arange(n)[:, None]))
+assert dt < 3.0, f"coincident cities took {dt:.2f} s"
+print(f"(E) coincident cities, stable lists at {n:,} in {dt:.2f} s")
 print("ok: every test passed")

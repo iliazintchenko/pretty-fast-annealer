@@ -399,14 +399,16 @@ static inline int alpha_bit_sum(const int *b, int i) { int s = 0; for (; i > 0; 
 
 // The cities in each quadrant around every city (alpha_quadrant's: 0 dx >= 0, dy > 0; 1 dx < 0, dy >= 0; 2 dx <= 0,
 // dy < 0; 3 the rest, dx > 0, dy <= 0 or the same point) into qc[4 i + q]: by x, with a Fenwick tree over y's ranks.
-static void alpha_quad_counts(int n, const double *x, const double *y, int *qc) {
+// Returns each city's representative in the grid, itself unless an earlier city has the same candidate lists.
+static int *alpha_quad_counts(int n, const double *x, const double *y, int *qc) {
     int *ox = malloc(sizeof(int) * n), *ry = malloc(sizeof(int) * n), *oy = malloc(sizeof(int) * n), *b = malloc(sizeof(int) * (n + 1));
-    for (int i = 0; i < n; i++) { ox[i] = i; oy[i] = i; }
-    // insertion-free sorts by index keys: qsort has no context argument, so a merge sort on doubles keyed by city
+    for (int i = 0; i < n; i++) oy[i] = i;
+    // Stable merge sorts: by y, then by x within that order, so equal points are together in city order.
     int *tmp = malloc(sizeof(int) * n);
-    for (int w = 1; w < n; w *= 2)   // ox by x, oy by y (stable, bottom-up)
-        for (int pass = 0; pass < 2; pass++) {
-            int *a = pass ? oy : ox; const double *k = pass ? y : x;
+    for (int pass = 0; pass < 2; pass++) {
+        int *a = pass ? ox : oy; const double *k = pass ? x : y;
+        if (pass) memcpy(ox, oy, sizeof(int) * n);
+        for (int w = 1; w < n; w *= 2) {
             for (int lo = 0; lo < n; lo += 2 * w) {
                 int mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n, i = lo, j = mid, t = lo;
                 while (i < mid && j < hi) tmp[t++] = k[a[j]] < k[a[i]] ? a[j++] : a[i++];
@@ -415,6 +417,16 @@ static void alpha_quad_counts(int n, const double *x, const double *y, int *qc) 
             }
             memcpy(a, tmp, sizeof(int) * n);
         }
+    }
+    // Ties keep the first cities in a cell. One extra covers exclusion of the city itself. That last copy and
+    // every later copy see the same lists, since none of them can displace the earlier copies at distance zero.
+    const int extra = ALPHA_NEAR > ALPHA_QUAD ? ALPHA_NEAR : ALPHA_QUAD;
+    for (int p = 0; p < n;) {
+        int e = p + 1, i = ox[p];
+        while (e < n && x[ox[e]] == x[i] && y[ox[e]] == y[i]) e++;
+        for (int t = p; t < e; t++) tmp[ox[t]] = t - p <= extra ? ox[t] : ox[p + extra];
+        p = e;
+    }
     int m = 0;   // y's ranks, equal y one rank
     for (int p = 0; p < n; p++) { if (p == 0 || y[oy[p]] != y[oy[p - 1]]) m++; ry[oy[p]] = m; }
     // ascending x, a group of equal x at a time: before it is added, the cities left of it (dx < 0: q1 counts y >= y_i);
@@ -438,10 +450,11 @@ static void alpha_quad_counts(int n, const double *x, const double *y, int *qc) 
         p = e;
     }
     for (int i = 0; i < n; i++) qc[4 * i + 3] = n - 1 - qc[4 * i] - qc[4 * i + 1] - qc[4 * i + 2];
-    free(ox); free(ry); free(oy); free(b); free(tmp);
+    free(ox); free(ry); free(oy); free(b);
+    return tmp;
 }
 
-// the sparse graph as rows: as[i] .. as[i + 1] of aj (cities) and aw (distances); returns the row starts. Each city's
+// The sparse graph as rows: bs[i] .. bs[i + 1] of aj (cities) and aw (distances). Returns the row starts. Each city's
 // lists grow ring by ring of grid cells around its own (each ring's cells in rows, then columns: the order the lists
 // break ties in) until they are final: every list full, or a quadrant's holding all its cities (alpha_quad_counts),
 // with no city beyond the ring nearer than its last, or no occupied cell beyond the ring at all. A city beyond ring r
@@ -452,23 +465,29 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
     for (int i = 1; i < n; i++) { x0 = fmin(x0, x[i]); x1 = fmax(x1, x[i]); y0 = fmin(y0, y[i]); y1 = fmax(y1, y[i]); }
     int G = (int)ceil(sqrt(n / 2.0));
     double cw = (x1 - x0) / G + 1e-9, ch = (y1 - y0) / G + 1e-9;
-    int *cell = malloc(sizeof(int) * n), *cs = calloc((size_t)G * G + 1, sizeof(int)), *cl = malloc(sizeof(int) * n);
+    int *qc = malloc(sizeof(int) * 4 * (size_t)n);
+    int *rep = alpha_quad_counts(n, x, y, qc);
+    int *cell = malloc(sizeof(int) * n), *cs = calloc((size_t)G * G + 1, sizeof(int));
     int gx0 = G, gx1 = -1, gy0 = G, gy1 = -1;   // the occupied cells' columns and rows
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) if (rep[i] == i) {
         int cx = (int)((x[i] - x0) / cw), cy = (int)((y[i] - y0) / ch);
         cx = cx < G ? cx : G - 1; cy = cy < G ? cy : G - 1;
         cell[i] = cy * G + cx; cs[cell[i] + 1]++;
         gx0 = cx < gx0 ? cx : gx0; gx1 = cx > gx1 ? cx : gx1; gy0 = cy < gy0 ? cy : gy0; gy1 = cy > gy1 ? cy : gy1;
     }
-    int *qc = malloc(sizeof(int) * 4 * (size_t)n);
-    alpha_quad_counts(n, x, y, qc);
     for (int c = 0; c < G * G; c++) cs[c + 1] += cs[c];
-    int *fill = malloc(sizeof(int) * G * G);
+    int *cl = malloc(sizeof(int) * cs[G * G]), *fill = malloc(sizeof(int) * G * G);
     memcpy(fill, cs, sizeof(int) * G * G);
-    for (int i = 0; i < n; i++) cl[fill[cell[i]]++] = i;
+    for (int i = 0; i < n; i++) if (rep[i] == i) cl[fill[cell[i]]++] = i;
+    free(fill);
     const int W = ALPHA_NEAR + 4 * ALPHA_QUAD;
     int *dj = malloc(sizeof(int) * (size_t)n * W), *dn = calloc(n, sizeof(int));
     for (int i = 0; i < n; i++) {
+        if (rep[i] != i) {
+            dn[i] = dn[rep[i]];
+            memcpy(dj + (size_t)i * W, dj + (size_t)rep[i] * W, sizeof(int) * dn[i]);
+            continue;
+        }
         int qn[4] = {0}, qj[4][ALPHA_QUAD], an = 0, aj[ALPHA_NEAR];
         double qd[4][ALPHA_QUAD], ad[ALPHA_NEAR];
         const int cx = cell[i] % G, cy = cell[i] / G;
@@ -508,25 +527,30 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
         for (int p = 0; p < an; p++) dj[(size_t)i * W + dn[i]++] = aj[p];
         for (int qq = 0; qq < 4; qq++) for (int p = 0; p < qn[qq]; p++) dj[(size_t)i * W + dn[i]++] = qj[qq][p];
     }
-    // both ways, each pair once a row
-    int *as = calloc(n + 1, sizeof(int));
-    for (int i = 0; i < n; i++) for (int p = 0; p < dn[i]; p++) { as[i + 1]++; as[dj[(size_t)i * W + p] + 1]++; }
-    for (int i = 0; i < n; i++) as[i + 1] += as[i];
-    int *raw = malloc(sizeof(int) * as[n]);
-    int *at = malloc(sizeof(int) * n);
-    for (int i = 0; i < n; i++) at[i] = as[i];
-    for (int i = 0; i < n; i++) for (int p = 0; p < dn[i]; p++) { int j = dj[(size_t)i * W + p]; raw[at[i]++] = j; raw[at[j]++] = i; }
-    int *bs = calloc(n + 1, sizeof(int)), *aj = malloc(sizeof(int) * as[n]), m = 0;
+    free(cell); free(cs); free(cl); free(rep); free(qc);
+    // Add reverse arcs, then pack in place. The write cursor never overtakes the next unread arc.
+    int *bs = calloc(n + 1, sizeof(int));
+    for (int i = 0; i < n; i++) for (int p = 0; p < dn[i]; p++) { bs[i + 1]++; bs[dj[(size_t)i * W + p] + 1]++; }
+    for (int i = 0; i < n; i++) bs[i + 1] += bs[i];
+    int *aj = malloc(sizeof(int) * bs[n]), *at = malloc(sizeof(int) * n);
+    memcpy(at, bs, sizeof(int) * n);
+    for (int i = 0; i < n; i++) for (int p = 0; p < dn[i]; p++) {
+        int j = dj[(size_t)i * W + p];
+        aj[at[i]++] = j; aj[at[j]++] = i;
+    }
+    free(dj); free(dn); free(at);
     unsigned char *mark = calloc(n, 1);
+    int m = 0;
     for (int i = 0; i < n; i++) {
+        int begin = bs[i];
         bs[i] = m;
-        for (int q = as[i]; q < as[i + 1]; q++) if (!mark[raw[q]]) { mark[raw[q]] = 1; aj[m++] = raw[q]; }
+        for (int q = begin; q < bs[i + 1]; q++) if (!mark[aj[q]]) { mark[aj[q]] = 1; aj[m++] = aj[q]; }
         for (int q = bs[i]; q < m; q++) mark[aj[q]] = 0;
     }
+    free(mark);
     bs[n] = m;
     float *aw = malloc(sizeof(float) * m);
     for (int i = 0; i < n; i++) for (int q = bs[i]; q < bs[i + 1]; q++) aw[q] = ALPHA_D(i, aj[q]);
-    free(cell); free(cs); free(cl); free(fill); free(dj); free(dn); free(as); free(raw); free(at); free(mark); free(qc);
     *aj_out = aj; *aw_out = aw;
     return bs;
 }
@@ -585,11 +609,20 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     double UB = 0.0;   // the nearest-neighbour tour from city 0 over the graph, else to the nearest of all
     {
         memset(in, 0, n);
-        int u = 0; in[0] = 1;
+        int u = 0, first = 1; in[0] = 1;
         for (int it = 1; it < n; it++) {
             int v = -1;
             for (int q = bs[u]; q < bs[u + 1]; q++) if (!in[aj[q]] && (v < 0 || aw[q] < ALPHA_D(u, v))) v = aj[q];
-            if (v < 0) for (int j = 0; j < n; j++) if (!in[j] && (v < 0 || ALPHA_D(u, j) < ALPHA_D(u, v))) v = j;
+            if (v < 0) {
+                // The visited prefix only grows. The first zero wins even when rounding creates the tie.
+                while (in[first]) first++;
+                v = first;
+                float best = ALPHA_D(u, v);
+                for (int j = first + 1; j < n && (best > 0 || round_mode == 4); j++) if (!in[j]) {
+                    float d = ALPHA_D(u, j);
+                    if (d < best) { v = j; best = d; }
+                }
+            }
             UB += ALPHA_D(u, v); in[v] = 1; u = v;
         }
         UB += ALPHA_D(u, 0);
