@@ -18,43 +18,57 @@
 // alive is set here. Returns the number of values removed.
 #include <math.h>
 
-// min over the allowed values c of variable s of (T(a, c) - T(b, c)) - u, from the two lines' couplings to the slots
-// of s. With u that difference at one allowed value, the result is 0 or less.
-static inline double elim_min(const double *A, const double *B, const double *pen, const int *first, int s, double u) {
-    const double *P = pen + first[s] + s;
-    const int n = first[s + 1] - first[s];
-    double m0 = P[0] - u, m1 = INFINITY, m2 = INFINITY, m3 = INFINITY;   // P[0]: value 0 of s, which has no couplings
-    int c = 0;
-    for (; c + 4 <= n; c += 4) {
-        const double t0 = (A[c] - B[c]) + P[c + 1] - u, t1 = (A[c + 1] - B[c + 1]) + P[c + 2] - u;
-        const double t2 = (A[c + 2] - B[c + 2]) + P[c + 3] - u, t3 = (A[c + 3] - B[c + 3]) + P[c + 4] - u;
-        m0 = t0 < m0 ? t0 : m0; m1 = t1 < m1 ? t1 : m1; m2 = t2 < m2 ? t2 : m2; m3 = t3 < m3 ? t3 : m3;
+// A single allowed value can disprove dominance. Try the last such witness first for the same
+// row and neighbour. Only a pair still in contention needs the exact minimum for the next term.
+static inline double elim_bound(const double *A, const double *B, const char *live, int n,
+                                double u, double d, int *witness) {
+    int w = *witness;
+    if (w >= 0 && d + ((w ? A[w - 1] - B[w - 1] : 0.0) - u) < 0) return -1;
+    double best = 0;
+    for (int v = 0; v <= n; v++) if (live[v]) {
+        double t = (v ? A[v - 1] - B[v - 1] : 0.0) - u;
+        if (t < best) {
+            best = t;
+            if (d + t < 0) { *witness = v; return -1; }
+        }
     }
-    for (; c < n; c++) { const double t = (A[c] - B[c]) + P[c + 1] - u; m0 = t < m0 ? t : m0; }
-    m0 = m1 < m0 ? m1 : m0; m2 = m3 < m2 ? m3 : m2;
-    return m2 < m0 ? m2 : m0;
+    return d + best;
 }
 
 long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, const int64_t *seg, const int64_t *rows,
                    const int64_t *len, const double *vals, const double *fields, char *alive) {
-    const int m = first[V];
+    long removed = 0;
     int qmax = 0;
     int64_t lmax = 0;
     for (int r = 0; r < V; r++) {
-        if (first[r + 1] - first[r] + 1 > qmax) qmax = first[r + 1] - first[r] + 1;
+        int lo = first[r], q = first[r + 1] - lo + 1;
+        char *live = alive + lo + r;
+        if (vptr[r] == vptr[r + 1]) {
+            // An isolate keeps its first minimum, including the implicit zero.
+            int best = 0;
+            double least = 0;
+            for (int v = 1; v < q; v++) {
+                double f = fields[lo + v - 1];
+                if (f < least) { least = f; best = v; }
+            }
+            memset(live, 0, q);
+            live[best] = 1;
+            removed += q - 1;
+            continue;
+        }
+        memset(live, 1, q);
+        if (q > qmax) qmax = q;
         if (len[r] > lmax) lmax = len[r];
     }
-    double *pen = calloc(m + V, sizeof(double));       // 0 for an allowed value, infinity for a removed one
+    if (!qmax) return removed;
     double *zero = calloc(lmax + 1, sizeof(double));   // the line of value 0
     double *E = malloc(sizeof(double) * qmax);         // energy of each allowed value of r, neighbours at their lowest
     int *val = malloc(sizeof(int) * qmax);             // the allowed values of r
     int *low = calloc(V, sizeof(int));                 // the lowest allowed value of each variable
     int *ord = malloc(sizeof(int) * (vptr[V] + 1));    // the neighbours of each variable in the order they are read
     char *dirty = malloc(V);
-    for (int i = 0; i < m + V; i++) alive[i] = 1;
     for (int e = 0; e < vptr[V]; e++) ord[e] = e;
-    for (int r = 0; r < V; r++) dirty[r] = 1;
-    long removed = 0;
+    for (int r = 0; r < V; r++) dirty[r] = vptr[r] != vptr[r + 1];
     for (int again = 1; again;) {
         again = 0;
         for (int r = 0; r < V; r++) {
@@ -74,18 +88,22 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
             for (int ia = k - 1; ia >= 0; ia--) {   // highest value first, so of equal values the lowest stays
                 const int a = val[ia];
                 const double *La = a ? vals + rows[r] + (int64_t)(a - 1) * len[r] : zero;
+                int witness = -1;
                 for (int ib = 0; ib < k; ib++) {
                     const int b = val[ib];
                     double d = E[ia] - E[ib];
                     if (ib == ia || !alive[base + b] || d < 0.0) continue;
                     const double *Lb = b ? vals + rows[r] + (int64_t)(b - 1) * len[r] : zero;
                     for (int p = e0; p < e1 && d >= 0.0; p++) {
-                        const int j = ord[p], c = low[adj[j]];
-                        d += elim_min(La + seg[j], Lb + seg[j], pen, first, adj[j], c ? La[seg[j] + c - 1] - Lb[seg[j] + c - 1] : 0.0);
-                        if (d < 0.0) { ord[p] = ord[e0]; ord[e0] = j; }
+                        const int j = ord[p], s = adj[j], c = low[s];
+                        const double *A = La + seg[j], *B = Lb + seg[j];
+                        int w = p == e0 ? witness : -1;
+                        d = elim_bound(A, B, alive + first[s] + s, first[s + 1] - first[s],
+                                       c ? A[c - 1] - B[c - 1] : 0.0, d, &w);
+                        if (d < 0.0) { ord[p] = ord[e0]; ord[e0] = j; witness = w; }
                     }
                     if (d >= 0.0) {
-                        alive[base + a] = 0; pen[base + a] = INFINITY; removed++; gone = 1;
+                        alive[base + a] = 0; removed++; gone = 1;
                         while (!alive[base + low[r]]) low[r]++;
                         break;
                     }
@@ -94,6 +112,6 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
             if (gone) { again = 1; for (int j = e0; j < e1; j++) dirty[adj[j]] = 1; }
         }
     }
-    free(pen); free(zero); free(E); free(val); free(low); free(ord); free(dirty);
+    free(zero); free(E); free(val); free(low); free(ord); free(dirty);
     return removed;
 }
