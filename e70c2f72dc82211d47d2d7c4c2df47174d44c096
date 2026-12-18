@@ -1,0 +1,1 @@
+Correction: README now states the plain-CVRP pool (15 to 40, fitted to the budget) and that the set-cover exchange starts from a greedy cover when the loop finds none; no naming changes.
