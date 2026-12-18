@@ -238,36 +238,6 @@ static _Thread_local uint64_t route_tries;   // per thread: the route descents' 
 uint64_t pfa_route_tries(void) { return route_tries; }
 #include "route.c"
 #include "route_fold.c"
-#define ROUTE_SP   // the route kernel and loop again, with load segments for pickups (names suffixed _sp)
-#define ROUTE_SUFFIX _sp
-#include "route_sp.h"
-#include "route.c"
-#include "route_fold.c"
-#define ROUTE_SP_UNDO
-#include "route_sp.h"
-#undef ROUTE_SP_UNDO
-#undef ROUTE_SP
-#undef ROUTE_SUFFIX
-#define ROUTE_MT   // and again with trips: reload cities inside a vehicle's route (names suffixed _mt)
-#define ROUTE_SUFFIX _mt
-#include "route_sp.h"
-#include "route.c"
-#include "route_fold.c"
-#define ROUTE_SP_UNDO
-#include "route_sp.h"
-#undef ROUTE_SP_UNDO
-#undef ROUTE_MT
-#undef ROUTE_SUFFIX
-#define ROUTE_CC   // and again with the cumulative objective: the sum of the arrival times (names suffixed _cc)
-#define ROUTE_SUFFIX _cc
-#include "route_sp.h"
-#include "route.c"
-#include "route_fold.c"
-#define ROUTE_SP_UNDO
-#include "route_sp.h"
-#undef ROUTE_SP_UNDO
-#undef ROUTE_CC
-#undef ROUTE_SUFFIX
 #include "route_pairs.c"
 #include "route_prize.c"
 #include "tsptw.c"
@@ -333,3 +303,25 @@ uint64_t pfa_route_tries(void) { return route_tries; }
 #include "treewidth.c"      // after tdepth.c: its separators
 #include "twinwidth.c"
 #include "sdvrp.c"
+
+// Keep the route variants last so their aliases apply to these kernels alone.
+#include "route_sp.h"
+#define ROUTE_SP   // pickups
+#define RS_(x) x##_sp
+#include "route.c"
+#include "route_fold.c"
+#undef RS_
+#undef ROUTE_SP
+#define ROUTE_MT   // trips with reloads
+#define RS_(x) x##_mt
+#include "route.c"
+#include "route_fold.c"
+#undef RS_
+#undef ROUTE_MT
+#define ROUTE_CC   // cumulative arrival times
+#define RS_(x) x##_cc
+#include "route.c"
+#include "route_fold.c"
+#undef RS_
+#undef ROUTE_CC
+#define RS_(x) x   // code including pfa.c sees the ordinary names
