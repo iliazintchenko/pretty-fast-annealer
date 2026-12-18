@@ -56,7 +56,15 @@ static int ms_sort(void *a, size_t n, size_t width, int (*cmp)(const void *, con
     return 1;
 }
 
+// Both searches charge the same clock. Their own counts still determine slice ends and the work breakdown.
+typedef struct { WorkLimit limit; uint64_t work; } SatClock;
+static inline void sat_charge(SatClock *clock, uint64_t *count, uint64_t cost) {
+    if (clock) WORK_ADD(clock, cost);
+    *count += cost;
+}
+
 typedef struct {
+    SatClock *clock;
     uint32_t n, m, nh;             // variables, clauses in use (hard first), hard clauses
     const int32_t *off, *lits;     // clauses as literal ranges: lits[off[c]..off[c+1]), a literal 2v + negated
     const int64_t *w;              // original weights, 0 for hard
@@ -117,7 +125,7 @@ typedef struct {
     double *cscore; uint32_t *ctimes; uint32_t sel[54]; uint64_t ltimes, pre_cost;   // the bandit
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
     // the fold (ms_fold, opened by ms_fold_open): its arrays, the state each try ends in (kept), the copies made
-    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int kept_set, f_skipped; uint64_t kept_copies, f_scan, f_work;
+    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int kept_set, f_skipped; uint64_t kept_copies;
     uint32_t *fstamp;              // per clause, the fold's pass that read it last (pfa_fold_term_once)
 } MS;
 
@@ -132,7 +140,7 @@ typedef struct {
 #define MS_W_PASS 16
 #define MS_LAZY 16                // the soft rise lazy past this many soft clauses visited per occurrence flipped
 #define MS_CACHED 131072          // clauses whose state (8 bytes each) fits a 1 MB cache
-#define MS_WORK(S, K, cnt) ((S)->work += MS_W_##K * (uint64_t)(cnt))
+#define MS_WORK(S, K, cnt) sat_charge((S)->clock, &(S)->work, MS_W_##K * (uint64_t)(cnt))
 
 static inline uint32_t ms_rnd(MS *S, uint32_t n) { return (uint32_t)(((rng_next(&S->rng) >> 32) * (uint64_t)n) >> 32); }
 static inline int ms_coin(MS *S, uint64_t bias) { return ms_rnd(S, 100000000u) < bias; }   // bias in 1e-8
@@ -552,9 +560,8 @@ static uint32_t ms_select(MS *S) {
 }
 
 static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, const int lazy) {
-    S->val[v] = !S->val[v]; S->flips[v]++; S->total_flips++;
-    if (S->stamp) S->stamp[v] = S->total_flips;
-    uint64_t scan = 0;
+    MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]);
+    S->val[v] = !S->val[v];
     const uint32_t *vcl = S->vcl; const uint32_t now = S->val[v];
     ms_due(S, v, lazy);
     for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {
@@ -565,7 +572,7 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
         int64_t cs = (int64_t)ms_cw(S, c, lazy);
         if (tr) {
             if (++k->nsat == 1) {
-                S->score[v] -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
+                S->score[v] -= cs; MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 0, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); }
                 ms_kr(S, v, c, 1, lazy);
                 if (ms_hard(S, c)) { S->brk[v]++; ms_ldel(c, S->fh, S->fpos, &S->nfh); }
@@ -576,11 +583,11 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
             }
         } else {
             if (--k->nsat == 1) {   // the one left: the XOR (the work counted as the scan to it, half the clause)
-                scan += (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1;
+                MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]) / 2 + 1);
                 uint32_t u = k->satx; ms_due(S, u, lazy); ms_kr(S, u, c, 1, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy);
                 if (ms_hard(S, c)) S->brk[u]++;
             } else if (k->nsat == 0) {
-                ms_kr(S, v, c, 0, lazy); S->score[v] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
+                ms_kr(S, v, c, 0, lazy); S->score[v] += cs; MS_WORK(S, SCAN, (uint64_t)(S->off[c + 1] - S->off[c]));
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 1, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
                 if (ms_hard(S, c)) { S->brk[v]--; ms_ladd(c, S->fh, S->fpos, &S->nfh); }
                 else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fpos, &S->nfs); }
@@ -588,7 +595,9 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
         }
     }
     ms_class(S, v, lazy);
-    MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]); MS_WORK(S, SCAN, scan); S->fo += (uint64_t)(S->voff[v + 1] - S->voff[v]);
+    S->flips[v]++; S->total_flips++;
+    if (S->stamp) S->stamp[v] = S->total_flips;
+    S->fo += (uint64_t)(S->voff[v + 1] - S->voff[v]);
 }
 static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1); else ms_flip_k(S, v, 0); }
 
@@ -632,15 +641,14 @@ static void ms_prob_open(MS *S) {
 }
 static uint32_t ms_prob(MS *S) {
     uint32_t c = S->fh[ms_rnd(S, S->nfh)], n = (uint32_t)(S->off[c + 1] - S->off[c]); int k = n <= 3 ? 0 : n >= 7 ? 4 : (int)n - 3;
-    double *w = S->pw, sum = 0; uint64_t scan = 0;
+    double *w = S->pw, sum = 0;
+    MS_WORK(S, PICK, n);
     for (uint32_t i = 0; i < n; i++) {
         uint32_t v = ms_var(S->lits[S->off[c] + (int32_t)i]), b = S->brk[v];
-        scan += (uint64_t)(S->voff[v + 1] - S->voff[v]);
+        // Each break count costs two reads of a clause's state per occurrence, priced as a flip beyond the cache.
+        sat_charge(S->clock, &S->work, (S->m > MS_CACHED ? MS_W_OCC : MS_W_SCAN) * (uint64_t)(S->voff[v + 1] - S->voff[v]));
         sum += w[i] = b <= 64 ? S->ptab[k][b] : pow(ms_eps[k] + b, -ms_cb[k]);
     }
-    // the work clock's price of a candidate's break count: its occurrences, each two reads of a clause's state (past
-    // a cache's worth of clauses priced as a flip's)
-    MS_WORK(S, PICK, n); S->work += (S->m > MS_CACHED ? MS_W_OCC : MS_W_SCAN) * scan;
     double r = (double)(rng_next(&S->rng) >> 11) * 0x1.0p-53 * sum;
     uint32_t i = 0;
     while (i + 1 < n && (r -= w[i]) >= 0) i++;
@@ -765,7 +773,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
 // true; a hard clause false in the giving assignment marks its group as not to be taken. a, which satisfies the hard
 // clauses, takes from b every group of differing variables b has lower; b_state: b is the trajectory's state, its
 // clauses' truth read from the counts (not valid inside a try of the hard clauses alone).
-// Returns the cost a fell by; S->f_work is the work it took, for the caller to charge.
+// Returns the cost a fell by. Fold work belongs to the loop.
 typedef struct { MS *S; const uint8_t *a, *b; int b_state; } MSF;
 static inline int msf_true(const MS *S, const uint8_t *x, uint32_t c) {
     for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (x[S->lits[p] >> 1] != (S->lits[p] & 1)) return 1;
@@ -775,26 +783,31 @@ static void msf_terms(void *ctx, int32_t v, PfaFold *F) {
     MS *S = ((MSF *)ctx)->S;
     for (int32_t k = S->voff[v]; k < S->voff[v + 1]; k++) {
         uint32_t c = S->vcl[k] >> 1;
-        if (c < S->m) pfa_fold_term_once(F, S->lits + S->off[c], S->off[c + 1] - S->off[c], 1, (int64_t)c, S->fstamp + c);   // a clause read once a pass
+        if (c >= S->m) continue;
+        int n = S->off[c + 1] - S->off[c];
+        WORK_ADD(S->clock, MS_W_SCAN * (uint64_t)(S->fstamp[c] == F->epoch ? 1 : n));
+        pfa_fold_term_once(F, S->lits + S->off[c], n, 1, (int64_t)c, S->fstamp + c);
     }
 }
 static void msf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u is always -1: a clause links its differing variables
     MSF *X = ctx; MS *S = X->S; uint32_t c = (uint32_t)term; (void)u;
+    if (!ms_hard(S, c)) WORK_ADD(S->clock, MS_W_SCAN * (uint64_t)(S->off[c + 1] - S->off[c]) * (X->b_state ? 1 : 2));
     int tb = X->b_state ? S->cl[c].nsat > 0 : msf_true(S, X->b, c);
     if (ms_hard(S, c)) { if (!tb) S->fbad[root] = 1; return; }
     S->fgain[root] += (int64_t)S->w[c] * (!tb - !msf_true(S, X->a, c));
-    S->f_scan += (uint64_t)(S->off[c + 1] - S->off[c]) * (X->b_state ? 1 : 2);
 }
 static const PfaFoldClass msf_class = {msf_terms, msf_charge, NULL};
 // room: the work the fold may use (UINT64_MAX: any); when the passes' least cost after the scan does not fit, no fold
-// is made, S->f_skipped is set and S->f_work is the scan's.
+// is made, only the scan is charged.
 static uint64_t ms_fold(MS *S, uint8_t *a, const uint8_t *b, int b_state, uint64_t room) {
     MSF X = {S, a, b, b_state};
-    int32_t nd = 0; uint64_t occ = 0, read0 = S->F->read, won = 0;
+    int32_t nd = 0; uint64_t occ = 0, won = 0;
+    WORK_ADD(S->clock, MS_W_SCAN * (uint64_t)S->n);
     for (uint32_t v = 0; v < S->n; v++) if (a[v] != b[v]) { S->fdv[nd++] = (int32_t)v; S->fgain[v] = 0; S->fbad[v] = 0; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
-    S->f_scan = 0; S->f_skipped = 0;
-    if (MS_W_SCAN * ((uint64_t)S->n + 2 * (uint64_t)nd) + MS_W_OCC * 2 * occ > room) { S->f_skipped = 1; S->f_work = MS_W_SCAN * (uint64_t)S->n; return 0; }
+    S->f_skipped = 0;
+    if (MS_W_SCAN * ((uint64_t)S->n + 2 * (uint64_t)nd) + MS_W_OCC * 2 * occ > room) { S->f_skipped = 1; return 0; }
     if (nd) {
+        WORK_ADD(S->clock, MS_W_SCAN * 2 * (uint64_t)nd + MS_W_OCC * 2 * occ);
         pfa_fold(S->F, &msf_class, &X, S->fdv, nd);
         for (int32_t i = 0; i < nd; i++) {
             uint32_t v = (uint32_t)S->fdv[i], r = pfa_fold_root(S->F, v);
@@ -804,7 +817,6 @@ static uint64_t ms_fold(MS *S, uint8_t *a, const uint8_t *b, int b_state, uint64
         }
         pfa_fold_end(S->F, S->fdv, nd);
     }
-    S->f_work = MS_W_SCAN * ((uint64_t)S->n + 2 * (uint64_t)nd + (S->F->read - read0) + S->f_scan) + MS_W_OCC * 2 * occ;
     return won;
 }
 static void ms_fold_open(MS *S) {   // the loop has a fold move: the arrays, and every try's end state kept for it

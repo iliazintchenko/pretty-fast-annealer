@@ -63,8 +63,7 @@ static long xr_groups(XRec *rec, long nrec, XEq *eq, double deadline) {
 // The hard clauses 0..nh-1 of off/lits (a literal 2 v + negated; no clause with a variable twice). Returns the number of
 // derived clauses, written as literal ranges to *doff (count + 1 entries) and *dlits (both allocated here; NULL when
 // the count is 0); *work has the word operations added. cap: the most the call's own work may come to (UINT64_MAX:
-// none): a reading stage is not begun when its count would pass it, and the elimination is given up at the first
-// column past it; -1 then.
+// none): return -1 before a reading stage, pivot scan or row operation that cannot fit.
 // It reads in stages so it can stop early: the clause lengths; then the clauses of three to XR_K literals and the
 // parities among them; only then the units and two-literal clauses over those parities' variables. The equations are
 // the two-variable parities first, then the longer ones, then the units.
@@ -121,6 +120,8 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     }
     size_t W = ((size_t)C + 1 + 63) / 64;   // a row: the columns, then the right-hand side at bit C
     if ((double)R * (double)W * (double)(R < C ? R : C) > (double)XR_WORK) { free(eq); free(col); free(var); return 0; }
+    if (*work - work0 + (uint64_t)R * W > cap) { free(eq); free(col); free(var); return -1; }
+    *work += (uint64_t)R * W;
     uint64_t *M = calloc((size_t)R * W, sizeof *M);
     for (long i = 0; i < R; i++) {
         if (ms_poll(deadline, i)) { free(eq); free(M); free(col); free(var); return -1; }
@@ -131,15 +132,13 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     free(eq);
 
     // Gauss-Jordan: each column's pivot row cleared from every other row
-    long rank = 0; uint64_t ops = 0;
+    long rank = 0;
     uint64_t *tmp = malloc(W * sizeof *tmp);
     for (int c = 0; c < C && rank < R; c++) {
-        if (*work - work0 + ops + (uint64_t)R * W > cap || (deadline && cpu_now() >= deadline)) {
-            free(tmp); free(M); free(col); free(var); *work += ops + (uint64_t)R * W; return -1;
-        }
+        if (*work - work0 + (uint64_t)(R - rank) > cap || (deadline && cpu_now() >= deadline)) goto cut;
+        *work += (uint64_t)(R - rank);
         long p = -1;
         for (long i = rank; i < R && p < 0; i++) if (M[(size_t)i * W + (c >> 6)] >> (c & 63) & 1) p = i;
-        ops += (uint64_t)(R - rank);
         if (p < 0) continue;
         uint64_t *pr = M + (size_t)p * W, *rr = M + (size_t)rank * W;
         if (p != rank) { memcpy(tmp, pr, W * sizeof *tmp); memcpy(pr, rr, W * sizeof *tmp); memcpy(rr, tmp, W * sizeof *tmp); }
@@ -147,13 +146,14 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
             if (i == rank) continue;
             uint64_t *row = M + (size_t)i * W;
             if (!(row[c >> 6] >> (c & 63) & 1)) continue;
-            for (size_t w = (size_t)c >> 6; w < W; w++) row[w] ^= rr[w];
-            ops += W - ((size_t)c >> 6);
+            size_t start = (size_t)c >> 6;
+            if (*work - work0 + W - start > cap) goto cut;
+            *work += W - start;
+            for (size_t w = start; w < W; w++) row[w] ^= rr[w];
         }
         rank++;
     }
     free(tmp);
-    *work += ops + (uint64_t)R * W;
 
     // what the reduced system gives: a row of one variable fixes it, a row of two ties them; a row of none with the
     // right-hand side set is a contradiction (both units of a variable: the formula has no assignment)
@@ -177,4 +177,6 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     if (!nd) { free(o); free(d); return 0; }
     *doff = o; *dlits = d;
     return nd;
+cut:
+    free(tmp); free(M); free(col); free(var); return -1;
 }

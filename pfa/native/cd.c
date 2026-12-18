@@ -54,7 +54,7 @@
 #define CD_W_DEC 32
 #define CD_W_WORD 8
 #define CD_W_VAR 8
-#define CD_WORK(S, K, cnt) ((S)->work += CD_W_##K * (uint64_t)(cnt))
+#define CD_WORK(S, K, cnt) sat_charge((S)->clock, &(S)->work, CD_W_##K * (uint64_t)(cnt))
 
 typedef struct { uint32_t c; int32_t blk; } CDWatch;
 // The watch lists: a literal's first CD_INL watches live in its list's own 64 bytes, one cache line with the count; a
@@ -94,6 +94,7 @@ typedef struct CD {
     uint64_t next_reduce, reduce_gap, reduce_inc, simp_at; int fixed;   // schedules; level-0 literals at the last collect
     double restart_k, block_r;
     int64_t conflicts, props;
+    SatClock *clock;               // MaxSAT run, NULL for standalone calls
     uint64_t work;                 // CD_W_*
     double deadline;               // process CPU end for construction and probes, 0 without a limit
     uint64_t run_end;              // the count at the run's end as its class reads it (UINT64_MAX: none): a rebuild of the
@@ -283,8 +284,9 @@ static uint32_t cd_settle(CD *S) {
 // level is the highest among the false literals of its clause: the current one when the literal propagated is of the
 // current level, else found by reading them.
 static uint32_t cd_propagate(CD *S) {
-    uint8_t *val = S->val; uint32_t confl = CD_NONE; uint64_t nprop = 0, nwatch = 0, nclause = 0, nlit = 0;
+    uint8_t *val = S->val; uint32_t confl = CD_NONE;
     while (S->qhead < S->ntrail) {
+        CD_WORK(S, PROP, 1);
         int32_t p = S->trail[S->qhead++], np = p ^ 1; int pl = S->level[p >> 1];
         CDWatch *ws = cd_ws(&S->W[p]), *i = ws, *j = ws, *end = ws + S->W[p].n;
         S->props++;
@@ -293,6 +295,7 @@ static uint32_t cd_propagate(CD *S) {
             if (i + CD_AHEAD < end) {
                 CD_FETCH(&val[i[CD_AHEAD].blk]);
             }
+            CD_WORK(S, WATCH, 1);
             CDWatch w = *i++;
             uint8_t bv = val[w.blk];
             if (bv == 1) { *j++ = w; continue; }
@@ -302,14 +305,19 @@ static uint32_t cd_propagate(CD *S) {
                 cd_enqueue(S, w.blk, w.c ^ CD_BIN, pl);
                 continue;
             }
+            CD_WORK(S, CLAUSE, 1);
             uint32_t *h = S->arena + w.c, size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
             if (l[0] == np) { l[0] = l[1]; l[1] = np; }   // the false literal second
             int32_t first = l[0]; uint32_t k;
-            w.blk = first; nclause++;
+            w.blk = first;
             if (val[first] == 1) { *j++ = w; continue; }
-            for (k = 2; k < size; k++)
+            uint32_t stop = size;
+            if (S->clock && S->clock->limit.end - S->clock->work < size)
+                stop = S->clock->limit.end - S->clock->work;
+            for (k = 2; k < stop; k++)
                 if (val[l[k]] != 0) break;
-            nlit += k;
+            CD_WORK(S, LIT, k);
+            if (k == stop && stop < size) CD_WORK(S, LIT, 1);
             if (k < size) {   // another literal to watch
                 l[1] = l[k]; l[k] = np;
                 cd_watch(S, l[1] ^ 1, w.c, first);
@@ -322,14 +330,12 @@ static uint32_t cd_propagate(CD *S) {
                 for (k = 2; k < size; k++) { int u = S->level[l[k] >> 1]; if (u > lv) lv = u; }
             cd_enqueue(S, first, w.c, lv);
         }
-        nprop++; nwatch += (uint64_t)(i - ws);
         if (confl != CD_NONE) {
             while (i < end) *j++ = *i++;
             S->qhead = S->ntrail;
         }
         S->W[p].n = (uint32_t)(j - ws);
     }
-    CD_WORK(S, PROP, nprop); CD_WORK(S, WATCH, nwatch); CD_WORK(S, CLAUSE, nclause); CD_WORK(S, LIT, nlit);
     return confl;
 }
 
@@ -548,6 +554,7 @@ int pfa_cd_add(CD *S, const int32_t *lits, int n) {
     if (drop) return 1;
     if (k == 0) return S->ok = 0;
     if (k == 1) { cd_enqueue(S, buf[0], CD_NONE, 0); return S->ok = cd_propagate(S) == CD_NONE; }
+    if (S->clock) WORK_ADD(S->clock, 4 * CD_W_WORD * (uint64_t)(k + 1));   // loading into the arena
     cd_attach(S, cd_alloc(S, buf, (uint32_t)k, 0, 0));
     return 1;
 }
@@ -709,7 +716,11 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             // a variable without a forced value is first tried at its target value. Forgotten at growing intervals.
             int len = S->lim[S->nlim - 1];
             if (len > S->most) S->most = len;
-            if (len > S->target_len) { for (int i = 0; i < len; i++) S->target[S->trail[i] >> 1] = !(S->trail[i] & 1); S->target_len = len; CD_WORK(S, VAR, len); }
+            if (len > S->target_len) {
+                CD_WORK(S, VAR, len);
+                for (int i = 0; i < len; i++) S->target[S->trail[i] >> 1] = !(S->trail[i] & 1);
+                S->target_len = len;
+            }
             if (cnt == 1) {   // not a conflict: the clause implied its one literal of level cl at the level `below`
                 cd_cancel(S, cl - 1, 1);
                 cd_enqueue(S, late, confl, below);
@@ -719,8 +730,8 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             cd_cancel(S, cl, 1);
             S->conflicts++;
             if (S->conflicts >= S->rephase_at) {
-                for (int v = 0; v < S->n; v++) { if (S->target[v] != 2) S->phase[v] = S->target[v]; S->target[v] = 2; }
                 CD_WORK(S, VAR, S->n);
+                for (int v = 0; v < S->n; v++) { if (S->target[v] != 2) S->phase[v] = S->target[v]; S->target[v] = 2; }
                 S->target_len = 0; S->rephase_at = S->conflicts + 1000 * ++S->rephase_k;
             }
             if (S->conflicts % 5000 == 0 && S->decay < 0.95) S->decay += 0.01;
@@ -767,8 +778,8 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             int v = -1;
             while (S->nheap && v < 0) { int u = cd_hpop(S); if (S->val[2 * u] == 2) v = u; }
             if (v < 0) {   // every variable assigned
-                for (int u = 0; u < S->n; u++) S->model[u] = S->val[2 * u];
                 CD_WORK(S, VAR, S->n);
+                for (int u = 0; u < S->n; u++) S->model[u] = S->val[2 * u];
                 cd_home(S);
                 return 1;
             }
@@ -887,8 +898,8 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
                     uint32_t c = occ[j];
                     if (--cnt[c] > 1) continue;
                     uint32_t *h = S->arena + cref[c], n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), u = -1; int sat = 0;
-                    for (uint32_t i = 0; i < n && !sat; i++) { if (val[l[i]] == 1) sat = 1; else if (val[l[i]] == 2) u = l[i]; }
                     CD_WORK(S, LIT, n);
+                    for (uint32_t i = 0; i < n && !sat; i++) { if (val[l[i]] == 1) sat = 1; else if (val[l[i]] == 2) u = l[i]; }
                     if (sat) continue;
                     if (u < 0) ok = 0;   // every literal false: the conflict
                     else { val[u] = 1; val[u ^ 1] = 0; q[P->qt++] = u; }

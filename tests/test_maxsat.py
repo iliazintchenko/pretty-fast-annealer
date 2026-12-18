@@ -41,6 +41,27 @@ def brute(n, hard, soft, w):
     return best
 
 
+def bounded(hard, soft, flags, budget):
+    off, lits, w, n = pfa.anneal._clauses(hard + soft, [0] * len(hard) + [1] * len(soft))
+    x, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
+    cost = pfa.anneal._lib.pfa_maxsat_solve(n, len(w), len(hard), off, lits, None, budget, 0.0, 0, 5, flags, x, None, 0, st)
+    assert 0 <= st[9] <= st[5] <= budget and st[5] == sum(st[6:9]), (budget, flags, st)
+    if cost >= 0:
+        assert all(holds(c, x) for c in hard) and cost == sum(not holds(c, x) for c in soft), (budget, flags, st)
+    return st[5]
+
+
+# The conflict-driven side loads a relaxed unit as a three-word clause at 32 units per word.
+assert [bounded([], [[1], [-1]], 2, b) for b in (95, 96, 191, 192)] == [0, 96, 96, 192]
+parity = [[1, 2, 3], [-1, -2, 3], [-1, 2, -3], [1, -2, -3]]
+for hard in ([], [[1, 2]], parity, three_sat(20, 3, np.random.default_rng(31))):
+    soft = [[v] for v in range(1, 21)] + [[-v] for v in range(1, 21)]
+    for flags in (0, 1, 2):
+        for budget in (1, 3, 145, 147, 241, 4001, 9991, 50003, 100007):
+            bounded(hard, soft, flags, budget)
+print("MaxSAT preprocessing, loading and both searches share a hard work limit")
+
+
 rng = np.random.default_rng(7)
 
 # random 3-SAT below the threshold, hard clauses alone: a model within a nominal second of work
