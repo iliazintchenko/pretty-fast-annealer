@@ -1183,7 +1183,8 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     Steiner-node insertion until none gains, then kicks from its best: a local kick (STEINER_LOCAL of them: 1 to 3
     key paths replaced by the shortest paths avoiding them, then a descent that reads only candidates near a change,
     the tours' don't-look bits), else a descent under weights with noise and again under the true weights. Its first
-    state is Mehlhorn's distance-network tree. On a large tree (a rebuild above about a millisecond of work) a key-path
+    state is Mehlhorn's distance-network tree. If its construction exceeds num_steps, decode the full vertex set
+    as a pruned spanning tree. On a large tree (a rebuild above about a millisecond of work) a key-path
     exchange updates the tree in place, the spanning tree rebuilt once a pass, and key-vertex elimination joins the
     parts smallest first, each from the smallest joined set (not the whole part above). The fold (lane 1)
     joins two members of an elite of the walks' bests: the union of their vertex sets, its tree, the descent.
@@ -1212,6 +1213,7 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
         raise ValueError("terminals must be vertices in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
     if len(T) <= 1:
+        _report(0)
         return 0, np.zeros(0, dtype=np.int64)
     u0, v0, kept = _simple_edges(E, W)
     m = len(kept)
@@ -1357,15 +1359,22 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
             while _lib.pfa_steiner_work(h) - w0 < left:
                 if len(elite) < 2:   # its own walk until the elite has two
                     b = _lib.pfa_steiner_slice(h, max(1, int(left - (_lib.pfa_steiner_work(h) - w0))), 1, 0.0)
-                    s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_best(h, s)
+                    read = _lib.pfa_steiner_best
                 else:
                     a, c = rr.choice(len(elite), 2, replace=False)
                     b = _lib.pfa_steiner_fold(h, elite[a][1], elite[c][1], max(1, int(left - (_lib.pfa_steiner_work(h) - w0))))
-                    s = np.zeros(nn, dtype=np.uint8); _lib.pfa_steiner_state(h, s)
+                    read = _lib.pfa_steiner_state
+                cut[0] = bool(_lib.pfa_steiner_late(h))
+                if cut[0]:   # a partial fold only has its saved tree
+                    read = _lib.pfa_steiner_best
+                s = np.zeros(nn, dtype=np.uint8)
+                read(h, s)
                 offer(b, s)
                 owns[i] = min(owns[i], b)
                 if b < be:
                     be, bx = b, s
+                if cut[0]:
+                    break
             if be < e:
                 fell[0] = time.process_time()
             return be, bx, int(_lib.pfa_steiner_work(h) - w0)
@@ -1399,8 +1408,12 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
                 e, x = b, np.zeros(nn, dtype=np.uint8)
                 _lib.pfa_steiner_best(hs[0], x)
         out = np.zeros(max(nn, 1), dtype=np.int32)
-        nte = _lib.pfa_steiner_tree(hs[0], x, out)
-        mask = np.zeros(max(nn, 1), dtype=np.uint8); _lib.pfa_steiner_state(hs[0], mask)
+        # The full vertex set is feasible by the connectivity check, even before the first walk finishes.
+        nte = _lib.pfa_steiner_tree(hs[0], x if x is not None else np.ones(nn, dtype=np.uint8), out)
+        mask = np.zeros(max(nn, 1), dtype=np.uint8)
+        cost = _lib.pfa_steiner_state(hs[0], mask)
+        if x is None:
+            e = cost
         walks = _walk_books(hs, _lib.pfa_steiner_books, ("kicks", "keypath", "keyvertex", "insert", "work"))
     finally:
         for g in hs:

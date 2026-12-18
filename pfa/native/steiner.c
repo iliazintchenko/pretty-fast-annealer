@@ -48,6 +48,7 @@ typedef struct {
     int *eu, *ev; double *w;      // the edges, their true weights
     uint8_t *term; int *terms;
     uint64_t rng, work, stop;
+    WorkLimit limit;   // the run's end, independent of the resumable slice's stop
     double *wt, *noisy;           // the weights the search reads now (w or noisy)
     double *wa, *wan, *wat;       // the same by arc, in adjacency order: true, noisy, read now
     // the state and its tree
@@ -112,16 +113,17 @@ static inline double st_eps(double c) { return 1e-9 * (c > 1 ? c : 1); }
 static inline double st_slack(StW *W) { return W->pz ? 1e-15 * W->ptot * (W->k + 2) : 0; }
 
 static void st_push(StW *W, double d, int v) {
+    WORK_ADD(W, 1);
     if (W->hn == W->hcap) { W->hcap *= 2; W->heap = realloc(W->heap, sizeof(StH) * W->hcap); if (!W->heap) abort(); }
     int i = W->hn++;
     while (i > 0) { int p = (i - 1) >> 1; if (W->heap[p].d <= d) break; W->heap[i] = W->heap[p]; i = p; }
-    W->heap[i].d = d; W->heap[i].v = v; W->work++;
+    W->heap[i].d = d; W->heap[i].v = v;
 }
 static StH st_pop(StW *W) {
+    WORK_ADD(W, 1);
     StH *H = W->heap, top = H[0], x = H[--W->hn]; int i = 0, n = W->hn;
     while (1) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && H[c + 1].d < H[c].d) c++; if (H[c].d >= x.d) break; H[i] = H[c]; i = c; }
     if (n) H[i] = x;
-    W->work++;
     return top;
 }
 
@@ -142,8 +144,9 @@ static void st_rebuild(StW *W) {
         StH h = st_pop(W); int v = h.v;
         if (W->st[v] != s || h.d > W->dist[v]) continue;
         W->st[v] = -s; W->vl[k++] = v;   // -s: done
+        WORK_ADD(W, W->off[v + 1] - W->off[v]);
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-            int u = W->to[a]; W->work++;
+            int u = W->to[a];
             if (!W->in[u] || W->st[u] == -s) continue;
             double c = W->wat[a];
             if (W->st[u] != s || c < W->dist[u]) { W->st[u] = s; W->dist[u] = c; W->pred[u] = W->eid[a]; st_push(W, c, u); }
@@ -162,8 +165,9 @@ static void st_rebuild(StW *W) {
         int v = q[qh++]; if (!W->in[v]) continue;
         W->in[v] = 0;
         // its one remaining tree neighbour: its parent if its pred edge stands, else the child whose pred is to v
+        WORK_ADD(W, W->off[v + 1] - W->off[v]);
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-            int u = W->to[a], e = W->eid[a]; W->work++;
+            int u = W->to[a], e = W->eid[a];
             if (!W->in[u]) continue;
             if (W->pred[v] == e || W->pred[u] == e) { if (--W->mk[u] <= 1 && !W->term[u]) q[qt++] = u; }
         }
@@ -187,6 +191,7 @@ static void st_shape(StW *W, int r) {
 // The tree of the vertices vl and the edges te: its cost, adjacency and rooting at r.
 static void st_frame(StW *W, int r) {
     int k = W->k;
+    WORK_ADD(W, 4 * (uint64_t)k);
     for (int i = 0; i < k; i++) W->loc[W->vl[i]] = i;
     W->cost = 0;
     int *deg = W->tout;   // scratch for degrees
@@ -211,9 +216,14 @@ static void st_frame(StW *W, int r) {
     if (t != k) abort();
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p]; W->tout[i] = W->tin[i]; }
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p], j = W->par[i]; if (j >= 0 && W->tout[i] > W->tout[j]) W->tout[j] = W->tout[i]; }
-    W->work += 4 * (uint64_t)k;
     W->ecost = W->cost;
     if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
+    // A hard stop can interrupt the next candidate. Keep only complete, true-weight spanning trees.
+    if (W->limit.end && !W->force && !W->stale && W->wt == W->w &&
+        (!W->has || W->cost < W->bcost - st_eps(W->bcost))) {
+        W->bcost = W->cost;
+        memcpy(W->bin, W->in, W->n);
+    }
 }
 
 // With prizes: Prim's forest over `in` (the root's part first), each vertex's best subtree below it (sub: its prize
@@ -303,7 +313,7 @@ static inline __attribute__((always_inline)) double st_dijkstra(StW *W, const in
         if (h.d > dist[v] || st[v] != s) continue;
         if (h.d >= bound) break;
         if (target(W, v)) { *hit = v; return h.d; }
-        W->work += off[v + 1] - off[v];
+        WORK_ADD(W, off[v + 1] - off[v]);
         for (int a = off[v]; a < off[v + 1]; a++) {
             int u = to[a]; double d = h.d + wa[a];
             if (pzt && pzt[u] > 0 && !target(W, u)) { d -= pzt[u]; if (d < h.d) d = h.d; }
@@ -329,9 +339,9 @@ static int st_newmark(StW *W, int step) {
     return W->mks;
 }
 static void st_touch(StW *W, int v) {   // v and its neighbours are near a change
+    WORK_ADD(W, W->off[v + 1] - W->off[v]);
     if (!W->dirty[v]) { W->dirty[v] = 1; W->dq[W->ndq++] = v; }
     for (int a = W->off[v]; a < W->off[v + 1]; a++) { int u = W->to[a]; if (!W->dirty[u]) { W->dirty[u] = 1; W->dq[W->ndq++] = u; } }
-    W->work += W->off[v + 1] - W->off[v];
 }
 static void st_clean(StW *W) { for (int i = 0; i < W->ndq; i++) W->dirty[W->dq[i]] = 0; W->ndq = 0; }
 
@@ -347,9 +357,9 @@ static int st_try_keypath(StW *W, int v) {
     int s = st_newmark(W, 64), ns = 0;
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
     W->kb_lo = W->tin[b]; W->kb_hi = W->tout[b]; W->srcB = sizeB <= sizeA;
+    WORK_ADD(W, W->srcB ? sizeB : sizeA);
     if (W->srcB) for (int p = W->kb_lo; p <= W->kb_hi; p++) W->comp[ns++] = W->vl[W->pre[p]];
     else for (int p = 0; p < k; p++) { if (p == W->kb_lo) { p = W->kb_hi; continue; } int u = W->vl[W->pre[p]]; if (W->mk[u] != s - 1) W->comp[ns++] = u; }
-    W->work += ns;
     int hit;
     double d = st_dijkstra(W, W->comp, ns, st_tgt_side, W->force ? INFINITY : c - st_eps(W->cost), &hit);
     if (d == INFINITY) return 0;
@@ -367,8 +377,9 @@ static int st_try_keypath(StW *W, int v) {
         for (int q = 0; q < nn; q++) W->vl[kk++] = W->uf[q];
         for (int u = hit; W->pred[u] >= 0; u = W->pred[u]) {
             int p = W->pred[u], f = -1;
+            WORK_ADD(W, W->off[u + 1] - W->off[u]);
             for (int a = W->off[u]; a < W->off[u + 1]; a++) if (W->to[a] == p && (f < 0 || W->wt[W->eid[a]] < W->wt[f])) f = W->eid[a];
-            W->te[nte++] = f; W->work += W->off[u + 1] - W->off[u];
+            W->te[nte++] = f;
         }
         W->k = kk; W->nte = nte; W->stale = 1;
         st_frame(W, W->terms[0]);
@@ -411,13 +422,13 @@ static int st_keyvertex_small(StW *W, int s, int top, int nb, int ni, double c) 
     for (int r = 0; r < nb; r++) {
         int C = -1, ns = 0, hit;
         for (int p = 0; p <= nb; p++) if (W->kvp[p] == p && (C < 0 || W->kvs[p] < W->kvs[C])) C = p;
+        WORK_ADD(W, W->kvs[C] + nb);
         for (int p = 0; p <= nb; p++) {
             if (st_kv_find(W, p) != C) continue;
             if (p == 0) { for (int t = 0; t < k; t++) { if (t == W->tin[top]) { t = W->tout[top]; continue; } W->comp[ns++] = W->vl[W->pre[t]]; } }
             else for (int t = W->tin[bot[p - 1]]; t <= W->tout[bot[p - 1]]; t++) W->comp[ns++] = W->vl[W->pre[t]];
         }
         for (int q = 0; q < added; q++) if (st_kv_find(W, W->mk[path[q]] - s) == C) W->comp[ns++] = path[q];
-        W->work += ns + nb;
         W->kvc = C;
         for (int p = 0; p <= nb; p++) W->kvok[p] = st_kv_find(W, p) != C;
         double d = st_dijkstra(W, W->comp, ns, st_tgt_kv, c - spent - st_eps(W->cost), &hit);
@@ -459,6 +470,7 @@ static int st_try_keyvertex(StW *W, int v) {
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
     if (W->pz || W->rbw > ST_LARGE) return st_keyvertex_small(W, s, top, nb, ni, c);
     int ns = 0;
+    WORK_ADD(W, k);
     for (int p = 0; p < k; p++) {
         int i = W->pre[p], u = W->vl[i];
         if (p >= W->tin[top] && p <= W->tout[top]) {
@@ -469,7 +481,6 @@ static int st_try_keyvertex(StW *W, int v) {
             W->mk[u] = s + part;
         } else { W->mk[u] = s; W->comp[ns++] = u; }
     }
-    W->work += (uint64_t)k;
     // join the parts one at a time, each by the shortest path from all joined so far
     double spent = 0; int added = 0;
     int *path = W->uf;   // vertices put in
@@ -483,8 +494,8 @@ static int st_try_keyvertex(StW *W, int v) {
             if (!W->in[u] || W->mk[u] == s - 1) path[added++] = u;
             if (W->mk[u] != s) { W->mk[u] = s; W->comp[ns++] = u; }
         }
+        WORK_ADD(W, W->tout[b] - W->tin[b] + 1);
         for (int p = W->tin[b]; p <= W->tout[b]; p++) { int u = W->vl[W->pre[p]]; W->mk[u] = s; W->comp[ns++] = u; }
-        W->work += W->tout[b] - W->tin[b] + 1;
     }
     for (int q = 0; q < ni; q++) { int u = W->vl[W->cand[q]]; W->in[u] = 0; st_touch(W, u); }
     for (int q = 0; q < added; q++) { W->in[path[q]] = 1; st_touch(W, path[q]); }
@@ -497,22 +508,22 @@ static int st_try_keyvertex(StW *W, int v) {
 // the tree's edges by weight into ord (heap sort)
 static void st_sort_tree(StW *W) {
     int n = W->nte; int *a = W->ord; double *wt = W->wt;
+    WORK_ADD(W, (uint64_t)n * 8);
     memcpy(a, W->te, sizeof(int) * n);
     for (int i = n / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= n) break; if (c + 1 < n && wt[a[c + 1]] > wt[a[c]]) c++; if (wt[a[c]] <= wt[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
     for (int e = n - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && wt[a[c + 1]] > wt[a[c]]) c++; if (wt[a[c]] <= wt[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
-    W->work += (uint64_t)n * 8;
 }
 
 // Steiner-node insertion of vertex u outside the tree (ord holds the tree's edges by weight); 1 if made.
 static int st_try_insert(StW *W, int u) {
     if (W->in[u]) return 0;
     int k = W->k, d = 0; double pu = W->pz ? W->pzt[u] : 0;
+    WORK_ADD(W, W->off[u + 1] - W->off[u]);
     for (int a = W->off[u]; a < W->off[u + 1]; a++) {
         int y = W->to[a]; double x = W->wat[a];
         if (W->in[y]) { W->comp[d] = W->loc[y]; W->tw[d++] = x; }
         else if (W->pz && W->pzt[y] > x) pu += W->pzt[y] - x;   // an outside neighbour worth its edge comes along
     }
-    W->work += W->off[u + 1] - W->off[u];
     if (d < 1 + !W->pz) return 0;
     for (int i = 1; i < d; i++) { double x = W->tw[i]; int y = W->comp[i], j = i - 1; while (j >= 0 && W->tw[j] > x) { W->tw[j + 1] = W->tw[j]; W->comp[j + 1] = W->comp[j]; j--; } W->tw[j + 1] = x; W->comp[j + 1] = y; }
     // a gain needs some r >= 2 with the r lightest own edges under r - 1 times the heaviest tree edge
@@ -521,9 +532,11 @@ static int st_try_insert(StW *W, int u) {
     for (int r = 2; r <= d && !hope; r++) { sum += W->tw[r - 1]; if (sum - pu < (r - 1) * maxw) { hope = 1; break; } }
     if (!hope) return 0;
     int *uf = W->uf, *sz = W->usz;   // Kruskal over the tree's edges and u's (u is local index k), union by size
+    WORK_ADD(W, k);
     for (int i = 0; i <= k; i++) { uf[i] = i; sz[i] = 1; }
     double c = 0; int ia = 0, ib = 0, joined = 0;
     while (joined < k) {
+        WORK_ADD(W, 2);
         int fromu = ib < d && (ia >= W->nte || W->tw[ib] < W->wt[W->ord[ia]]);
         int a, b; double x;
         if (fromu) { a = k; b = W->comp[ib]; x = W->tw[ib++]; }
@@ -534,7 +547,6 @@ static int st_try_insert(StW *W, int u) {
         uf[ra] = rb; sz[rb] += sz[ra]; c += x; joined++;
         if (c >= W->ecost + pu - st_eps(W->cost)) break;
     }
-    W->work += (uint64_t)(ia + ib) * 2 + k;
     if (joined < k || !(c < W->ecost + pu - st_eps(W->cost))) return 0;
     W->in[u] = 1; st_touch(W, u);
     if (W->pz) for (int a = W->off[u]; a < W->off[u + 1]; a++) {
@@ -552,6 +564,7 @@ static int st_try_insert(StW *W, int u) {
 // comes).
 static int st_collect(StW *W, int kind) {
     int nc = 0, k = W->k;
+    WORK_ADD(W, k);
     if (kind == 0) { for (int i = 0; i < k; i++) if (W->par[i] >= 0 && st_key(W, i)) W->lst[nc++] = W->vl[i]; }
     else if (kind == 1) {
         for (int i = 0; i < k; i++)
@@ -561,17 +574,17 @@ static int st_collect(StW *W, int kind) {
         int s = ++W->stamp;
         for (int i = 0; i < k; i++) {
             int v = W->vl[i];
+            WORK_ADD(W, W->off[v + 1] - W->off[v]);
             for (int a = W->off[v]; a < W->off[v + 1]; a++) {
                 int u = W->to[a];
                 if (W->in[u]) continue;
                 if (W->st[u] != s) { W->st[u] = s; W->pred[u] = 0; }
                 if (++W->pred[u] == 2 - !!W->pz) W->lst[nc++] = u;
             }
-            W->work += W->off[v + 1] - W->off[v];
         }
     }
-    W->work += k;
     if (W->dl) {   // only candidates touching a vertex near a change
+        WORK_ADD(W, nc);
         int c2 = 0;
         for (int p = 0; p < nc; p++) {
             int v = W->lst[p], hot = W->dirty[v];
@@ -585,7 +598,7 @@ static int st_collect(StW *W, int kind) {
             }
             if (hot) W->lst[c2++] = v;
         }
-        W->work += nc; nc = c2;
+        nc = c2;
     }
     rng_shuffle(&W->rng, W->lst, nc);
     memcpy(W->lst2, W->lst, sizeof(int) * nc);
@@ -625,19 +638,21 @@ static void st_mehlhorn(StW *W) {
     while (W->hn) {
         StH h = st_pop(W); int v = h.v;
         if (h.d > W->dist[v]) continue;
+        WORK_ADD(W, W->off[v + 1] - W->off[v]);
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-            int u = W->to[a]; double d = h.d + W->wat[a]; W->work++;
+            int u = W->to[a]; double d = h.d + W->wat[a];
             if (W->st[u] != s || d < W->dist[u]) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; base[u] = base[v]; st_push(W, d, u); }
         }
     }
     int nb = 0; int *be = W->lst;
+    WORK_ADD(W, m);
     for (int e = 0; e < m; e++) if (W->st[W->eu[e]] == s && W->st[W->ev[e]] == s && base[W->eu[e]] != base[W->ev[e]]) { be[nb] = e; W->tw[nb++] = W->dist[W->eu[e]] + W->wt[e] + W->dist[W->ev[e]]; }
     // sort the boundary edges by their path length (heap sort on an index)
+    WORK_ADD(W, (uint64_t)nb * 8);
     int *a = W->ord; for (int i = 0; i < nb; i++) a[i] = i;
     double *x = W->tw;
     for (int i = nb / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= nb) break; if (c + 1 < nb && x[a[c + 1]] > x[a[c]]) c++; if (x[a[c]] <= x[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
     for (int e = nb - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && x[a[c + 1]] > x[a[c]]) c++; if (x[a[c]] <= x[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
-    W->work += (uint64_t)m + (uint64_t)nb * 8;
     memset(W->in, 0, n);
     for (int i = 0; i < W->nt; i++) { W->uf[i] = i; W->in[W->terms[i]] = 1; }
     int joined = 0;
@@ -689,9 +704,9 @@ static void st_tm(StW *W) {
 }
 
 static void st_noise(StW *W, double sigma) {
+    WORK_ADD(W, W->m);
     for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * rng_unit(&W->rng));
     for (int a = 0; a < 2 * W->m; a++) W->wan[a] = W->noisy[W->eid[a]];
-    W->work += W->m;
     W->wt = W->noisy; W->wat = W->wan;
     if (W->pz) {   // the prizes too
         for (int v = 0; v < W->n; v++) W->pzn[v] = W->pz[v] * (1.0 + sigma * rng_unit(&W->rng));
@@ -1115,7 +1130,9 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
 
 StW *pfa_steiner_new(int n, int m, const int *eu, const int *ev, const double *w, const uint8_t *term, uint64_t seed,
                      double sigma) {
-    return st_new(n, m, eu, ev, w, term, NULL, seed, sigma);
+    StW *W = st_new(n, m, eu, ev, w, term, NULL, seed, sigma);
+    W->bcost = INFINITY;
+    return W;
 }
 // The prize-collecting tree: no terminals, each vertex's prize pz.
 StW *pfa_steiner_new_pc(int n, int m, const int *eu, const int *ev, const double *w, const double *pz, uint64_t seed,
@@ -1196,7 +1213,7 @@ static void st_kick_region(StW *W) {
 // The walk for `left` counted work or until cpu_end (process CPU, read every ST_TICK work once a first state is built,
 // st_tick; 0: none; a step in progress is cut at the slice's end, its state kept): the first state (Mehlhorn's tree,
 // under noise when `noise`), then descents and kicks. Returns the walk's best (true weights).
-double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end) {
+static double st_slice(StW *W, long left, int noise, double cpu_end) {
     W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
     W->send = W->has ? cpu_end : 0; W->stick = W->work; W->sread = 0;
     while (!st_over(W)) {
@@ -1245,7 +1262,7 @@ double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end) {
 }
 
 // The fold: the union of the two sets, its tree under the true weights, the descent, for at most `left` work.
-double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
+static double st_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
     W->stop = W->work + (uint64_t)(left > 0 ? left : 1);
     W->phase = 0; st_clean(W);
     for (int v = 0; v < W->n; v++) W->in[v] = a[v] | b[v] | W->term[v];
@@ -1253,6 +1270,34 @@ double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
     st_descent_new(W); st_descend(W);
     st_keep(W);
     return st_true_cost(W);
+}
+
+// Walks and folds share the run's remaining work. A refusal ends the run with the last saved tree.
+// All scratch storage of the plain tree belongs to the walk, including a partially filled heap.
+static double st_bounded(StW *W, long left, int noise, double cpu_end, const uint8_t *a, const uint8_t *b) {
+    const uint64_t start = W->work;
+    if (!cap_left) { pfa_cap_refuse(); W->slate = 1; return W->bcost; }
+    W->limit.end = cap_open(start);
+    double cost;
+    if (setjmp(W->limit.stop)) {
+        pfa_cap_refuse();
+        W->slate = 1;
+        W->has = isfinite(W->bcost);
+        cost = W->bcost;
+    } else {
+        cost = a ? st_fold(W, a, b, left) : st_slice(W, left, noise, cpu_end);
+    }
+    W->limit.end = 0;
+    cap_close(W->work - start);
+    return cost;
+}
+
+double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end) {
+    return W->pz ? st_slice(W, left, noise, cpu_end) : st_bounded(W, left, noise, cpu_end, NULL, NULL);
+}
+
+double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
+    return W->pz ? st_fold(W, a, b, left) : st_bounded(W, left, 0, 0, a, b);
 }
 
 // The polish (with prizes): a vertex set's tree under the true weights, the descent, then the hub pass and the descent
@@ -1280,7 +1325,7 @@ double pfa_steiner_plateau(StW *W, const uint8_t *x, long left, double cpu_end) 
     return W->bcost;
 }
 
-// Whether a slice of the walk has ended at its CPU end.
+// Whether a slice has hit a hard end (CPU or the run's work budget).
 int pfa_steiner_late(StW *W) { return W->slate; }
 // The state now (after a fold or the polish) or the walk's best, as a 0/1 mask; returns its true cost.
 double pfa_steiner_state(StW *W, uint8_t *out) { memcpy(out, W->in, W->n); return st_true_cost(W); }
@@ -1292,8 +1337,10 @@ uint64_t pfa_steiner_work(StW *W) { return W->work; }
 void pfa_steiner_books(StW *W, int64_t *out) { out[0] = W->kicks; out[1] = W->gains[0]; out[2] = W->gains[1]; out[3] = W->gains[2]; out[4] = (int64_t)W->work; }
 // The tree of a vertex set under the true weights: its edges into out (at most n - 1); returns their count.
 int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
+    const uint64_t spent = W->work;
     for (int v = 0; v < W->n; v++) W->in[v] = mask[v] | W->term[v];
     st_true(W); st_rebuild(W);
+    if (!W->pz) W->work = spent;   // decoding the winning mask is outside the walk
     memcpy(out, W->te, sizeof(int) * W->nte);
     return W->nte;
 }
