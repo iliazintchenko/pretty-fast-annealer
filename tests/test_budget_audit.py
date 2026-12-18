@@ -81,12 +81,12 @@ def audit():
         entry, = public.intersection(solve.__code__.co_names)
         covered.add(entry)
         times = []
-        for limit in (1, 5):
+        for limit in (0.05, 0.25, 1, 5):
             t = time.process_time()
             solve(cpu_limit=limit)
             cpu = time.process_time() - t
             times.append(round(cpu, 6))
-            if cpu > 1.01 * limit + 0.05:
+            if cpu > 1.01 * limit + 0.02:
                 overruns.append((name, limit, cpu))
 
         # The heterogeneous fleet needs several restarts to find a feasible assignment.

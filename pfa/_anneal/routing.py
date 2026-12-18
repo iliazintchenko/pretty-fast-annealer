@@ -4,6 +4,7 @@ import heapq
 import time
 
 import numpy as np
+from scipy.spatial import cKDTree as _cKDTree
 
 from .bindings import _lib
 from .drive import _Move
@@ -583,11 +584,10 @@ def _charge_candidates(points, nc, stations, k, K):
     """evrp()'s candidates: for a customer its two nearest stations, two copies of each (drawn by the customer's
     index), and its nearest customers, in order of distance; for a station's copy the customers that list it, nearest
     first, then its nearest customers. k: the copies of each station, in order after the customers."""
-    from scipy.spatial import cKDTree
     pts, ns = points[1:], len(stations)
     at = nc + np.concatenate([[0], np.cumsum(k)[:-1]])   # each station's first copy
-    dd, q = cKDTree(pts[:nc]).query(pts[:nc], k=min(K + 1, nc))
-    sd, sq = cKDTree(stations).query(pts[:nc], k=min(2, ns))
+    dd, q = _cKDTree(pts[:nc]).query(pts[:nc], k=min(K + 1, nc))
+    sd, sq = _cKDTree(stations).query(pts[:nc], k=min(2, ns))
     sd, sq = sd.reshape(nc, -1), sq.reshape(nc, -1)
     nn = np.empty((len(pts), K), dtype=np.int32)
     seen = [[] for _ in range(len(pts) - nc)]   # per copy: (distance, customer) listing it
@@ -599,7 +599,7 @@ def _charge_candidates(points, nc, stations, k, K):
         row.sort()
         row = [c for _, c in row]
         nn[i] = row + [row[-1]] * (K - len(row))
-    near = cKDTree(pts[:nc]).query(pts[nc:], k=min(K, nc))[1].reshape(len(pts) - nc, -1)
+    near = _cKDTree(pts[:nc]).query(pts[nc:], k=min(K, nc))[1].reshape(len(pts) - nc, -1)
     for u in range(len(pts) - nc):
         row = [c for _, c in sorted(seen[u])][:K]
         row += [int(c) for c in near[u] if c not in row][:K - len(row)]
@@ -1018,15 +1018,13 @@ class _Routes:
             self.demand = np.ascontiguousarray(np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]).astype(np.int32))
         self.long = False
         if ils and windows is not None and ROUTE_ILS and nc > 5:   # (route()'s) long routes possible: by time and by load
-            from scipy.spatial import cKDTree
-            near = cKDTree(points[1:]).query(points[1:], k=6)[0][:, 1:].mean()
+            near = _cKDTree(points[1:]).query(points[1:], k=6)[0][:, 1:].mean()
             by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
             self.long = min(by_time, capacity / size[1:].mean()) >= ROUTE_ILS_LONG
         self.K = min(ROUTE_ILS_NEAR if self.long else cand or ROUTE_CANDIDATES, nc - 1)
         near_tw = windows is not None and self.D is not None   # the candidates by windows, else by distance
         if not near_tw:
-            from scipy.spatial import cKDTree
-            q = cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
+            q = _cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
             self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
         if near_tw:   # i then j: the least wait at j, the least time warp at j (Vidal et al.'s correlation; an import)
             e, l, s = windows[1:, 0], windows[1:, 1], windows[1:, 2]
@@ -1321,8 +1319,7 @@ class _Depots(_Routes):
             self.tw[1:nc + 1, 2] = s[k:]
         maxd = float(np.sqrt(((points.max(0) - points.min(0)) ** 2).sum()))
         self.K = min(ROUTE_CANDIDATES, nc - 1)
-        from scipy.spatial import cKDTree
-        q = cKDTree(points[k:]).query(points[k:], k=self.K + 1)[1]
+        q = _cKDTree(points[k:]).query(points[k:], k=self.K + 1)[1]
         self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / demands[k:].max(), 0.1), 1000.0))
         self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
