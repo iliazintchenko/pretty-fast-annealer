@@ -76,16 +76,21 @@ static long lop_swap(Perm *P, const int *seq, int i, int j) {
     return c + dx[seq[j]];
 }
 
-static long lop_cost(Perm *P, const int *seq, int k) {
-    Lop *L = (Lop *)P;
-    long n = P->n, c = 0;
-    if (!perm_fits(P, (long)k * k / 2 + 1)) return 0;
+// Sum the ordered pairs directly, for a partial order in the walk or the final permutation.
+long pfa_lop_cost(int n, const int *AT, const int *seq, int k) {
+    long c = 0;
     for (int i = 0; i < k; i++) {
-        const int *ai = L->AT + seq[i] * n;
+        const int *ai = AT + (long)seq[i] * n;
         for (int j = i + 1; j < k; j++) c += ai[seq[j]];
     }
-    P->work += (long)k * k / 2 + 1;
     return c;
+}
+
+static long lop_cost(Perm *P, const int *seq, int k) {
+    long work = (long)k * k / 2 + 1;
+    if (!perm_fits(P, work)) return 0;
+    P->work += work;
+    return pfa_lop_cost(P->n, ((Lop *)P)->AT, seq, k);
 }
 
 // MA-LOP's order-based crossover (Schiavinotto and Stuetzle, an import): son = father, then the items at 2 .. n - 2 drawn

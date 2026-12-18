@@ -964,7 +964,8 @@ where the run reads its CPU limit, that ends the run once true (`sdvrp()`'s kern
 - `pfa.lop(a, *, num_steps, seed, cpu_limit, target, books)`: the linear ordering problem's best score and order, `a`
   an n × n integer array scoring `a[i, j]` for each pair with i before j. Insertion by running sums (Schiavinotto
   and Stuetzle) on `flowshop()`'s permutation kernel, MA-LOP's pair-exchange kick (an import) and a descent after it
-  with don't-look bits that looks first near the exchanged items; lanes and the fold of two orders run in the loop.
+  with don't-look bits that looks first near the exchanged items. Below 370 items each lane walks and folds orders.
+  From 370 items (`LOP_POOL_N`) each lane maintains a pool of distinct orders and breeds children by crossover.
 - `pfa.ocm(n_fixed, n_free, edges, *, num_steps, seed, cpu_limit, books)`: one-sided crossing minimisation: the fewest
   crossings and an order of the free side of a bipartite graph whose other side is fixed. A linear ordering problem on
   `lop()`'s insertion kernel with each pair's cost read from the sorted neighbour lists; twins merged, the barycentre

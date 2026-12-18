@@ -681,7 +681,7 @@ _bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds
 _bind("lop", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("gens", [_V, _i32, _L, _L], _L),
-      ("pool", [_V, _I]))
+      ("pool", [_V, _I]), ("cost", [_I, _i32, _i32, _I], _L))
 # feedback arc set (fas.c): a walk of the sparse insertion descent, kicks and window region moves; components
 _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _D], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("region", [_V, _L, _D], _L),

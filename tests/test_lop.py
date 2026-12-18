@@ -19,6 +19,18 @@ def check(a, s, order):
     assert score(a, order) == s, "the score returned is not the order's"
 
 
+def test_weight_range():
+    for dtype in (np.int32, np.int64):
+        a = np.zeros((3, 3), dtype=dtype)
+        a[0, 1] = np.iinfo(dtype).min
+        with np.testing.assert_raises(ValueError):
+            pfa.lop(a, num_steps=100)
+        with np.testing.assert_raises(ValueError):
+            pfa.run(order=3, cost=a.T, num_steps=100)
+
+
+test_weight_range()
+print("both order interfaces reject signed minima outside the weight range")
 rng = np.random.default_rng(7)
 # optimum by enumeration: n = 4 .. 8
 for n in (4, 5, 6, 7, 8):
@@ -59,8 +71,10 @@ for bad in (np.zeros((3, 4), dtype=int), np.zeros((1, 1), dtype=int), np.ones((3
         pass
 print("determinism, target, diagonal, validation: ok")
 
-# from LOP_POOL_N items each lane is the memetic pool: a hidden order recovered; the same seed and budget twice
-n = pfa.anneal.LOP_POOL_N
+# Check both sides of the documented switch independently of the setting.
+n = 370
+assert not pfa.anneal._LopOrder(np.zeros((n - 1, n - 1), dtype=int)).pool
+assert pfa.anneal._LopOrder(np.zeros((n, n), dtype=int)).pool
 hidden = rng.permutation(n)
 rank = np.empty(n, dtype=int); rank[hidden] = np.arange(n)
 a = rng.integers(1, 1000, size=(n, n)) * (rank[:, None] < rank[None, :])

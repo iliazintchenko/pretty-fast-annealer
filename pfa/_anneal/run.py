@@ -395,8 +395,6 @@ class _Order(_Walk):
         W = np.asarray(cost)
         if W.shape != (int(order), int(order)) or W.shape[0] < 2:
             raise ValueError("cost must be a pricer or an order x order array with order >= 2")
-        if W.dtype.kind not in "iu" or np.abs(W).max() >= 2**30 or float(np.abs(W).max()) * W.shape[0] ** 2 >= 2**62:
-            raise ValueError("cost must hold integers below 2^30 in magnitude whose sums stay below 2^62")
         return _LopOrder(W.T)
 
 

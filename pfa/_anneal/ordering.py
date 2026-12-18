@@ -41,19 +41,13 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     A = np.asarray(a)
     if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 2:
         raise ValueError("a must be an n x n array with n >= 2")
-    if A.dtype.kind not in "iu" or np.abs(A).max() >= 2**30 or float(np.abs(A).max()) * A.shape[0] ** 2 >= 2**62:
-        raise ValueError("a must hold integers below 2^30 in magnitude whose sums stay below 2^62")
-    n = A.shape[0]
-    A = A.astype(np.int64)
-    np.fill_diagonal(A, 0)
-    total, log = int(A.sum()), {}
-    order = _run(order=n, cost=A.T, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
-                 target=None if target is None else total - int(target), books=log)
-    score = int(np.triu(A[np.ix_(order, order)], 1).sum())
+    problem, log = _LopOrder(A), {}
+    order = _run(order=problem.n, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+                 target=None if target is None else problem.total - int(target), books=log)
     if books is not None:
-        books.update(spent=log["spent"], log=[(w, total - c) for w, c in log["log"]], lanes=log.get("lanes"),
+        books.update(spent=log["spent"], log=[(w, problem.total - c) for w, c in log["log"]], lanes=log.get("lanes"),
                      walks=log["walks"])
-    return score, order
+    return problem.total - problem.result, order
 
 
 class _LopOrder(_Order):
@@ -62,11 +56,18 @@ class _LopOrder(_Order):
     pre, unit = "lop", LOP_UNIT
 
     def __init__(self, A):
-        A = A.astype(np.int64)
-        np.fill_diagonal(A, 0)
-        self.n, self.A, self.total = A.shape[0], A, int(A.sum())
-        self.D = np.ascontiguousarray((A - A.T).ravel(), dtype=np.int32)
-        self.AT = np.ascontiguousarray(A.T.ravel(), dtype=np.int32)
+        self.n = len(A)
+        # Take absolute values after widening, including the most negative signed integer.
+        if A.dtype.kind not in "iu":
+            raise ValueError("pair weights must be integers")
+        peak = max(abs(int(A.min())), abs(int(A.max())))
+        if peak >= 2**30 or peak * self.n**2 >= 2**62:
+            raise ValueError("pair weights must be below 2^30 in magnitude and their sums below 2^62")
+        cost = np.array(A.T, dtype=np.int32, order="C", copy=True)
+        np.fill_diagonal(cost, 0)
+        self.total = int(cost.sum(dtype=np.int64))
+        self.AT = cost.ravel()
+        self.D = np.subtract(cost.T, cost, order="C").ravel()
         self.pool, self.size = self.n >= LOP_POOL_N, []
         self.fold = _lop_gens if self.pool else "perm"
         self.deadline = self.pool   # the pool's fills and generations stop there
@@ -85,7 +86,7 @@ class _LopOrder(_Order):
         return h
 
     def cost(self, order):
-        return self.total - int(np.triu(self.A[np.ix_(order, order)], 1).sum())
+        return _lib.pfa_lop_cost(self.n, self.AT, order, self.n)
 
 
 OCM_D = 4               # the kick's size: items moved
