@@ -138,7 +138,33 @@ static void swap_case(const char *name, int n, int q, double dens, double beta, 
     free(x); free(F); free(ten); free(P); free(xp); free(p); free(cnt); free(cell);
 }
 
+// One cut edge between singleton values: all exchanges tie. After one endpoint moves to the third value,
+// the other can join it. On both draws the best single moves are the two endpoints, worth twice the edge
+// together only if uncoupled. Using that bound at rising beta rejects every draw until a rebuild.
+static void coupled_bound(void) {
+    int64_t ptr[] = {0, 0, 0, 0, 1, 2}, mirror[] = {1, 0}, tenure[3] = {0};
+    int idx[] = {4, 3}, pid[] = {0, 0}, val[] = {0, 0, 0, 1, 2}, pos[] = {0, 1, 2, 3, 4};
+    double edge[] = {1e9, 1e9}, B[] = {0, 1, 1, 1, 0, 1, 1, 1, 0}, F[15] = {0};
+    F[9] = F[10] = F[12] = F[14] = 1e9;
+    Ws *ws = pfa_ws_new();
+    SS S;
+    ss_open(&S, ptr, idx, edge, mirror, pid, 1, idx + 1, idx, B, 5, 3, val, pos, F, 0.1, ws);
+    Tabu tb;
+    tabu_new(&tb, 5, 3, tenure, ws);
+    long out[4];
+    int moved[7], bp[5], lp[5];
+    double e = 1e9, best = e, late, marks[2];
+    memcpy(bp, pos, sizeof(pos));
+    sparse_swap_loop(&S, &tb, out, moved, 2, 0.1, 0.2, &e, &best, bp, &late, lp, marks, 1, 0.0);
+    if (S.rebuilds != 1 || S.rejected || e != 0.0) {
+        fprintf(stderr, "coupled bound: %ld builds, %ld rejections, energy %g\n", S.rebuilds, S.rejected, e);
+        exit(1);
+    }
+    pfa_ws_free(ws);
+}
+
 int main(void) {
+    coupled_bound();
     sums_case("sums-plain", 37, 2.0, 2.0, 0.0, 12.0, 0.0, 0);
     sums_case("sums-rising", 37, 1.0, 1.5, 0.0, 12.0, 0.0, 0);
     sums_case("sums-one", 5, 3.0, 3.0, 0.0, 8.0, 0.0, 0);

@@ -24,9 +24,9 @@
 //     0), and the rebuild's rule below counts the leaves and levels of a tree of q (q - 1) classes of 8^lP leaves.
 //   - Weights are at the beta of the last rebuild, beta0, as exp(beta0 (x - x0)) with x0 the class's reference (its
 //     largest x then), a block's weight times exp(beta0 (x0(a -> b) + x0(b -> a) - X0)) and a coupled pair's
-//     exp(beta0 (x - X0)), X0 the largest x of any pair then: every weight is then exp(beta0 (x - X0)). The draw is
-//     corrected for the rise of beta since by rejection as in sums.c, against the largest x of any pair now, from
-//     trees of maxima kept next to the sums. All weights are rebuilt by the rule of sums.c, and the running sums
+//     exp(beta0 (x - X0)), X0 an upper bound on the pairs' x then: every weight is then exp(beta0 (x - X0)). The draw
+//     is corrected for the rise of beta since by rejection as in sums.c, against an upper bound on the pairs' x now,
+//     from trees of maxima kept next to the sums. All weights are rebuilt by the rule of sums.c, and the running sums
 //     S with them. Between rebuilds the references follow the x's where the weights would leave a double's range: a
 //     class whose sum leaves [SS_LO, SS_HI] takes its largest x as its reference (its leaves and its block's S
 //     recomputed), and a total out of that range takes a new X0 (the blocks' factors and the pairs' weights).
@@ -339,23 +339,25 @@ static void ss_cut(SS *S, int w) {
 // The uncoupled weight of block blk summed directly (see the top), as R e^T: returns R, sets *T, and the terms per
 // variable r at a, relative to e^T, in rweight (the enumeration's, for block blk). T is 0 unless that sum is below
 // SS_TINY: then every term is taken from the x's, as w_r(b) times the uncoupled weight at b, each in its own frame.
-__attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, double *T) {
+// That pass also tightens the rejection bound: where r's neighbours dominate b, only its other partners count.
+// Otherwise a coupled pair can set a bound so high that every acceptance probability rounds to zero.
+__attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, double *T, double *bound) {
     const int a = S->ba[blk], b = S->bb[blk], ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
     const double Zba = ss_Z(S, ba), beta = S->beta0;
     double tot = 0.0;
     for (int pass = 0; pass < 2; pass++) {
-        double top = -__builtin_inf();
+        double top = -__builtin_inf(), mx = -__builtin_inf();
         tot = 0.0;
         for (int t = 0; t < S->count[a]; t++) {
             const int r = S->pos[S->start[a] + t];
-            double coupled = 0.0, rest;
+            double coupled = 0.0, rest, m = ss_M(S, ba);
             for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
                 if (S->x[S->idx[e]] == b) coupled += S->L.w[ss_leaf(S, S->idx[e], a)];
             if (coupled <= (1.0 - 0x1p-20) * Zba) rest = pass ? log(Zba - coupled) : Zba - coupled;
             else {   // all but 2^-20 of b's weight is r's neighbours': the others' own sum
                 S->ntick++;
                 for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++) S->nmark[S->idx[e]] = S->ntick;
-                double m = pass ? -__builtin_inf() : S->x0c[ba];
+                m = pass ? -__builtin_inf() : S->x0c[ba];
                 if (pass)
                     for (int u = 0; u < S->count[b]; u++) {
                         const int s = S->pos[S->start[b] + u];
@@ -371,6 +373,7 @@ __attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, doubl
             }
             if (!pass) { tot += S->rweight[t] = S->L.w[ss_leaf(S, r, b)] * rest; continue; }
             const double x = S->L.x[ss_leaf(S, r, b)];   // log of w_r(b) and of the term
+            if (x + m > mx) mx = x + m;
             S->rweight[t] = x > -__builtin_inf() && rest > -__builtin_inf() ? beta * (x - S->x0c[ab]) + rest : -__builtin_inf();
             if (S->rweight[t] > top) top = S->rweight[t];
         }
@@ -379,6 +382,7 @@ __attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, doubl
             if (tot >= SS_TINY) break;
             continue;
         }
+        *bound = mx;
         *T = top > -__builtin_inf() ? top : 0.0;
         for (int t = 0; t < S->count[a]; t++) tot += S->rweight[t] = top > -__builtin_inf() ? exp(S->rweight[t] - top) : 0.0;
     }
@@ -388,14 +392,14 @@ __attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, doubl
 
 // The uncoupled weight of block blk (its log offset in loff) from Z Z and S, or summed directly where that is
 // cancelled and could count (see the top), against the total weight in the frame of X0 (W; NULL: the trees' now).
-static double ss_rest(SS *S, int blk, double ZZ, const double *W) {
+static double ss_rest(SS *S, int blk, double ZZ, const double *W, double *bound) {
     const double rest = ZZ - S->S[blk];
     S->loff[blk] = 0.0;
     if (__builtin_expect(rest > 0x1p-40 * ZZ, 1)) return rest;
     const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
     const double w = W ? *W : tree_total(&S->K) + tree_total(&S->C);
     if (!(ZZ > 0.0) || !(log(ZZ) + S->beta0 * (S->x0c[ab] + S->x0c[ba] - S->X0) + 10 * M_LN2 > log(w))) return 0.0;
-    return ss_uncoupled(S, blk, S->loff + blk);
+    return ss_uncoupled(S, blk, S->loff + blk, bound);
 }
 
 // The weight of block blk in the frame of X0: its uncoupled weight times its factor (and e^loff); 0 without one.
@@ -443,8 +447,9 @@ __attribute__((noinline)) static void ss_block_out(SS *S, int blk) {
         if (ss_out(S, ba)) ss_class(S, ba);
         ss_block_terms(S, blk);
     }
-    S->rest[blk] = ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), NULL);
-    tree_set(&S->K, blk, ss_kw(S, blk), ss_M(S, ab) + ss_M(S, ba));
+    double bound = ss_M(S, ab) + ss_M(S, ba);
+    S->rest[blk] = ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), NULL, &bound);
+    tree_set(&S->K, blk, ss_kw(S, blk), bound);
 }
 static inline void ss_block(SS *S, int blk) {
     const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
@@ -516,10 +521,10 @@ static void ss_rebuild(SS *S, double beta) {
         const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
         S->fac[blk] = S->count[S->ba[blk]] && S->count[S->bb[blk]] ? exp(beta * (S->x0c[ab] + S->x0c[ba] - X0)) : 0.0;
         const double inf = __builtin_inf();
-        S->rest[blk] = S->fac[blk] > 0.0 ? ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), &inf) : 0.0;   // the cancelled ones below
+        S->K.mx[0][blk] = ss_M(S, ab) + ss_M(S, ba);
+        S->rest[blk] = S->fac[blk] > 0.0 ? ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), &inf, S->K.mx[0] + blk) : 0.0;
         S->loff[blk] = 0.0;
         S->K.s.w[0][blk] = ss_kw(S, blk);
-        S->K.mx[0][blk] = ss_M(S, ab) + ss_M(S, ba);
     }
     tree_levels(&S->K);
     const double W = tree_total(&S->K) + tree_total(&S->C);
@@ -527,9 +532,10 @@ static void ss_rebuild(SS *S, double beta) {
     for (int blk = 0; blk < S->K.s.n; blk++)
         if (S->rest[blk] == 0.0 && S->count[S->ba[blk]] && S->count[S->bb[blk]]) {
             const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
-            S->rest[blk] = ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), &W);
+            double *bound = S->K.mx[0] + blk, old = *bound;
+            S->rest[blk] = ss_rest(S, blk, ss_Z(S, ab) * ss_Z(S, ba), &W, bound);
             S->K.s.w[0][blk] = ss_kw(S, blk);
-            again |= S->rest[blk] > 0.0;
+            again |= S->rest[blk] > 0.0 || *bound != old;
         }
     if (again) tree_levels(&S->K);
     S->rblk = -1;
@@ -559,7 +565,7 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
             if (__builtin_expect(coupled > (1.0 - 0x1p-20) * Zba, 0)) break;
             tot += S->rweight[t] = S->L.w[ss_leaf(S, r, b)] * (Zba - coupled);
         }
-        if (t < S->count[a] || !(tot >= SS_TINY)) { double T; ss_uncoupled(S, blk, &T); }
+        if (t < S->count[a] || !(tot >= SS_TINY)) { double T, bound; ss_uncoupled(S, blk, &T, &bound); }
         else { S->rtotal = tot; S->rblk = blk; }
     }
     double tot = S->rtotal;

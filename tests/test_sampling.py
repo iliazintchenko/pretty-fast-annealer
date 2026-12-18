@@ -5,7 +5,7 @@ weights (rejection), with the largest x falling far below the rest at cold beta 
 path), with x in levels thousands of 1/beta apart, the exchange draw at two to four values, after a walk, and with the
 two best single moves a coupled pair whose exchange is poor, so that its block's uncoupled weight cancels below Z Z's
 rounding. Checks: every case within 5 sigma of its degrees of freedom; the exchange draw at a fixed beta builds its
-weights once (no rebuild when they leave a double's range). No data.
+weights once, as do two rising-beta draws where the best single moves would form an impossible pair. No data.
 Usage: python3 tests/test_sampling.py (from the repository root; needs cc)."""
 import os
 import platform
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as d:
     arch = "-march=native" if platform.machine() == "x86_64" else "-mcpu=native"   # as the Makefile
     subprocess.run(["cc", "-O2", "-ffp-contract=off", arch, "-I", os.path.join(root, "pfa", "native"),
                     "-o", exe, os.path.join(root, "tests", "sampling_check.c"), "-lm"], check=True)
-    out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run([exe], check=True, stdout=subprocess.PIPE, text=True).stdout
 bad = 0
 for line in out.strip().splitlines():
     name, draws, cells, x2, df, builds = line.split()
