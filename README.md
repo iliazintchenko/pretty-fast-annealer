@@ -412,8 +412,10 @@ Möbius's and Nagata's.
 `pfa.route()` solves capacitated vehicle routing. The kernel (`route.c`) is Vidal's local search: relocations, swaps,
 reversals, tail exchanges and SWAP*, each in constant time, over each customer's `ROUTE_NEAR` nearest (40: AILS-II's
 neighbourhood size; with windows or pickups `ROUTE_CANDIDATES`, 20), load over capacity penalised, the penalty adapted
-by the loop. The fold is the group fold of routes (`route_fold.c`). The loop keeps a pool of `ROUTE_POOL` solutions by
-cost and diversity and a pool of infeasible ones. A restart is an ordered crossover of two members cut into routes by
+by the loop. The group fold combines routes (`route_fold.c`). Each lane keeps feasible solutions by cost and diversity
+and infeasible ones in a separate pool. For plain CVRP the feasible pool's capacity is `num_steps // ROUTE_FIT`,
+clamped between `ROUTE_FIT_MIN` and `ROUTE_POOL` (15 and 40). With windows the capacity is `ROUTE_POOL`.
+A restart is an ordered crossover of two members cut into routes by
 Prins's Split, or a walk biased to a member, then descended and folded. The fleet is `ROUTE_FLEET` times the demand
 over the capacity, plus a few, and a free fleet at least first fit decreasing's bins of the demands (so it holds a
 solution: CARP, an unlimited HFVRP type that carries every customer, an LRP depot that holds them all and VRPB's
@@ -546,8 +548,8 @@ most gain per cost under configuration checking, then removes columns of least l
 least the best cover's; every uncovered row gains 1 in weight). `cpu_limit` ends a run by process CPU: the presolve
 stops at `SETCOVER_PRESOLVE_CPU` of it, the loop's deadline is its share of the time left, the exchange reads the
 clock every 1024 steps and its greedy every 1024 picks, and no small part's exact search begins past it (the parts not
-searched stay in the walk). A loop that ends with no cover hands the run to the exchange from its greedy, so a run
-always returns a cover.
+searched stay in the walk). If the loop exhausts its budget before finding a cover, the exchange starts from a
+greedy cover.
 
 ### Projects
 
