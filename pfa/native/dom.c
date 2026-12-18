@@ -26,30 +26,31 @@ typedef struct {
 
 static void dom_clean(Dom *D, int c) {   // part c's list since the walk entered it emptied
     Scs *S = &D->S;
-    for (int j = S->dhead[c], k; j >= 0; j = k) { k = S->dnext[j]; S->dnext[j] = -2; S->work += MEM_LINE; }
+    for (int j = S->dhead[c], k; j >= 0; j = k) { k = S->dnext[j]; S->dnext[j] = -2; WORK_ADD(S, MEM_LINE); }
     S->dhead[c] = -1;
-}
-
-static void dom_rclean(Dom *D, int c) {   // part c's list since its record emptied
-    Scs *S = &D->S;
-    for (int j = S->rhead[c], k; j >= 0; j = k) { k = S->rnext[j]; S->rnext[j] = -2; S->work += MEM_LINE; }
-    S->rhead[c] = -1;
 }
 
 static void dom_part(Dom *D, int c) {   // part c into the best when covered below its record: its changed columns copied
     Scs *S = &D->S;
-    S->work += 2 * MEM_LINE;
+    WORK_ADD(S, 2 * MEM_LINE);
     if (S->punc[c] || S->pcnt[c] >= D->pbest[c]) return;
-    for (int j = S->rhead[c]; j >= 0; j = S->rnext[j]) { D->best[j] = S->inc[j]; S->work += 2 * MEM_LINE; }
-    dom_rclean(D, c);
-    dom_clean(D, c);
+    // Reserve the entire copy before changing the saved cover.
+    long changes = 0;
+    for (int j = S->rhead[c]; j >= 0; j = S->rnext[j]) { WORK_ADD(S, MEM_LINE); changes++; }
+    WORK_ADD(S, 2 * MEM_LINE * changes);
+    for (int j = S->rhead[c], k; j >= 0; j = k) {
+        D->best[j] = S->inc[j];
+        k = S->rnext[j]; S->rnext[j] = -2;
+    }
+    S->rhead[c] = -1;
     D->bsize += S->pcnt[c] - D->pbest[c]; D->pbest[c] = S->pcnt[c];
+    dom_clean(D, c);
 }
 
 static void dom_rest(Dom *D, int c) {   // part c back to its columns when its list began: its changed columns reverted
     Scs *S = &D->S;
     for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (S->inc[j] && !S->anc[j]) scs_remove(S, j); }
-    for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (!S->inc[j] && S->anc[j]) scs_add(S, j); S->work += 2 * MEM_LINE; }
+    for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (!S->inc[j] && S->anc[j]) scs_add(S, j); WORK_ADD(S, 2 * MEM_LINE); }
     dom_clean(D, c);
     if (S->tabu >= 0 && S->cpart[S->tabu] == c) S->tabu = -1;
     if (S->tabu_add >= 0 && S->cpart[S->tabu_add] == c) S->tabu_add = -1;
@@ -59,11 +60,11 @@ static void dom_rest(Dom *D, int c) {   // part c back to its columns when its l
 static void dom_enter(Dom *D, int c, int b) {   // the walk enters part c as b leaves it (b alone changed in c): c's list restarts
     Scs *S = &D->S;                             // if c was covered before, so a part is only ever put back to a cover
     long un = 0;
+    WORK_ADD(S, (uint64_t)(S->coff[b + 1] - S->coff[b]) * (MEM_SEQ + MEM_LINE));
     for (long p = S->coff[b]; p < S->coff[b + 1]; p++) un += S->cnt[S->crow[p]] == 0;
-    S->work += (uint64_t)(S->coff[b + 1] - S->coff[b]) * (MEM_SEQ + MEM_LINE);
     if (un != S->punc[c]) return;   // c was short already: its list keeps its covered start
     dom_clean(D, c);
-    S->dnext[b] = S->dhead[c]; S->dhead[c] = b; S->anc[b] = 1; S->work += 2 * MEM_LINE;
+    S->dnext[b] = S->dhead[c]; S->dhead[c] = b; S->anc[b] = 1; WORK_ADD(S, 2 * MEM_LINE);
 }
 
 static void dom_step_part(Dom *D, int c) {   // a part's record after a step; when it falls, one of its columns leaves
@@ -71,7 +72,7 @@ static void dom_step_part(Dom *D, int c) {   // a part's record after a step; wh
     dom_part(D, c);
     if (D->pbest[c] < b0 && S->pcnt[c] > 1) {
         long nc = D->poff[c + 1] - D->poff[c]; int v;
-        do { v = D->pcol[D->poff[c] + (long)rng_below(&S->rng, nc)]; S->work += 2 * MEM_LINE; } while (!S->inc[v]);
+        do { v = D->pcol[D->poff[c] + (long)rng_below(&S->rng, nc)]; WORK_ADD(S, 2 * MEM_LINE); } while (!S->inc[v]);
         scs_remove(S, v);
         S->tabu_add = v;
         D->pdrops++;
@@ -89,30 +90,8 @@ static void dom_trim(Scs *S) {   // columns whose leaving uncovers no row leave,
 // The walk on the kernel, from the greedy (cut at process CPU time cpu_end > 0: each row then left takes its first column).
 void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, double cpu_end) {
     Dom *D = calloc(1, sizeof(Dom)); Scs *S = &D->S;
-    S->m = m; S->n = n; S->cpu_end = cpu_end;
-    S->roff = calloc(m + 1, sizeof(long)); S->coff = calloc(n + 1, sizeof(long));
-    S->rcol = malloc((nnz ? nnz : 1) * sizeof(int)); S->crow = malloc((nnz ? nnz : 1) * sizeof(int));
-    for (long e = 0; e < nnz; e++) { S->roff[ri[e] + 1]++; S->coff[cj[e] + 1]++; }
-    for (int i = 0; i < m; i++) S->roff[i + 1] += S->roff[i];
-    for (int j = 0; j < n; j++) S->coff[j + 1] += S->coff[j];
-    long *fr = malloc((m + 1) * sizeof(long)), *fc = malloc((n + 1) * sizeof(long));
-    memcpy(fr, S->roff, (m + 1) * sizeof(long)); memcpy(fc, S->coff, (n + 1) * sizeof(long));
-    for (long e = 0; e < nnz; e++) { S->rcol[fr[ri[e]]++] = cj[e]; S->crow[fc[cj[e]]++] = ri[e]; }
-    free(fr); free(fc);
-    S->work += (uint64_t)nnz * (4 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)(m + n) * (3 * MEM_SEQ8);
-    S->inc = calloc(n, sizeof(int)); S->cnt = calloc(m, sizeof(int)); S->csum = calloc(m, sizeof(int64_t));
-    S->sc = calloc(n, sizeof(int64_t));
-    S->w = malloc((m ? m : 1) * sizeof(int64_t));
-    for (int i = 0; i < m; i++) S->w[i] = SCS_W0;
-    S->ts = calloc(n, sizeof(long)); S->ulist = malloc((m ? m : 1) * sizeof(int)); S->upos = malloc((m ? m : 1) * sizeof(int));
-    S->heap = malloc(n * sizeof(int)); S->hpos = malloc(n * sizeof(int));
-    int maxrow = 1;
-    for (int i = 0; i < m; i++) if (S->roff[i + 1] - S->roff[i] > maxrow) maxrow = (int)(S->roff[i + 1] - S->roff[i]);
-    S->rmark = calloc(n ? n : 1, sizeof(long)); S->ramt = calloc(n ? n : 1, sizeof(int64_t)); S->rlist = malloc((n ? n : 1) * sizeof(int));
-    S->cand = malloc((size_t)maxrow * sizeof(int)); S->fr = malloc((2 * JSCAN + 2) * sizeof(int));
-    scs_conf_init(S);
-    S->tabu = -1; S->tabu_add = -1;
-    S->rng = (seed << 1) | 1;
+    if (scs_open(S, m, n, nnz, ri, cj, seed, 0)) abort();   // every closed neighbourhood is nonempty
+    S->cpu_end = cpu_end;
     D->best = calloc(n, sizeof(int));
     int *up = malloc(n * sizeof(int)), *pid = malloc(n * sizeof(int));   // the parts by union-find over each row's columns
     for (int j = 0; j < n; j++) up[j] = j;
@@ -160,31 +139,17 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
 // The walk for `left` counted work; returns its best size.
 long pfa_dom_slice(void *h, long left) {
     Dom *D = h; Scs *S = &D->S;
-    uint64_t end = S->work + (uint64_t)(left > 0 ? left : 1);
-    for (;;) {
+    uint64_t w0 = S->work, end = w0 + (uint64_t)left;
+    S->limit.end = cap_open((long)w0);
+    if (setjmp(S->limit.stop)) pfa_cap_refuse();
+    else for (;;) {
         if (S->nu == 0) {
-            if (S->nc <= 1) { S->work = end; break; }   // no smaller cover: the slice is spent
-            int v = S->heap[rng_below(&S->rng, S->nc)];   // one level down: a column drawn uniformly from C leaves
-            S->work += 2 * MEM_LINE;
-            scs_remove(S, v);
-            S->tabu_add = v;
-            S->drops++;
+            if (S->nc <= 1) break;
+            scs_drop(S);
             continue;
         }
         if (S->work >= end) break;
-        int nu0 = S->nu;
-        if (scs_joint_step(S) < 0) {   // no column may leave: the two-stage step
-            S->ccfall++;
-            int rv = scs_best_remove(S);
-            scs_remove(S, rv);
-            int i = S->ulist[rng_below(&S->rng, S->nu)];
-            int av = scs_choose(S, i);
-            scs_add(S, av);
-            S->ts[av] = S->ts[rv] = S->step; scs_update(S, av);
-            S->tabu = av; S->tabu_add = rv;
-        }
-        S->step++;
-        if (S->nu >= nu0) scs_bump(S);
+        scs_step(S);
         int ca = S->cpart[S->tabu], cb = S->cpart[S->tabu_add];   // the parts of the column added and the column removed
         int away = cb != ca && S->punc[ca];   // the step left a part short for another
         if (cb != ca) dom_enter(D, cb, S->tabu_add);
@@ -192,6 +157,7 @@ long pfa_dom_slice(void *h, long left) {
         if (cb != ca) dom_step_part(D, cb);
         if (away) dom_rest(D, ca);
     }
+    cap_close((long)(S->work - w0));
     return D->bsize;
 }
 
@@ -204,9 +170,7 @@ void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback s
 }
 void pfa_dom_free(void *h) {
     Dom *D = h; Scs *S = &D->S;
-    free(S->roff); free(S->coff); free(S->rcol); free(S->crow); free(S->inc); free(S->cnt); free(S->csum); free(S->sc); free(S->w);
-    free(S->rtouch); free(S->crem); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
-    free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
+    scs_close(S);
     free(S->rpart); free(S->cpart); free(S->punc); free(S->pcnt); free(S->dnext); free(S->dhead); free(S->anc); free(S->rnext); free(S->rhead);
     free(D->best); free(D->pbest); free(D->poff); free(D->pcol); free(D);
 }

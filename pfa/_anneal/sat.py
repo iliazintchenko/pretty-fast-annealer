@@ -231,7 +231,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     SETCOVER_PART of the columns) its parts of at most SETCOVER_EXACT columns solved exactly (pfa_setcover_small_parts, not
     counted in the budget; none begun past cpu_limit) and dom()'s walk (_dom_walk: the exchange with a best per part)
     on the rest, else the exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
-    no cover hands the run to the exchange (unit or weighted) from its greedy start, so a run always returns a cover.
+    no cover can spend the remaining budget on the exchange. If its setup cannot fit, all kernel columns give a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
     also ends the run after that many seconds from the call: the presolve's work is capped at its share of them (about
     10^9 units a second) and its tests stop at SETCOVER_PRESOLVE_CPU of them; the loop reads what is left as its deadline
@@ -328,37 +328,31 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             sw = np.ascontiguousarray(kc, dtype=np.int64)
             _lib.pfa_loop_yield(LOOP_YIELD)
             cost = _lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), ns, sec, kt, rng, _LP_F_ASIS, best, None, 0, st)
-        if cost < 0 and not swap and not wswap:   # the loop found no cover: the exchange from its greedy start, under the deadline
-            swap, wswap = bool(np.all(kc == unit)), not np.all(kc == unit)
-        if wswap and not st[3] and not (kt > 0 and 0 <= cost <= kt):   # unless the loop proved optimality or met target
-            start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
-            kb, sst, k64 = np.zeros(kn, dtype=np.int32), np.zeros(13), np.ascontiguousarray(kc, dtype=np.int64)
-            _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
-            got = _lib.pfa_setcover_wswap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
-                                          k64.ctypes.data_as(ctypes.c_void_p), rng, hx, kt,
-                                          None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
-            SETCOVER_SWAP_LAST[0] = [float(v) for v in sst]
-            if got < 0:
-                raise RuntimeError("setcover_wswap: a kernel row with no column")
-            x[cols[kb.astype(bool)]] = True
-            return finish(st[5], sst[8])
+        if cost < 0 and not swap and not wswap:
+            swap = bool(np.all(kc == unit))
+            wswap = not swap
         if swap and st[3]:
             SETCOVER_SWAP_SKIPPED[0] += 1
-        if swap and not st[3] and not (kt > 0 and 0 <= cost <= kt // unit):   # unless the loop proved optimality (st[3]) or met target
+        # A SAT search without a reserved exchange share can use the entire allowance.
+        hx = min(hx, (int(num_steps) - int(st[5])) * SETCOVER_RATE[0] // SETCOVER_RATE[1])
+        goal = kt if wswap else kt // unit
+        exchange = 0
+        if (swap or wswap) and hx > 0 and not st[3] and not (kt > 0 and 0 <= cost <= goal):
             start = np.ascontiguousarray(best[:kn], dtype=np.int32) if cost >= 0 else None
             kb, sst = np.zeros(kn, dtype=np.int32), np.zeros(13)
+            args = km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
+            if wswap:
+                args += (np.ascontiguousarray(kc, dtype=np.int64).ctypes.data_as(ctypes.c_void_p),)
+            solve = _lib.pfa_setcover_wswap if wswap else _lib.pfa_setcover_swap
             _lib.pfa_setcover_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
-            size = _lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
-                                          rng, hx, kt // unit,
-                                          None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
-            SETCOVER_SWAP_LAST[0] = [float(v) for v in sst]
-            if size < 0:
-                raise RuntimeError("setcover_swap: a kernel row with no column")
-            x[cols[kb.astype(bool)]] = True
-            return finish(st[5], sst[8])
-        if cost < 0:
-            _report(st[5])
-            return -1, x.astype(np.int32)
-        x[cols[best[:kn].astype(bool)]] = True
-        return finish(st[5])
+            got = solve(*args, rng, hx, goal, None if start is None else start.ctypes.data_as(ctypes.c_void_p), kb, sst)
+            SETCOVER_SWAP_LAST[0] = sst.tolist()
+            exchange = sst[8]
+            if got < 0 and got != -2:   # -2 means the starting cover did not fit
+                raise RuntimeError("setcover: a kernel row with no column")
+            if got >= 0:
+                x[cols] = kb
+                return finish(st[5], exchange)
+        x[cols] = best[:kn] if cost >= 0 else True
+        return finish(st[5], exchange)
     return finish()

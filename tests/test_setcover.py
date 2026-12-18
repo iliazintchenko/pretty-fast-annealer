@@ -425,10 +425,12 @@ def basics():
     t0 = time.process_time()
     got = pfa.setcover(rows, c, seed=1, columns=6000, cpu_limit=1.0)
     assert covers(A, got[1]) and time.process_time() - t0 < 1.3, "cpu_limit"
-    for wmax in (1, 30):   # a loop with no time or budget for a cover: the exchange's greedy gives one
+    for wmax in (1, 30):   # a loop with no time or budget for a cover: the lifted answer still covers every row
         rows, A, c = dense(g, 3000, 6000, 0.003, wmax)
         for kw in ({"cpu_limit": 1e-3}, {"num_steps": 1}):
-            got = pfa.setcover(rows, c, seed=1, columns=6000, **kw)
+            b = {}
+            got = pfa.setcover(rows, c, seed=1, columns=6000, books=b, **kw)
+            assert 0 <= b["record"]["spent"] <= b["record"]["num_steps"], b
             assert got[0] > 0 and covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"no cover at {kw}, costs to {wmax}"
 
     # degenerate inputs right, bad ones refused
@@ -517,7 +519,7 @@ def folding():
 def split():
     g = np.random.default_rng(8101)
 
-    # gated on: the loop at N // 4, then pfa_setcover_swap from its cover with hx, cover for cover, stats setcover()'s, work >= hx
+    # gated on: the loop at N // 4, then pfa_setcover_swap from its cover with hx, cover for cover, stats setcover()'s, work within hx
     ond = [near_graph(g, 600, 900, 100), near_graph(g, 400, 500, 150), near_graph(g, 2000, 2600, 300), near_graph(g, 800, 1300, 60)]
     ond = [(r, A, c) for r, A, c in ond if gated(r, A.shape[1], c)]
     assert len(ond) >= 3, f"split: only {len(ond)} gated-on cases"
@@ -545,7 +547,7 @@ def split():
         y = lift(K, kb)
         assert same(got, int(c[y].sum()), y), f"split case {t}: not the composition at N // 4 and hx"
         assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"split case {t}: setcover()'s stats are not the swap's"
-        assert st[8] >= hx_of(N), f"split case {t}: the swap counted {st[8]} units, under hx {hx_of(N)}"
+        assert 0 <= hx_of(N) - st[8] < 32 + 33 * K[1], (st, N)
         swapped += 1
     assert swapped >= 1, f"split: no case reached the swap ({proven} proven at N // 4)"
 
@@ -699,7 +701,7 @@ def loopless():
         assert same(got, cost, x), f"band case {t}: not the composition (no start, N x 130 // 10)"
         assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"band case {t}: setcover()'s stats are not the swap's"
         assert st[9] == -1 and st[3] > 0, f"band case {t}: a start was given (stats[9] {st[9]}) or no greedy built (stats[3] {st[3]})"
-        assert st[8] >= N * 130 // 10, f"band case {t}: the swap counted {st[8]} units, under {N * 130 // 10}"
+        assert 0 <= N * 130 // 10 - st[8] < 32 + 33 * n, (st, N)
 
     # many parts (four disjoint copies of a band kernel): dom()'s walk at 4N x RATE, cover for cover, no loop called
     many = 0
@@ -872,8 +874,7 @@ def exchange():
         else:
             assert h[0] < 0 or cost <= h[0], f"target {tg}: above the first half"
 
-    # pfa_setcover_swap alone: budget 0 the completed start; never above a covering start; always a cover; the work reaches the
-    # budget unless stopped early; its set-up (stats[12]) at least the bound, and from a covering start at most the floor
+    # A zero budget requests the completed start. A positive budget must pay for that start before a step.
     rows, A, c = ond[1]
     n = A.shape[1]
     K = kernel(rows, n, c)
@@ -883,7 +884,7 @@ def exchange():
     r = int(np.random.default_rng(9).integers(1, 2**63))
     size, kb, st = swap(K, np.ones(kn, dtype=bool), r, 0)
     assert KA[:, kb].any(axis=1).all() and size == int(kb.sum()) <= kn and st[0] == 0 and st[3] == st[9] == kn and st[10] == 1, \
-        "swap: budget 0 from a covering start: no step, the start's level drops only"
+        "swap: budget 0 from a covering start: the completed start"
     assert bnd <= st[12] <= anneal.SETCOVER_SWAP_FLOOR * bnd, f"swap: the set-up {st[12]} outside [{bnd}, {anneal.SETCOVER_SWAP_FLOOR} x {bnd}]"
     size, kb, st = swap(K, None, r, 0)
     assert KA[:, kb].any(axis=1).all() and size == int(kb.sum()) <= st[3] and st[0] == 0 and st[9] == -1, "swap: budget 0 from no start"
@@ -892,13 +893,18 @@ def exchange():
         s = g.random(kn) < g.random()
         for b in (0, 50_000, 3_000_000):
             size, kb, st = swap(K, s, r + t, b, target=0)
+            if b:
+                assert 0 <= st[8] <= b, (st, b)
+                if b < bnd:
+                    assert size == -2 and st[0] == 0, (size, st, b)
+                    continue
             assert KA[:, kb].any(axis=1).all() and size == int(kb.sum()), f"swap case {t}: not a cover"
             assert st[12] >= bnd, f"swap case {t}: the set-up {st[12]} under its bound {bnd}"
             if KA[:, s].any(axis=1).all():
                 assert size <= int(s.sum()) and st[10] == 1, f"swap case {t}: above its covering start"
                 assert st[12] <= anneal.SETCOVER_SWAP_FLOOR * bnd, f"swap case {t}: the set-up {st[12]} over the floor from a covering start"
             assert size <= st[3], f"swap case {t}: above the completed start"
-            assert st[8] >= b or st[7] <= 1, f"swap case {t}: stopped at work {st[8]} under the budget {b}"
+            assert not b or b - st[8] < 32 + 33 * kn or st[7] <= 1, (st, b)
 
     # the floor: a half one unit under it refused and the loop alone; 1.5 floors admitted and a step taken; control: floor 1 changes a run
     ran, ctl = 0, 0

@@ -1061,6 +1061,7 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
     (the best cover, one int per column; the walk's books)."""
     kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
     h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    log["setup"] = _lib.pfa_dom_work(h)
     seen = {}
 
     def best(h):   # the walk's best, copied out only when its size has fallen since the last copy (it only falls)
@@ -1096,10 +1097,11 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     a step lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part left short
     by a step whose removal lies in another part goes back to its columns when the walk entered it (Root's per-component
     revert, an import), so one part at a time is short and moves that cover a part again at its count are kept. num_steps
-    is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU from the call,
+    counts exchange work after the greedy start. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call,
     read in the presolve, the greedy and the walk's slices. Returns
     (size, x), x one 0/1 per vertex, checked dominating.
-    books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), "spent", "log" and "walks".
+    books, a dict when given, gets the kernel's size ("kernel": rows, columns, entries), the opening work ("setup"),
+    "spent", "log" and "walks". The walk's total includes both setup and exchange work.
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
@@ -1110,6 +1112,7 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
         raise ValueError("vertices must cover every id")
     _check_budget(num_steps, seed, cpu_limit)
     if n == 0:
+        _report(0)
         return 0, np.zeros(0, dtype=np.int32)
     E = E[E[:, 0] != E[:, 1]]
     pairs = np.sort(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
@@ -1131,7 +1134,7 @@ def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: in
     if (cnt == 0).any():
         raise RuntimeError("the best set leaves a vertex undominated")
     if books is not None:
-        books.update(kernel=(km, kn, len(kri)), spent=log["spent"], log=log["log"], walks=walks)
+        books.update(kernel=(km, kn, len(kri)), setup=log.get("setup", 0), spent=log["spent"], log=log["log"], walks=walks)
     return int(x.sum()), x.astype(np.int32)
 
 

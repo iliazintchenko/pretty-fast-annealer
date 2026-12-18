@@ -42,6 +42,7 @@ typedef struct {
     int tabu;
     long step, ccfall, drops, bumps;
     uint64_t rng, work;
+    WorkLimit limit;
     int tabu_add;               // the column removed last: not added next step unless it is r's only column
     long *rmark, rstamp;        // the relief's stamp per column
     int64_t *ramt;              // the relief's weight per column
@@ -66,7 +67,7 @@ static void scs_up(Scs *S, int p) {
     int j = S->heap[p];
     while (p > 0) {
         int q = (p - 1) / 2, k = S->heap[q];
-        S->work += 3 * MEM_LINE;
+        WORK_ADD(S, 3 * MEM_LINE);
         if (!scs_better(S, j, k)) break;
         S->heap[p] = k; S->hpos[k] = p; p = q;
     }
@@ -77,7 +78,7 @@ static void scs_down(Scs *S, int p) {
     for (;;) {
         int c = 2 * p + 1;
         if (c >= S->nc) break;
-        S->work += 4 * MEM_LINE;
+        WORK_ADD(S, 4 * MEM_LINE);
         if (c + 1 < S->nc && scs_better(S, S->heap[c + 1], S->heap[c])) c++;
         if (!scs_better(S, S->heap[c], j)) break;
         S->heap[p] = S->heap[c]; S->hpos[S->heap[p]] = p; p = c;
@@ -85,31 +86,31 @@ static void scs_down(Scs *S, int p) {
     S->heap[p] = j; S->hpos[j] = p;
 }
 static inline void scs_dirty(Scs *S, int j, int was) {   // j changed from was: onto its part's list, once
-    if (S->dnext && S->dnext[j] == -2) { int c = S->cpart[j]; S->dnext[j] = S->dhead[c]; S->dhead[c] = j; S->anc[j] = (char)was; S->work += 2 * MEM_LINE; }
-    if (S->rnext && S->rnext[j] == -2) { int c = S->cpart[j]; S->rnext[j] = S->rhead[c]; S->rhead[c] = j; S->work += 2 * MEM_LINE; }
+    if (S->dnext && S->dnext[j] == -2) { int c = S->cpart[j]; S->dnext[j] = S->dhead[c]; S->dhead[c] = j; S->anc[j] = (char)was; WORK_ADD(S, 2 * MEM_LINE); }
+    if (S->rnext && S->rnext[j] == -2) { int c = S->cpart[j]; S->rnext[j] = S->rhead[c]; S->rhead[c] = j; WORK_ADD(S, 2 * MEM_LINE); }
 }
-static void scs_insert(Scs *S, int j) { if (S->pcnt) S->pcnt[S->cpart[j]]++; scs_dirty(S, j, 0); S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; S->work += 2 * MEM_LINE; scs_up(S, S->nc - 1); }
+static void scs_insert(Scs *S, int j) { if (S->pcnt) S->pcnt[S->cpart[j]]++; scs_dirty(S, j, 0); S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; WORK_ADD(S, 2 * MEM_LINE); scs_up(S, S->nc - 1); }
 static void scs_delete(Scs *S, int j) {
     int p = S->hpos[j], last = S->heap[--S->nc];
     if (S->pcnt) S->pcnt[S->cpart[j]]--;
     scs_dirty(S, j, 1);
-    S->hpos[j] = -1; S->work += 3 * MEM_LINE;
+    S->hpos[j] = -1; WORK_ADD(S, 3 * MEM_LINE);
     if (p == S->nc) return;
     S->heap[p] = last; S->hpos[last] = p;
     scs_up(S, p); scs_down(S, S->hpos[last]);
 }
-static void scs_update(Scs *S, int j) { int p = S->hpos[j]; S->work += MEM_LINE; scs_up(S, p); scs_down(S, S->hpos[j]); }
+static void scs_update(Scs *S, int j) { int p = S->hpos[j]; WORK_ADD(S, MEM_LINE); scs_up(S, p); scs_down(S, S->hpos[j]); }
 static void scs_build(Scs *S) {
     S->nc = 0;
+    WORK_ADD(S, (uint64_t)S->n * (2 * MEM_SEQ));
     for (int j = 0; j < S->n; j++) { S->hpos[j] = -1; if (S->inc[j]) { S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; } }
-    S->work += (uint64_t)S->n * (2 * MEM_SEQ);
     for (int p = S->nc / 2 - 1; p >= 0; p--) scs_down(S, p);
 }
 
-static inline void scs_uncover(Scs *S, int i) { if (S->punc) S->punc[S->rpart[i]]++; S->upos[i] = S->nu; S->ulist[S->nu++] = i; S->work += 2 * MEM_LINE; }
+static inline void scs_uncover(Scs *S, int i) { if (S->punc) S->punc[S->rpart[i]]++; S->upos[i] = S->nu; S->ulist[S->nu++] = i; WORK_ADD(S, 2 * MEM_LINE); }
 static inline void scs_covered(Scs *S, int i) {
     if (S->punc) S->punc[S->rpart[i]]--;
-    int p = S->upos[i], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[i] = -1; S->work += 5 * MEM_LINE;
+    int p = S->upos[i], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[i] = -1; WORK_ADD(S, 5 * MEM_LINE);
 }
 
 // A column outside C has its configuration changed (scs_choose) when it never left C or a row of it took an event (a column's add
@@ -119,26 +120,26 @@ static void scs_conf_init(Scs *S) {
     for (int j = 0; j < S->n; j++) S->crem[j] = -1;
 }
 static int scs_conf(Scs *S, int k) {
-    S->work += MEM_LINE;
+    WORK_ADD(S, MEM_LINE);
     if (S->crem[k] < 0) return 1;
-    for (long p = S->coff[k]; p < S->coff[k + 1]; p++) { S->work += MEM_SEQ + MEM_LINE; if (S->rtouch[S->crow[p]] > S->crem[k]) return 1; }
+    for (long p = S->coff[k]; p < S->coff[k + 1]; p++) { WORK_ADD(S, MEM_SEQ + MEM_LINE); if (S->rtouch[S->crow[p]] > S->crem[k]) return 1; }
     return 0;
 }
 
 static void scs_add(Scs *S, int j) {
     S->inc[j] = 1; S->sc[j] = -S->sc[j]; S->ev++;
-    S->work += 4 * MEM_LINE;                                             // inc, sc, coff twice
+    WORK_ADD(S, 4 * MEM_LINE);                                             // inc, sc, coff twice
     for (long p = S->coff[j]; p < S->coff[j + 1]; p++) {
         int i = S->crow[p], c = S->cnt[i];
-        long a = S->roff[i], b = S->roff[i + 1];
-        S->work += MEM_SEQ + 5 * MEM_LINE;                               // crow; cnt, csum, roff twice, rtouch
+        WORK_ADD(S, MEM_SEQ + 3 * MEM_LINE);                               // crow, cnt, csum, rtouch
         if (c == 0) {   // i was uncovered: now covered by j alone; every other column of i is outside C and gains w[i] less
             scs_covered(S, i);
+            long a = S->roff[i], b = S->roff[i + 1];
+            WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE));
             for (long q = a; q < b; q++) { int k = S->rcol[q]; if (k != j) S->sc[k] -= S->w[i]; }
-            S->work += (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE);
         } else if (c == 1) {   // its lone coverer no longer loses i if it leaves
             int k = (int)S->csum[i];
-            S->sc[k] += S->w[i]; S->work += MEM_LINE; scs_update(S, k);
+            S->sc[k] += S->w[i]; WORK_ADD(S, MEM_LINE); scs_update(S, k);
         }
         S->cnt[i] = c + 1; S->csum[i] += j; S->rtouch[i] = S->ev;
     }
@@ -148,25 +149,26 @@ static void scs_add(Scs *S, int j) {
 static void scs_remove(Scs *S, int j) {
     scs_delete(S, j);
     S->inc[j] = 0; S->sc[j] = -S->sc[j]; S->crem[j] = ++S->ev;
-    S->work += 5 * MEM_LINE;                                             // inc, sc, crem, coff twice
+    WORK_ADD(S, 5 * MEM_LINE);                                             // inc, sc, crem, coff twice
     for (long p = S->coff[j]; p < S->coff[j + 1]; p++) {
         int i = S->crow[p], c = S->cnt[i];
-        long a = S->roff[i], b = S->roff[i + 1];
-        S->work += MEM_SEQ + 5 * MEM_LINE;
+        WORK_ADD(S, MEM_SEQ + 3 * MEM_LINE);
         S->cnt[i] = c - 1; S->csum[i] -= j; S->rtouch[i] = S->ev;
         if (c == 1) {   // i becomes uncovered: every other column of i (outside C) gains w[i]
             scs_uncover(S, i);
+            long a = S->roff[i], b = S->roff[i + 1];
+            WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE));
             for (long q = a; q < b; q++) { int k = S->rcol[q]; if (k != j) S->sc[k] += S->w[i]; }
-            S->work += (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE);
         } else if (c == 2) {   // the other coverer becomes the lone one: it now loses i if it leaves
             int k = (int)S->csum[i];
-            S->sc[k] -= S->w[i]; S->work += MEM_LINE; scs_update(S, k);
+            S->sc[k] -= S->w[i]; WORK_ADD(S, MEM_LINE); scs_update(S, k);
         }
     }
 }
 
 // cnt, csum, the uncovered list, every score and the heap from inc.
 static void scs_rescore(Scs *S) {
+    WORK_ADD(S, (uint64_t)S->m * (MEM_SEQ8 + 3 * MEM_SEQ) + (uint64_t)S->roff[S->m] * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)S->n * MEM_SEQ8);
     for (int j = 0; j < S->n; j++) S->sc[j] = 0;
     S->nu = 0;
     for (int i = 0; i < S->m; i++) {
@@ -176,7 +178,6 @@ static void scs_rescore(Scs *S) {
         if (c == 0) { scs_uncover(S, i); for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += S->w[i]; }
         else if (c == 1) S->sc[s] -= S->w[i];
     }
-    S->work += (uint64_t)S->m * (MEM_SEQ8 + 3 * MEM_SEQ) + (uint64_t)S->roff[S->m] * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)S->n * MEM_SEQ8;
     scs_build(S);
 }
 
@@ -187,17 +188,18 @@ static void scs_bump(Scs *S) {
     i = S->ulist[rng_below(&S->rng, S->nu)];
     long a = S->roff[i], b = S->roff[i + 1];
     S->w[i] += 1; S->bumps++;
-    S->work += 3 * MEM_LINE;                                             // the draw, w, cnt
+    WORK_ADD(S, 3 * MEM_LINE);                                             // the draw, w, cnt
     if (S->cnt[i] == 0) {   // uncovered: every column of i is outside C and gains 1
+        WORK_ADD(S, (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE));
         for (long q = a; q < b; q++) S->sc[S->rcol[q]] += 1;
-        S->work += (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE);
     }
 }
 
 // The greedy completion over every column (lazy heap: a score only falls while it runs). Past cpu_end (read every 1024 pops) each
 // uncovered row takes its first column instead.
 static void scs_greedy(Scs *S) {
-    uint64_t *h = malloc(((size_t)S->n + 1) * sizeof(uint64_t));
+    uint64_t *h = (uint64_t *)S->ramt;   // the relief array is idle until the first joint step
+    WORK_ADD(S, (uint64_t)S->n * (MEM_SEQ8 + MEM_LINE));
     long hn = 0;
     for (int j = 0; j < S->n; j++) {
         uint64_t k = (uint64_t)(uint32_t)S->sc[j] << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)j);
@@ -205,7 +207,6 @@ static void scs_greedy(Scs *S) {
         while (i > 0 && h[(i - 1) / 2] < k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
         h[i] = k;
     }
-    S->work += (uint64_t)S->n * (MEM_SEQ8 + MEM_LINE);
     for (long pops = 0; S->nu > 0 && hn > 0; pops++) {
         if (S->cpu_end > 0 && (pops & 1023) == 0 && cpu_now() >= S->cpu_end) {
             while (S->nu > 0) scs_add(S, S->rcol[S->roff[S->ulist[0]]]);
@@ -213,22 +214,21 @@ static void scs_greedy(Scs *S) {
         }
         uint64_t top = h[0], k = h[--hn];
         long i = 0;
-        for (;;) { long c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && h[c + 1] > h[c]) c++; if (h[c] <= k) break; h[i] = h[c]; i = c; S->work += MEM_LINE; }
+        for (;;) { long c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && h[c + 1] > h[c]) c++; if (h[c] <= k) break; h[i] = h[c]; i = c; WORK_ADD(S, MEM_LINE); }
         if (hn > 0) h[i] = k;
-        S->work += 3 * MEM_LINE;
+        WORK_ADD(S, 3 * MEM_LINE);
         int j = (int)(0xFFFFFFFFu - (uint32_t)top);
         int64_t s = (int64_t)(top >> 32);
         if (S->inc[j]) continue;
         if (s != S->sc[j]) {
             uint64_t kk = (uint64_t)(uint32_t)S->sc[j] << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)j);
             long ii = hn++;
-            while (ii > 0 && h[(ii - 1) / 2] < kk) { h[ii] = h[(ii - 1) / 2]; ii = (ii - 1) / 2; S->work += MEM_LINE; }
+            while (ii > 0 && h[(ii - 1) / 2] < kk) { h[ii] = h[(ii - 1) / 2]; ii = (ii - 1) / 2; WORK_ADD(S, MEM_LINE); }
             h[ii] = kk;
             continue;
         }
         scs_add(S, j);
     }
-    free(h);
 }
 
 static int scs_best_remove(const Scs *S) {
@@ -241,11 +241,11 @@ static int scs_best_remove(const Scs *S) {
 
 static int scs_choose(Scs *S, int i) {   // the column to add for the uncovered row i (the fallback step)
     int b = -1;
-    S->work += 2 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
+    WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE));
     for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int k = S->rcol[q]; if ((b < 0 || scs_better(S, k, b)) && scs_conf(S, k)) b = k; }
     if (b >= 0) return b;
     S->ccfall++;
-    S->work += (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + 2 * MEM_LINE);
+    WORK_ADD(S, (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + 2 * MEM_LINE));
     for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int k = S->rcol[q]; if (b < 0 || scs_better(S, k, b)) b = k; }
     return b;
 }
@@ -255,15 +255,15 @@ static int scs_choose(Scs *S, int i) {   // the column to add for the uncovered 
 static int scs_relief(Scs *S, int a) {
     int nr = 0;
     S->rstamp++;
-    S->work += 2 * MEM_LINE;
+    WORK_ADD(S, 2 * MEM_LINE);
     for (long p = S->coff[a]; p < S->coff[a + 1]; p++) {
         int i = S->crow[p];
-        S->work += MEM_SEQ + 2 * MEM_LINE;                               // crow; cnt, csum
+        WORK_ADD(S, MEM_SEQ + 2 * MEM_LINE);                               // crow; cnt, csum
         if (S->cnt[i] != 1) continue;
         int b = (int)S->csum[i];
-        if (S->rmark[b] != S->rstamp) { S->rmark[b] = S->rstamp; S->ramt[b] = 0; S->rlist[nr++] = b; S->work += 2 * MEM_LINE; }
+        if (S->rmark[b] != S->rstamp) { S->rmark[b] = S->rstamp; S->ramt[b] = 0; S->rlist[nr++] = b; WORK_ADD(S, 2 * MEM_LINE); }
         S->ramt[b] += S->w[i];
-        S->work += MEM_LINE;
+        WORK_ADD(S, MEM_LINE);
     }
     return nr;
 }
@@ -276,7 +276,7 @@ static int scs_best_pair_remove(Scs *S, int a, int nr, int64_t *loss) {
         int b = S->rlist[t];
         if (b == S->tabu && S->nc > 1) continue;
         int64_t l = -S->sc[b] - S->ramt[b];
-        S->work += 2 * MEM_LINE;
+        WORK_ADD(S, 2 * MEM_LINE);
         if (bb < 0 || l < bl || (l == bl && scs_better(S, b, bb))) { bb = b; bl = l; }
     }
     // the cheapest unrelieved column, best-first over the heap (its order is by unadjusted loss), at most JSCAN pops
@@ -287,7 +287,7 @@ static int scs_best_pair_remove(Scs *S, int a, int nr, int64_t *loss) {
         for (int t = 1; t < nf; t++) if (scs_better(S, S->heap[S->fr[t]], S->heap[S->fr[bi]])) bi = t;
         int p = S->fr[bi]; S->fr[bi] = S->fr[--nf]; pops++;
         int h = S->heap[p];
-        S->work += 2 * MEM_LINE;
+        WORK_ADD(S, 2 * MEM_LINE);
         if (h != a && !(h == S->tabu && S->nc > 1) && S->rmark[h] != S->rstamp) {
             int64_t l = -S->sc[h];
             if (bb < 0 || l < bl || (l == bl && scs_better(S, h, bb))) { bb = h; bl = l; }
@@ -305,7 +305,7 @@ static int scs_joint_step(Scs *S) {
     int r = S->ulist[rng_below(&S->rng, S->nu)];
     long ra = S->roff[r], rb = S->roff[r + 1];
     int nca = 0;
-    S->work += 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + MEM_LINE);
+    WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + MEM_LINE));
     for (long q = ra; q < rb; q++) { int k = S->rcol[q]; if (k != S->tabu_add || rb - ra == 1) S->cand[nca++] = k; }
     if (nca == 0) for (long q = ra; q < rb; q++) S->cand[nca++] = S->rcol[q];
     if (rng_below(&S->rng, 20) == 0) { S->cand[0] = S->cand[rng_below(&S->rng, nca)]; nca = 1; }
@@ -322,20 +322,40 @@ static int scs_joint_step(Scs *S) {
     if (ba < 0) return -1;
     scs_add(S, ba);
     scs_remove(S, bb);
-    S->ts[ba] = S->ts[bb] = S->step; S->work += 2 * MEM_LINE; scs_update(S, ba);
+    S->ts[ba] = S->ts[bb] = S->step; WORK_ADD(S, 2 * MEM_LINE); scs_update(S, ba);
     S->tabu = ba; S->tabu_add = bb;
     return 0;
 }
 
-// The run on the kernel of m rows and n columns given by nnz distinct entries (ri[e], cj[e]), every row non-empty. Returns the
-// smallest cover's size (best_out, n ints, gets it), or -1 when a row has no column (the caller's fault). start: NULL (the greedy
-// from the empty set) or n ints, nonzero for a column in the start. stats (13): steps, the best size, the step of the best, the
-// completed start's size, ccfall (fallback steps and their conf fallbacks), level drops, uncovered rows at the end, |C| at the end, the
-// work counted, the start's size (-1 with no start), whether the start covered every row (-1 with no start), the bumps, the work counted
-// at the end of set-up.
-// The kernel's arrays, the weights and the stamps; returns -1 when a row has no column, else 0.
-static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed) {
-    Scs S; memset(&S, 0, sizeof S);
+// A unit exchange (also the step within a connected part), or the two-stage step if no pair exists.
+static void scs_step(Scs *S) {
+    int nu = S->nu;
+    if (scs_joint_step(S) < 0) {
+        S->ccfall++;
+        int rv = scs_best_remove(S);
+        scs_remove(S, rv);
+        int i = S->ulist[rng_below(&S->rng, S->nu)];
+        int av = scs_choose(S, i);
+        scs_add(S, av);
+        S->ts[av] = S->ts[rv] = S->step; scs_update(S, av);
+        S->tabu = av; S->tabu_add = rv;
+    }
+    S->step++;
+    if (S->nu >= nu) scs_bump(S);
+}
+
+static void scs_drop(Scs *S) {   // at a cover, a uniformly drawn column leaves
+    WORK_ADD(S, 2 * MEM_LINE);
+    int v = S->heap[rng_below(&S->rng, S->nc)];
+    scs_remove(S, v);
+    S->tabu_add = v; S->drops++;
+}
+
+// The kernel's arrays, weights and stamps. Returns -1 for a bare row or -2 if the incidence cannot fit.
+static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget) {
+    Scs S = {0};
+    S.work = (uint64_t)nnz * (4 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)(m + n) * (3 * MEM_SEQ8);
+    if (budget && S.work > budget) return -2;
     S.m = m; S.n = n;
     S.roff = calloc(m + 1, sizeof(long)); S.coff = calloc(n + 1, sizeof(long));
     S.rcol = malloc((nnz ? nnz : 1) * sizeof(int)); S.crow = malloc((nnz ? nnz : 1) * sizeof(int));
@@ -346,7 +366,6 @@ static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *c
     memcpy(fr, S.roff, (m + 1) * sizeof(long)); memcpy(fc, S.coff, (n + 1) * sizeof(long));
     for (long e = 0; e < nnz; e++) { S.rcol[fr[ri[e]]++] = cj[e]; S.crow[fc[cj[e]]++] = ri[e]; }
     free(fr); free(fc);
-    S.work += (uint64_t)nnz * (4 * MEM_SEQ + 4 * MEM_LINE) + (uint64_t)(m + n) * (3 * MEM_SEQ8);
     long ret = 0;
     for (int i = 0; i < m; i++) if (S.roff[i + 1] == S.roff[i]) ret = -1;
     S.inc = calloc(n, sizeof(int)); S.cnt = calloc(m, sizeof(int)); S.csum = calloc(m, sizeof(int64_t));
@@ -373,63 +392,7 @@ static void scs_close(Scs *S) {
     free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
 }
 
-long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget, long target,
-                       const int *start, int *best_out, double *stats) {
-    Scs S;
-    uint64_t setup = 0;
-    long ret = scs_open(&S, m, n, nnz, ri, cj, seed);
-    S.cpu_end = scs_cpu_end;
-    long best = n + 1, best_step = 0, greedy = 0, st_size = -1, st_covers = -1;
-    if (ret == 0) {
-        if (start) for (int j = 0; j < n; j++) S.inc[j] = start[j] != 0;
-        scs_rescore(&S);
-        if (start) {
-            st_size = 0;
-            for (int j = 0; j < n; j++) st_size += start[j] != 0;
-            st_covers = S.nu == 0;
-        }
-        scs_greedy(&S);
-        greedy = S.nc;
-        setup = S.work;
-        for (;;) {
-            if (S.nu == 0) {
-                if (S.nc < best) { best = S.nc; best_step = S.step; for (int j = 0; j < n; j++) best_out[j] = S.inc[j]; S.work += (uint64_t)n * (2 * MEM_SEQ); }
-                if (S.nc <= target || S.nc <= 1) break;
-                int v = S.heap[rng_below(&S.rng, S.nc)];   // one level down: a column drawn uniformly from C leaves
-                S.work += 2 * MEM_LINE;
-                scs_remove(&S, v);
-                S.tabu_add = v;
-                S.drops++;
-                continue;
-            }
-            if (S.work >= budget || ((S.step & 1023) == 0 && scs_late())) break;
-            int nu0 = S.nu;
-            if (scs_joint_step(&S) < 0) {   // no column may leave: the two-stage step instead (counted as ccfall)
-                S.ccfall++;
-                int rv = scs_best_remove(&S);
-                scs_remove(&S, rv);
-                int i = S.ulist[rng_below(&S.rng, S.nu)];
-                int av = scs_choose(&S, i);
-                scs_add(&S, av);
-                S.ts[av] = S.ts[rv] = S.step; scs_update(&S, av);
-                S.tabu = av; S.tabu_add = rv;
-            }
-            S.step++;
-            if (S.nu >= nu0) scs_bump(&S);
-        }
-        ret = best;
-    }
-    if (stats) {
-        stats[0] = (double)S.step; stats[1] = (double)best; stats[2] = (double)best_step; stats[3] = (double)greedy;
-        stats[4] = (double)S.ccfall; stats[5] = (double)S.drops; stats[6] = (double)S.nu; stats[7] = (double)S.nc;
-        stats[8] = (double)S.work; stats[9] = (double)st_size; stats[10] = (double)st_covers; stats[11] = (double)S.bumps;
-        stats[12] = (double)setup;
-    }
-    scs_close(&S);
-    return ret;
-}
-
-// ------------------------------------------------------------------------------------------------- the weighted exchange
+// The weighted exchange
 // Columns of unequal costs: the decision form on cost. A step draws an uncovered row r and adds its column of most gain per
 // cost (configuration checking first, the column removed last excepted unless r has no other; ties to the older), then removes
 // the column of least loss per cost (the column just added excepted, ties to the older) while C's cost is at least the best
@@ -443,7 +406,7 @@ static inline int scs_ratio_better(const Scs *S, const int64_t *c, int a, int b)
 }
 static int scs_cheapest_loss(Scs *S, const int64_t *c, int keep) {   // the in-C column of least loss per cost, keep excepted
     int b = -1;
-    S->work += (uint64_t)S->nc * (MEM_SEQ + 2 * MEM_LINE);
+    WORK_ADD(S, (uint64_t)S->nc * (MEM_SEQ + 2 * MEM_LINE));
     for (int p = 0; p < S->nc; p++) { int j = S->heap[p]; if (j != keep && (b < 0 || scs_ratio_better(S, c, j, b))) b = j; }
     return b;
 }
@@ -451,65 +414,101 @@ static void scs_bump_all(Scs *S) {   // +1 on every uncovered row; their columns
     for (int u = 0; u < S->nu; u++) {
         int i = S->ulist[u];
         S->w[i] += 1; S->bumps++;
+        WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE));
         for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += 1;
-        S->work += 2 * MEM_LINE + (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
     }
 }
 
-// The run on the kernel (as pfa_setcover_swap) with costs cost[n] > 0, from the cover start (n ints) or the greedy. Returns the
-// least cover cost found (best_out gets the cover), or -1 when a row has no column. stats (13) as pfa_setcover_swap's, sizes read as
-// costs.
-long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, const int64_t *cost, uint64_t seed, uint64_t budget,
-                        int64_t target, const int *start, int *best_out, double *stats) {
-    Scs S;
-    long ret = scs_open(&S, m, n, nnz, ri, cj, seed);
-    S.cpu_end = scs_cpu_end;
-    int64_t best = INT64_MAX, K = 0, greedy = 0;
-    long best_step = 0, setup = 0;
-    if (ret == 0) {
-        if (start) for (int j = 0; j < n; j++) S.inc[j] = start[j] != 0;
-        scs_rescore(&S);
-        scs_greedy(&S);
-        for (int j = 0; j < n; j++) if (S.inc[j]) K += cost[j];
-        greedy = K;
-        setup = S.work;
-        int last_out = -1;
-        for (;;) {
-            if (S.nu == 0) {
-                if (K < best) { best = K; best_step = S.step; for (int j = 0; j < n; j++) best_out[j] = S.inc[j]; S.work += (uint64_t)n * (2 * MEM_SEQ); }
-                if (best <= target) break;
-                while (K >= best && S.nc > 0) { int v = scs_cheapest_loss(&S, cost, -1); scs_remove(&S, v); K -= cost[v]; S.ts[v] = S.step; S.drops++; last_out = v; }
-                continue;
+// The incumbent and the figures to publish survive a cut anywhere in the working state.
+typedef struct {
+    int64_t best, value, greedy;
+    long best_step, start, covers, uncovered;
+    uint64_t setup;
+} ScsResult;
+
+static void scs_walk(Scs *S, const int64_t *cost, uint64_t budget, int64_t target, const int *start,
+                     int *best_out, ScsResult *R) {
+    S->limit.end = budget;
+    if (setjmp(S->limit.stop)) return;
+    if (start) for (int j = 0; j < S->n; j++) S->inc[j] = start[j] != 0;
+    scs_rescore(S);
+    if (start && !cost) { R->start = S->nc; R->covers = S->nu == 0; }
+    scs_greedy(S);
+    int64_t K = 0;
+    if (cost) { for (int j = 0; j < S->n; j++) if (S->inc[j]) K += cost[j]; }
+    else K = S->nc;
+    R->greedy = K; R->setup = S->work;
+    int last_out = -1;
+    for (;;) {
+        R->value = K; R->uncovered = S->nu;
+        if (S->nu == 0) {
+            if (K < R->best) {
+                WORK_ADD(S, (uint64_t)S->n * (2 * MEM_SEQ));
+                memcpy(best_out, S->inc, (size_t)S->n * sizeof *best_out);
+                R->best = K; R->best_step = S->step;
             }
-            if (S.work >= budget || ((S.step & 1023) == 0 && scs_late())) break;
-            int r = S.ulist[rng_below(&S.rng, S.nu)], a = -1, any = -1;
-            long ra = S.roff[r], rb = S.roff[r + 1];
-            S.work += 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + 2 * MEM_LINE);
-            for (long q = ra; q < rb; q++) {
-                int k = S.rcol[q];
-                if (k == last_out && rb - ra > 1) continue;
-                if (any < 0 || scs_ratio_better(&S, cost, k, any)) any = k;
-                if ((a < 0 || scs_ratio_better(&S, cost, k, a)) && scs_conf(&S, k)) a = k;
+            if (K <= target || !budget || (!cost && K <= 1)) break;
+            if (!cost) { scs_drop(S); K = S->nc; }
+            else while (K >= R->best && S->nc > 0) {
+                int v = scs_cheapest_loss(S, cost, -1);
+                scs_remove(S, v); K -= cost[v]; S->ts[v] = S->step; S->drops++; last_out = v;
             }
-            if (a < 0) { a = any >= 0 ? any : S.rcol[ra]; S.ccfall++; }
-            scs_add(&S, a); K += cost[a]; S.ts[a] = S.step; scs_update(&S, a);
-            while (K >= best && S.nc > 1) {
-                int v = scs_cheapest_loss(&S, cost, a);
-                if (v < 0) break;
-                scs_remove(&S, v); K -= cost[v]; S.ts[v] = S.step; last_out = v;
-            }
-            S.step++;
-            scs_bump_all(&S);
+            continue;
         }
-        ret = best == INT64_MAX ? -1 : best;
+        if (S->work >= budget || ((S->step & 1023) == 0 && scs_late())) break;
+        if (!cost) { scs_step(S); K = S->nc; continue; }
+        int r = S->ulist[rng_below(&S->rng, S->nu)], a = -1, any = -1;
+        long ra = S->roff[r], rb = S->roff[r + 1];
+        WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + 2 * MEM_LINE));
+        for (long q = ra; q < rb; q++) {
+            int k = S->rcol[q];
+            if (k == last_out && rb - ra > 1) continue;
+            if (any < 0 || scs_ratio_better(S, cost, k, any)) any = k;
+            if ((a < 0 || scs_ratio_better(S, cost, k, a)) && scs_conf(S, k)) a = k;
+        }
+        if (a < 0) { a = any >= 0 ? any : S->rcol[ra]; S->ccfall++; }
+        scs_add(S, a); K += cost[a]; S->ts[a] = S->step; scs_update(S, a);
+        while (K >= R->best && S->nc > 1) {
+            int v = scs_cheapest_loss(S, cost, a);
+            if (v < 0) break;
+            scs_remove(S, v); K -= cost[v]; S->ts[v] = S->step; last_out = v;
+        }
+        S->step++;
+        scs_bump_all(S);
+    }
+}
+
+// Minimum cover of the kernel (ri, cj), from start or the greedy. A zero budget requests the completed start alone.
+// Returns -1 for an empty row, -2 when a positive budget cannot pay for the start. Stats are steps, best cost,
+// best step, greedy cost, configuration fallbacks, drops, uncovered rows, current cost, work, start size and
+// feasibility (unit costs only), bumps and setup work.
+static long scs_exchange(int m, int n, long nnz, const int *ri, const int *cj, const int64_t *cost, uint64_t seed,
+                         uint64_t budget, int64_t target, const int *start, int *best_out, double *stats) {
+    Scs S = {0};
+    long ret = scs_open(&S, m, n, nnz, ri, cj, seed, budget);
+    S.cpu_end = scs_cpu_end;
+    ScsResult R = {.best = INT64_MAX, .start = -1, .covers = -1};
+    if (!ret) {
+        scs_walk(&S, cost, budget, target, start, best_out, &R);
+        ret = R.best == INT64_MAX ? -2 : R.best;
     }
     if (stats) {
-        stats[0] = (double)S.step; stats[1] = (double)best; stats[2] = (double)best_step; stats[3] = (double)greedy;
-        stats[4] = (double)S.ccfall; stats[5] = (double)S.drops; stats[6] = (double)S.nu; stats[7] = (double)K;
-        stats[8] = (double)S.work; stats[9] = -1; stats[10] = -1; stats[11] = (double)S.bumps; stats[12] = (double)setup;
+        double st[13] = {S.step, ret, R.best_step, R.greedy, S.ccfall, S.drops, R.uncovered, R.value, S.work,
+                         R.start, R.covers, S.bumps, R.setup};
+        memcpy(stats, st, sizeof st);
     }
     scs_close(&S);
     return ret;
+}
+
+long pfa_setcover_swap(int m, int n, long nnz, const int *ri, const int *cj, uint64_t seed, uint64_t budget, long target,
+                       const int *start, int *best_out, double *stats) {
+    return scs_exchange(m, n, nnz, ri, cj, NULL, seed, budget, target, start, best_out, stats);
+}
+
+long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, const int64_t *cost, uint64_t seed, uint64_t budget,
+                        int64_t target, const int *start, int *best_out, double *stats) {
+    return scs_exchange(m, n, nnz, ri, cj, cost, seed, budget, target, start, best_out, stats);
 }
 
 // The most columns in one connected part of the kernel of m rows and n columns given by nnz entries (ri[e], cj[e]): the parts by
