@@ -25,15 +25,13 @@ ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUT
 ROUTE_FLEET = 1.3       # depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3, the fleet the routes may use;
                         # a free fleet at least _fleet_floor's
 ROUTE_REPAIR = 2        # an infeasible result's repairs after the one at ten times the penalty, each at ten times the last
-ROUTE_COMPACT = 1       # the descent reads integer distances below 2^15 from a 16-bit copy of the matrix (the same
-                        # values); 0: the 64-bit matrix, the plain path tests/test_route.py reads to prove the copy's
-                        # routes the same on one instance
+ROUTE_COMPACT = 1       # read integer distances below 2^15 from a 16-bit copy during descent (0 uses the 64-bit matrix)
 ROUTE_TARGET = 0.2      # > 0: the penalty adapted by the loop towards this share of descents ending within the capacity
 ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are repaired
 ROUTE_INFEASIBLE = 25   # the infeasible pool's size: results over the capacity kept as parents
 ROUTE_PER = 8           # with time windows the fleet is also at least customers / ROUTE_PER + 3 (windows shorten routes)
 ROUTE_MATRIX_TW = 6000  # route() with time windows keeps the distance matrix up to this many customers (else 3000): the
-                        # greedy fleet and the window-aware candidates read it (without, restarts ran 3x slower)
+                        # greedy fleet and the window-aware candidates read it
 ROUTE_EVIDENCE = 8      # those moves (and evrp()'s search beside them) yield only once another has made this many falls
                         # of its own (_Move): with the few falls of a run they take turns
 ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from

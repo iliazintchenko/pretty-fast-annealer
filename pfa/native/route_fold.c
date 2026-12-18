@@ -20,7 +20,7 @@ static int route_late(void) {   // read before each restart, each iteration of t
     if (route_cpu_end <= 0.0) return 0;
     return cpu_now() >= route_cpu_end;
 }
-// The iterated local search's adaptive mode (pfa_route_ils), set for the next calls: its state (ILS_ADAPT doubles, kept
+// The iterated local search's adaptive mode (pfa_route_ils), set for the next calls: its state (kept
 // by the caller across calls), or NULL for the plain mode
 static _Thread_local double *route_adapt;
 void pfa_route_adapt(double *a) { route_adapt = a; }
@@ -622,9 +622,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // when its penalised cost is at most the least of the recent 30 results plus eta times their mean (exponential over
 // 30) above it. Each ruin's omega is rescaled every 30 of its uses by d over the mean count of customers whose route
 // neighbours the result changed against the current (AILS-II's distance); d falls from 30 to 15 and eta from 1 to 0.01
-// geometrically with the budget's share spent. ILS_ADAPT entries: the share spent, omega per ruin, their mean
+// geometrically with the budget's share spent. State entries in order are the share spent, omega per ruin, their mean
 // distances and uses, the results' mean and count, the least of this window and of the last, the iterations.
-#define ILS_ADAPT 12
 typedef struct { LS S; PairSt *pair; int *mark, *save, *slen, *soff, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, const double *tw, int H, int kmax, int strict, int md) {

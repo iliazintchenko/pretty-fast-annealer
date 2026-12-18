@@ -110,8 +110,7 @@ SETCOVER_SWAP_SKIPPED = [0]   # count of gated-on runs whose exchange was skippe
 SETCOVER_SWAP_FLOORED = [0]   # count of runs the gate refused on the floor alone
 SETCOVER_SWAP_LAST = [None]   # the last exchange's 13 stats (setcover_swap.c)
 SETCOVER_WSWAP = 1      # on a kernel of unequal column costs the loop gets SETCOVER_SPLIT and the weighted exchange (decision form
-                        # on cost, gain and loss per cost) the rest from the loop's cover; 0: the loop alone, the plain path
-                        # tests/test_setcover.py reads to prove the composition against a loop it builds by hand
+                        # on cost, gain and loss per cost) the rest from the loop's cover. Zero runs the loop alone.
 SETCOVER_RATE = (130, 10)  # one loop unit is RATE[0] / RATE[1] exchange units (about equal CPU)
 SETCOVER_SPLIT = (1, 4)   # the loop's share of the budget when the exchange runs: num_steps * SPLIT[0] // SPLIT[1]
 SETCOVER_PART = 0.9    # on the no-loop band, dom()'s walk searches a kernel whose largest connected part holds at most this
