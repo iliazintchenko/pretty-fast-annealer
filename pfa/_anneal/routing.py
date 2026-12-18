@@ -761,16 +761,22 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     start[1:] = np.cumsum([len(a) for a in routes])
     cu = np.array([c for a in routes for c in a] + [0], dtype=np.int32)
     am = np.array([x for a in routes for x in a.values()] + [0], dtype=np.int32)
-    os_, oc, oa = np.zeros(M + 1, dtype=np.int32), np.zeros(M * N, dtype=np.int32), np.zeros(M * N, dtype=np.int32)
+    offsets = np.empty(M + 1, dtype=np.int32)
+    visits = ctypes.POINTER(ctypes.c_int * 2)()   # packed (customer, amount) pairs
     best, done = ctypes.c_double(0.0), ctypes.c_long(0)
     nr = _lib.pfa_sdvrp_rr(N, D, dem, Q, K, nn.ravel(), M, len(routes), start, cu, am, int(min(iters, 2**62)), float(cpu_end),
-                           SDVRP_T0, SDVRP_RUIN, SDVRP_STRINGS, SDVRP_REGION, seed & (2**64 - 1), os_, oc, oa,
+                           SDVRP_T0, SDVRP_RUIN, SDVRP_STRINGS, SDVRP_REGION, seed & (2**64 - 1), offsets, ctypes.byref(visits),
                            ctypes.byref(best), ctypes.byref(done))
-    if nr == 0:
-        raise RuntimeError("sdvrp(): no delivery of every demand found")
-    assert done.value <= iters, f"sdvrp(): {done.value} iterations made of {iters}"
-    _report(done.value, per=SDVRP_ITERS, loops=False)
-    return [{int(oc[k]): int(oa[k]) for k in range(os_[r], os_[r + 1])} for r in range(nr)]
+    try:
+        if nr < 0:
+            raise MemoryError("sdvrp(): cannot allocate route storage")
+        if nr == 0:
+            raise RuntimeError("sdvrp(): no delivery of every demand found")
+        assert done.value <= iters, f"sdvrp(): {done.value} iterations made of {iters}"
+        _report(done.value, per=SDVRP_ITERS, loops=False)
+        return [dict(visits[offsets[r]:offsets[r + 1]]) for r in range(nr)]
+    finally:
+        _lib.pfa_sdvrp_free(visits)
 
 
 def _least_k(a, K):
