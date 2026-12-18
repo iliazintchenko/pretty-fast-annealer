@@ -959,9 +959,9 @@ for seed in np.random.default_rng(3).integers(1, 2**63, N):
     got[y] = got.get(y, 0) + 1
 tv = 0.5 * sum(abs(got.get(k, 0) / N - law.get(k, 0.0)) for k in set(law) | set(got))
 check("swap sep law", {"two steps' states as the exact law (total variation under 0.05)": tv < 0.05}, f"tv {tv:.4f}")
-check("swap sep gate", {"maximum diversity's shape takes it": anneal._sep_swap_is_faster(2999.0, 3000, 2, 2, 400 * 2600),
-                        "a sparse level does not": not anneal._sep_swap_is_faster(13.0, 354, 2, 2, 177 * 177),
-                        "nor a permutation (QAP)": not anneal._sep_swap_is_faster(99.0, 100, 100, 100, 4950)}, "three shapes")
+check("swap sep gate", {"maximum diversity's shape takes it": anneal._swap_kernels(2999 * 3000, 3000, 2, 2, 400 * 2600)[0],
+                        "a sparse level does not": not anneal._swap_kernels(13 * 354, 354, 2, 2, 177 * 177)[0],
+                        "nor a permutation (QAP)": not anneal._swap_kernels(99 * 100, 100, 100, 100, 4950)[0]}, "three shapes")
 
 # the exchange kernel by memory: a sparse graph on which the array step is modelled cheaper (2000 variables, about 100
 # neighbours each, one at the second value) takes the array kernel; where that kernel's n x n arrays would take more
@@ -1030,10 +1030,10 @@ finally:
 check("swap sparse kernel by memory", {"laid out where it fits": fits, "MemoryError where it would not": refused}, "n 6500, 100 values")
 # the sparse kernel's estimate counts its whole layout: on 2,000 values of one variable each, no couplings, the walk's
 # peak is 0.56 GB (measured), so at 0.5 GB of memory run() says so before allocating, and at 0.7 GB it is laid out
-sparse_faster, sep_faster = anneal._sparse_swap_is_faster, anneal._sep_swap_is_faster
+swap_costs = anneal._swap_costs
 z0, zc = sp.csr_matrix((2000, 2000)), np.ones(2000, dtype=np.int64)
 try:
-    anneal._sparse_swap_is_faster, anneal._sep_swap_is_faster = (lambda *a: True), (lambda *a: False)
+    anneal._swap_costs = lambda *a: (3., 2., 1.)
     anneal._memory = lambda: 7 * 10**8
     fits = anneal._swap_layout(z0, zc, 0.0).sparse
     anneal._memory = lambda: 5 * 10**8
@@ -1044,7 +1044,7 @@ try:
         refused = True
 finally:
     anneal._memory = memory
-    anneal._sparse_swap_is_faster, anneal._sep_swap_is_faster = sparse_faster, sep_faster
+    anneal._swap_costs = swap_costs
 check("swap sparse kernel by its whole layout", {"laid out at 0.7 GB": fits, "MemoryError at 0.5 GB": refused}, "n 2000, 2000 values")
 # the single-move trees are sized to the moves: 200 values of 513 variables, no couplings (39,800 classes: 24.6 million
 # entries; peak 4.9 GB of address space, not the 163 million leaves of classes padded to 4096, 10.8 GB) run in a process

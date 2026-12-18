@@ -14,16 +14,6 @@ from .loop import _drive
 from .run import _array, _count, _entries, _memory
 
 
-def _sparse_swap_is_faster(d, n, q, pairs):
-    """Whether a sparse exchange step is faster than an array step. The array kernel streams every pair and does O(n)
-    work besides; a sparse step has a fixed part, then refreshes (2d + 2)(q - 1) single moves, as many blocks, and
-    (2d + 2) d coupled pairs. The constants are seconds per unit of work on one core (Neoverse V2). Two values keep an
-    earlier fit (Apple M4), which leaves problems of a hundred variables or so to the array kernel."""
-    if q == 2:
-        return (2 * d + 2) * (120e-9 * (q - 1) + 18e-9 * d) < 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
-    return 580e-9 + (2 * d + 2) * (15e-9 * (q - 1) + 7e-9 * d) < 0.9e-9 * pairs + 13e-9 * n
-
-
 SWAP_SEP = 2.0   # an exchange walk takes the separable draw (pfa_anneal_swap_sep) where its step costs at most 1 /
 # SWAP_SEP of the cheaper of the array and sparse steps (the models' error band); 0: never
 SWAP_SEP_DENSE = 0.99   # and only where a variable is coupled to this share of the others or more: sparser, the
@@ -31,8 +21,9 @@ SWAP_SEP_DENSE = 0.99   # and only where a variable is coupled to this share of 
 
 
 def _swap_costs(d, n, q, held, pairs):
-    """Seconds a step of the separable draw, the array kernel and the sparse kernel take (an exponential a variable and
-    other value held, F's n q entries and a few draws; _sparse_swap_is_faster's costs), on one core (Neoverse V2)."""
+    """Estimated seconds per exchange. The separable draw scans fields and moves to other held values.
+    The array kernel streams all pairs. The sparse kernel refreshes moves and coupled pairs at both
+    endpoints and their neighbours, with mean degree d."""
     sep = 2e-6 + 4e-9 * n * (held - 1) + 1e-9 * n * q
     if q == 2:
         array = 0.32e-9 * pairs + 0.17e-9 * n * q + 10e-9 * n
@@ -41,13 +32,6 @@ def _swap_costs(d, n, q, held, pairs):
         array = 0.9e-9 * pairs + 13e-9 * n
         sparse = 580e-9 + (2 * d + 2) * (15e-9 * (q - 1) + 7e-9 * d)
     return sep, array, sparse
-
-
-def _sep_swap_is_faster(d, n, q, held, pairs):
-    """Whether a separable exchange step is SWAP_SEP times faster than the array step and the sparse one (_swap_costs),
-    on couplings of at least SWAP_SEP_DENSE n a variable (d)."""
-    sep, array, sparse = _swap_costs(d, n, q, held, pairs)
-    return bool(SWAP_SEP) and d >= SWAP_SEP_DENSE * n and SWAP_SEP * sep < min(array, sparse)
 
 
 def _swap_dense_over(count, n, sep, pairs):
@@ -84,30 +68,18 @@ def _swap_sparse_bytes(count, counts, pairs_stored):
 
 
 def _swap_kernels(count, n, q, held, pairs):
-    """The exchange kernel the walks take on n variables with `count` nonzero couplings, q values (held of them held) and
-    `pairs` pairs at different values: (sep, sparse), the separable draw where _sep_swap_is_faster, else the sparse
-    kernel where _sparse_swap_is_faster, else the array kernel; the sparse kernel where the dense one taken would not
-    fit (_swap_dense_over)."""
+    """Select the layout and price its step together. Return (separable, sparse, seconds per step)."""
     d = count / n
-    sep = _sep_swap_is_faster(d, n, q, held, pairs)
-    sparse = not sep and _sparse_swap_is_faster(d, n, q, pairs)
-    if not sparse and _swap_dense_over(count, n, sep, pairs):
-        return False, True
-    return sep, sparse
-
-
-def _swap_step_cost(problem):
-    """The modelled seconds of a step of the kernel the problem's walks take (_swap_layout's choice, _swap_costs)."""
-    n, q, held = problem.n, problem.q, int(np.count_nonzero(problem.counts))
-    count = _count(problem.A)
-    sep, array, sparse = _swap_costs(count / n, n, q, held, problem.pairs)
-    use_sep, use_sparse = _swap_kernels(count, n, q, held, problem.pairs)
-    return sep if use_sep else sparse if use_sparse else array
+    sep, array, sparse = _swap_costs(d, n, q, held, pairs)
+    use_sep = bool(SWAP_SEP) and d >= SWAP_SEP_DENSE * n and SWAP_SEP * sep < min(array, sparse)
+    if (not use_sep and sparse < array) or _swap_dense_over(count, n, use_sep, pairs):
+        return False, True, sparse
+    return use_sep, False, sep if use_sep else array
 
 
 def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
     """run() with counts, on validated input: the value of each variable. until > 0: the process CPU time at which the
-    run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_step_cost)
+    run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_kernels)
     buys fewer steps than num_steps and than RUN_FIT's gate, those steps are the budget, so the scan and restarts are
     sized to the CPU (at least one doubling of the scan)."""
     from .levels import LEVEL_MIN, RUN_LEVELS, _cut_table, _levels, _unlinked
@@ -117,11 +89,12 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
-    # on exchanges of two values whose table is not a cut's and whose scan reads the array (its work: array steps), the
-    # run is the cold move alone
-    # (whose dense couplings fit: _swap_dense_over)
-    cold = problem.q == 2 and counts.min() > 0 and not _cut_table(table) and \
-        not _sparse_swap_is_faster(_count(A) / n, n, 2, problem.pairs) and not _swap_dense_over(_count(A), n, True, problem.pairs)
+    # The two-value cold move only needs the dense couplings. Its scan is priced at the array rate.
+    cold = False
+    if problem.q == 2 and not _cut_table(table):
+        count = _count(A)
+        _, array, sparse = _swap_costs(count / n, n, 2, 2, problem.pairs)
+        cold = array <= sparse and not _swap_dense_over(count, n, True, problem.pairs)
     rng = np.random.default_rng(seed)
     if start is not None:
         start = start.astype(np.int32)
@@ -134,7 +107,8 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
         if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
             return _levels(problem, num_steps, rng, until=until, alt=_unlinked(problem)).astype(np.int64)
         if until:   # where the time left buys fewer steps than a full scan's (RUN_FIT), they are the budget
-            fits = int((until - time.process_time()) / _swap_step_cost(problem))
+            step = _swap_kernels(_count(A), n, problem.q, int(np.count_nonzero(counts)), problem.pairs)[2]
+            fits = int((until - time.process_time()) / step)
             if fits < min(num_steps, FIT_UNDER * K * W * n):
                 num_steps = max(fits, K * W * n)
         return _solve(problem, num_steps, rng, start=start, end=end).astype(np.int64)
@@ -358,7 +332,7 @@ def _swap_layout(A, counts, tabu_tenure):
     e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
     pairs = int(np.sum(n - e))
     lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, block=block)
-    lay.sep, lay.sparse = _swap_kernels(_count(A), n, q, len(order), pairs)
+    lay.sep, lay.sparse, _ = _swap_kernels(_count(A), n, q, len(order), pairs)
     if lay.sep:
         lay.A = _array(A, n)
         lay.span = _span(lay.A)
