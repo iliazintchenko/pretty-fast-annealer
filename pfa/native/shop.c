@@ -30,7 +30,6 @@ typedef struct {
                                  // unless an owner (a restart, a move of the loop) gives it one
 } Shop;
 
-static _Thread_local int shop_all_ends = 0; // 1: no front/back exclusion of N7 moves (the path is a truncated window segment); per thread
 #define SHOP_STARTS 8                       // non-delay draws the first schedule is the best of
 #define SHOP_KICK 1000                      // a random move after this many iterations without a new best (after Xie et al.)
 
@@ -42,18 +41,11 @@ static _Thread_local int shop_all_ends = 0; // 1: no front/back exclusion of N7 
 //   SHOP_C_STEP   a relink step's scan, per operation: 3 sequential, 2 lines
 //   SHOP_C_ARC    an arc distance, per operation: 2 sequential, 1 line, and 4 sequential per merge-sort level
 //   SHOP_C_GT     a Giffler-Thompson draw, per operation: 6 lines, and ceil(log2 n) lines for each heap pop and push
-//   SHOP_C_WIN    a window's entry (win_build), per operation of W: 12 sequential, 15 lines
-//   SHOP_C_WEVAL  a window's two passes (win_eval), per local operation
-//   SHOP_C_POP    a pop of the window's worklist: 11 lines; SHOP_C_CHG 28 lines more when the value changes
-//   SHOP_C_TREE   the window's max-tree, per changed value: 3 lines, and 4 lines per tree level
-//   SHOP_C_SEG    the critical segment inside a window, per operation: 5 lines, 1 sequential
 //   SHOP_C_ARCRD  the arc tabu, per ring entry read: half a line
 //   SHOP_C_ZRD    the stretch tabu, per entry read: half a line; SHOP_C_ZJOB per job compared: 2 sequential
 //   SHOP_C_REIDX  a move applied, per position re-indexed: 4 lines
 //   SHOP_C_OK     an acyclicity test of a candidate move: 4 lines
 #define SHOP_C_OK 64
-#define SHOP_C_TREE(size) (16 * (3 + 4 * (uint64_t)shop_log2(size)))
-#define SHOP_C_SEG 81
 #define SHOP_C_ARCRD 8
 #define SHOP_C_ZRD 8
 #define SHOP_C_ZJOB 2
@@ -65,10 +57,6 @@ static _Thread_local int shop_all_ends = 0; // 1: no front/back exclusion of N7 
 #define SHOP_C_STEP 35
 #define SHOP_C_ARC(n) (18 + 4 * (uint64_t)shop_log2(n))
 #define SHOP_C_GT(n) (16 * (6 + 2 * (uint64_t)shop_log2(n)))
-#define SHOP_C_WIN 252
-#define SHOP_C_WEVAL 424
-#define SHOP_C_POP 176
-#define SHOP_C_CHG 448
 static inline int shop_log2(int n) { int k = 0; while ((1 << k) < n) k++; return k; }
 // The clock's count of pfa_shop_start's `draws` Giffler-Thompson draws, each with the full pass that scores it.
 uint64_t pfa_shop_start_work(int n, int m, int draws) { return (uint64_t)draws * (SHOP_C_GT(n) + SHOP_C_PASS) * (uint64_t)n * m; }
@@ -450,7 +438,7 @@ static void shop_apply(Shop *S, ShopTabu *T, const ShopMove *M, long until, long
 }
 
 // The N7 moves of the critical path's blocks, evaluated; returns the count. moves has room for 4 * path length.
-static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves, int *work) {
+static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves, int *work, int truncated) {
     int nm = 0, i = 0;
     const ShopN7 V = shop_n7(S);
     while (i < plen) {
@@ -461,7 +449,7 @@ static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves,
             const int *blk = path + i, pb = S->pos[blk[0]];
             // Nowicki and Smutnicki: a change at the front of the path's first block or at the back of its last block
             // cannot shorten the path, so those are left out (both allowed when the path is one block)
-            const int front = shop_all_ends || i > 0 || j == plen - 1, back = shop_all_ends || j < plen - 1 || i == 0;
+            const int front = truncated || i > 0 || j == plen - 1, back = truncated || j < plen - 1 || i == 0;
             if (len >= SHOP_PRICED) n7_price_block(&V, blk, len, S->runs, S->apc);
             for (int t = 1; t < len - 1; t++) {   // inner operations to the front and to the back
                 if (front && n7_ok_before(&V, blk[0], blk[t]))
@@ -483,7 +471,6 @@ static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves,
 // The critical segment inside W through the operation x (the one with the largest r + p + q in W): back along
 // head-attaining predecessors and forward along tail-attaining successors while they stay in W. path_out in order.
 static int shop_segment_in(const Shop *S, int x, int stamp, int *path_out) {
-    // (counted by the caller, SHOP_C_SEG per operation of the segment)
     int len = 0, y = x;
     while (y >= 0) {   // backwards
         path_out[len++] = y;
@@ -578,7 +565,6 @@ static inline void win_link_mach(const Shop *S, Win *W, int i, int o) {   // the
 // The window's local arrays from the global state (the job links, the machine links, the values).
 static void win_build(const Shop *S, Win *W) {
     const int stamp = W->stamp;
-    *S->work += SHOP_C_WIN * (uint64_t)W->ns;
     for (int i = 0; i < W->ns; i++) {
         int o = W->set[i], jp = shop_jp(S, o), js = shop_js(S, o);
         W->lr[i] = S->r[o]; W->lq[i] = S->q[o]; W->lp[i] = S->dur[o];
@@ -595,7 +581,6 @@ static inline int win_tail(const Win *W, int i) { int a = W->ljs[i] >= 0 ? W->lq
 // tree built from the result. Returns max of r + p + q, or -1 on a cycle.
 static int win_eval(Shop *S, Win *W, int *indeg, int *topo) {
     const int ns = W->ns;
-    *S->work += SHOP_C_WEVAL * (uint64_t)ns;
     for (int pass = 0; pass < 2; pass++) {
         int head = 0, tail = 0;
         for (int i = 0; i < ns; i++) { indeg[i] = pass ? (W->ljs[i] >= 0) + (W->lms[i] >= 0) : (W->ljp[i] >= 0) + (W->lmp[i] >= 0); if (!indeg[i]) topo[tail++] = i; }
@@ -626,9 +611,8 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
     for (int p = pb; p <= hi; p++) { int o = op[sq[p]]; if (S->mark[o] == stamp) { int i = W->loc[o]; wq_push(&W->q, W->lr[i], i); } }
     while (W->q.n) {   // a successor is queued only when its head will change (its new value read at once, two loads)
         int i = wq_pop(&W->q), h = win_head(W, i);
-        W->pops++; *S->work += SHOP_C_POP;
+        W->pops++;
         if (h == W->lr[i]) continue;
-        *S->work += SHOP_C_CHG;
         W->lr[i] = h; S->r[W->set[i]] = h; (*nheads)++;
         if (W->cst[i] != W->cver) { W->cst[i] = W->cver; W->chg[W->nchg++] = i; }
         int a = W->ljs[i], b = W->lms[i];
@@ -638,16 +622,14 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
     for (int p = lo; p < pb + len; p++) { int o = op[sq[p]]; if (S->mark[o] == stamp) { int i = W->loc[o]; wq_push(&W->q, W->lq[i], i); } }
     while (W->q.n) {
         int i = wq_pop(&W->q), h = win_tail(W, i);
-        W->pops++; *S->work += SHOP_C_POP;
+        W->pops++;
         if (h == W->lq[i]) continue;
-        *S->work += SHOP_C_CHG;
         W->lq[i] = h; S->q[W->set[i]] = h; (*ntails)++;
         if (W->cst[i] != W->cver) { W->cst[i] = W->cver; W->chg[W->nchg++] = i; }
         int a = W->ljp[i], b = W->lmp[i];
         if (a >= 0 && win_tail(W, a) != W->lq[a]) wq_push(&W->q, W->lq[a], a);
         if (b >= 0 && win_tail(W, b) != W->lq[b]) wq_push(&W->q, W->lq[b], b);
     }
-    *S->work += SHOP_C_TREE(W->tree.size) * (uint64_t)W->nchg;
     for (int c = 0; c < W->nchg; c++) { int i = W->chg[c], x = W->tree.size + i; W->tree.val[x] = W->lr[i] + W->lp[i] + W->lq[i]; wt_up(&W->tree, x); }
 }
 
@@ -669,10 +651,8 @@ static void win_recompute(Shop *S, Win *W, int k, int pb, int len, long *nheads,
 // CPU deadline or after `iters` iterations, at the lower bound (the longest job, the most loaded machine), or
 // after a whole sweep without an iteration (no window had a move: the state, tabu and stream are unchanged, so every
 // later sweep is the same). seq_io: the trajectory (in and out); best_seq: the best; t0_io: the sweep
-// position carried across calls. stats (17): iterations, moves evaluated, windows searched, mismatches at the sweep
-// assertion, sweeps, new bests, |W| summed, the start's makespan, heads changed, tails changed, 0, 0,
-// windows left by the iteration cap, 0, windows skipped (the path jumps them), worklist pops,
-// exhausted (1: no later call can lower the best).
+// position carried across calls. Windows count iterations, independent of the relinking clock.
+// stats[0] iterations, [3] sweep mismatches, [8..9] heads and tails changed, [15] queue pops, [16] exhausted.
 int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io, double deadline, long iters, uint64_t seed,
                       int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
     Shop *S = shop_new(n, m, mach, dur, seq_io);
@@ -688,7 +668,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     wq_init(&W.q, S->cmax, N);
     { int size = 1; while (size < N) size <<= 1; W.tree.val = malloc(sizeof(int) * 2 * size); W.tree.op = malloc(sizeof(int) * 2 * size); }
     int best = S->cmax;
-    long st[17] = {0}; st[7] = S->cmax;
+    long st[17] = {0};
     long lb = 0;   // the lower bound: the longest job, the most loaded machine
     {
         long *load = calloc(m, sizeof(long));
@@ -707,7 +687,6 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     long since = 0, it = 0;
     typedef struct { int k, from, to; } Undo;   // a move as applied, absolute positions on the machine
     long ulen = 0, ucap = 1 << 16; Undo *ulog = malloc(sizeof(Undo) * ucap);
-    shop_all_ends = 1;
     double top = S->cmax - width > 0 ? S->cmax - width : 0;
     double T0 = (t0_io && *t0_io > 0 && *t0_io < S->cmax) ? *t0_io : top;   // the sweep continues where the previous call left it
     for (;;) {
@@ -741,16 +720,13 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
         W.ns = ns; W.stamp = stamp;
         int cmW = 0;
         if (ns > 0) { win_build(S, &W); cmW = win_eval(S, &W, S->indeg, S->topo); }
-        if (cmW < 0) { shop_all_ends = 0; shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); free(W.set); free(W.loc); free(W.cst); free(W.chg); free(lbuf); wq_free(&W.q); free(W.tree.val); free(W.tree.op); free(ulog); return -2; }
+        if (cmW < 0) { best = -2; goto cleanup; }
         if (ns > 0 && cmW > K) {
-            st[2]++; st[6] += ns;
             int wbest = cmW; long widle = 0, wi = 0;
             for (; wi < win_iters && widle < win_idle; wi++, it++) {
                 if (it >= iters || ((it & 255) == 0 && deadline && cpu_now() >= deadline)) break;
                 int plen = shop_segment_in(S, W.tree.op[1], stamp, path);
-                *S->work += SHOP_C_SEG * (uint64_t)plen;
-                int nm = shop_moves(S, path, plen, moves, work);
-                st[1] += nm;
+                int nm = shop_moves(S, path, plen, moves, work, 1);
                 if (nm == 0) break;
                 int pick = -1, bestest = 0, ties = 0, admissible = 0;
                 for (int i = 0; i < nm; i++) {
@@ -771,19 +747,17 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
                 int cmW2 = W.tree.val[1];
                 long cm = cmW2 > K ? cmW2 : K;
                 S->cmax = (int)cm;
-                if (cm < best) { best = (int)cm; ulen = 0; since = 0; st[5]++; } else since++;   // the log restarts at a new best
+                if (cm < best) { best = (int)cm; ulen = 0; since = 0; } else since++;
                 if (cmW2 < wbest) { wbest = cmW2; widle = 0; } else widle++;
                 st[0]++;
                 if (best <= lb) { done = 1; break; }
             }
-            if (wi >= win_iters) st[12]++;
-        } else if (ns > 0) st[14]++;
+        }
         if (T0 <= 0) {   // the sweep wraps: everything exact again, the tracked makespan asserted
             int tracked = S->cmax;
             if (!shop_eval(S)) break;
             if (S->cmax != tracked) st[3]++;
             if (S->cmax < best) best = S->cmax;
-            st[4]++;
             top = S->cmax - width > 0 ? S->cmax - width : 0;
             T0 = top;
             if (best <= lb || it == it_wrap) done = 1;   // at the bound, or a whole sweep without an iteration
@@ -792,7 +766,6 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     }
     if (t0_io) *t0_io = T0;
 #undef WIN_OUT
-    shop_all_ends = 0;
     memcpy(seq_io, S->seq, sizeof(int) * N);
     memcpy(best_seq, S->seq, sizeof(int) * N);
     for (long u = ulen - 1; u >= 0; u--) {   // the best: the moves since it undone in reverse (the job at `to` back to `from`)
@@ -802,6 +775,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     }
     st[15] = W.pops; st[16] = done;
     if (stats) memcpy(stats, st, sizeof(st));
+cleanup:
     shop_free(S); shop_tabu_free(T); free(path); free(work); free(moves); free(W.set); free(W.loc); free(W.cst); free(W.chg); free(lbuf); wq_free(&W.q); free(W.tree.val); free(W.tree.op); free(ulog);
     return best;
 }
@@ -844,7 +818,7 @@ static int shop_search_run(ShopSearch *X, uint64_t until) {
     for (; since < X->cutoff; it++) {
         if (*S->work >= until) { ended = 0; break; }
         int plen = shop_critical(S, path);
-        int nm = shop_moves(S, path, plen, moves, work);
+        int nm = shop_moves(S, path, plen, moves, work, 0);
         if (nm == 0) break;
         int pick = -1, bestest = 0, ties = 0, admissible = 0;
         shop_z_view(T->Z, it, &X->V);
