@@ -99,7 +99,19 @@ static void scs_delete(Scs *S, int j) {
     S->heap[p] = last; S->hpos[last] = p;
     scs_up(S, p); scs_down(S, S->hpos[last]);
 }
-static void scs_update(Scs *S, int j) { int p = S->hpos[j]; WORK_ADD(S, MEM_LINE); scs_up(S, p); scs_down(S, S->hpos[j]); }
+// A lower score or a later stamp can only sink a column. A higher score can only lift it.
+// Charge the single failed comparison in the other direction when the neighbour exists.
+static void scs_update(Scs *S, int j) {
+    int p = S->hpos[j];
+    WORK_ADD(S, MEM_LINE);
+    if (p) WORK_ADD(S, 3 * MEM_LINE);
+    scs_down(S, p);
+}
+static void scs_raise(Scs *S, int j) {
+    WORK_ADD(S, MEM_LINE);
+    scs_up(S, S->hpos[j]);
+    if (S->hpos[j] < S->nc / 2) WORK_ADD(S, 4 * MEM_LINE);
+}
 static void scs_build(Scs *S) {
     S->nc = 0;
     WORK_ADD(S, (uint64_t)S->n * (2 * MEM_SEQ));
@@ -139,7 +151,7 @@ static void scs_add(Scs *S, int j) {
             for (long q = a; q < b; q++) { int k = S->rcol[q]; if (k != j) S->sc[k] -= S->w[i]; }
         } else if (c == 1) {   // its lone coverer no longer loses i if it leaves
             int k = (int)S->csum[i];
-            S->sc[k] += S->w[i]; WORK_ADD(S, MEM_LINE); scs_update(S, k);
+            S->sc[k] += S->w[i]; WORK_ADD(S, MEM_LINE); scs_raise(S, k);
         }
         S->cnt[i] = c + 1; S->csum[i] += j; S->rtouch[i] = S->ev;
     }
