@@ -65,7 +65,7 @@ typedef struct {
     unsigned shift;
     // the result
     uint8_t *best; uint64_t best_cost; int status;  // 0 optimum, 1 feasible, 3 infeasible
-    uint64_t total_flips, best_flip, budget, tries; double best_time;
+    uint64_t total_flips, budget, tries; double best_time;
     uint64_t work, work_end, best_work;             // the work counted (MS_W_*), ms_go's limit on it, the work at the best
     uint64_t run_end;              // the run's end in this count (UINT64_MAX: none): a try's start is not begun past it
     uint64_t slice_end;            // the end of the caller's slice in this count (UINT64_MAX: none): likewise
@@ -183,7 +183,7 @@ static int ms_done(const MS *S) { return S->status == 0 || (S->nfh == 0 && S->nf
 static int ms_update_result(MS *S, int infeasible) {
     if (!infeasible && S->cost < S->best_cost) {
         memcpy(S->best, S->val, S->n);
-        S->best_cost = S->cost; S->best_flip = S->total_flips; S->best_time = wall_now() - S->t0; S->best_work = S->work;   // the time: reported only
+        S->best_cost = S->cost; S->best_time = wall_now() - S->t0; S->best_work = S->work;   // the time: reported only
         S->status = S->cost == 0 ? 0 : 1;
         if (S->on_best) S->on_best(S->on_ctx, (int64_t)S->cost);
         return 1;
@@ -838,13 +838,9 @@ static uint64_t ms_jump_pass(const MS *S, const uint8_t *x) {
 }
 // work_end: flipping one by one stops once the count has passed it (UINT64_MAX: none), returning 0 with the state
 // whole but not at x and the best as it was; returns 1 once at x.
-static int ms_jump(MS *S, const uint8_t *x, uint64_t work_end) {
-    // the differing variables are flipped one by one when their occurrences are few against a pass over the formula
-    // (the flip counts and stamps are left as they were), else the state is rebuilt from x
-    uint64_t occ = 0, nd = 0;
-    for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) { nd++; occ += (uint64_t)(S->voff[v + 1] - S->voff[v]); }
-    MS_WORK(S, SCAN, (uint64_t)S->n);
-    if (!S->hard && 2 * (MS_W_FLIP * nd + 2 * MS_W_OCC * occ) < MS_W_PASS * (uint64_t)S->off[S->m]) {
+static int ms_jump(MS *S, const uint8_t *x, uint64_t pass, uint64_t work_end) {
+    MS_WORK(S, SCAN, (uint64_t)S->n);   // charge the scan in ms_jump_pass only once the move is accepted
+    if (!pass) {
         for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) {
             if (S->work > work_end) return 0;
             uint64_t st = S->stamp ? S->stamp[v] : 0;

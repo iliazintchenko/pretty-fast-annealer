@@ -6,11 +6,11 @@
 // leaves a filler word behind it, so the arena can still be walked. Every literal has the list of the clauses holding
 // it, in one pool; a list that outgrows its place moves to the pool's end. Dead clauses leave the lists when a list
 // is next read; cnt holds the live count.
-// A variable is eliminated when the resolvents of its clauses on it that hold no variable both ways are no more than
-// the clauses (plus el_grow), none longer than el_len: the clauses die, the resolvents are added. The variable of
-// least product of its two counts first; a variable whose counts changed is tried again. A frozen variable (one of a
-// soft clause) is never eliminated. A clause c just added or shortened is checked against the clauses of its least
-// occurring variable: one that holds all of c dies, one that holds all of c but one literal negated loses that literal.
+// Elimination replaces a variable's clauses with their non-tautological resolvents only if the clause count does
+// not grow and no resolvent exceeds el_len literals. Try the least product of the two occurrence counts first,
+// retrying a variable when its counts change. Variables in soft clauses are frozen and never eliminated.
+// Check a new or shortened clause c against the clauses of its least frequent variable. A clause containing all
+// of c dies. One containing all of c with one literal negated loses that literal.
 // The work is counted in literals read and written (ticks; the loop charges them to its clock) and stops at el_effort
 // times the formula's literals and clauses and at el_cap whatever the size, or earlier when a stretch of it equal to
 // the formula's size has removed fewer than one variable in el_yield.
@@ -35,11 +35,7 @@
 #define EL_QUEUED 2u               // waiting for the backward check
 #define EL_SHIFT 2
 #define EL_FILL UINT32_MAX         // the word a removed literal leaves; no header has this value
-#define EL_BVE 1                   // mode: elimination
-#define EL_SUB 2                   // backward subsumption and self-subsuming resolution
-#define EL_EQ 4                    // equivalent-literal substitution
 
-static const int el_grow = 0;         // clauses an elimination may add
 static const int el_len = 100;         // the longest resolvent
 static const int el_pairs = 2000;      // pairs of clauses tried for one variable, beyond its clauses
 static const int el_occ = 100;         // the most clauses either literal of an eliminated variable may be in, unless the other is in none
@@ -221,7 +217,7 @@ static int el_try(EL *E, int v) {
     if (np && nn && (np > (uint32_t)el_occ || nn > (uint32_t)el_occ)) return 0;
     el_clean(E, p); el_clean(E, q);
     const uint32_t *P = E->pool + E->occ[p].at, *N = E->pool + E->occ[q].at;   // the pool stays until the resolvents are added
-    uint64_t limit = (uint64_t)np + nn + (uint64_t)el_grow, count = 0, lp = 0, ln = 0;
+    uint64_t limit = (uint64_t)np + nn, count = 0, lp = 0, ln = 0;
     uint32_t longest = 0;
     for (uint32_t i = 0; i < np; i++) { uint32_t k = E->arena[P[i]] >> EL_SHIFT; lp += k; if (k > longest) longest = k; }
     for (uint32_t j = 0; j < nn; j++) { uint32_t k = E->arena[N[j]] >> EL_SHIFT; ln += k; if (k > longest) longest = k; }
@@ -410,7 +406,7 @@ static void el_backward(EL *E, uint32_t c) {
 // ---- the interface ----------------------------------------------------------------------------------------------
 // The hard clauses 0..nh-1 of off/lits (no clause empty or with a variable twice) preprocessed; frozen[v] set: v is
 // never eliminated (the array is kept and freed by el_free).
-static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, int mode, uint64_t end_ticks) {
+static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, uint64_t end_ticks) {
     EL *E = calloc(1, sizeof *E);
     E->n = n; E->ok = 1; E->frozen = frozen;
     size_t n1 = (size_t)n + 1;
@@ -449,8 +445,8 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
 
     E->sub = 0;   // the clauses the first propagation shortens are not queued for the backward check
     el_propagate(E);
-    E->sub = (mode & EL_SUB) != 0;
-    if (E->ok && (mode & EL_BVE)) {
+    E->sub = 1;
+    if (E->ok) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
     }
     int64_t open = E->ntouched;   // the variables the substitution could replace (the touch's count): it is made only if
@@ -459,7 +455,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
         // a round: the substitution, then the elimination and the backward checks; the next round only if this one's
         // substitution replaced a variable
         el_propagate(E);
-        int64_t got = (mode & EL_EQ) && E->ok && lits0 >= el_eqlits && open * el_yield >= n ? el_equiv(E, round ? el_yield : el_eqshare) : 0;
+        int64_t got = E->ok && lits0 >= el_eqlits && open * el_yield >= n ? el_equiv(E, round ? el_yield : el_eqshare) : 0;
         if (round && !got) break;
         check_at = 0;
         while (E->ok && E->ticks < E->budget && E->ticks <= E->end_ticks) {
@@ -471,7 +467,6 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
                 continue;
             }
             E->nq = E->qat = 0;
-            if (!(mode & EL_BVE)) break;
             if (E->ticks - E->sub_ticks >= check_at) {   // a stretch of work the size of the formula, the backward checks not counted: it must have removed one variable in el_yield
                 int64_t removed = E->eliminated + E->fixed;
                 if (check_at && (removed - check_removed) * el_yield < n) break;

@@ -47,7 +47,6 @@
 #define LP_W_ELIM 4                // a literal read by the preprocessing (its ticks)
 #define LP_GEO 100000              // the flip trajectory: the shortest try in flips,
 #define LP_TRY 10000000            // the longest
-#define LP_ELIM (EL_EQ | EL_BVE | EL_SUB)   // the preprocessing's mode
 #define LP_F_FLIP 1                // flags: the flip side alone after the first model
 #define LP_F_CD 2                  // the conflict-driven side alone
 #define LP_F_ASIS 4                // the soft clauses as given (no relaxation read back as a soft clause) and the passes' unweighted rules
@@ -519,7 +518,7 @@ static int lp_flip_take(void *ctx) {
     else if ((uint64_t)P->best < S->best_cost) {
         uint64_t pass = ms_jump_pass(S, P->bx);   // by a pass: declined when it cannot end before the run's end
         if (pass && pass > lp_left(P)) taken = 0;
-        else if (ms_jump(S, P->bx, lp_end_at(P, S->work))) P->jumps++;
+        else if (ms_jump(S, P->bx, pass, lp_end_at(P, S->work))) P->jumps++;
         else P->ended = 1;   // its flips cut at the run's end: the trajectory is not at the best, and the run is over
     }
     P->t_flip += lp_wall(P) - t;
@@ -779,7 +778,7 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
             free(xoff); free(xlits);
         }
         if (!lp_spent(P)) {
-            E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, LP_ELIM, lp_left_in(P, LP_W_ELIM));
+            E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, lp_left_in(P, LP_W_ELIM));
             P->kn = E->kn; P->lwork += LP_W_ELIM * E->ticks;
         }
         free(hoff); free(hlits);
