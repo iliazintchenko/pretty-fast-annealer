@@ -466,9 +466,9 @@ def _lp_dives(node, ub, found, rng):
 
 def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
     """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice, or
-    end() (read after each node) is true; ub(best) gives the pruning bound from the run's best; draw: _lp_tree's rng
-    (its random dives). done() is called when the tree is searched whole; once the search ends the move is stalled and
-    takes each slice whole at once."""
+    end() (read after each node) is true. A node may set node.refused when its next operation would pass node.limit,
+    the run's end in LP work. ub(best) gives the pruning bound from the run's best; draw: _lp_tree's rng
+    (its random dives). done() is called when the tree is searched whole. An exhausted tree is stalled."""
     st = {"be": np.inf, "bx": None, "gen": None}
 
     def found(e, x):
@@ -480,7 +480,8 @@ def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
         st["run"] = e
         if st["gen"] is None:
             st["gen"] = _lp_tree(node, lambda: ub(min(st["run"], st["be"])), found, draw)
-        w0 = work()
+        w0, cap = work(), _lib.pfa_cap_get()
+        node.limit, node.refused = (w0 + int(cap / scale) if cap >= 0 else None), False
         while not st.get("end") and (work() - w0) * scale < left:
             try:
                 next(st["gen"])
@@ -488,17 +489,20 @@ def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
                 st["end"] = True
                 if done is not None and whole.value:
                     done()
+            if node.refused:
+                _lib.pfa_cap_refuse()
+                break
             if end is not None and end():
                 break
-        w = max(1, left if st.get("end") else int((work() - w0) * scale))
+        w = int((work() - w0) * scale)
+        _lib.pfa_cap_count(w)
         return (st["be"], st["bx"], w) if st["be"] < e else (e, x, w)
     return _Move(go, cut=True, stalled=lambda: st.get("end", False), own=lambda: own[0])
 
 
 def _idle(m):
-    """A move that does nothing (its slot beside a tree in lanes other than the first), stalled, each slice taken whole at
-    once; own() read from m."""
-    return _Move(lambda e, x, rng, left: (e, x, max(1, left)), cut=True, stalled=lambda: True, own=m.own)
+    """The vacant tree slot in a later lane. Its own best is the walk's."""
+    return _Move(lambda e, x, rng, left: (e, x, 0), cut=True, stalled=lambda: True, own=m.own)
 
 
 def _perm_fold(pre):

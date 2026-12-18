@@ -280,13 +280,23 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
 
     done = np.zeros(1, dtype=np.int32)
 
-    def simplex(f, *a):   # pfa_lp_primal or _dual (a: its steep), BIN_LP_CHUNK pivots a call, Bland's rule after 2m;
-        it = 0              # False when given up (8m pivots, or no pivot only by rounding: the LP is bounded and zero
-        while it < 8 * m:   # prices are feasible)
+    def fits(cost, count=1):
+        """How many pivots or pricing tables fit in the tree's remaining LP work."""
+        if node.limit is not None:
+            count = min(count, (node.limit - work[0]) // cost)
+            node.refused = count == 0
+        return count
+
+    def simplex(f, *a):   # Bland's rule after 2m pivots, stop after 8m to bound the cost of degeneracy
+        it = 0
+        cost = st["R"] * (m + 1) + BIN_LP_CALL
+        while it < 8 * m:
+            chunk = fits(cost, min(BIN_LP_CHUNK, 8 * m - it))
+            if not chunk: return False
             k = f(st["buf"], st["R"], m + 1, st["lab_b"], st["lab_n"], st["row_of"], st["col_of"], it, 2 * m,
-                  min(BIN_LP_CHUNK, 8 * m - it), *a, done)
+                  chunk, *a, done)
             it += int(done[0])
-            work[0] += int(done[0]) * (st["R"] * (m + 1) + BIN_LP_CALL)
+            work[0] += int(done[0]) * cost
             if k: return k > 0
             if late(): return False
         return False
@@ -317,7 +327,9 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
                                    # Farley's bound and the LP round up alike); (Farley's bound, False: gave up)
         cap = np.ascontiguousarray(np.minimum(dem, C // sz), dtype=np.int64)
         lb, pc, al = 0.0, None, BIN_LP_SMOOTH if cold[0] else 0.0
+        cost = m * (C + 1) + BIN_LP_CALL
         while left[0] > 0 and not late():
+            if not fits(cost): return lb, False
             left[0] -= 1
             p = np.zeros(m)
             b = st["row_of"] >= 0
@@ -325,7 +337,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
             q = p if pc is None or al == 0 else al * pc + (1 - al) * p
             a = np.zeros(m, dtype=np.int64)
             K = _lib.pfa_lp_knap(m, sz, q, cap, C, a)
-            work[0] += m * (C + 1) + BIN_LP_CALL
+            work[0] += cost
             if float(dem @ q) / max(K, 1.0) > lb: lb, pc = float(dem @ q) / max(K, 1.0), q
             if not whole and np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
             if a @ p <= 1.0 + 1e-6:   # no pattern prices out at the LP's prices: optimal, else priced again nearer them
@@ -334,10 +346,12 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
                 continue
             al = BIN_LP_SMOOTH if cold[0] else 0.0
             add(a)
-            for t in range(BIN_LP_MORE if q is not p else 0):   # smoothed: the best at the LP's own prices (Farley's
-                b = np.zeros(m, dtype=np.int64)                     # bound by them too), then over the sizes in none so far
+            # Smoothed pricing also tries the LP's own prices, then the sizes unused so far.
+            for t in range(BIN_LP_MORE if q is not p else 0):
+                if not fits(cost): return lb, False
+                b = np.zeros(m, dtype=np.int64)
                 K = _lib.pfa_lp_knap(m, sz, p, cap, C, b)
-                work[0] += m * (C + 1) + BIN_LP_CALL
+                work[0] += cost
                 if t == 0 and float(dem @ p) / max(K, 1.0) > lb: lb, pc = float(dem @ p) / max(K, 1.0), p
                 if K <= 1.0 + 1e-6 or (b == a).all(): break
                 add(b)
@@ -387,6 +401,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
         ok = primal()
         more, ok = solve(res) if ok else (0.0, False)
         if not ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
+            if node.refused: return None
             x = used()
             seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
             ok = build(res, [a for a in seeds if a.any()])
@@ -416,6 +431,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
             if x[r] > 1e-6 and ((key(r), 1),) not in kids: kids.append(((key(r), 1),))
         return bound, kids, None
 
+    node.limit, node.refused = None, False
     ok = build(d, [])
     lb, ok = solve(d) if ok else (0.0, False)
     root = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in st.items()}
@@ -930,7 +946,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     first best, which the walks' folds take. When the dive is above the goal, the root LP is solved on toward its
     optimum and _bin_cover packs at the goal from the patterns whose reduced cost fits the gap (both within
     BIN_COVER of cpu_limit and the run's end); a cover found is the first best. The first lane also holds, ahead of its walk (which
-    first runs BIN_WALK_FIRST of a nominal second before the loop), a tree over the dives (_lp_tree): a node's
+    first runs up to BIN_WALK_FIRST of a nominal second within num_steps), a tree over the dives (_lp_tree): a node's
     children fix the LP's whole patterns together, else one bin of one of its BIN_DIVE_TRY most used; a node whose
     rest first fit decreasing packs at its bound is a leaf; a node is pruned once its fixed bins plus its rest's LP
     bound rounded up reach the run's best; from its pass TREE_DIVE_FROM the tree gives way to random dives from the
@@ -1020,8 +1036,12 @@ class _BinAssign(_Assign):
         self.unit = BIN_UNIT
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the tabu search and the fold
-        return _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, k % 2,
-                                int(self.goal), BIN_PACK, BIN_RISE)
+        refused = _lib.pfa_cap_refused()
+        h = _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, k % 2,
+                             int(self.goal), BIN_PACK, BIN_RISE)
+        if not k and self.tree is not None and _lib.pfa_cap_refused() == refused:
+            _lib.pfa_bin_slice(h, int(BIN_UNIT * BIN_WALK_FIRST))
+        return h
 
     def best(self, h):
         bx = np.empty(self.n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
@@ -1040,8 +1060,6 @@ class _BinAssign(_Assign):
         return [_idle(mv[0])] + mv if k else [self.tree()] + mv
 
     def first(self, hs):
-        if self.tree is not None:   # the tree's slices run long: a short walk first
-            _lib.pfa_bin_slice(hs[0], int(BIN_UNIT * BIN_WALK_FIRST))
         b0, x = self.best(hs[0])
         e = float(b0)
         if self.dive is not None and self.dive.max() + 1 < e:   # the LP's dive

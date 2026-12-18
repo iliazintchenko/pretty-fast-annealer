@@ -55,6 +55,24 @@ for s in range(3):
     assert k == 40, f"a perfect packing of 40 bins: {k}"
 print("perfect packings: 40 bins on 3 of 3")
 
+# The first packing uses three bins. Dropping one scans the three items and tries both remaining bins.
+for steps, target, spent, why in ((1, 1, 0, "num_steps"), (10, 3, 5, "target")):
+    books = {}
+    k, x = pfa.binpack([6, 6, 6], 10, num_steps=steps, target=target, books=books)
+    check([6, 6, 6], 10, k, x)
+    assert spent == books["spent"] == books["record"]["spent"] == books["walks"][0]["work"], books
+    assert books["record"]["why"] == why, books
+
+# A short initial walk can end just before the tree, leaving too little work for one LP pivot.
+w = np.random.default_rng(44).integers(10, 60, 40)
+opening = int(pfa.anneal.BIN_UNIT * pfa.anneal.BIN_WALK_FIRST)
+for steps in (200_003, opening + 500):
+    books = {}
+    k, x = pfa.binpack(w, 100, num_steps=steps, seed=1, target=1, books=books)
+    check(w, 100, k, x)
+    assert 0 < books["spent"] == books["record"]["spent"] <= steps, books
+    assert books["record"]["why"] == "num_steps", books
+
 # num_steps: no tabu iteration, fold or drop past it once a first packing is held (first fit decreasing's 14 units
 # of work here, a full iteration 68)
 for steps in (15, 100, 1000):

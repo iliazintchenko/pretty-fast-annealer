@@ -429,7 +429,7 @@ static void bin_pstep(Bin *B) {
 // first fit decreasing, then drops while the overflow is zero
 void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trange, int partial, int goal, int pack, int rise) {
     Bin *B = calloc(1, sizeof(Bin));
-    B->end = LONG_MAX;   // the construction is the walk's first state: no end
+    B->end = cap_open(0);   // first fit decreasing is feasible before the first drop
     B->goal = goal; B->partial = partial != 0; B->pack = pack; B->rise = rise;
     if (B->partial) {
         int m = n < BIN_PACK_MAX ? n : BIN_PACK_MAX, npair = m * (m - 1) / 2 + 1;
@@ -462,6 +462,7 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
     B->kb = B->k + 1;
     B->F = 0;
     bin_found(B);   // partial: kb = k, then bins emptied into the trash
+    cap_close(B->work); B->end = LONG_MAX;
     return B;
 }
 
@@ -741,8 +742,6 @@ int pfa_bin_slice(void *h, long left) {
     const long w0 = B->work, until = B->work + (left > 0 ? left : 1);
     B->end = cap_open(w0); B->stop = 0;
     while (B->work < until && !B->stop && B->k > 1 - B->partial && B->kb > B->goal) bin_step(B);
-    if (B->kb > B->goal && !B->stop && B->work < until)   // one bin left: nothing to do
-        B->work = until < B->end ? until : B->end;
     cap_close(B->work - w0); B->end = LONG_MAX;
     return B->kb;
 }
