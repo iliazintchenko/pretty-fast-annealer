@@ -1361,7 +1361,7 @@ int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
 // and list (aoff, n + 1; aids), and the part kept aside: lost = (its value, its vertex, its list's length), its list
 // lids.
 static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term0,
-                     const int64_t *pz0, int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv,
+                     const int64_t *pz0, const uint8_t *fixed0, int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv,
                      int64_t *rw, int *coff, int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost,
                      int *lids) {
     // edges: a pool of m + merges; each with ends, weight, alive, its list as a linked list of input ids
@@ -1371,6 +1371,7 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
     int *nx = malloc(sizeof(int) * (m + 1));
     int ne = m;
     uint8_t *term = malloc(n + 1); memcpy(term, term0, n);
+    uint8_t *fx = NULL; if (fixed0) { fx = malloc(n + 1); memcpy(fx, fixed0, n); }
     int64_t *pz = NULL, lbest = -1; int *ah = NULL, *at = NULL, lv = -1, lh = -1, lt = -1;
     if (pz0) { pz = malloc(sizeof(int64_t) * n); ah = malloc(sizeof(int) * n); at = malloc(sizeof(int) * n);
                for (int v = 0; v < n; v++) { pz[v] = pz0[v]; ah[v] = at[v] = -1; } }
@@ -1439,6 +1440,54 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
             // compact a list grown long with dead entries
             for (int z = 0; z < 2; z++) { int u = z ? b : a; if (an[u] > 2 * dg[u] + 8) { int c = 0; for (int i = 0; i < an[u]; i++) if (al[al_[u][i]]) al_[u][c++] = al_[u][i]; an[u] = c; } }
         }
+        // with fixed vertices (in every tree below the bound), the nearest-vertex test: a fixed t's lightest edge
+        // t-u (c1, the next lightest c2) is in some optimal tree when u is fixed or a path from u avoiding t reaches
+        // another fixed vertex within c2 - c1; t then joins u (u takes t's other edges, the lighter of two parallel
+        // ones kept, and t's prize less the edge)
+        for (int t = 0; fx && t < n; t++) {
+            if (!va[t] || !fx[t] || dg[t] < 2) continue;
+            int e1 = -1; int64_t c1 = INT64_MAX, c2 = INT64_MAX;
+            for (int i = 0; i < an[t]; i++) { int e = al_[t][i]; if (!al[e]) continue;
+                if (w[e] < c1) { c2 = c1; c1 = w[e]; e1 = e; } else if (w[e] < c2) c2 = w[e]; }
+            int u = eu[e1] == t ? ev[e1] : eu[e1], ok = fx[u];
+            if (!ok) {   // a bounded Dijkstra from u, not through t, to a fixed vertex
+                int64_t bound = c2 - c1; int sm = ++stamp, settled = 0; hn = 0; dist[u] = 0; st[u] = sm; hp[hn].d = 0; hp[hn++].v = u;
+                st[t] = sm; dist[t] = -1;
+                while (hn && settled < probe && !ok) {
+                    int64_t d = hp[0].d; int v = hp[0].v; hn--;
+                    { int i = 0; while (1) { int c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && hp[c + 1].d < hp[c].d) c++; if (hp[c].d >= hp[hn].d) break; hp[i] = hp[c]; i = c; } hp[i] = hp[hn]; }
+                    if (d > dist[v] || v == t) continue;
+                    if (d > bound) break;
+                    if (fx[v] && v != u) { ok = 1; break; }
+                    settled++;
+                    for (int i = 0; i < an[v]; i++) {
+                        int f = al_[v][i]; if (!al[f]) continue;
+                        int y = eu[f] == v ? ev[f] : eu[f]; int64_t nd = d + w[f];
+                        if (y == t || nd > bound) continue;
+                        if (st[y] != sm || nd < dist[y]) {
+                            st[y] = sm; dist[y] = nd;
+                            if (hn == hcap) { hcap *= 2; hp = realloc(hp, sizeof(*hp) * hcap); }
+                            int j = hn++; while (j > 0 && hp[(j - 1) >> 1].d > nd) { hp[j] = hp[(j - 1) >> 1]; j = (j - 1) >> 1; } hp[j].d = nd; hp[j].v = y;
+                        }
+                    }
+                }
+            }
+            if (!ok) continue;
+            al[e1] = 0; dg[t]--; dg[u]--; changed = 1;
+            pz[u] += pz[t] - w[e1]; term[u] = 1; fx[u] = 1;
+            ATTACH(u, hd[e1], tl[e1]);
+            if (ah[t] >= 0) ATTACH(u, ah[t], at[t]);
+            for (int i = 0; i < an[t]; i++) {   // t's other edges to u
+                int e = al_[t][i]; if (!al[e]) continue;
+                int y = eu[e] == t ? ev[e] : eu[e], old = -1;
+                for (int k = 0; k < an[u]; k++) { int f = al_[u][k]; if (al[f] && (eu[f] == y || ev[f] == y)) { old = f; break; } }
+                if (old >= 0 && w[old] <= w[e]) { al[e] = 0; dg[y]--; continue; }
+                if (old >= 0) { al[old] = 0; dg[u]--; dg[y]--; }
+                if (eu[e] == t) eu[e] = u; else ev[e] = u;
+                ADDE(u, e);
+            }
+            dg[t] = 0; va[t] = 0;
+        }
         if (round == rounds - 1) break;
         // the long-edge test
         int removed = 0;
@@ -1497,7 +1546,7 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
         lost[0] = lbest; lost[1] = lv; lost[2] = nl;
         free(pz); free(ah); free(at);
     }
-    free(term);
+    free(term); free(fx);
     for (int v = 0; v < n; v++) free(al_[v]);
     free(al_); free(dg); free(ac); free(an); free(va); free(q); free(dist); free(st); free(hp);
     free(eu); free(ev); free(hd); free(tl); free(w); free(al); free(nx);
@@ -1510,7 +1559,7 @@ static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t
 int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term,
                        int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
                        int *cids, int *mout) {
-    return st_reduce(n, m, eu0, ev0, w0, term, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, NULL,
+    return st_reduce(n, m, eu0, ev0, w0, term, NULL, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, NULL,
                      NULL, NULL, NULL, NULL);
 }
 // The presolve with prizes: terminals are the prized vertices.
@@ -1518,7 +1567,7 @@ int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const in
                           int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
                           int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
     uint8_t *term = malloc(n + 1); for (int v = 0; v < n; v++) term[v] = pz[v] > 0;
-    int nn = st_reduce(n, m, eu0, ev0, w0, term, pz, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, rpz, aoff,
+    int nn = st_reduce(n, m, eu0, ev0, w0, term, pz, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, rpz, aoff,
                        aids, lost, lids);
     free(term);
     return nn;
@@ -1592,15 +1641,21 @@ int pfa_steiner_fix_pc(int n, int m, const int *eu, const int *ev, const int64_t
 // of cost at most ub when lb + dr(v) + dt(v) > ub (dr: the rc distance from r; dt: to the nearest terminal), an edge
 // u-v when lb + dr(u) + rc(u, v) + dt(v) > ub both ways (or an end is out); then what the kept edges do not join to
 // r. Out: vkeep (n), ekeep (m), 1 kept; returns lb. The ascent ends after `work` arcs read (its bound then valid).
+// With sat, the vertices r reaches over arcs of reduced cost 0; with zdeg, each vertex's arcs of reduced cost 0 into
+// it; with o, the branch and bound's ascent (StDaOpt); NULL: none.
 #define ST_DA_OUT (INT64_MAX / 16)   // the reduced cost of an arc at a vertex left out: never saturated
+// The branch and bound's ascent (dapcstp's, an import): a terminal's component grows on after each raise while its
+// cut stays within `eager` times the least waiting, and with `guide` (an edge mask: a tree) a cut holding two or
+// more of its arcs waits behind every plain one (the bound then leaves the tree's arcs at low reduced cost).
+typedef struct { double eager; const uint8_t *guide; } StDaOpt;
 static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
                      const uint8_t *fixed, int r, const uint8_t *excl, int64_t ub, int64_t work, uint8_t *vkeep,
-                     uint8_t *ekeep, int64_t *used);
+                     uint8_t *ekeep, int64_t *used, uint8_t *sat, int *zdeg, const StDaOpt *o);
 int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
                           const uint8_t *fixed, int64_t ub, int64_t work, uint8_t *vkeep, uint8_t *ekeep) {
     int r = -1;
     for (int v = 0; v < n; v++) if (fixed[v] && (r < 0 || pz[v] > pz[r])) r = v;
-    return st_da(n, m, eu, ev, w, pz, fixed, r, NULL, ub, work, vkeep, ekeep, NULL);
+    return st_da(n, m, eu, ev, w, pz, fixed, r, NULL, ub, work, vkeep, ekeep, NULL, NULL, NULL, NULL);
 }
 // With no vertex fixed, every tree by its root (an import of dapcstp's root enumeration): the prized vertices by
 // falling prize (then index), the tree rooted at the first of them it holds; root k's trees hold none of the vertices
@@ -1625,7 +1680,7 @@ int64_t pfa_steiner_da_roots(int n, int m, const int *eu, const int *ev, const i
     if (pv) *np = 0;
     int64_t lb = INT64_MAX, paid = 0, read = 0; int i = 0;
     for (; i < no && paid < ub && read < work; i++) {
-        int64_t used = 0, b = st_da(n, m, eu, ev, w, pz, fixed, ord[i], excl, ub, work - read, vk, ek, &used);
+        int64_t used = 0, b = st_da(n, m, eu, ev, w, pz, fixed, ord[i], excl, ub, work - read, vk, ek, &used, NULL, NULL, NULL);
         read += used;
         if (b < lb) lb = b;
         if (b <= ub) {
@@ -1645,7 +1700,7 @@ int64_t pfa_steiner_da_roots(int n, int m, const int *eu, const int *ev, const i
 }
 static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
                      const uint8_t *fixed, int r, const uint8_t *excl, int64_t ub, int64_t work, uint8_t *vkeep,
-                     uint8_t *ekeep, int64_t *used) {
+                     uint8_t *ekeep, int64_t *used, uint8_t *sat, int *zdeg, const StDaOpt *o) {
     int q = 0; int64_t paid = 0;
     for (int v = 0; v < n; v++) {
         if (excl && excl[v]) { paid += pz[v]; continue; }
@@ -1679,7 +1734,43 @@ static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *
     int64_t lb = paid, read = 0;
     StHeapI H = {0};
     for (int i = 0; i < nt; i++) sth_push(&H, 0, terms[i]);
-    while (H.n && read < work) {
+    while (o && H.n && read < work) {   // the component grown on after each raise
+        StHI x = sth_pop(&H);
+        int t = x.v, ns = 0, nc = 0, act = 1, done = 0; stamp++;
+        mk[t] = stamp; S[ns++] = t;
+        while (1) {
+            for (; done < ns && act; done++)   // the in-arcs of the vertices joined: reduced cost 0 joins, else the cut
+                for (int j = io[S[done]]; j < io[S[done] + 1]; j++) {
+                    int a = ia[j], u = tl[a]; read++;
+                    if (mk[u] == stamp) continue;
+                    if (rc[a]) { cut[nc++] = a; continue; }
+                    if (u == r) { act = 0; break; }
+                    mk[u] = stamp; S[ns++] = u;
+                }
+            if (!act) break;   // joined to the root: inactive for good
+            int k = 0, g = 0; int64_t dl = INT64_MAX;
+            for (int i = 0; i < nc; i++) {
+                int a = cut[i]; if (mk[tl[a]] == stamp) continue;
+                cut[k++] = a; if (rc[a] < dl) dl = rc[a];
+                if (o->guide && a < 2 * m && o->guide[a >> 1]) g++;
+            }
+            nc = k; read += nc;
+            if (nc == 0) break;   // nothing reaches t: t left out
+            if (dl >= ST_DA_OUT) { lb = ST_DA_OUT; H.n = 0; break; }
+            int64_t key = nc + (g > 1 ? (int64_t)g * A : 0);
+            if (H.n && (double)key > o->eager * (double)H.h[0].d) { sth_push(&H, key, t); break; }
+            for (int i = 0; i < nc; i++) rc[cut[i]] -= dl;
+            lb += dl;
+            for (int i = 0; i < nc && act; i++) {   // the tails of the arcs saturated join
+                int a = cut[i], u = tl[a];
+                if (rc[a] || mk[u] == stamp) continue;
+                if (u == r) { act = 0; break; }
+                mk[u] = stamp; S[ns++] = u;
+            }
+            if (!act) break;
+        }
+    }
+    while (!o && H.n && read < work) {
         StHI x = sth_pop(&H);
         int t = x.v, ns = 0, nc = 0, act = 1; stamp++;
         mk[t] = stamp; S[ns++] = t;
@@ -1719,6 +1810,11 @@ static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *
             }
         }
     }
+    if (sat) for (int v = 0; v < n; v++) sat[v] = dr[v] == 0;
+    if (zdeg) for (int v = 0; v < n; v++) {   // the arcs into v of reduced cost 0
+        zdeg[v] = 0;
+        for (int j = io[v]; j < io[v + 1]; j++) zdeg[v] += rc[ia[j]] == 0;
+    }
     for (int v = 0; v < n; v++) vkeep[v] = !(excl && excl[v]) && (fixed[v] || v == r || lb + dr[v] + dt[v] <= ub);
     for (int e = 0; e < m; e++) {
         int64_t b1 = lb + dr[eu[e]] + rc[2 * e] + dt[ev[e]], b2 = lb + dr[ev[e]] + rc[2 * e + 1] + dt[eu[e]];
@@ -1740,4 +1836,236 @@ static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *
     free(tl); free(hd); free(rc); free(terms); free(io); free(ia); free(oo); free(oa); free(mk); free(S); free(cut);
     free(dr); free(dt); free(H.h);
     return lb;
+}
+
+// ---- branch and bound on the dual ascent (with prizes; dapcstp's scheme, an import) ----
+// A node: the vertices fixed in and out, the edges out. At a node, up to ST_BB_DA times: the node's graph (its
+// vertices and edges) presolved as pcstp()'s (degree tests, a prized leaf joined, the long-edge test) with the
+// nearest-vertex test, each fixed vertex given a prize above every tree's weight (so in every tree below it); the
+// ascent on what is left rooted at a fixed vertex (StDaOpt: grown on within ST_BB_EAGER; the first plain, then
+// guided by the best tree and the pool's trees in turn), its bound with what the presolve took aside the node's
+// bound; its reduced-cost tests at best - 1 and the presolve's deletions taken out for the subtree (a reduced edge or
+// vertex out takes out what it stands for); again until the best tree and every pool tree have each guided one with
+// nothing taken out and the bound not risen. A node whose bound reaches the best is closed. Its primal: the vertices
+// the root reaches over arcs of reduced cost 0 (with what each stands for), their tree under the true weights
+// descended (as the fold, at most ST_BB_DESC work), kept when lower. Branching: of the reduced vertices not fixed,
+// the one whose children were closed most often, then with the most arcs of reduced cost 0 into it, then one of the
+// best tree's; in (fixed) or out, depth first, the child that agrees with the best tree first. With every reduced
+// vertex fixed the node is a spanning tree: its value is its minimum spanning tree's. With no vertex fixed at the
+// start, the roots in turn as pfa_steiner_da_roots (the prized vertices by falling prize, root k's trees without the
+// ones before it), until the prizes so left out reach the best.
+#define ST_BB_DA 10
+#define ST_BB_EAGER 1.25
+#define ST_BB_DESC 1000000
+#define ST_PROBE_BB 64
+typedef struct { int bv; uint8_t *fx, *ex, *eon; } StBN;   // bv: the vertex its parent branched on
+static void st_bn_free(StBN *b) { free(b->fx); free(b->ex); free(b->eon); }
+static StBN st_bn_copy(const StBN *b, int n, int m) {
+    StBN c = {b->bv, malloc(n + 1), malloc(n + 1), malloc(m + 1)};
+    if (!c.fx || !c.ex || !c.eon) abort();
+    memcpy(c.fx, b->fx, n); memcpy(c.ex, b->ex, n); memcpy(c.eon, b->eon, m);
+    return c;
+}
+typedef struct {   // the branch and bound's graph, best, primal handle and node scratch
+    int n, m; const int *eu, *ev; const int64_t *w, *pz;
+    StW *H; int64_t best; uint8_t *x, *gm; int *prio; int64_t spent; const uint8_t *pool; int np;
+    int *cid, *cv, *ce, *cu, *cvv, *vmap, *ru, *rv, *coff, *cids, *aoff, *aids, *lids, *zdeg, *orig;
+    int64_t *cpz, *cw, *rw, *rpz; uint8_t *tm, *tm2, *term, *fxr, *vk, *ek, *sat, *cg, *mark;
+} StBB;
+// the state of H if lower than the best: the best, its vertices x and its tree's edges gm
+static void st_bb_take(StBB *B) {
+    StW *H = B->H; double c = st_true_cost(H);
+    if (c >= (double)B->best - 0.5) return;
+    B->best = (int64_t)llround(c); memcpy(B->x, H->in, H->n);
+    memset(B->gm, 0, H->m); for (int i = 0; i < H->nte; i++) B->gm[H->te[i]] = 1;
+}
+static void st_bb_primal(StBB *B, const uint8_t *set) {   // the tree of a vertex set, descended
+    uint64_t w0 = B->H->work;
+    pfa_steiner_fold(B->H, set, set, ST_BB_DESC);
+    B->spent += (int64_t)(B->H->work - w0);
+    st_bb_take(B);
+}
+// the original edges a reduced edge (k) or a reduced vertex's list (k, vertex) stands for, as the node's edge ids
+#define ST_BB_LIST(off, ids, k, body) for (int q_ = (off)[k]; q_ < (off)[(k) + 1]; q_++) { int e = B->ce[(ids)[q_]]; body; }
+// Node b: its bound loop (see above); returns 1 when closed, else the reduced vertex to branch on in *bv (-1: none
+// free, the node then solved).
+static int st_bb_node(StBB *B, StBN *b, int *bv) {
+    int n = B->n, m = B->m, *cid = B->cid, lnn = 0, lmm = 0, quiet = 0; int64_t nlb = INT64_MIN, loff = 0;
+    for (int it = 0; it < ST_BB_DA; it++) {
+        int cn = 0, cm = 0; int64_t big = 1, tot = 0, pex = 0;
+        for (int v = 0; v < n; v++) { cid[v] = b->ex[v] ? -1 : cn; if (b->ex[v]) pex += B->pz[v]; else B->cv[cn++] = v; }
+        for (int e = 0; e < m; e++)
+            if (b->eon[e] && cid[B->eu[e]] >= 0 && cid[B->ev[e]] >= 0) {
+                B->ce[cm] = e; B->cu[cm] = cid[B->eu[e]]; B->cvv[cm] = cid[B->ev[e]]; B->cw[cm] = B->w[e]; big += B->w[e]; cm++;
+            }
+        for (int i = 0; i < cn; i++) { int v = B->cv[i]; B->cpz[i] = b->fx[v] ? big : B->pz[v]; tot += B->cpz[i]; B->tm[i] = B->cpz[i] > 0; B->tm2[i] = b->fx[v]; }
+        int mm = 0; int64_t lost[3];
+        int nn = st_reduce(cn, cm, B->cu, B->cvv, B->cw, B->tm, B->cpz, B->tm2, ST_PROBE_BB, 4, 0.0, B->vmap, B->ru, B->rv, B->rw,
+                           B->coff, B->cids, &mm, B->rpz, B->aoff, B->aids, lost, B->lids);
+        B->spent += cm;
+        int64_t sr = 0; int root = -1;
+        for (int j = 0; j < nn; j++) { sr += B->rpz[j]; B->fxr[j] = B->rpz[j] >= big; if (B->fxr[j] && (root < 0 || B->rpz[j] > B->rpz[root])) root = j; }
+        for (int i = 0; i < cn; i++) if (B->vmap[i] >= 0) B->orig[B->vmap[i]] = B->cv[i];
+        int64_t off = tot - sr + pex, alt = lost[0] >= 0 ? tot + pex - lost[0] : INT64_MAX;
+        lnn = nn; lmm = mm; loff = off;
+        if (alt < B->best) {   // the part the presolve took aside, alone
+            memset(B->mark, 0, n);
+            if (lost[2]) for (int q = 0; q < lost[2]; q++) { int e = B->ce[B->lids[q]]; B->mark[B->eu[e]] = B->mark[B->ev[e]] = 1; }
+            else B->mark[B->cv[lost[1]]] = 1;
+            st_bb_primal(B, B->mark);
+        }
+        if (root < 0) return 1;   // no fixed vertex left: nothing below the best here
+        for (int k = 0; k < mm; k++) B->cg[k] = 0;
+        const uint8_t *g = B->gm;
+        if (it && (it - 1) % (B->np + 1)) g = B->pool + (size_t)((it - 1) % (B->np + 1) - 1) * m;
+        if (it) for (int k = 0; k < mm; k++) ST_BB_LIST(B->coff, B->cids, k, if (g[e]) B->cg[k] = 1)
+        StDaOpt o = {ST_BB_EAGER, it ? B->cg : NULL};
+        int64_t used = 0;
+        int64_t lb = st_da(nn, mm, B->ru, B->rv, B->rw, B->rpz, B->fxr, root, NULL, B->best - 1 - off, INT64_MAX / 4,
+                           B->vk, B->ek, &used, B->sat, B->zdeg, &o);
+        B->spent += used;
+        lb = lb >= ST_DA_OUT ? INT64_MAX : lb + off;
+        if (alt < lb) lb = alt;
+        int rose = lb > nlb; if (rose) nlb = lb;
+        if (nlb >= B->best) return 1;
+        // the primal: the saturated vertices with what they stand for
+        memset(B->mark, 0, n);
+        for (int j = 0; j < nn; j++) if (B->sat[j]) {
+            B->mark[B->orig[j]] = 1;
+            ST_BB_LIST(B->aoff, B->aids, j, B->mark[B->eu[e]] = B->mark[B->ev[e]] = 1)
+        }
+        for (int k = 0; k < mm; k++) if (B->sat[B->ru[k]] && B->sat[B->rv[k]]) ST_BB_LIST(B->coff, B->cids, k, B->mark[B->eu[e]] = B->mark[B->ev[e]] = 1)
+        st_bb_primal(B, B->mark);
+        if (nlb >= B->best) return 1;
+        // what is kept: the reduced vertices and edges the tests keep, with what they stand for
+        uint8_t *keepv = B->mark; memset(keepv, 0, n);
+        uint8_t *keepe = B->term; memset(keepe, 0, m);
+        int lostfx = 0;
+        for (int j = 0; j < nn; j++) {
+            if (!B->vk[j]) { if (B->fxr[j]) lostfx = 1; continue; }
+            keepv[B->orig[j]] = 1;
+            ST_BB_LIST(B->aoff, B->aids, j, { keepe[e] = 1; keepv[B->eu[e]] = keepv[B->ev[e]] = 1; })
+        }
+        if (lostfx) return 1;
+        for (int k = 0; k < mm; k++) if (B->ek[k]) ST_BB_LIST(B->coff, B->cids, k, { keepe[e] = 1; keepv[B->eu[e]] = keepv[B->ev[e]] = 1; })
+        int ch = 0;
+        for (int v = 0; v < n; v++) if (!b->ex[v] && !keepv[v]) { b->ex[v] = 1; ch++; }
+        for (int e = 0; e < m; e++) if (b->eon[e] && !keepe[e]) { b->eon[e] = 0; ch++; }
+        quiet = ch || rose ? 0 : quiet + 1;
+        if (it && quiet > B->np) break;
+    }
+    // the branching vertex: of the reduced vertices kept and not fixed (the last loop's)
+    int c = -1;
+    for (int v = 0; v < n; v++) {
+        if (b->ex[v] || b->fx[v] || cid[v] < 0) continue;
+        int j = B->vmap[cid[v]]; if (j < 0 || B->fxr[j] || !B->vk[j]) continue;
+        if (c < 0 || B->prio[v] > B->prio[c] || (B->prio[v] == B->prio[c] && (B->zdeg[j] > B->zdeg[B->vmap[cid[c]]] ||
+            (B->zdeg[j] == B->zdeg[B->vmap[cid[c]]] && B->x[v] > B->x[c])))) c = v;
+    }
+    *bv = c;
+    if (c >= 0) return 0;
+    // every reduced vertex kept is fixed: the node's best is the minimum spanning tree of what it keeps (Kruskal by
+    // weight over the kept edges); when lower than the best, the vertices it stands for become the best
+    int *uf = B->zdeg, *ord = B->lids, k2 = 0, parts = 0;
+    for (int j = 0; j < lnn; j++) { uf[j] = j; parts += B->vk[j]; }
+    for (int k = 0; k < lmm; k++) if (B->ek[k]) ord[k2++] = k;
+    for (int i = 1; i < k2; i++) { int k = ord[i], j = i - 1; while (j >= 0 && B->rw[ord[j]] > B->rw[k]) { ord[j + 1] = ord[j]; j--; } ord[j + 1] = k; }
+    int64_t val = loff; memset(B->mark, 0, n);
+    for (int j = 0; j < lnn; j++) if (!B->vk[j]) val += B->rpz[j];   // left out: its prize
+    for (int j = 0; j < lnn; j++) if (B->vk[j]) {
+        B->mark[B->orig[j]] = 1;
+        ST_BB_LIST(B->aoff, B->aids, j, B->mark[B->eu[e]] = B->mark[B->ev[e]] = 1)
+    }
+    for (int i = 0; i < k2; i++) {
+        int k = ord[i], a = B->ru[k], c2 = B->rv[k];
+        while (uf[a] != a) a = uf[a] = uf[uf[a]];
+        while (uf[c2] != c2) c2 = uf[c2] = uf[uf[c2]];
+        if (a == c2) continue;
+        uf[a] = c2; parts--; val += B->rw[k];
+        ST_BB_LIST(B->coff, B->cids, k, B->mark[B->eu[e]] = B->mark[B->ev[e]] = 1)
+    }
+    if (parts == 1 && val < B->best) {
+        B->best = val; memcpy(B->x, B->mark, n);
+        int *te = malloc(sizeof(int) * (n + 1)), nt = pfa_steiner_tree(B->H, B->x, te);
+        memset(B->gm, 0, m); for (int i = 0; i < nt; i++) B->gm[te[i]] = 1;
+        free(te);
+    }
+    return 1;
+}
+// On the graph (n, m, eu, ev, w; prizes pz) from the best tree's vertex set x of cost ub (edges plus prizes left
+// out; x all 0 when there is none), pool np trees' edge masks (m each) guiding the ascents: fixed0 the vertices in
+// every optimal tree (none: the roots in turn); the weights
+// and prizes summed times n below 2^62. Ends after `work` (arcs the ascents read, edges presolved and the primal's
+// work) or at cpu_end (process CPU; 0: none), read between nodes. Returns the best cost, its vertex set in x; out[0]
+// 1 when the tree closed (the best optimal), out[1] the nodes, out[2] the work spent.
+int64_t pfa_steiner_bb_pc(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
+                          const uint8_t *fixed0, int64_t ub, uint8_t *x, const uint8_t *pool, int np, int64_t work,
+                          double cpu_end, uint64_t seed, int64_t *out) {
+    double *wd = malloc(sizeof(double) * (m + 1)), *pd = malloc(sizeof(double) * (n + 1));
+    for (int e = 0; e < m; e++) wd[e] = (double)w[e];
+    int64_t all = 0; for (int v = 0; v < n; v++) { pd[v] = (double)pz[v]; all += pz[v]; }
+    StBB B = {n, m, eu, ev, w, pz, pfa_steiner_new_pc(n, m, eu, ev, wd, pd, seed, 0.0), ub, x, calloc(m + 1, 1),
+              calloc(n + 1, sizeof(int)), 0, pool, np};
+    size_t N = (size_t)n + 1, M = (size_t)m + 1;
+    int **ip[] = {&B.cid, &B.cv, &B.vmap, &B.aoff, &B.zdeg, &B.orig}, **ipm[] = {&B.ce, &B.cu, &B.cvv, &B.ru, &B.rv, &B.coff, &B.cids, &B.aids, &B.lids};
+    for (size_t i = 0; i < sizeof ip / sizeof *ip; i++) *ip[i] = malloc(sizeof(int) * (N + 1));
+    for (size_t i = 0; i < sizeof ipm / sizeof *ipm; i++) *ipm[i] = malloc(sizeof(int) * (M + 1));
+    B.cpz = malloc(sizeof(int64_t) * N); B.rpz = malloc(sizeof(int64_t) * N); B.cw = malloc(sizeof(int64_t) * M); B.rw = malloc(sizeof(int64_t) * M);
+    B.term = malloc(M + N); B.tm = malloc(N); B.tm2 = malloc(N); B.fxr = malloc(N); B.vk = malloc(N); B.ek = malloc(M); B.sat = malloc(N); B.cg = malloc(M); B.mark = malloc(N);
+    int any = 0; for (int v = 0; v < n; v++) any |= x[v];
+    if (any) {   // the best tree's edges
+        int *te = malloc(sizeof(int) * N), k = pfa_steiner_tree(B.H, x, te);
+        for (int i = 0; i < k; i++) B.gm[te[i]] = 1;
+        free(te);
+    }
+    int *ord = malloc(sizeof(int) * N), no = 0, nr = 0, nf = 0, cap = 64, sp = 0;
+    StBN *stk = malloc(sizeof(StBN) * cap);
+    int64_t nodes = 0, paid = 0; int stopped = 0;
+    for (int v = 0; v < n; v++) nf += fixed0[v] != 0;
+    for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
+    for (int i = 1; i < no; i++) {   // by falling prize, then index
+        int v = ord[i], j = i - 1;
+        while (j >= 0 && pz[ord[j]] < pz[v]) { ord[j + 1] = ord[j]; j--; }
+        ord[j + 1] = v;
+    }
+    StBN base = {-1, calloc(N, 1), calloc(N, 1), malloc(M)};
+    memset(base.eon, 1, m);
+    if (nf) {
+        memcpy(base.fx, fixed0, n);
+        stk[sp++] = st_bn_copy(&base, n, m);
+        nr = no;   // no roots to enumerate
+    }
+    while (1) {
+        if (!sp) {   // the next root
+            if (nr >= no || paid >= B.best) break;
+            int k = ord[nr++];
+            StBN b = st_bn_copy(&base, n, m); b.fx[k] = 1;
+            stk[sp++] = b;
+            base.ex[k] = 1; paid += pz[k];
+            continue;
+        }
+        if (B.spent >= work || (cpu_end > 0 && cpu_now() >= cpu_end)) { stopped = 1; break; }
+        StBN b = stk[--sp]; nodes++;
+        int v = -1;
+        if (st_bb_node(&B, &b, &v)) { if (b.bv >= 0) B.prio[b.bv]++; st_bn_free(&b); continue; }
+        if (v < 0) {   // every reduced vertex fixed: the node's best is a spanning tree of what it keeps
+            memset(B.mark, 0, n); for (int u = 0; u < n; u++) B.mark[u] = !b.ex[u];
+            st_bb_primal(&B, B.mark);
+            st_bn_free(&b); continue;
+        }
+        if (sp + 2 > cap) { cap *= 2; stk = realloc(stk, sizeof(StBN) * cap); if (!stk) abort(); }
+        StBN c = st_bn_copy(&b, n, m);   // b: v in; c: v out
+        b.fx[v] = 1; c.ex[v] = 1; b.bv = c.bv = v;
+        if (B.x[v]) { stk[sp++] = c; stk[sp++] = b; } else { stk[sp++] = b; stk[sp++] = c; }
+    }
+    int proved = !stopped && !sp && B.best <= all;
+    while (sp) st_bn_free(&stk[--sp]);
+    st_bn_free(&base);
+    out[0] = proved; out[1] = nodes; out[2] = B.spent;
+    for (size_t i = 0; i < sizeof ip / sizeof *ip; i++) free(*ip[i]);
+    for (size_t i = 0; i < sizeof ipm / sizeof *ipm; i++) free(*ipm[i]);
+    void *f[] = {B.cpz, B.rpz, B.cw, B.rw, B.term, B.tm, B.tm2, B.fxr, B.vk, B.ek, B.sat, B.cg, B.mark, B.gm, B.prio, ord, stk, wd, pd};
+    for (size_t i = 0; i < sizeof f / sizeof *f; i++) free(f[i]);
+    pfa_steiner_free(B.H);
+    return B.best;
 }

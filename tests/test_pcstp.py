@@ -1,6 +1,6 @@
 """pcstp()'s tests: the optimum on small random graphs against an exhaustive search over vertex sets (each set's
 minimum spanning tree plus the prizes left out), with and without the presolve; the returned tree and cost; a
-single-vertex optimum; determinism, num_steps, cpu_limit and target; loops and parallel edges; validation. No data.
+single-vertex optimum; the branch and bound against the same search; determinism, num_steps, cpu_limit and target; loops and parallel edges; validation. No data.
 Usage: PYTHONPATH=. python tests/test_pcstp.py"""
 import os
 import time
@@ -66,6 +66,31 @@ for t in range(60):
 anneal.STEINER_PROBE, anneal.STEINER_ROUNDS = 64, 4
 assert wrong <= 2, f"{wrong} of 120 runs above the optimum"
 print("small graphs: optimum on", 120 - wrong, "of 120")
+
+# the branch and bound on the dual ascent (the recombination's solver): from no tree, with no vertex fixed (the roots
+# in turn) and with a vertex in every optimal tree fixed, it closes at the optimum; its vertex set's tree costs that
+i32 = np.int32
+rng = np.random.default_rng(7)
+for t in range(60):
+    n = int(rng.integers(5, 13))
+    E, W = graph(rng, n, 0.3, 20)
+    P = np.where(rng.random(n) < 0.6, rng.integers(0, 40, n), 0).astype(np.int64)
+    if not P.any():
+        continue
+    opt = exact(n, E, W, P)
+    u0, v0, kept = anneal._simple_edges(E, W)   # a simple graph, as the search's
+    eu, ev, w = np.ascontiguousarray(u0[kept], i32), np.ascontiguousarray(v0[kept], i32), np.ascontiguousarray(W[kept])
+    fx = np.zeros(n, np.uint8)
+    nf = anneal._lib.pfa_steiner_fix_pc(n, len(w), eu, ev, w, P, 16, fx)
+    for fixed in ([np.zeros(n, np.uint8), fx] if nf else [fx]):
+        x, res = np.zeros(n, np.uint8), np.zeros(3, np.int64)
+        b = anneal._lib.pfa_steiner_bb_pc(n, len(w), eu, ev, w, P, fixed, 2**40, x, None, 0, 10**9, 0.0, t, res)
+        assert res[0] == 1 and b == opt, (t, b, opt, list(res))
+        h = anneal._lib.pfa_steiner_new_pc(n, len(w), eu, ev, w.astype(np.float64), P.astype(np.float64), 1, 0.0)
+        anneal._lib.pfa_steiner_tree(h, x, np.zeros(n, i32))
+        assert round(anneal._lib.pfa_steiner_state(h, np.zeros(n, np.uint8))) == opt
+        anneal._lib.pfa_steiner_free(h)
+print("branch and bound: closed at the optimum on 60 graphs")
 
 # one prized vertex far from the others: the optimum is it alone
 E = np.array([[0, 1], [1, 2]]); W = np.array([100, 100]); P = np.array([5, 0, 7])

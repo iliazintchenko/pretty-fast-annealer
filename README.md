@@ -605,7 +605,10 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
   the cost, edge indices and vertices of an unrooted tree. Cost includes prizes of omitted vertices.
   Weights and prizes are non-negative integers below 2⁴⁰. The prize search can reserve up to
   `STEINER_RESERVE` (1/16) of the CPU limit for a final plateau walk, whose work budget is
-  `STEINER_PLATEAU` (3) times the smaller of a nominal second's work and `num_steps`.
+  `STEINER_PLATEAU` (3) times the smaller of a nominal second's work and `num_steps`. Where a prized vertex
+  is in every optimal tree, the union of the elite's trees is solved after the loop by a branch and bound on
+  the dual ascent for `STEINER_REC` (2) nominal seconds' work, the loop ending `STEINER_REC_SHARE` (1/16)
+  of the CPU limit early for it.
 - `pfa.dfvs(n, arcs, *, target=None)` and `pfa.fvs(n, edges, *, target=None)` return the number and sorted
   indices of vertices removed to leave a directed acyclic graph or an undirected forest, respectively.
   The undirected version accepts multigraphs.
