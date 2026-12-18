@@ -1,12 +1,13 @@
 """Tours, precedence constraints and tournaments."""
 import ctypes
 import time
+from contextlib import contextmanager
 
 import numpy as np
 
 from .bindings import _lib
 from .drive import _Move
-from .loop import _check_budget, _check_cpu, _clock, _clocked, _end, _kick_lanes, _walk_books, _within
+from .loop import _check_budget, _check_cpu, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report, _walk_books, _within
 from .run import _Plan, _run
 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
@@ -37,6 +38,16 @@ TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a spa
 TOUR_QUADRANT = 2   # on the sparse graph, candidates added to the alpha-nearest: the least-alpha edges into quadrants they miss
 
 
+@contextmanager
+def _tour_clock(end):
+    """Share the absolute deadline across native phases, restoring the caller's clock on every exit."""
+    outer = _lib.pfa_tour_deadline(end)
+    try:
+        yield
+    finally:
+        _lib.pfa_tour_deadline(outer)
+
+
 @_clocked
 def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
@@ -47,18 +58,23 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
     edges biased to the best tour, each descended (no chain started on the best tour's edges) and folded into the best
     tour by partial transcription and edge assembly. num_steps is the budget in chains; the first descent runs whole.
     cpu_limit > 0 also ends the run after that many seconds of process CPU, its setup included (the candidates' ascent
-    within ATSP_ASCENT of it, the descents stopped at it). rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D, "ceil" for CEIL_2D. Returns the order of the
-    cities (int64).
+    within ATSP_ASCENT of it). Returns the order of the cities (int64), in input order if setup exhausts the clock.
+    rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D, "ceil" for CEIL_2D.
     """
     _check_cpu(cpu_limit)
-    t0 = time.process_time()
+    t0 = _entry_t0()
     points = np.ascontiguousarray(points, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 8:
         raise ValueError("points must be n x 2 coordinates of at least eight cities")
-    problem = _Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding],
-                    end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
-    problem.stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    return _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0))
+    deadline = t0 + cpu_limit if cpu_limit else 0.0
+    with _tour_clock(deadline):
+        problem = _Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding],
+                        end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0)
+        if deadline and time.process_time() >= deadline:   # candidate rows may be incomplete
+            _report(0, why="cpu_limit")
+            return np.arange(len(points), dtype=np.int64)
+        problem.stop = deadline
+        return _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0))
 
 
 @_clocked
@@ -669,11 +685,18 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     kick of the own best on a stall; its candidates each city's nearest other clusters, found on a grid), in the loop's
     lanes: lane 0 from the first tour, taking the run's best when lower; each later lane from a first tour of its own
     (GLNS's cold trials, import), with a search of its own.
-    num_steps is the budget in slices of GTSP_ILS iterations; cpu_limit > 0 also ends the run after the slice that
-    passes that many seconds of process CPU, the descents stopping there.
+    num_steps is the budget in slices of GTSP_ILS iterations. cpu_limit > 0 also ends the run at that many seconds
+    of process CPU, returning each cluster's first city if the clock ends during candidate construction.
     rounding as for tour(). Returns the cities in tour order (int64), one per cluster.
     """
-    t0 = time.process_time()
+    _check_cpu(cpu_limit)
+    t0 = _entry_t0()
+    end = t0 + cpu_limit if cpu_limit else 0.0
+    with _tour_clock(end):
+        return _gtsp(points, clusters, num_steps, seed, rounding, end, _end(cpu_limit, t0))
+
+
+def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
     points = np.ascontiguousarray(points, dtype=np.float64)
     cl = np.ascontiguousarray(clusters, dtype=np.int32)
     n = len(points)
@@ -686,25 +709,38 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
     cs = np.concatenate([[0], np.cumsum(np.bincount(cl, minlength=m))]).astype(np.int32)
     rng = np.random.default_rng(seed)
 
+    def initial():
+        _report(0, why="cpu_limit")
+        return cv[cs[:-1]].astype(np.int64)
+
     dense = n * n + 25 * m * m <= GTSP_DENSE
     clusters_tour = None
     if dense and m >= 8:
-        Dc = np.full((m, m), np.inf)   # clusters' distances: their closest cities (the least square, then rounded)
+        Dc = np.empty((m, m))   # clusters' distances: their closest cities (the least square, then rounded)
         X, Y = x[cv], y[cv]
         rows = max(1, (1 << 20) // n)   # at most a million city pairs per temporary, even for one large cluster
         for c in range(m):
+            Dc[c].fill(np.inf)
             for start in range(cs[c], cs[c + 1], rows):
+                if end and time.process_time() >= end:
+                    return initial()
                 a = slice(start, min(start + rows, cs[c + 1]))
                 r2 = (X[a, None] - X) ** 2 + (Y[a, None] - Y) ** 2
                 np.minimum(Dc[c], np.minimum.reduceat(r2.min(axis=0), cs[:-1]), out=Dc[c])
-        Dc = np.sqrt(Dc)
-        Dc = np.floor(Dc + 0.5) if rm == 1 else np.ceil(Dc) if rm == 2 else Dc
+            np.sqrt(Dc[c], out=Dc[c])
+            if rm == 1:
+                np.floor(Dc[c] + 0.5, out=Dc[c])
+            elif rm == 2:
+                np.ceil(Dc[c], out=Dc[c])
         np.fill_diagonal(Dc, 0.0)
-        clusters_tour = _Tour(Dc, 4)
+        clusters_tour = _Tour(Dc, 4, end=end)
+        if end and time.process_time() >= end:
+            return initial()
     Kc = min(GTSP_ILS_CAND, m - 1)   # the search's candidates: each city's nearest other clusters
     cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
     _lib.pfa_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
-    end = t0 + cpu_limit if cpu_limit > 0 else 0.0   # the descents stop there
+    if end and time.process_time() >= end:
+        return initial()
     work = ctypes.c_long(0)
     K = min(GTSP_NEAR, m - 1)
     pi0 = np.zeros(m)
@@ -713,22 +749,23 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
         px, py = np.ascontiguousarray(x[t]), np.ascontiguousarray(y[t])
         nn = np.empty(m * K, dtype=np.int32)
         _lib.pfa_near_groups(m, px, py, rm, None, m, K, nn, None)
+        if end and time.process_time() >= end:
+            return t
         o = np.arange(m, dtype=np.int32)
         chains = ctypes.c_long(0)
-        _lib.pfa_tour_deadline(end)
         _lib.pfa_tour_descent(m, px, py, rm, K, nn, pi0, o, BASIS, ctypes.byref(chains), None)
-        _lib.pfa_tour_deadline(0.0)
         return np.ascontiguousarray(t[o])
 
     def local(t):   # the three descents in turn until none shortens the tour or the deadline passes
         L = np.inf
         while True:
             Li = _lib.pfa_gtsp_insert(m, x, y, rm, cs, cv, cl, t, ctypes.byref(work), end)
-            late = end and time.process_time() >= end
-            if m >= 8 and not late:
+            if end and time.process_time() >= end:
+                return Li, t
+            if m >= 8:
                 t = kernel(t)
             Lc = _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
-            if Lc >= L - 1e-9 and Li >= L - 1e-9 or late:
+            if Lc >= L - 1e-9 and Li >= L - 1e-9 or end and time.process_time() >= end:
                 return Lc, t
             L = min(Lc, Li)
 
@@ -742,13 +779,20 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
             rx, ry = np.ascontiguousarray(x[r]), np.ascontiguousarray(y[r])
             nn, o = np.empty(m * K, dtype=np.int32), np.empty(m, dtype=np.int32)
             _lib.pfa_near_groups(m, rx, ry, rm, None, m, K, nn, None)
+            if end and time.process_time() >= end:
+                return np.inf, r
             _lib.pfa_tour_walk(m, rx, ry, rm, K, nn, None, WALK_SHARE, 0, int(rng.integers(1, 2**63)), o)
             order = np.ascontiguousarray(cl[kernel(r[o])])
         t = np.ascontiguousarray(cv[cs[order]], dtype=np.int32)
-        _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
+        L = _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
+        if end and time.process_time() >= end:
+            return L, t
         return local(t)
 
     energy, best = first_tour(rng)
+    if end and time.process_time() >= end:
+        _report(1, why="cpu_limit")
+        return best.astype(np.int64)
     kick = max(2, int(round(GTSP_KICK * m)))
     handles = []
 
@@ -760,6 +804,8 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
             if own["h"] is None:
                 if j:
                     own["e"], own["t"] = first_tour(rng)
+                    if end and time.process_time() >= end:
+                        return (own["e"], own["t"], 1) if own["e"] < e else (e, state, 1)
                 own["h"] = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, Kc, cn, cd, min(GTSP_ILS_NEAR, m - 1),
                                                   GTSP_ILS_H, GTSP_ILS_K, GTSP_ILS_STALL, kick, own["t"])
                 handles.append(own["h"])
@@ -772,7 +818,7 @@ def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, r
         return [_Move(go, own=lambda: own["e"])]
 
     try:
-        plan = dict(first=(energy, best, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
+        plan = dict(first=(energy, best, 1), moves=lane(0), end=stop, lanes=lane)
         return _run(order=len(best), cost=_Cycle(len(best), plan), cycle=True, num_steps=num_steps, seed=rng)
     finally:
         for h in handles:
@@ -835,7 +881,7 @@ class _Tour:
             self.y = self.x[n:]   # the matrix's second row: the C side reads the row length as y - x
         else:
             self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
-        self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.empty(n)
+        self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.zeros(n)
         if pi is not None:
             self.pi[:] = pi
             _lib.pfa_tour_alpha_given(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, ATSP_SUBPI_STEPS, ATSP_SUBPI_LAMBDA)
@@ -860,17 +906,16 @@ class _Tour:
         ref (the best tour) when one is given, or until process CPU stop (> 0), or the run's end (pfa_cap). Returns the
         length and the chains."""
         chains = ctypes.c_long(0)
-        _lib.pfa_tour_deadline(self.stop)
-        try:
+        with _tour_clock(self.stop):
             length = _lib.pfa_tour_descent_capped(self.n, self.x, self.y, self.round_mode, self.K, self.nn, self.pi, t, BASIS,
                                            ctypes.byref(chains), None if ref is None else ref.ctypes.data)
-        finally:
-            _lib.pfa_tour_deadline(0.0)
         return length, chains.value
 
     def fold(self, energy, best, e, t, rng):
         """The best tour after folding a new one into it: the shortest of the two, their edge-assembly child and their
         transcription child."""
+        if self.stop and time.process_time() >= self.stop:
+            return (e, t) if e < energy else (energy, best)
         child, child2 = np.empty(self.n, dtype=np.int32), np.empty(self.n, dtype=np.int32)
         ec = _lib.pfa_tour_fold(self.n, self.x, self.y, self.round_mode, self.K, self.nn, best, t, child,
                                 int(rng.integers(1, 2**63)))

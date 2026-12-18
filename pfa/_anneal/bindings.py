@@ -282,7 +282,7 @@ _lib.pfa_tour_descent.restype = ctypes.c_double
 _lib.pfa_tour_descent_capped.argtypes = _lib.pfa_tour_descent.argtypes   # the same, no chain past the run's end (pfa_cap)
 _lib.pfa_tour_descent_capped.restype = ctypes.c_double
 _lib.pfa_tour_deadline.argtypes = [ctypes.c_double]
-_lib.pfa_tour_deadline.restype = None
+_lib.pfa_tour_deadline.restype = ctypes.c_double
 # n, x, y, rounding, K, the candidates, a tour to keep edges of or None, the share kept, the twins' offset, seed, the tour out
 _lib.pfa_tour_walk.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, ctypes.c_void_p, ctypes.c_double,
                                ctypes.c_int, ctypes.c_uint64, _i32]

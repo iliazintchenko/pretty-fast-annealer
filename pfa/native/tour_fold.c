@@ -44,12 +44,13 @@ static int fold_subtours(Fold *F) {
 }
 
 // merges the subtours of adj into one tour
-static void fold_merge(Fold *F) {
+static int fold_merge(Fold *F) {
     const int K = F->K;
     const double *x = F->x, *y = F->y;
     const int rm = F->round_mode;
     int cnt = fold_subtours(F);
     while (cnt > 1) {
+        if (tour_late()) return 0;
         int s = 0;
         for (int i = 1; i < cnt; i++) if (F->size[i] < F->size[s]) s = i;
         const int ls = F->id[s];
@@ -91,16 +92,18 @@ static void fold_merge(Fold *F) {
         fold_replace(F->adj, bu, bv, bp); fold_replace(F->adj, bv, bu, bq);
         fold_replace(F->adj, bp, bq, bu); fold_replace(F->adj, bq, bp, bv);
     }
+    return 1;
 }
 
 // the child of an AB-cycle with A as the base: its A-edges removed, its B-edges added, the subtours merged
 static void fold_child(void *ctx, const int *es, int from, int len) {
     Fold *F = ctx;
+    if (tour_late()) return;
     const int n = F->n;
     memcpy(F->adj, F->base, sizeof(int) * 2 * n);
     for (int i = from; i < len; i++) if (i % 2 == 0) { PfaEdge E = F->G[0][es[i]]; fold_replace(F->adj, E.a, E.b, -1); fold_replace(F->adj, E.b, E.a, -1); }
     for (int i = from; i < len; i++) if (i % 2 == 1) { PfaEdge E = F->G[1][es[i]]; fold_replace(F->adj, E.a, -1, E.b); fold_replace(F->adj, E.b, -1, E.a); }
-    fold_merge(F);
+    if (!fold_merge(F)) return;
     double L = 0.0;
     for (int z = 0; z < n; z++) L += tour_dist(F->x, F->y, F->round_mode, z, F->adj[2 * z]) + tour_dist(F->x, F->y, F->round_mode, z, F->adj[2 * z + 1]);
     L *= 0.5;

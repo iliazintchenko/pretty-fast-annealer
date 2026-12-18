@@ -34,8 +34,24 @@
 #define CHAIN_MAX 64
 #define STEP_BUDGET 500   // options enumerated per step at most
 
+// The whole search shares a process clock. The ascent may also have an earlier cutoff.
+static _Thread_local double tour_cpu_end;
+double pfa_tour_deadline(double t) {
+    double outer = tour_cpu_end;
+    tour_cpu_end = t;
+    return outer;
+}
+static inline int tour_late(void) { return tour_cpu_end > 0 && cpu_now() >= tour_cpu_end; }
+
 typedef struct { int k; int rem[KOPT_MAXK][2], add[KOPT_MAXK][2]; } Move;   // k removed and k added edges
-typedef struct { int na, nr; int add[CHAIN_MAX * KOPT_MAXK][2], rem[CHAIN_MAX * KOPT_MAXK][2]; } Chain;
+typedef struct { int na, nr, tick, late; int add[CHAIN_MAX * KOPT_MAXK][2], rem[CHAIN_MAX * KOPT_MAXK][2]; } Chain;
+
+// One queue entry can generate many exchanges and each bridge can scan half the tour.
+static inline int chain_late(Chain *C, int work) {
+    if (!tour_cpu_end || (C->tick -= work) > 0) return 0;
+    C->tick = 4096;
+    return C->late = tour_late();
+}
 
 static inline int edge_in(const int (*edges)[2], int cnt, int u, int v) {
     for (int i = 0; i < cnt; i++) if ((edges[i][0] == u && edges[i][1] == v) || (edges[i][0] == v && edges[i][1] == u)) return 1;
@@ -141,13 +157,14 @@ static inline void kopt_nbs(const Tour *T, const Move *M, int u, int *out) {
 // The bridge: M leaves two cycles (the walk from segment 0 visited cnt of its k segments); an edge (u, u') of the
 // smaller cycle and (v, v') of the other, v a candidate of u, are exchanged for (u, v) and (u', v'), which joins the
 // cycles either way round. The best such, when the whole is shorter than best_close, becomes the close.
-static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e, const int *order, int cnt, Best *B) {
+static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e, const int *order, int cnt, Best *B, Chain *C) {
     const int n = T->n, k = M->k;
     unsigned char first[KOPT_MAXK] = {0};
     for (int i = 0; i < cnt; i++) first[order[i]] = 1;
     long size_first = 0, size_all = 0;
     for (int i = 0; i < k; i++) { long len = (e[(i + 1) % k] - e[i] + n) % n; size_all += len; if (first[i]) size_first += len; }
     const int small = 2 * size_first <= size_all ? 1 : 0;   // the cycle to walk: the smaller
+    if (chain_late(C, small ? size_first : size_all - size_first)) return;
     double best = B->best_close - total - 1e-9;   // the bridge must beat this
     int bu = -1, bu2 = 0, bv = 0, bv2 = 0;
     const int stamp = ++T->mark[n];
@@ -222,7 +239,7 @@ static inline int kopt_added(const int *t, int k, int u, int v) {   // among the
 // Only an option that would be chosen is checked for being a tour; the enumeration ends at the first improving close,
 // or after STEP_BUDGET options with the best open one found.
 static _Thread_local int step_options;   // options enumerated by the present kopt_extend, per thread
-static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best *B, const Chain *C) {
+static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best *B, Chain *C) {
     const int f = t[2 * k - 1];
     if (++step_options > STEP_BUDGET) return;
     if (k >= 2 && !tour_adjacent(T, f, t[0])) {   // close: (f, t1) is neither present nor just removed
@@ -244,7 +261,8 @@ static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best 
                 if (improving) { B->best_close = total; B->has_close = 1; B->mc = M; }
                 else { B->best_open = G; B->has_open = 1; B->mo = M; }
             } else if (ok == 0 && improving) {   // two cycles (or more, which the bridge's own check rejects)
-                kopt_bridge(T, &M, total, e, order, cnt, B);
+                kopt_bridge(T, &M, total, e, order, cnt, B, C);
+                if (C->late) { step_options = STEP_BUDGET; return; }
             }
         }
     }
@@ -276,6 +294,7 @@ static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf,
         Best B = {dL, 0.0, 0.0, 0, 0};
         step_options = 0;
         kopt_extend(T, t, 1, tour_c(T, t1, f), depth, &B, C);
+        if (C->late || chain_late(C, step_options)) break;   // undo any open exchanges
         if (!B.has_close && !B.has_open) break;
         const Move *M = B.has_close ? &B.mc : &B.mo;
         int e[KOPT_MAXK], order[KOPT_MAXK], rev[KOPT_MAXK], cnt;
@@ -303,16 +322,12 @@ static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf,
     return 0.0;
 }
 
-static _Thread_local double tour_cpu_end;   // the descent's process-CPU deadline (pfa_tour_deadline); 0: none
-void pfa_tour_deadline(double t) { tour_cpu_end = t; }
-#define TOUR_TICK 256   // the cities the descent takes from its queue between two reads of the deadline
-
 // The descent with don't-look bits: chains from both edges of every active city, a city made inactive when no chain
 // from it shortens the tour and active again when a chain touches it. Ends at a local optimum of the chained
 // neighbourhood. x, y: coordinates; nn: n x K candidates; pi: the ascent's penalties; tour_io: the city at each
 // position, in and out; chains: the number of chains run, added to; ref: a tour (the city at each position) none of
-// whose edges a chain starts by removing, or NULL. Ends early at the deadline (pfa_tour_deadline, read every TOUR_TICK
-// cities taken from the queue). With capped, no chain past the run's end (common.c's cap, in chains). Returns the length.
+// whose edges a chain starts by removing, or NULL. Ends early at the deadline (pfa_tour_deadline).
+// With capped, no chain past the run's end (common.c's cap, in chains). Returns the length.
 static double tour_descent(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
                            int *tour_io, int depth, long *chains, const int *ref, int capped) {
     long c0 = *chains, end = capped ? cap_open(c0) : LONG_MAX;
@@ -321,6 +336,7 @@ static double tour_descent(int n, const double *x, const double *y, int round_mo
     int *touched = malloc(sizeof(int) * 2 * KOPT_MAXK * CHAIN_MAX), ntouched;
     unsigned char *active = malloc(n);
     Chain *C = malloc(sizeof(Chain));
+    C->tick = 4096; C->late = tour_late();
     int *rn = NULL;   // ref's two neighbours of each city
     if (ref) {
         rn = malloc(sizeof(int) * 2 * n);
@@ -328,10 +344,9 @@ static double tour_descent(int n, const double *x, const double *y, int round_mo
     }
     int head = 0, count = n;
     for (int a = 0; a < n; a++) { queue[a] = a; active[a] = 1; }
-    for (long pop = 0; count > 0; pop++) {
-        if (tour_cpu_end > 0 && pop % TOUR_TICK == 0 && cpu_now() >= tour_cpu_end) break;
+    while (count > 0 && !C->late) {
         const int t1 = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[t1] = 0;
-        for (int i = 0; i < 2 && !active[t1]; i++) {
+        for (int i = 0; i < 2 && !active[t1] && !C->late; i++) {
             if (rn && (rn[2 * t1] == T.nb[2 * t1 + i] || rn[2 * t1 + 1] == T.nb[2 * t1 + i])) continue;
             if (capped && !cap_fits(*chains, 1, end)) { count = 0; break; }
             (*chains)++;
@@ -377,6 +392,10 @@ void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int 
         int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l;
         if (p == n - 1) break;
         if (pairs) { int z = cur < pairs ? cur + pairs : cur - pairs; if (!seen[z]) { cur = z; continue; } }
+        if (!(p % 64) && tour_late() && !pairs) {
+            memcpy(tour_out + p + 1, left, sizeof(int) * nleft);
+            break;
+        }
         int free_[16], kept[16], nf = 0, nk = 0;
         for (int k = 0; k < K; k++) {
             int c = nn[cur * K + k];

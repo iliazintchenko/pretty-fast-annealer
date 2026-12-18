@@ -30,6 +30,7 @@ static int32_t ipt_regions(void *ctx, int64_t *out, int32_t cap) {
     double min_gain = 0.0;
     (void)cap;
     for (int i0 = 0; i0 < m; i0++) {
+        if (!(i0 % 32) && tour_late()) return 0;
         int N1 = s1[i0], suc1 = s1[(i0 + 1) % m], pred1 = s1[(i0 + m - 1) % m];
         if (suc1 == s2[(r2[N1] + 1) % m] || suc1 == s2[(r2[N1] + m - 1) % m]) continue;   // the first edge is common
         for (int dir = 1; dir >= -1; dir -= 2) {

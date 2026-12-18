@@ -7,10 +7,18 @@
 
 #define GD(i, j) tour_dist(x, y, rm, i, j)
 
+static double gtsp_len(int m, const double *x, const double *y, int rm, const int *t) {
+    double L = 0.0;
+    for (int p = 0; p < m; p++) L += GD(t[p], t[p + 1 == m ? 0 : p + 1]);
+    return L;
+}
+
 // The cluster optimisation: for the clusters in the tour's order, the city of each that makes the shortest cycle, by
 // a shortest path over the clusters from each city of the smallest one. t: in, the tour; out, its cities replaced.
-// Returns the length.
+// Only complete cycles can replace the incumbent at the deadline.
 double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl, int *t) {
+    if (tour_late()) return gtsp_len(m, x, y, rm, t);
+    int tick = 1 << 15;
     int *ord = malloc(sizeof(int) * m), s0 = 0, nmax = 0;
     for (int p = 0; p < m; p++) {
         int c = cl[t[p]], size = cs[c + 1] - cs[c];
@@ -30,6 +38,14 @@ double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *c
         for (int p = 2; p < m; p++) {
             const int cp = ord[p - 1], cc = ord[p], np = cs[cp + 1] - cs[cp], nc = cs[cc + 1] - cs[cc];
             for (int k = 0; k < nc; k++) {
+                if (tour_cpu_end && (tick -= np) <= 0) {
+                    if (tour_late()) {
+                        double incumbent = gtsp_len(m, x, y, rm, t);
+                        if (incumbent <= best) { best = incumbent; goto done; }
+                        goto publish;
+                    }
+                    tick = 1 << 15;
+                }
                 const int w = cv[cs[cc] + k];
                 double bv = INFINITY; int bk = 0;
                 for (int j = 0; j < np; j++) { double v = f[j] + GD(cv[cs[cp] + j], w); if (v < bv) { bv = v; bk = j; } }
@@ -47,15 +63,11 @@ double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *c
             bt[1] = cv[cs[ord[1]] + bk];
         }
     }
+publish:
     memcpy(t, bt, sizeof(int) * m);
+done:
     free(ord); free(f); free(g); free(par); free(bt);
     return best;
-}
-
-static double gtsp_len(int m, const double *x, const double *y, int rm, const int *t) {
-    double L = 0.0;
-    for (int p = 0; p < m; p++) L += GD(t[p], t[p + 1 == m ? 0 : p + 1]);
-    return L;
 }
 
 // A tree over the tour edges, grouped in their initial order. Each cluster owns one leaf for its outgoing edge.
@@ -197,6 +209,7 @@ void pfa_near_groups(int n, const double *x, const double *y, int rm, const int 
     double *ld = malloc(sizeof(double) * K);
     for (int g = 0; g < ng; g++) at[g] = -1;
     for (int a = 0; a < n; a++) {
+        if (!(a % 32) && tour_late()) break;
         const int ga = grp ? grp[a] : a, cx = cell[a] % GX, cy = cell[a] / GX;
         int c = 0;
         for (int r = 0; r < GX || r < GY; r++) {
@@ -415,7 +428,12 @@ static double gi_two_opt(Gils *G, int c) {
 
 static double gi_descend(Gils *G) {
     double change = 0.0;
+    long tick = G->work + (1L << 16);
     while (G->qn > 0) {
+        if (tour_cpu_end && G->work >= tick) {
+            if (tour_late()) break;
+            tick = G->work + (1L << 16);
+        }
         const int c = G->q[G->qh]; G->qh = (G->qh + 1) % G->m; G->qn--; G->inq[c] = 0;
         double d;
         if (G->m >= 5 && (d = gi_window(G, (G->pos[c] - 1 + G->m) % G->m)) < 0) { change += d; continue; }
