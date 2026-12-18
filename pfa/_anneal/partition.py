@@ -230,7 +230,9 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     cluster where that is not worse, kept if not worse in all; KaPoCE's node swapper, an import), each slice to the
     move that fell fastest per second, for as many steps as the cycle took before them (on the lane holding the best,
     on past that while its slices keep falling and the fastest move falls faster per CPU second than whole cycles from
-    a lane's state did), cut by the budget.
+    a lane's state did), cut by the budget. With cpu_limit no cycle starts past LABEL_COMMIT (10) seconds of it: from
+    there that tail runs on the best state alone (KaPoCE's 10 s of restarts, then evolutionary steps on its best; an
+    import).
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
     CPU from the call: no cycle starts that would end past it, and its rest goes to that tail on the best state. Returns
     (edits, cluster of each vertex).

@@ -60,6 +60,17 @@ k, part = pfa.cluster_edit(E, n, seed=1, cpu_limit=0.5)
 t = time.process_time() - t
 assert k == cost(E, part) and t <= 0.6, (k, t)
 
+# under cpu_limit no cycle starts past LABEL_COMMIT seconds: the cycles' log stops within one cycle of it, and the tail
+# on the best state runs on to the limit
+commit, anneal.LABEL_COMMIT = anneal.LABEL_COMMIT, 0.15
+t = time.process_time()
+k, part = pfa.cluster_edit(E, n, seed=2, cpu_limit=0.8)
+t = time.process_time() - t
+anneal.LABEL_COMMIT = commit
+ends = [c for c, _ in anneal.LABEL_LOG]
+gaps = np.diff([0.0] + ends)
+assert k == cost(E, part) and len(ends) >= 2 and ends[-1] - gaps.max() < 0.15 + 0.02 and 0.6 <= t <= 0.9, (ends, t)
+
 # swaps (pfa_labels_swaps) on the label form: the energy they report against a recount, never higher, the counts and
 # factor sums kept, the next call's first variable in range; from states where no single move lowers the energy (the
 # zero-temperature queue's end), swaps still lower it on some graphs

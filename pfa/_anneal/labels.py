@@ -57,6 +57,8 @@ LABEL_TAIL_STEPS = 2**20  # steps a slice runs without one (num_steps alone): ab
 # 3.3-18M steps a second (kicks 3.3-12.7M; Neoverse V2)
 LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices fell slower
 LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
+LABEL_COMMIT = 10.0   # with ties and a cpu_limit, no cycle starts past this many seconds of process CPU: the tail on
+# the best takes the rest (KaPoCE's restarts fill its first 10 s, its evolutionary steps on the best the rest)
 
 
 class _Labels:
@@ -458,8 +460,11 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     the levels from LABEL_LEVEL up (with ties, on every level, each such cycle's fall below the lane's best and its
     CPU added to _Labels.yields; its tail held on while it falls and outyields them when the lane holds the run's
     best); after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts; after one, the
-    next cycle splits its finest level lone where its coarse levels are (_label_cycle's fine). With the kicks, a run
-    ended by cpu_limit spends the rest of it on kicks (with one factor, _Labels.tail) of the best state.
+    next cycle splits its finest level lone where its coarse levels are (_label_cycle's fine). With ties and cpu_limit
+    no cycle starts past LABEL_COMMIT seconds of it: lanes first, then the tail on the best state alone (KaPoCE's
+    schedule, an import: restarts for its first 10 s, then evolutionary steps on its best). With the kicks, a run
+    ended by cpu_limit or LABEL_COMMIT spends the rest of it on kicks (with one factor, _Labels.tail) of the best
+    state.
     Report all label steps, including the splits that build the levels, plateau walks and the final tail.
     A cycle can finish past num_steps. Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
@@ -471,7 +476,8 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     n = top.n
     best, low, spent, last, cast = None, np.inf, 0, 0.0, 0.0
     lane, lane_low, stall, lanes = None, np.inf, 0, 0
-    while best is None or (spent < num_steps and not (cpu_limit and time.process_time() - clock + cast > cpu_limit)):
+    while best is None or (spent < num_steps and not (cpu_limit and time.process_time() - clock + cast > cpu_limit)
+                           and not (cpu_limit and top.ties and time.process_time() - clock >= LABEL_COMMIT)):
         begun = time.process_time()
         if lane is None:
             x = np.arange(n, dtype=np.int32) if q >= n else rng.integers(0, q, n).astype(np.int32)

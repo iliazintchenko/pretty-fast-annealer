@@ -163,6 +163,8 @@ sweeps), moves the clusters at coarser levels and refines on the way back. It co
   by up to `LABEL_EVOLVE_SWEEPS` plateau sweeps and with swaps into labels of at most `LABEL_SWAP_MOST`
   variables. The search favours larger gains per `LABEL_TAIL_SLICE` seconds under a CPU limit, otherwise per
   `LABEL_TAIL_STEPS` steps. `LABEL_EVOLVE_CUT` controls how much remaining CPU a mutation may take.
+  Under a CPU limit no cycle starts after `LABEL_COMMIT` seconds; the rest goes to these moves on the best
+  state (KaPoCE's schedule: restarts for 10 s, then evolution of its best).
 
 ## Implementation
 
