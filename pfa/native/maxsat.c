@@ -25,6 +25,37 @@
 
 #define MS_NONE UINT32_MAX
 
+static inline int ms_poll(double deadline, uint64_t i) {
+    return deadline && !(i & 4095) && cpu_now() >= deadline;
+}
+
+// A large sort can consume the whole deadline. Sort short runs and poll while merging them.
+static int ms_sort(void *a, size_t n, size_t width, int (*cmp)(const void *, const void *), double deadline) {
+    if (!deadline) { qsort(a, n, width, cmp); return 1; }
+    size_t run = 4096;
+    uint8_t *src = a;
+    for (size_t i = 0; i < n; i += run) {
+        if (cpu_now() >= deadline) return 0;
+        qsort(src + i * width, n - i < run ? n - i : run, width, cmp);
+    }
+    if (n <= run) return 1;
+    uint8_t *tmp = malloc(n * width), *dst = tmp;
+    for (; run < n; run *= 2) {
+        for (size_t base = 0; base < n; base += 2 * run) {
+            size_t i = base, j = base + run, mid = j, end = j + run < n ? j + run : n;
+            for (size_t k = base; k < end; k++) {
+                if (ms_poll(deadline, k)) { free(tmp); return 0; }
+                size_t from = j >= end || (i < mid && cmp(src + i * width, src + j * width) <= 0) ? i++ : j++;
+                memcpy(dst + k * width, src + from * width, width);
+            }
+        }
+        uint8_t *swap = src; src = dst; dst = swap;
+    }
+    if (src != a) memcpy(a, src, n * width);
+    free(tmp);
+    return 1;
+}
+
 typedef struct {
     uint32_t n, m, nh;             // variables, clauses in use (hard first), hard clauses
     const int32_t *off, *lits;     // clauses as literal ranges: lits[off[c]..off[c+1]), a literal 2v + negated
@@ -71,7 +102,7 @@ typedef struct {
     uint64_t slice_end;            // the end of the caller's slice in this count (UINT64_MAX: none): likewise
     int over;                      // a weight update was declined or cut at the run's end: the run is over
     uint64_t rng;
-    double t0, until; int seconds;                  // opened at (wall_now); ms_go's limit as a time of cpu_now, when seconds is set
+    double t0, until; uint64_t polled;              // opened at (wall_now), CPU deadline and work at the last clock read
     // the trajectory's place between calls of ms_go
     int own;                       // the try under way improved the best by its own flips (a move to the other side's assignment does not count)
     uint64_t geo, cap_flips;        // tries of geo * 4^(tries without improvement) flips, at most cap_flips (0: every try max_flips)
@@ -169,6 +200,7 @@ static inline void ms_dec_del(MS *S, uint32_t v) { if (S->decpos[v] != MS_NONE &
 
 static int ms_feasible(const MS *S) {
     for (uint32_t c = 0; c < S->nh; c++) {
+        if (ms_poll(S->until, c)) return 0;
         int sat = 0;
         for (int32_t p = S->off[c]; p < S->off[c + 1] && !sat; p++) sat = ms_true(S, S->lits[p]);
         if (!sat) return 0;
@@ -208,16 +240,18 @@ static void ms_unit_del(MS *S, uint32_t c) {
     S->upos[S->unit[p].c] = p;
 }
 
-static void ms_decimation(MS *S, int reuse) {
+static int ms_decimation(MS *S, int reuse) {
     MS_WORK(S, PASS, 2 * ((uint64_t)S->off[S->m]));
     S->nun = S->n;
     for (uint32_t v = 0; v < S->n; v++) { S->un[v] = v; S->unpos[v] = v; if (!reuse) S->prevdec[v] = MS_NONE; }
     S->nunit = 0;
     for (uint32_t c = 0; c < S->m; c++) {
+        if (ms_poll(S->until, c)) return 0;
         S->cnl[c] = (uint32_t)(S->off[c + 1] - S->off[c]);
         if (S->cnl[c] == 1) ms_unit_add(S, c, S->lits[S->off[c]]);
     }
     for (uint32_t it = 0; it < S->n; it++) {
+        if (ms_poll(S->until, it)) return 0;
         uint32_t v;
         if (S->nunit) {
             int32_t lit = S->unit[ms_rnd(S, S->nunit)].lit; uint32_t pd = S->prevdec[ms_var(lit)];
@@ -236,6 +270,7 @@ static void ms_decimation(MS *S, int reuse) {
         ms_ldel(v, S->un, S->unpos, &S->nun);
         S->prevdec[v] = it;
         for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {        // simplify
+            if (ms_poll(S->until, i)) return 0;
             uint32_t occ = S->vcl[i], c = occ >> 1;
             if (!S->cnl[c]) continue;
             if (S->cnl[c] == 1 || S->val[v] != (occ & 1)) {
@@ -249,6 +284,7 @@ static void ms_decimation(MS *S, int reuse) {
             }
         }
     }
+    return 1;
 }
 
 // ---- weights ----
@@ -408,12 +444,13 @@ static void ms_update_weights(MS *S) {
 }
 
 // ---- the state from the assignment and the weights ----
-static void ms_init_algo(MS *S) {
+static int ms_init_algo(MS *S) {
     MS_WORK(S, PASS, (uint64_t)S->off[S->m]);
     S->cost = 0; S->ndec = 0; S->nfh = 0; S->nfs = 0;
     for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; S->brk[v] = 0; }
     if (S->lazy) for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = S->rises; }
     for (uint32_t c = 0; c < S->m; c++) {
+        if (ms_poll(S->until, c)) return 0;
         uint32_t k = 0, x = 0;
         for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { k++; x ^= ms_var(S->lits[p]); }
         S->cl[c].nsat = k; S->cl[c].satx = x;
@@ -427,6 +464,7 @@ static void ms_init_algo(MS *S) {
     }
     for (uint32_t v = 0; v < S->n; v++) ms_dec_add(S, v);
     if (S->lazy) ms_classes(S);
+    return 1;
 }
 
 // SPB-MaxSAT-c-Band's clause at a local optimum with the hard clauses holding (pick_var, update_clause_scores)
@@ -554,9 +592,12 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
 }
 static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1); else ms_flip_k(S, v, 0); }
 
-// The limits: flips, work, and the deadline (the only place the search reads the clock).
-static inline int ms_stop(const MS *S) {
-    return S->over || S->total_flips >= S->budget || S->work >= S->work_end || (S->seconds && (S->total_flips & 1023) == 0 && cpu_now() >= S->until);
+// Poll by work as well as flips because one variable may occur in most clauses.
+static inline int ms_stop(MS *S) {
+    if (S->over || S->total_flips >= S->budget || S->work >= S->work_end) return 1;
+    if (!S->until || ((S->total_flips & 1023) && S->work - S->polled < 262144)) return 0;
+    S->polled = S->work;
+    return cpu_now() >= S->until;
 }
 
 static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights
@@ -620,7 +661,7 @@ static int ms_solve_hard(MS *S, int force_random) {
             ms_init_vars(S, force_random);
             MS_WORK(S, SOFT, (uint64_t)S->m);
             for (uint32_t c = 0; c < S->m; c++) S->cw[c] = 1ULL << S->shift;
-            ms_init_algo(S);
+            if (!ms_init_algo(S)) { S->over = 1; break; }
             if (S->nfh < S->fh_least) S->fh_least = S->nfh;
             S->hf = 0; S->hard = 1;
         }
@@ -634,8 +675,10 @@ static int ms_solve_hard(MS *S, int force_random) {
     S->weighted = saved.weighted; S->partial = saved.partial; S->bms = saved.bms; S->hinc = saved.hinc; S->sinc = saved.sinc;
     S->sprob = saved.sprob; S->scoef = saved.scoef; S->soff = saved.soff; S->max_tries_wo = saved.max_tries_wo;
     S->m = m;
-    return !S->hard && S->nfh == 0;
+    return !S->over && !S->hard && S->nfh == 0;
 }
+
+static void ms_close(MS *S);
 
 // The state built: n variables, m clauses with hard ones first (nh of them), as literal ranges off[m + 1] into lits (a
 // literal is 2 v + negated); w[m] the weights, 0 for hard. Clauses are nonempty, with distinct variables and
@@ -646,10 +689,10 @@ static int ms_solve_hard(MS *S, int force_random) {
 // on_best, if given, is called with on_ctx and the cost at every improvement of the best. No flip is made here.
 static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *w,
                    long max_flips, uint64_t seed, uint8_t *best_out, const uint8_t *init, int spb,
-                   void (*on_best)(void *, int64_t), void *on_ctx) {
+                   void (*on_best)(void *, int64_t), void *on_ctx, double deadline) {
     MS *S = calloc(1, sizeof *S); S->on_best = on_best; S->on_ctx = on_ctx;
     S->n = (uint32_t)n; S->m = (uint32_t)m; S->nh = (uint32_t)nh; S->off = off; S->lits = lits; S->w = w;
-    S->t0 = wall_now(); S->max_flips = (uint64_t)max_flips;
+    S->t0 = wall_now(); S->until = deadline; S->max_flips = (uint64_t)max_flips;
     S->cap_flips = S->max_flips;
     S->rng = (seed << 1) | 1;
     int32_t L = off[m];
@@ -657,10 +700,14 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     uint64_t total = 0;
     for (int c = nh; c < m; c++) { total += (uint64_t)w[c]; if (w[c] != 1) S->weighted = 1; }
     S->voff = calloc(n + 1, sizeof(int32_t)); S->vcl = malloc(L * sizeof(uint32_t));
-    for (int32_t p = 0; p < L; p++) S->voff[ms_var(lits[p]) + 1]++;
+    for (int32_t p = 0; p < L; p++) {
+        if (ms_poll(deadline, p)) { ms_close(S); return NULL; }
+        S->voff[ms_var(lits[p]) + 1]++;
+    }
     for (int v = 0; v < n; v++) S->voff[v + 1] += S->voff[v];
     // The insertion cursors at the hard/soft boundary delimit the soft suffix of each variable's list.
     for (int c = 0; c < m; c++) {
+        if (ms_poll(deadline, c)) { ms_close(S); return NULL; }
         if (c == nh && nh && S->weighted) {
             S->svoff = malloc(n * sizeof(int32_t));
             memcpy(S->svoff, S->voff, n * sizeof(int32_t));
@@ -768,8 +815,8 @@ static void ms_fold_open(MS *S) {   // the loop has a fold move: the arrays, and
 
 static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64_t)S->best_cost <= target; }
 
-// The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the deadline `until`
-// (of wall_now; 0: none), or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
+// The trajectory continued until `budget` flips in all since ms_open, S->work reaches work_end, the CPU deadline,
+// or a feasible assignment of cost at most target. Stopped inside a try, the try stays open and
 // the next call makes the flip this one would have made next: any cut of a run into calls is the same flips.
 // The work of the next try's start as ms_go charges it: the hard clauses checked, the weights set, the state built,
 // and decimation on a soft-only formula without a supplied start. 0 when no
@@ -781,8 +828,8 @@ static uint64_t ms_start_count(const MS *S) {
          + (!S->partial && !S->init_set ? 2 * MS_W_PASS * (uint64_t)S->off[S->m] : 0);
 }
 
-static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64_t target) {
-    S->budget = budget; S->work_end = work_end; S->seconds = until > 0; S->until = until;
+static void ms_go(MS *S, uint64_t budget, uint64_t work_end, int64_t target) {
+    S->budget = budget; S->work_end = work_end;
     for (;;) {
         if (!S->in_try) {
             if (ms_done(S) || ms_stop(S)) return;
@@ -797,11 +844,12 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
                     if ((S->hard || !ms_feasible_w(S)) && !ms_solve_hard(S, force)) return;   // stopped before they held: continued at the next call
                 } else {
                     ms_init_vars(S, force);
-                    if (!given) { ms_decimation(S, S->reuse); S->reuse = 1; }
+                    if (!given && !ms_decimation(S, S->reuse)) { S->over = 1; return; }
+                    if (!given) S->reuse = 1;
                 }
                 ms_init_weights(S, S->avg);
                 ms_reset_x(S);
-                ms_init_algo(S);
+                if (!ms_init_algo(S)) { S->over = 1; return; }
                 S->init_set = 0;
             }
             S->skip = 0; S->f = 0; S->in_try = 1; S->own = 0;
@@ -845,7 +893,7 @@ static int ms_jump(MS *S, const uint8_t *x, uint64_t pass, uint64_t work_end) {
             ms_flip(S, v);
             S->flips[v]--; S->total_flips--; if (S->stamp) S->stamp[v] = st;
         }
-    } else { memcpy(S->val, x, S->n); ms_init_algo(S); }
+    } else { memcpy(S->val, x, S->n); if (!ms_init_algo(S)) return 0; }
     if (S->nfh || S->cost >= S->best_cost) abort();
     memcpy(S->best, x, S->n); S->best_cost = S->cost; S->status = S->cost == 0 ? 0 : 1;
     S->pre_cost = S->cost; S->skip = 1; S->hard = 0;

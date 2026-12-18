@@ -1,0 +1,47 @@
+"""MaxSAT charges DIMACS conversion and native setup to process CPU."""
+import ctypes
+import time
+
+import numpy as np
+
+import pfa
+
+
+n, m = 120_000, 1_000_000
+rng = np.random.default_rng(1)
+off = np.arange(0, 3 * m + 1, 3, dtype=np.int32)
+lits = rng.integers(2 * n // 3, size=(m, 3), dtype=np.int32)
+lits += np.arange(3, dtype=np.int32) * (2 * n // 3)
+weights = rng.integers(1, 100, m, dtype=np.int64)
+elapsed = {}
+limit = 0.04
+for name, nh, sw in (("hard", m, None), ("weighted", 0, weights.ctypes.data_as(ctypes.c_void_p)), ("soft", 0, None)):
+    x, stats = np.zeros(n, dtype=np.uint8), np.zeros(20)
+    t = time.process_time()
+    cost = pfa.anneal._lib.pfa_maxsat_solve(n, m, nh, off, lits.ravel(), sw, 10**10, limit, 0, 1, 0, x, None, 0, stats)
+    elapsed[name] = time.process_time() - t
+    print(name, "cpu", elapsed[name], "limit", limit, "cost", cost, flush=True)
+    if cost >= 0:
+        sat = (x[lits >> 1] != (lits & 1)).any(axis=1)
+        assert sat[:nh].all()
+        assert cost == (weights[~sat].sum() if sw else (~sat).sum())
+    else:
+        assert not stats[3], (name, cost, stats)
+
+tautologies = [list(range(1, 4001)) + [-1]] * 1024
+t = time.process_time()
+cost, x = pfa.maxsat(tautologies, [], variables=4000, cpu_limit=.01)
+cpu = time.process_time() - t
+print("tautologies cpu", cpu, "limit", .01, flush=True)
+assert cpu <= .0601 and cost == -1 and len(x) == 4000
+
+hard = [[1, 2, -3]] * m
+books = {}
+t = time.process_time()
+cost, x = pfa.maxsat(hard, [], variables=3, cpu_limit=1, books=books)
+cpu = time.process_time() - t
+print("public cpu", cpu, "limit", 1, "cost", cost, flush=True)
+assert cost == -1 and x.shape == (3,) and books["record"]["why"] == "cpu_limit", books
+assert cpu <= 1.06, cpu
+assert max(elapsed.values()) <= 1.01 * limit + 0.05, elapsed
+print("ok")

@@ -67,6 +67,7 @@ typedef struct EL {
     int32_t *res; uint64_t nres, rescap;                // the resolvents of the variable being eliminated
     uint64_t ticks, budget, sub_ticks, sub_budget;      // literals read and their limit; of them by the backward checks, and theirs
     uint64_t end_ticks;            // the ticks past which the run has ended (UINT64_MAX: none): the elimination stops there, whatever its budget
+    double deadline;              // process CPU, zero if unlimited. The caller discards the entire arena at expiry.
     int64_t live, lits, fixed, eliminated;
 } EL;
 
@@ -103,8 +104,9 @@ static inline void el_down(EL *E, int i) {
 }
 static inline int el_can(const EL *E, int v) { return !E->frozen[v] && !E->gone[v] && E->val[2 * v] == 2; }
 // The touched variables' scores renewed, each put in the heap or moved in it.
-static void el_flush(EL *E) {
+static int el_flush(EL *E) {
     for (int i = 0; i < E->ntouched; i++) {
+        if (i && ms_poll(E->deadline, i)) return 0;
         int v = E->touched[i];
         E->tflag[v] = 0;
         if (!el_can(E, v)) continue;
@@ -113,6 +115,7 @@ static void el_flush(EL *E) {
         el_up(E, E->hpos[v]); el_down(E, E->hpos[v]);
     }
     E->ticks += (uint64_t)E->ntouched; E->ntouched = 0;
+    return 1;
 }
 static inline int el_pop(EL *E) {
     int v = E->heap[0];
@@ -170,15 +173,20 @@ static inline void el_unit(EL *E, int32_t p) {
     else if (E->val[p] == 2) { E->val[p] = 1; E->val[p ^ 1] = 0; E->trail[E->ntrail++] = p; E->fixed++; }
 }
 // The trail's literals not yet seen to: the clauses holding one die, its negation leaves the others. After it no
-// live clause holds an assigned variable. Returns 0 once the formula is refuted.
+// live clause holds an assigned variable. Returns 0 at the CPU deadline. E->ok reports a refutation.
 static int el_propagate(EL *E) {
     while (E->ok && E->qhead < E->ntrail) {
+        if (ms_poll(E->deadline, E->qhead)) return 0;
         int32_t p = E->trail[E->qhead++], q = p ^ 1; ELOcc *o = &E->occ[p];
         E->ticks += o->n + E->occ[q].n;
-        for (uint32_t i = 0; i < o->n; i++) { uint32_t c = E->pool[o->at + i]; if (!(E->arena[c] & EL_DEAD)) el_kill(E, c); }
+        for (uint32_t i = 0; i < o->n; i++) {
+            if (i && ms_poll(E->deadline, i)) return 0;
+            uint32_t c = E->pool[o->at + i]; if (!(E->arena[c] & EL_DEAD)) el_kill(E, c);
+        }
         o->n = 0;
         o = &E->occ[q];
         for (uint32_t i = 0; i < o->n; i++) {
+            if (i && ms_poll(E->deadline, i)) return 0;
             uint32_t c = E->pool[o->at + i], *h = E->arena + c;
             if (h[0] & EL_DEAD) continue;
             el_drop(E, c, q);
@@ -188,7 +196,7 @@ static int el_propagate(EL *E) {
         assert(E->cnt[p] == 0 && E->cnt[q] == 0);
         o->n = 0;
     }
-    return E->ok;
+    return 1;
 }
 
 // The list of p without its dead clauses; returns its length.
@@ -295,6 +303,7 @@ static int64_t el_equiv(EL *E, int64_t den) {
     int n2 = 2 * E->n; uint64_t nb = 0, heads = 0;
     uint32_t *deg = calloc((size_t)n2 + 1, sizeof *deg);
     for (uint64_t at = 0; at < E->na; ) {   // the implications: a clause a or b gives not a -> b and not b -> a
+        if (ms_poll(E->deadline, heads)) { free(deg); return 0; }
         uint32_t *h = E->arena + at;
         if (*h == EL_FILL) { at++; heads++; continue; }
         uint32_t k = h[0] >> EL_SHIFT;
@@ -307,7 +316,8 @@ static int64_t el_equiv(EL *E, int64_t den) {
     for (int p = 0, sum = 0; p <= n2; p++) { int d = (int)deg[p]; deg[p] = (uint32_t)sum; sum += d; }
     int32_t *to = malloc(2 * nb * sizeof *to);
     uint32_t *fill = malloc((size_t)n2 * sizeof *fill); memcpy(fill, deg, (size_t)n2 * sizeof *fill);
-    for (uint64_t at = 0; at < E->na; ) {
+    for (uint64_t at = 0, i = 0; at < E->na; i++) {
+        if (ms_poll(E->deadline, i)) { free(deg); free(to); free(fill); return 0; }
         uint32_t *h = E->arena + at;
         if (*h == EL_FILL) { at++; continue; }
         uint32_t k = h[0] >> EL_SHIFT;
@@ -319,10 +329,13 @@ static int64_t el_equiv(EL *E, int64_t den) {
     int32_t *idx = calloc((size_t)n2, sizeof *idx), *low = malloc((size_t)n2 * sizeof *low), *comp = malloc((size_t)n2 * sizeof *comp);
     int32_t *st = malloc((size_t)n2 * sizeof *st), *cs = malloc((size_t)n2 * sizeof *cs); uint32_t *ce = fill;
     int nst = 0, ncs = 0, next = 0;
+    int64_t done = 0, can = 0;
+    uint64_t steps = 0;
     for (int s = 0; s < n2; s++) {
         if (idx[s] || deg[s] == deg[s + 1]) continue;
         cs[ncs++] = s; idx[s] = low[s] = ++next; st[nst++] = s; comp[s] = -1; ce[s] = deg[s];
         while (ncs) {
+            if (ms_poll(E->deadline, steps++)) goto close;
             int v = cs[ncs - 1];
             if (ce[v] < deg[v + 1]) {
                 int w = to[ce[v]++];
@@ -340,10 +353,11 @@ static int64_t el_equiv(EL *E, int64_t den) {
         }
     }
     E->ticks += (uint64_t)n2 + 2 * nb;
-    int64_t done = 0, can = 0;   // the variables a substitution would replace: made only if one in den of all or more
+    // Substitute only if at least one variable in den would be replaced.
     for (int v = 0; v < E->n; v++) can += idx[2 * v] && el_can(E, v) && (comp[2 * v] >> 1) != v;
     E->ticks += (uint64_t)E->n;
     for (int v = 0; can * den >= E->n && v < E->n && E->ok; v++) {
+        if (ms_poll(E->deadline, v)) goto close;
         int32_t p = 2 * v;
         if (!idx[p] || !el_can(E, v)) continue;
         if (comp[p] == comp[p ^ 1]) { E->ok = 0; break; }   // v equal to its negation: refuted
@@ -354,6 +368,7 @@ static int64_t el_equiv(EL *E, int64_t den) {
         el_replace(E, p, r); el_replace(E, p ^ 1, r ^ 1);
         E->gone[v] = 1; done++;
     }
+close:
     free(deg); free(to); free(fill); free(idx); free(low); free(comp); free(st); free(cs);
     return done;
 }
@@ -406,9 +421,9 @@ static void el_backward(EL *E, uint32_t c) {
 // ---- the interface ----------------------------------------------------------------------------------------------
 // The hard clauses 0..nh-1 of off/lits (no clause empty or with a variable twice) preprocessed; frozen[v] set: v is
 // never eliminated (the array is kept and freed by el_free).
-static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, uint64_t end_ticks) {
+static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_t *frozen, uint64_t end_ticks, double deadline) {
     EL *E = calloc(1, sizeof *E);
-    E->n = n; E->ok = 1; E->frozen = frozen;
+    E->n = n; E->ok = 1; E->frozen = frozen; E->deadline = deadline;
     size_t n1 = (size_t)n + 1;
     E->occ = calloc(2 * n1, sizeof *E->occ); E->cnt = calloc(2 * n1, sizeof *E->cnt); E->mark = calloc(2 * n1, sizeof *E->mark);
     E->val = malloc(2 * n1); memset(E->val, 2, 2 * n1);
@@ -420,6 +435,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
 
     // the clauses of two literals or more into the arena, the units onto the trail; the lists at their exact lengths
     for (int c = 0; c < nh; c++) {
+        if (ms_poll(deadline, c)) return E;
         int k = off[c + 1] - off[c];
         if (k == 1) el_unit(E, lits[off[c]]);
         else for (int32_t a = off[c]; a < off[c + 1]; a++) E->cnt[lits[a]]++;
@@ -430,6 +446,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     E->acap = (uint64_t)off[nh] + 2 * (uint64_t)nh + 16; E->arena = malloc((size_t)E->acap * sizeof *E->arena);
     assert(E->acap < UINT32_MAX);
     for (int c = 0; c < nh; c++) {
+        if (ms_poll(deadline, c)) return E;
         uint32_t k = (uint32_t)(off[c + 1] - off[c]), ref = (uint32_t)E->na, *h = E->arena + ref; const int32_t *l = lits + off[c];
         if (k == 1) continue;
         h[0] = k << EL_SHIFT; h[1] = el_sig(l, k); memcpy(h + 2, l, k * sizeof *l);
@@ -444,7 +461,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     uint64_t unit = (uint64_t)(E->lits + E->live), check_at = 0; int64_t check_removed = 0, lits0 = E->lits;
 
     E->sub = 0;   // the clauses the first propagation shortens are not queued for the backward check
-    el_propagate(E);
+    if (!el_propagate(E)) return E;
     E->sub = 1;
     if (E->ok) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
@@ -454,12 +471,17 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     for (int round = 0; E->ok && round < el_rounds && E->ticks < E->budget && E->ticks <= E->end_ticks; round++) {
         // a round: the substitution, then the elimination and the backward checks; the next round only if this one's
         // substitution replaced a variable
-        el_propagate(E);
+        if (!el_propagate(E)) return E;
         int64_t got = E->ok && lits0 >= el_eqlits && open * el_yield >= n ? el_equiv(E, round ? el_yield : el_eqshare) : 0;
         if (round && !got) break;
         check_at = 0;
+        uint64_t polled = 0;
         while (E->ok && E->ticks < E->budget && E->ticks <= E->end_ticks) {
-            if (E->qhead < E->ntrail) { el_propagate(E); continue; }
+            if (deadline && E->ticks >= polled) {
+                if (cpu_now() >= deadline) return E;
+                polled = E->ticks + 16384;
+            }
+            if (E->qhead < E->ntrail) { if (!el_propagate(E)) return E; continue; }
             if (E->qat < E->nq && E->sub_ticks < E->sub_budget) {
                 uint64_t t = E->ticks;
                 el_backward(E, E->queue[E->qat++]);
@@ -472,14 +494,14 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
                 if (check_at && (removed - check_removed) * el_yield < n) break;
                 check_at = E->ticks - E->sub_ticks + unit; check_removed = removed;
             }
-            el_flush(E);
+            if (!el_flush(E)) return E;
             if (!E->nheap) break;
             int v = el_pop(E);
             if (el_can(E, v)) el_try(E, v);
         }
         if (!got) break;
     }
-    el_propagate(E);
+    if (!el_propagate(E)) return E;
 
     // what the kernel gets: the variables neither fixed nor eliminated; one without a clause that is not frozen is
     // eliminated with nothing to resolve

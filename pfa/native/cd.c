@@ -95,6 +95,7 @@ typedef struct CD {
     double restart_k, block_r;
     int64_t conflicts, props;
     uint64_t work;                 // CD_W_*
+    double deadline;               // process CPU end for construction and probes, 0 without a limit
     uint64_t run_end;              // the count at the run's end as its class reads it (UINT64_MAX: none): a rebuild of the
     int spent;                     // database that cannot end before it is not begun, the call ends and spent is set
     int probe_cut;                 // the last probe (cd_propagate_until, cd_probe_counts) stopped at its work_end before its end
@@ -484,12 +485,11 @@ static void cd_collect(CD *S) {
 // ---- the interface ----------------------------------------------------------------------------------------------
 static void cd_reserve(CD *S, int cap) {
     {   // the lists on cache-line boundaries: a list is one line
-        void *raw = malloc(2 * (size_t)cap * sizeof *S->W + 64);
+        void *raw = calloc(2 * (size_t)cap + 1, sizeof *S->W);
         CDList *W = (CDList *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
         if (S->cap) memcpy(W, S->W, 2 * (size_t)S->cap * sizeof *W);
         free(S->Wraw); S->Wraw = raw; S->W = W;
     }
-    memset(S->W + 2 * S->cap, 0, 2 * (size_t)(cap - S->cap) * sizeof *S->W);
     S->val = realloc(S->val, 2 * (size_t)cap);
 #define CD_VAR(a, extra) S->a = realloc(S->a, ((size_t)cap + extra) * sizeof *S->a)
     CD_VAR(level, 0); CD_VAR(reason, 0); CD_VAR(trail, 0); CD_VAR(act, 0); CD_VAR(heap, 0); CD_VAR(hpos, 0);
@@ -506,18 +506,20 @@ int pfa_cd_new_var(CD *S) {
     cd_hpush(S, v);
     return v;
 }
-CD *pfa_cd_new(int nvars) {
+static CD *cd_new(int nvars, double deadline) {
     CD *S = calloc(1, sizeof *S);
     S->ok = 1; S->inc = 1; S->decay = 0.8; S->cinc = 1;
     S->wcur = -1;
     S->rephase_at = 1000; S->rephase_k = 1;
     S->reduce_gap = S->next_reduce = 2000; S->reduce_inc = 300; S->restart_k = 0.8; S->block_r = 1.4;
     S->run_end = UINT64_MAX;
+    S->deadline = deadline;
     cd_reserve(S, nvars + 16);
     cd_newlevel(S); S->nlim = 0;   // lim and lstamp allocated
-    while (S->n < nvars) pfa_cd_new_var(S);
+    while (S->n < nvars && !ms_poll(deadline, S->n)) pfa_cd_new_var(S);
     return S;
 }
+CD *pfa_cd_new(int nvars) { return cd_new(nvars, 0); }
 static void cd_probe_free(CD *S);
 void pfa_cd_free(CD *S) {
     for (int i = 0; i < S->nwchunks; i++) free(S->wchunks[i]);
@@ -792,6 +794,7 @@ static int cd_propagate_keep(CD *S, const int32_t *assume, int nassume, uint8_t 
     if (S->rp_on) { ok = S->rp_ok; i = S->rp_i; S->rp_on = 0; }
     else { assert(S->nlim == 0); ok = S->ok; i = 0; }
     for (; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
+        if (ms_poll(S->deadline, i)) break;
         int32_t p = assume[i];
         if (S->val[p] == 0) ok = 0;
         else if (S->val[p] == 2) { cd_newlevel(S); cd_enqueue(S, p, CD_NONE, S->nlim); ok = cd_propagate(S) == CD_NONE; }
@@ -829,6 +832,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
     S->probe_cut = 0; S->probe_need = 0;
     if (!S->ok) return 0;
     CDProbe *P = S->pc;
+    uint64_t scanned = 0;
     if (!P) {   // the clauses not satisfied at level 0, and their literals not false
         uint64_t first = CD_W_WORD * S->na + CD_W_VAR * 2 * (uint64_t)S->n;
         if (S->work > work_end || work_end - S->work < first) { S->probe_need = first; return S->probe_cut = 1; }
@@ -836,6 +840,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
         P = S->pc = calloc(1, sizeof *P);
         P->ostart = calloc(2 * (size_t)S->n + 1, sizeof *P->ostart);
         for (uint64_t at = 0; at < S->na; ) {
+            if (ms_poll(S->deadline, scanned++)) goto expired;
             uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;
             at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
             for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
@@ -857,6 +862,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
         P->q = malloc(((size_t)S->n + 1) * sizeof *P->q); P->ok = 1;
         uint32_t nc = 0;
         for (uint64_t at = 0; at < S->na; ) {
+            if (ms_poll(S->deadline, scanned++)) goto expired;
             uint32_t c = (uint32_t)at, *h = S->arena + at, n = h[0] >> CD_SHIFT, k = 0; int32_t *l = (int32_t *)(h + 1), last = -1; int sat = 0;
             at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
             for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
@@ -877,6 +883,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
                 int32_t f = q[P->qh++] ^ 1;   // false now
                 CD_WORK(S, PROP, 1); CD_WORK(S, WATCH, ostart[f + 1] - ostart[f]);
                 for (uint32_t j = ostart[f]; j < ostart[f + 1] && ok; j++) {
+                    if (ms_poll(S->deadline, j)) goto expired;
                     uint32_t c = occ[j];
                     if (--cnt[c] > 1) continue;
                     uint32_t *h = S->arena + cref[c], n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), u = -1; int sat = 0;
@@ -901,4 +908,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
     if (cut) { S->probe_cut = 1; return 1; }
     cd_probe_free(S);
     return ok;
+expired:
+    cd_probe_free(S);
+    return S->probe_cut = 1;
 }

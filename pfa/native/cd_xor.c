@@ -40,11 +40,15 @@ static void xr_rec(XRec *x, const int32_t *lit, int k) {
 // The parities among rec[0..nrec), sorted by xr_cmp: groups of equal variable sets holding every clause of one parity,
 // appended to eq in that order. A clause forbids the assignment that makes all its literals false, whose parity is that
 // of its negations: all 2^(k-1) clauses of negation parity q forbid every assignment of parity q, so the sum is 1 - q.
-static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
+static long xr_groups(XRec *rec, long nrec, XEq *eq, double deadline) {
+    if (!ms_sort(rec, (size_t)nrec, sizeof *rec, xr_cmp, deadline)) return -1;
     long neq = 0;
     for (long a = 0; a < nrec; ) {
         long e = a; uint32_t seen = 0;
-        while (e < nrec && xr_cmp(&rec[a], &rec[e]) == 0) seen |= 1u << rec[e++].mask;
+        while (e < nrec && xr_cmp(&rec[a], &rec[e]) == 0) {
+            if (ms_poll(deadline, e)) return -1;
+            seen |= 1u << rec[e++].mask;
+        }
         int k = rec[a].k;
         for (int q = 0; q < 2; q++) {
             int have = 0;
@@ -64,22 +68,30 @@ static long xr_groups(const XRec *rec, long nrec, XEq *eq) {
 // It reads in stages so it can stop early: the clause lengths; then the clauses of three to XR_K literals and the
 // parities among them; only then the units and two-literal clauses over those parities' variables. The equations are
 // the two-variable parities first, then the longer ones, then the units.
-static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits, uint64_t *work, uint64_t cap) {
+static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_t **doff, int32_t **dlits,
+                  uint64_t *work, uint64_t cap, double deadline) {
     *doff = *dlits = NULL; uint64_t work0 = *work;
     long nlongc = 0;   // the clauses of three to XR_K literals
     if ((uint64_t)nh > cap) return -1;
-    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; nlongc += k >= 3 && k <= XR_K; }
+    for (int c = 0; c < nh; c++) {
+        if (ms_poll(deadline, c)) return -1;
+        int k = off[c + 1] - off[c]; nlongc += k >= 3 && k <= XR_K;
+    }
     *work += (uint64_t)nh;
     if (nlongc < 4) return 0;
     if (*work - work0 + (uint64_t)nlongc * 16 > cap) return -1;
 
     // the parities of three variables or more
     XRec *rec = malloc((size_t)nlongc * sizeof *rec); long r = 0;
-    for (int c = 0; c < nh; c++) { int k = off[c + 1] - off[c]; if (k >= 3 && k <= XR_K) xr_rec(&rec[r++], lits + off[c], k); }
-    qsort(rec, (size_t)nlongc, sizeof *rec, xr_cmp);
-    *work += (uint64_t)nlongc * 16;
-    XEq *lng = malloc(((size_t)nlongc / 4 + 1) * sizeof *lng); long nlong = xr_groups(rec, nlongc, lng);   // a parity is four clauses at least
+    for (int c = 0; c < nh; c++) {
+        if (ms_poll(deadline, c)) { free(rec); return -1; }
+        int k = off[c + 1] - off[c]; if (k >= 3 && k <= XR_K) xr_rec(&rec[r++], lits + off[c], k);
+    }
+    XEq *lng = malloc(((size_t)nlongc / 4 + 1) * sizeof *lng);   // a parity is four clauses at least
+    long nlong = xr_groups(rec, nlongc, lng, deadline);
     free(rec);
+    if (nlong < 0) { free(lng); return -1; }
+    *work += (uint64_t)nlongc * 16;
     if (!nlong) { free(lng); return 0; }
 
     // the columns: the variables of those parities, numbered in the order the parities come; the two-variable parities
@@ -97,11 +109,11 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     if (*work - work0 + (uint64_t)nh + (uint64_t)nb * 16 > cap) { *work += (uint64_t)nh; free(lng); free(col); free(var); return -1; }   // the count above made, its sort not
     XRec *bin = malloc(((size_t)nb + 1) * sizeof *bin); long b = 0;
     for (int c = 0; c < nh; c++) { const int32_t *l = lits + off[c]; if (off[c + 1] - off[c] == 2 && col[l[0] >> 1] >= 0 && col[l[1] >> 1] >= 0) xr_rec(&bin[b++], l, 2); }
-    qsort(bin, (size_t)nb, sizeof *bin, xr_cmp);
-    *work += (uint64_t)nh + (uint64_t)nb * 16;
     XEq *eq = malloc(((size_t)nb + nlong + nu + 1) * sizeof *eq);
-    long R = xr_groups(bin, nb, eq);
+    long R = xr_groups(bin, nb, eq, deadline);
     free(bin);
+    if (R < 0) { free(eq); free(lng); free(col); free(var); return -1; }
+    *work += (uint64_t)nh + (uint64_t)nb * 16;
     memcpy(eq + R, lng, (size_t)nlong * sizeof *eq); R += nlong;
     free(lng);
     for (int c = 0; c < nh; c++) if (off[c + 1] - off[c] == 1 && col[lits[off[c]] >> 1] >= 0) {
@@ -111,6 +123,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     if ((double)R * (double)W * (double)(R < C ? R : C) > (double)XR_WORK) { free(eq); free(col); free(var); return 0; }
     uint64_t *M = calloc((size_t)R * W, sizeof *M);
     for (long i = 0; i < R; i++) {
+        if (ms_poll(deadline, i)) { free(eq); free(M); free(col); free(var); return -1; }
         uint64_t *row = M + (size_t)i * W;
         for (int j = 0; j < eq[i].k; j++) { int c = col[eq[i].v[j]]; row[c >> 6] ^= 1ULL << (c & 63); }
         if (eq[i].b) row[C >> 6] ^= 1ULL << (C & 63);
@@ -121,7 +134,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     long rank = 0; uint64_t ops = 0;
     uint64_t *tmp = malloc(W * sizeof *tmp);
     for (int c = 0; c < C && rank < R; c++) {
-        if (*work - work0 + ops + (uint64_t)R * W > cap) {   // the elimination's count, with the matrix's, past cap: given up
+        if (*work - work0 + ops + (uint64_t)R * W > cap || (deadline && cpu_now() >= deadline)) {
             free(tmp); free(M); free(col); free(var); *work += ops + (uint64_t)R * W; return -1;
         }
         long p = -1;

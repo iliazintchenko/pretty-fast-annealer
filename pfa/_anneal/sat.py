@@ -9,13 +9,34 @@ from .graph_orders import _order
 from .loop import LOOP_YIELD, _check_budget, _check_cpu, _check_seed, _clocked, _entry_t0, _report
 
 
-def _clauses(clauses, weights):
+def _sat_rows(hard, soft, weights):
+    from itertools import repeat
+
+    yield from zip(hard, repeat(0))
+    for cl, w in zip(soft, repeat(1) if weights is None else weights, strict=weights is not None):
+        w = int(w)
+        if w <= 0:
+            raise ValueError("weights must give one positive int per soft clause")
+        yield cl, w
+
+
+def _clauses(clauses, weights=None, deadline=0.0):
     """Clauses in DIMACS form (nonzero ints, sign the polarity, 1-based variables) to literal ranges with repeated
-    variables merged and tautologies dropped; returns (off, lits, weights kept, variables)."""
-    off, lits, kept, n = [0], [], [], 0
-    for cl, w in zip(clauses, weights):
+    variables merged and tautologies dropped. Takes (clause, weight) pairs or parallel iterables. Returns
+    (off, lits, weights kept, variables) or None at the CPU deadline."""
+    from array import array
+
+    # Native-width buffers avoid a final conversion and a list of Python integers to free at expiry.
+    off, lits, kept, n = array("i", [0]), array("i"), array("q"), 0
+    rows = clauses if weights is None else zip(clauses, weights)
+    read = 0
+    for cl, w in rows:
         seen = {}
         for lit in cl:
+            if deadline:
+                if not read % 4096 and time.process_time() >= deadline:
+                    return None
+                read += 1   # include repeats and tautologies, which need no output
             lit = int(lit)
             if lit == 0:
                 raise ValueError("a literal is 0")
@@ -26,11 +47,14 @@ def _clauses(clauses, weights):
         else:
             if not seen:
                 raise ValueError("an empty clause")
-            lits.extend(2 * (abs(lit) - 1) + (lit < 0) for lit in seen.values())
+            for lit in seen.values():
+                lits.append(2 * (abs(lit) - 1) + (lit < 0))
+                if deadline and not len(lits) % 4096 and time.process_time() >= deadline:
+                    return None
             off.append(len(lits))
             kept.append(w)
             n = max(n, max(seen))
-    return np.array(off, dtype=np.int32), np.array(lits, dtype=np.int32), np.array(kept, dtype=np.int64), n
+    return np.asarray(off), np.asarray(lits), np.asarray(kept), n
 
 
 @_clocked
@@ -45,15 +69,17 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     nanosecond each); a run is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many
     seconds of process CPU from the call (the loop's deadline); such a run depends on the machine. Returns early at a feasible cost <= target or
     on a proof of optimality. Returns (cost, assignment), one 0/1 per variable; cost -1 if no feasible assignment was found.
+    If the clock ends while reading clauses and variables was omitted, the variable count is unknown and the
+    assignment is empty.
     """
     _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
     _check_seed(seed)
-    t0 = _entry_t0()
-    hard, soft = list(hard), list(soft)
-    weights = [1] * len(soft) if weights is None else [int(w) for w in weights]
-    if len(weights) != len(soft) or any(w <= 0 for w in weights):
-        raise ValueError("weights must give one positive int per soft clause")
-    off, lits, w, n = _clauses(hard + soft, [0] * len(hard) + weights)
+    deadline = _entry_t0() + cpu_limit if cpu_limit else 0.0
+    formula = _clauses(_sat_rows(hard, soft, weights), deadline=deadline)
+    if formula is None:
+        _report(0, why="cpu_limit")
+        return -1, np.zeros(0 if variables is None else int(variables), dtype=np.uint8)
+    off, lits, w, n = formula
     if variables is not None:
         if int(variables) < n:
             raise ValueError("variables must cover every index")
@@ -63,7 +89,7 @@ def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int 
     rng = int(np.random.default_rng(seed).integers(1, 2**63))
     sw = np.ascontiguousarray(w[nh:], dtype=np.int64)
     _lib.pfa_loop_yield(LOOP_YIELD)
-    sec = max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0   # the loop's deadline, from its call
+    sec = max(deadline - time.process_time(), 1e-9) if deadline else 0.0
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), sec, int(target), rng, 0,
                                  best, None, 0, st)
     _report(st[5], why="target" if cost >= 0 and (cost <= target or st[3]) else None)

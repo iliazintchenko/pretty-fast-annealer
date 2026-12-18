@@ -214,8 +214,13 @@ static int lp_tot(LP *P, int cap, uint64_t words) {
     uint64_t na0 = P->cd->na;
     int ns = (int)P->nleaf, head = 0, tail = ns;   // with weights a soft clause is weight/gcd leaves: the outputs count the cost in units of the gcd
     int32_t *first = malloc(2 * (size_t)ns * sizeof *first), *size = malloc(2 * (size_t)ns * sizeof *size), c[3];
-    for (int s = 0, at = 0; s < P->ns; s++) for (int64_t k = 0; k < LP_SW(P, s) / P->gcd; k++) { first[at] = P->kn + s; size[at++] = 1; }
+    for (int s = 0, at = 0; s < P->ns; s++) for (int64_t k = 0; k < LP_SW(P, s) / P->gcd; k++) {
+        if (ms_poll(P->deadline, at)) goto cut;
+        first[at] = P->kn + s; size[at++] = 1;
+    }
+    uint64_t pairs = 0;
     for (; tail - head > 1; head += 2) {
+        if (ms_poll(P->deadline, head)) goto cut;
         int a = first[head], na = size[head], b = first[head + 1], nb = size[head + 1];
         int k = na + nb < cap ? na + nb : cap, o = P->cd->n;
         for (int i = 0; i < k; i++) pfa_cd_new_var(P->cd);
@@ -223,15 +228,19 @@ static int lp_tot(LP *P, int cap, uint64_t words) {
         for (int i = 1; i <= na; i++) { c[0] = 2 * (a + i - 1) + 1; c[1] = 2 * (o + i - 1); pfa_cd_add(P->cd, c, 2); }
         for (int i = 1; i <= na; i++)
             for (int j = 1; j <= nb && i + j <= k; j++) {
+                if (ms_poll(P->deadline, pairs++)) goto cut;
                 c[0] = 2 * (a + i - 1) + 1; c[1] = 2 * (b + j - 1) + 1; c[2] = 2 * (o + i + j - 1);
                 pfa_cd_add(P->cd, c, 3);
             }
         first[tail] = o; size[tail++] = k;
-        if (P->cd->na - na0 > words) { free(first); free(size); return -1; }
+        if (P->cd->na - na0 > words) goto cut;
     }
     int root = first[head];
     free(first); free(size);
     return root;
+cut:
+    free(first); free(size);
+    return -1;
 }
 
 // The bound's resolution (Demirovic and Stuckey's varying resolution, CP 2019; Loandra's linear search): with weights
@@ -247,6 +256,7 @@ static int lp_level(LP *P) {
     if (P->lv_no == P->best) return 0;
     lp_bsat(P);
     for (int64_t res = 2 * P->gcd0; !P->res_max || res < P->res_max; res *= 2) {
+        if (P->deadline && cpu_now() >= P->deadline) return 0;
         double leaves = 0; int64_t units = 0;
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
         for (int s = 0; s < P->ns; s++) { int64_t k = P->sw[s] / res; leaves += (double)k; if (!P->bsat[s]) units += k; }
@@ -382,7 +392,9 @@ static int lp_beaver(LP *P, uint64_t until) {
     } else if (wr) {   // a weight-proportional order: soft clause s first by the key log(u) / w (Efraimidis and Spirakis)
         double *key = malloc((size_t)ns * sizeof *key);
         for (int s = 0; s < ns; s++) key[s] = log(((double)(rng_next(&P->rng) >> 11) + 0.5) * 0x1.0p-53) / (double)w[s];
-        lp_sort_k = key; qsort(o, (size_t)ns, sizeof *o, lp_by_key); free(key);
+        lp_sort_k = key;
+        if (!ms_sort(o, (size_t)ns, sizeof *o, lp_by_key, P->deadline)) P->ended = 1;
+        free(key);
         P->lwork += LP_W_VAR * (uint64_t)ns * (uint64_t)(1 + log2((double)ns + 1));
     } else if ((P->pass - 1) % 4 || P->pass == 1)
         for (int i = 0, j = ns - 1; i < j; i++, j--) { int32_t t = P->order[i]; P->order[i] = P->order[j]; P->order[j] = t; }
@@ -445,7 +457,7 @@ static int lp_long(const LP *P) {
 static int lp_moves(LP *P, uint64_t until) {
     if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
     if (P->cores_off && !P->core_end) cd_probe_drop(P->cd);   // a cut probe not taken up: its assumptions off the trail
-    if (!P->cores_off && !P->core_end && !lp_spent(P)) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
+    if (!P->cores_off && !P->core_end && !lp_over(P)) {   // the probe: every soft clause assumed satisfied must conflict by unit propagation alone
         CD *S = P->cd; uint64_t w0 = lp_work(P);
         for (int s = 0; s < P->ns; s++) P->cas[s] = lp_keep(P, s);
         P->lwork += LP_W_VAR * (uint64_t)P->ns;
@@ -511,7 +523,8 @@ static int lp_flip_take(void *ctx) {
         for (int c = 0; c < m; c++) P->kw[c] = c >= nh ? LP_SW(P, c - nh) : 0;
         P->lwork += LP_W_VAR * (uint64_t)P->off[m];
         S = P->ms = ms_open(P->n, m, nh, P->off, P->lits, P->kw, LP_TRY, P->seed, P->fx,
-                            P->best >= 0 ? P->bx : NULL, nh && !P->weighted, lp_show, P);
+                            P->best >= 0 ? P->bx : NULL, nh && !P->weighted, lp_show, P, P->deadline);
+        if (!S) { P->ended = 1; return 0; }
         if (nh) { S->max_tries_wo = UINT64_MAX; S->geo = LP_GEO; }
         if (P->fold) ms_fold_open(S);
     } else if (S->status == 3) { memcpy(S->val, P->bx, (size_t)P->n); S->init_set = 1; S->hard = 0; P->lwork += LP_W_VAR * (uint64_t)P->n; }   // no model of its own: its next start from the best (a try on the hard clauses alone dropped)
@@ -533,7 +546,7 @@ static double lp_flip_slice(void *ctx, uint64_t until) {
     S->run_end = P->wend == UINT64_MAX ? UINT64_MAX : S->work + (P->wend > lp_work(P) ? P->wend - lp_work(P) : 0);
     uint64_t at = S->work + (until - lp_work(P));
     S->slice_end = P->cycling ? at : UINT64_MAX;   // inside the cycle a try's start is not begun past the slice's end
-    ms_go(S, 1ULL << 62, at, P->deadline, P->target);
+    ms_go(S, 1ULL << 62, at, P->target);
     S->slice_end = UINT64_MAX;
     if (S->over) P->ended = 1;   // a weight update declined or cut at the run's end
     P->slices++; P->flips += (int64_t)(S->total_flips - f0);
@@ -699,7 +712,7 @@ static int lp_by_weight(const void *a, const void *b) {   // heavier first, then
 // bound's totalizer counts a soft clause as many times as its weight over the weights' greatest common divisor (so
 // the bound exists where the weights are small integers), the passes hold the heaviest soft clauses first and come
 // before the bound, the flip kernel runs its weighted rules, and a core adds its lightest clause to the lower bound.
-// Runs until `work` units of work are counted (0: no limit), the deadline `seconds` from the call (0: none), a
+// Runs until `work` units of work are counted (0: no limit), the absolute process CPU deadline (0: none), a
 // feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
 // found. trace: the first ntrace improvements as (seconds, cost, who: 0 first model, 1 flip, 2 Polosat, 3 pass,
@@ -708,12 +721,15 @@ static int lp_by_weight(const void *a, const void *b) {   // heavier first, then
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,
 // 14 tries, 15 starts from a random assignment, 16 own best cost (-1: none), 17 seconds in flip slices, 18 in
 // conflict-driven calls, 19 improvements.
-static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, uint64_t work, double seconds, int64_t target,
+static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, int weighted, uint64_t work, double deadline, int64_t target,
                       uint64_t seed, int flags, uint8_t *best_out, double *trace, long ntrace, double *stats) {
     LP L, *P = &L; memset(P, 0, sizeof L);
     int ns = m - nh;
+    CD *S = NULL;
+    EL *E = NULL;
+    int done = 0, refuted = 0;
     P->n = n; P->nh = nh; P->ns = ns; P->off = off; P->lits = lits; P->target = target; P->sw = sw;
-    for (int s = 0; sw && s < ns; s++) if (sw[s] != sw[0]) P->weighted = 1;
+    P->weighted = weighted; P->deadline = deadline; P->best = -1;
     P->unit = 1;
     if (sw && !P->weighted) {   // one weight: the unweighted formula, its target floored in units of that weight
         if (ns) P->unit = sw[0];
@@ -722,7 +738,10 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
     P->gcd = 1; P->nleaf = ns; P->lv_no = -1;
     if (P->weighted) {   // the totalizer's leaves: a soft clause counted weight/gcd times
         int64_t g = 0; double leaves = 0;
-        for (int s = 0; s < ns; s++) { int64_t x = sw[s], y = g; while (y) { int64_t t = x % y; x = y; y = t; } g = x; }
+        for (int s = 0; s < ns && g != 1; s++) {
+            if (ms_poll(deadline, s)) goto finish;
+            int64_t x = sw[s], y = g; while (y) { int64_t t = x % y; x = y; y = t; } g = x;
+        }
         for (int s = 0; s < ns; s++) leaves += (double)(sw[s] / g);
         P->gcd = g; P->nleaf = leaves < 4e18 ? (int64_t)leaves : INT64_MAX / 4;
     }
@@ -732,9 +751,9 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         for (int s = 0; s < ns && P->bits; s++) { int64_t q = sw[s] / P->gcd; P->bits = off[nh + s + 1] - off[nh + s] == 1 && (q & (q - 1)) == 0; }
         for (int s = 0; s < ns && P->bits; s++) for (int t = s + 1; t < ns && P->bits; t++) P->bits = sw[s] != sw[t];
     }
-    P->t0 = wall_now(); P->deadline = seconds > 0 ? cpu_now() + seconds : 0; P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
+    P->t0 = wall_now(); P->wend = work ? work : UINT64_MAX; P->seed = seed; P->rng = (seed << 1) | 1;
     P->softlits = off[m] - off[nh];
-    P->trace = trace; P->ntrace = ntrace; P->best = -1; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX; P->until = UINT64_MAX;
+    P->trace = trace; P->ntrace = ntrace; P->root = -1; P->shown = -1; P->call_end = UINT64_MAX; P->until = UINT64_MAX;
     size_t sz = (size_t)ns + 1;
     P->fold = !(flags & (LP_F_CD | LP_F_FLIP));   // the fold is a move where both kernels run
     P->alone = (flags & LP_F_FLIP) != 0; P->asis = (flags & LP_F_ASIS) != 0;
@@ -745,7 +764,10 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
     P->order = malloc(sz * sizeof *P->order); P->ord = malloc(sz * sizeof *P->ord);
     P->held = malloc(sz * sizeof *P->held); P->tmp = malloc(sz * sizeof *P->tmp);
     for (int s = 0; s < ns; s++) P->order[s] = s;
-    if (P->weighted) { lp_sort_w = sw; qsort(P->order, (size_t)ns, sizeof *P->order, lp_by_weight); }   // the passes hold the heaviest soft clauses first
+    if (P->weighted) {
+        lp_sort_w = sw;
+        if (!ms_sort(P->order, (size_t)ns, sizeof *P->order, lp_by_weight, deadline)) goto finish;
+    }
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // without a hard clause the first assignment is the flip kernel's, from its own start, at once
@@ -759,7 +781,7 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         loop_slice(&Lo, &flip_move, LP_CYCLE * 0.5);
     }
     // the preprocessing of the hard clauses (cd_elim.c), every variable of a soft clause frozen
-    EL *E = NULL;
+    if (lp_over(P)) goto finish;
     P->kn = n;
     if (nh) {
         uint8_t *frozen = calloc((size_t)n + 1, 1);
@@ -767,7 +789,7 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         // the parity constraints among the hard clauses solved as a linear system first (cd_xor.c): the units and
         // equalities it gives are clauses implied by the hard ones, handed to the preprocessing with them
         int32_t *xoff, *xlits, *hoff = NULL, *hlits = NULL; uint64_t xw = 0;
-        int nx = xr_run(n, nh, off, lits, &xoff, &xlits, &xw, lp_left_in(P, LP_W_VAR));
+        int nx = xr_run(n, nh, off, lits, &xoff, &xlits, &xw, lp_left_in(P, LP_W_VAR), deadline);
         P->lwork += LP_W_VAR * xw;
         if (nx < 0) { nx = 0; P->ended = 1; }   // cut at the run's end: nothing after it is begun
         if (nx) {
@@ -777,21 +799,23 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
             memcpy(hlits + off[nh], xlits, (size_t)xoff[nx] * sizeof *hlits);
             free(xoff); free(xlits);
         }
-        if (!lp_spent(P)) {
-            E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, lp_left_in(P, LP_W_ELIM));
+        if (!lp_over(P)) {
+            E = P->el = el_run(n, nh + nx, nx ? hoff : off, nx ? hlits : lits, frozen, lp_left_in(P, LP_W_ELIM), deadline);
             P->kn = E->kn; P->lwork += LP_W_ELIM * E->ticks;
         }
         free(hoff); free(hlits);
         if (!E) free(frozen);
+        if (lp_over(P)) goto finish;
     }
     int kn = P->kn;
-    CD *S = pfa_cd_new(kn + ns);
+    S = cd_new(kn + ns, deadline);
     int32_t *buf = NULL; int cap = 0;
     // the loading: cut once its count (4 words a word of the arena, and the propagation of the units) passes the run's
     // end; the kernel then holds part of the formula and is used no more (the run is over)
     uint64_t l0 = lp_left(P);
-    #define LP_LOAD_CUT() (4 * CD_W_WORD * S->na + S->work > l0)
-    int cut = lp_spent(P);
+    uint64_t loaded = 0;
+    #define LP_LOAD_CUT() (4 * CD_W_WORD * S->na + S->work > l0 || ms_poll(deadline, loaded++))
+    int cut = lp_over(P);
     if (!cut && E && !E->ok) pfa_cd_add(S, NULL, 0);
     else if (!cut && E) for (uint64_t at = 0; at < E->na && !(cut = LP_LOAD_CUT()); ) {   // the clauses left, over the kernel's variables
         if (E->arena[at] == EL_FILL) { at++; continue; }
@@ -822,7 +846,6 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
     if (cut) P->ended = 1;
     if (E) el_trim(E);
     // the first model: the stages of the first assignment as moves of the loop (above)
-    int done = 0, refuted = 0;
     if (P->best < 0) {
         int fl = !(flags & LP_F_CD);   // the flip move, where the flip side runs
         LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0, .mark = MS_NONE, .smark = S->n};
@@ -849,19 +872,20 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
         loop_init(&Lo, lp_clock, lp_stop, P, LP_SEC, P->wend, mv, nm);
         Lo.cycle = LP_CYCLE; P->cycling = 1; loop_run(&Lo);
         done = P->done;
-        memcpy(best_out, P->bx, (size_t)n);
     }
+finish:
+    if (P->best >= 0) memcpy(best_out, P->bx, (size_t)n);
     if (stats) {
         MS *F = P->ms;
-        double st[20] = {(double)P->flips, (double)S->conflicts, (double)S->props, done || P->best == 0 || refuted, P->t_best, (double)lp_work(P), F ? (double)F->work : 0,
-                         (double)S->work, (double)P->lwork, (double)P->w_best, (double)P->slices, (double)P->calls, (double)P->models, (double)P->jumps,
+        double st[20] = {(double)P->flips, S ? (double)S->conflicts : 0, S ? (double)S->props : 0, done || P->best == 0 || refuted, P->t_best, (double)lp_work(P), F ? (double)F->work : 0,
+                         S ? (double)S->work : 0, (double)P->lwork, (double)P->w_best, (double)P->slices, (double)P->calls, (double)P->models, (double)P->jumps,
                          F ? (double)(F->tries + (uint64_t)(F->in_try || F->hard)) : 0, F ? (double)F->nrandom : 0,
                          F && F->status != 3 ? (double)(F->best_cost * (uint64_t)P->unit) : -1, P->t_flip, P->t_cd, (double)P->ktrace};
         memcpy(stats, st, sizeof st);
     }
     int64_t best = P->best >= 0 ? P->best * P->unit : -1;
     if (P->ms) ms_close(P->ms);
-    pfa_cd_free(S);
+    if (S) pfa_cd_free(S);
     if (E) el_free(E);
     free(P->fx); free(P->xo); free(P->kw); free(P->dx); free(P->cx);
     free(P->bx); free(P->x); free(P->pref); free(P->bsat); free(P->xsat); free(P->csat); free(P->osat); free(P->as); free(P->rem);
@@ -872,14 +896,17 @@ static int64_t lp_run(int n, int m, int nh, const int32_t *off, const int32_t *l
 // The soft clauses given as relaxations: a soft unit u whose variable is in no other soft clause and in one hard
 // clause, there as not u, is that clause's other literals as a soft clause of u's weight (u true only where they
 // hold). rel[s] is the hard clause soft clause s stands for, -1 where none; returns how many. Read at no counted work.
-static int lp_relaxations(int n, int m, int nh, const int32_t *off, const int32_t *lits, int32_t *rel) {
+static int lp_relaxations(int n, int m, int nh, const int32_t *off, const int32_t *lits, int32_t *rel, double deadline) {
     uint8_t *cnt = calloc((size_t)n + 1, 1), *used = calloc((size_t)nh + 1, 1);
     int32_t *hc = malloc(((size_t)n + 1) * sizeof *hc);
     memset(hc, 0xff, ((size_t)n + 1) * sizeof *hc);
-    for (int c = 0; c < m; c++)
-        for (int32_t q = off[c]; q < off[c + 1]; q++) { int v = lits[q] >> 1; if (cnt[v] < 3) cnt[v]++; if (c < nh) hc[v] = c; }
     int r = 0;
+    for (int c = 0; c < m; c++) {
+        if (ms_poll(deadline, c)) goto close;
+        for (int32_t q = off[c]; q < off[c + 1]; q++) { int v = lits[q] >> 1; if (cnt[v] < 3) cnt[v]++; if (c < nh) hc[v] = c; }
+    }
     for (int s = 0; s < m - nh; s++) {
+        if (ms_poll(deadline, s)) goto close;
         rel[s] = -1;
         if (off[nh + s + 1] - off[nh + s] != 1) continue;
         int32_t u = lits[off[nh + s]], c = hc[u >> 1];
@@ -889,6 +916,7 @@ static int lp_relaxations(int n, int m, int nh, const int32_t *off, const int32_
         if (lits[k] != (u ^ 1)) continue;
         rel[s] = c; used[c] = 1; r++;
     }
+close:
     free(cnt); free(used); free(hc);
     return r;
 }
@@ -897,34 +925,46 @@ static int lp_relaxations(int n, int m, int nh, const int32_t *off, const int32_
 // variables set after the run; with equal weights lp_run on the formula as given
 int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t *lits, const int64_t *sw, uint64_t work, double seconds, int64_t target,
                          uint64_t seed, int flags, uint8_t *best_out, double *trace, long ntrace, double *stats) {
+    double deadline = seconds > 0 ? cpu_now() + seconds : 0;
     int ns = m - nh, r = 0, weighted = 0;
-    for (int s = 0; sw && s < ns && !weighted; s++) weighted = sw[s] != sw[0];
-    if (!weighted || !nh || (flags & LP_F_ASIS))
-        return lp_run(n, m, nh, off, lits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats);
-    double t0 = seconds > 0 ? cpu_now() : 0;
-    int32_t *rel = malloc((size_t)ns * sizeof *rel);
-    r = lp_relaxations(n, m, nh, off, lits, rel);
-    if (r == nh) r = 0;   // every hard clause a relaxation: kept as given, so the hard clauses' search can prove the optimum
-    if (seconds > 0) seconds = fmax(seconds - (cpu_now() - t0), 1e-9);   // the scan's time comes out of the deadline
-    if (!r) { free(rel); return lp_run(n, m, nh, off, lits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats); }
+    int32_t *rel = NULL, *noff = NULL, *nlits = NULL;
+    uint8_t *gone = NULL;
+    int64_t best = -1;
+    if (stats) { memset(stats, 0, 20 * sizeof *stats); stats[16] = -1; }
+    for (int s = 0; sw && s < ns && !weighted; s++) {
+        if (ms_poll(deadline, s)) return -1;
+        weighted = sw[s] != sw[0];
+    }
+    if (weighted && nh && !(flags & LP_F_ASIS)) {
+        rel = malloc((size_t)ns * sizeof *rel);
+        r = lp_relaxations(n, m, nh, off, lits, rel, deadline);
+        if (ms_poll(deadline, 0)) goto close;
+        if (r == nh) r = 0;   // retain an all-relaxation formula so the hard search can prove the optimum
+    }
+    if (!r) {
+        free(rel);
+        return lp_run(n, m, nh, off, lits, sw, weighted, work, deadline, target, seed, flags, best_out, trace, ntrace, stats);
+    }
     // the formula with each relaxation's hard clause dropped and its soft unit replaced by the clause's other literals
-    int32_t *noff = malloc(((size_t)m - r + 1) * sizeof *noff), *nlits = malloc((size_t)off[m] * sizeof *nlits);
-    uint8_t *gone = calloc((size_t)nh + 1, 1);
+    noff = malloc(((size_t)m - r + 1) * sizeof *noff); nlits = malloc((size_t)off[m] * sizeof *nlits);
+    gone = calloc((size_t)nh + 1, 1);
     for (int s = 0; s < ns; s++) if (rel[s] >= 0) gone[rel[s]] = 1;
     int c2 = 0; int32_t q2 = 0;
     noff[0] = 0;
     for (int c = 0; c < nh; c++) {
+        if (ms_poll(deadline, c)) goto close;
         if (gone[c]) continue;
         for (int32_t q = off[c]; q < off[c + 1]; q++) nlits[q2++] = lits[q];
         noff[++c2] = q2;
     }
     for (int s = 0; s < ns; s++) {
+        if (ms_poll(deadline, s)) goto close;
         int c = rel[s] >= 0 ? rel[s] : nh + s;
         int32_t v = lits[off[nh + s]] >> 1;
         for (int32_t q = off[c]; q < off[c + 1]; q++) if (rel[s] < 0 || (lits[q] >> 1) != v) nlits[q2++] = lits[q];
         noff[++c2] = q2;
     }
-    int64_t best = lp_run(n, m - r, nh - r, noff, nlits, sw, work, seconds, target, seed, flags, best_out, trace, ntrace, stats);
+    best = lp_run(n, m - r, nh - r, noff, nlits, sw, weighted, work, deadline, target, seed, flags, best_out, trace, ntrace, stats);
     if (best >= 0)   // each relaxation variable true where its clause holds
         for (int s = 0; s < ns; s++) {
             if (rel[s] < 0) continue;
@@ -932,6 +972,7 @@ int64_t pfa_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_t
             for (int32_t q = noff[nh - r + s]; q < noff[nh - r + s + 1] && !sat; q++) sat = best_out[nlits[q] >> 1] == !(nlits[q] & 1);
             best_out[u >> 1] = (uint8_t)(sat ? !(u & 1) : (u & 1));
         }
+close:
     free(rel); free(noff); free(nlits); free(gone);
     return best;
 }
