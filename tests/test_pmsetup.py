@@ -2,6 +2,7 @@
 for a seed and a budget, the target, validation. Every returned schedule's makespan is recomputed here.
 Usage: PYTHONPATH=. python tests/test_pmsetup.py"""
 import itertools
+import time
 
 import numpy as np
 
@@ -50,6 +51,24 @@ def optimum(p, s, f):
     return int(out)
 
 
+def expired_fold():
+    lib = pfa.anneal._lib
+    p = np.ones(40, dtype=np.int32)
+    s = np.zeros(800, dtype=np.int32)
+    seq = np.empty(21, dtype=np.int32)
+    h = lib.pfa_pms_new(20, 2, p, s, p, 1, 2, 1., 0)
+    try:
+        lib.pfa_pms_best(h, seq)
+        start = lib.pfa_pms_work(h)
+        lib.pfa_perm_deadline(time.process_time())
+        assert lib.pfa_pms_fold(h, seq) == 0
+        assert lib.pfa_pms_work(h) == start, (lib.pfa_pms_work(h), start)
+    finally:
+        lib.pfa_perm_deadline(0.)
+        lib.pfa_pms_free(h)
+
+
+expired_fold()
 rng = np.random.default_rng(5)
 for n, m in ((4, 2), (6, 2), (7, 2), (6, 3), (7, 3), (5, 4)):
     for k in range(3):

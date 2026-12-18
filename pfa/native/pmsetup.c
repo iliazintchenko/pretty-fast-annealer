@@ -527,7 +527,8 @@ int pfa_pms_fold(void *h, const int *other) {
     Pms *M = h;
     perm_open(&M->P);
     int r = perm_fold(&M->P, other);
-    pms_check(M);
+    // An expired fold must leave work unchanged so the caller stops the slice.
+    if (r || !M->P.late) pms_check(M);
     perm_shut(&M->P);
     return r;
 }
