@@ -5,16 +5,13 @@
 // back by best fit. The partial packing (partial) keeps every bin within capacity and the rest in a trash whose
 // weight is minimised: a tabu search swaps up to two items of a bin for one or two trash items, the pack fills a bin
 // exactly from its items and the trash, and the trash counts as packed when it splits into two bins. The swap prices
-// items by weights: their sizes, raised (pfa_bin_weigh) as an item enters the trash, so the
+// items by weights: their sizes, raised by the walk's rise as an item enters the trash, so the
 // items that keep returning to it are packed first. pfa_bin_*().
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
 
 #define BIN_PACK_MAX 96   // the most items in a pack or a split of the trash
-
-static int bin_rise = 0;   // the partial search's item weights: the sizes, raised by bin_rise as an item enters the trash
-void pfa_bin_weigh(int rise) { bin_rise = rise; }
 
 typedef struct {
     int n, k, C;              // items, bins now, capacity
@@ -28,7 +25,7 @@ typedef struct {
     long F, Fb;               // the overflow now; its lowest at k
     long it;                  // tabu iterations
     int tmin, trange;         // tenure: tmin + U[0, trange + overflowing items)
-    int partial, pack;        // the partial packing: bin -1 is the trash, F its weight; pack: iterations between packs
+    int partial, pack, rise;  // partial packing: bin -1 is the trash, F its weight, pack iterations between packs
     int *ub, *pi, *pj, *head, *nxt, nu, np;   // the partial search's scratch: trash items by size, their pairs, items by bin
     long *ps, *wt, *pw;       // wt: each item's weight in the partial search (its size, raised); pw: the pairs' weights
     int *pm, *pmp;            // prefix argmax of the weight over the trash items by size and over the pairs by sum
@@ -420,8 +417,8 @@ static void bin_pstep(Bin *B) {
     if (bb >= 0) {
         long ten = B->tmin + rng_below(&B->rng, B->trange);
         long mv = (t1 >= 0 ? w[t1] : 0) + (t2 >= 0 ? w[t2] : 0) - (s1 >= 0 ? w[s1] : 0) - (s2 >= 0 ? w[s2] : 0);
-        if (s1 >= 0) { bin[s1] = -1; B->tabu[s1] = B->it + ten; B->wt[s1] += bin_rise; }
-        if (s2 >= 0) { bin[s2] = -1; B->tabu[s2] = B->it + ten; B->wt[s2] += bin_rise; }
+        if (s1 >= 0) { bin[s1] = -1; B->tabu[s1] = B->it + ten; B->wt[s1] += B->rise; }
+        if (s2 >= 0) { bin[s2] = -1; B->tabu[s2] = B->it + ten; B->wt[s2] += B->rise; }
         if (t1 >= 0) bin[t1] = bb;
         if (t2 >= 0) bin[t2] = bb;
         load[bb] += (int)mv;
@@ -433,10 +430,10 @@ static void bin_pstep(Bin *B) {
 }
 
 // first fit decreasing, then drops while the overflow is zero
-void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trange, int partial, int goal, int pack) {
+void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trange, int partial, int goal, int pack, int rise) {
     Bin *B = calloc(1, sizeof(Bin));
     B->end = LONG_MAX;   // the construction is the walk's first state: no end
-    B->goal = goal; B->partial = partial != 0; B->pack = pack;
+    B->goal = goal; B->partial = partial != 0; B->pack = pack; B->rise = rise;
     B->ub = malloc(sizeof(int) * n); B->head = malloc(sizeof(int) * n); B->nxt = malloc(sizeof(int) * n);
     long npair = (long)BIN_PACK_MAX * BIN_PACK_MAX / 2 + 1;
     B->ps = malloc(sizeof(long) * npair); B->pi = malloc(sizeof(int) * npair); B->pj = malloc(sizeof(int) * npair);

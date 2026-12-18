@@ -911,7 +911,6 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     bound = _bin_bound(wf, C)
     goal = float(bound if target is None else int(target))
 
-    _lib.pfa_bin_weigh(int(BIN_RISE))
     sz, inv, d = np.unique(wf.astype(np.int64), return_inverse=True, return_counts=True)
     order = np.argsort(-wf, kind="stable")
 
@@ -974,7 +973,7 @@ class _BinAssign(_Assign):
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the tabu search and the fold
         return _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, k % 2,
-                                int(self.goal), BIN_PACK)
+                                int(self.goal), BIN_PACK, BIN_RISE)
 
     def best(self, h):
         bx = np.empty(self.n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
