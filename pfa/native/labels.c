@@ -13,7 +13,8 @@
 // (its own value among them) drawn uniformly. The low-rank term couples every variable, so the draw is per variable,
 // not over all moves at once.
 //   - sweeps > 0: that many sweeps in random order (at an infinite beta in index order, as the memory holds them),
-//     beta linear from b0 to b1; the state at the end of the sweep with the lowest energy is kept in best.
+//     beta linear from b0 to b1; the state at the end of the sweep with the lowest energy is kept in best. A cap below
+//     the sweeps' steps ends them there (the schedule unchanged: the run's budget cutting its last anneal).
 //   - sweeps == 0: zero temperature from a queue: every variable once in random order, then each variable a neighbour
 //     of which moved, until none is left or the step cap is reached.
 // With cpu_end > 0 either ends once the process CPU reaches cpu_end (read at the start and every LAB_CLOCK couplings).
@@ -84,14 +85,14 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     if (f == 1) { for (int v = 0; v < q; v++) va[v].sig = Sig[v]; S = &va[0].sig; ss = sizeof(lab_acc) / sizeof(double); }
     for (int r = 0; r < n; r++) { uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f); order[r] = r; }
     double E = *E_io, best_E = *best_io;
-    long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap;
+    long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap, stop = sweeps > 0 && cap < total ? cap : total;
     const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
     // the queue (sweeps == 0) is a ring over order: head, tail, length
     long head = 0, tail = 0, qlen = 0, work = 0;
     int run = 0;   // the run holding sweep position i (runs)
     if (!ties) lab_shuffle(order, n, runs, &rng);
     if (sweeps == 0) { qlen = n; tail = 0; for (int r = 0; r < n; r++) queued[r] = 1; }
-    for (long t = 0; t < total; t++) {
+    for (long t = 0; t < stop; t++) {
         int r;
         long i = 0;
         double beta = -1.0;
@@ -345,11 +346,12 @@ static lab_item lab_pop(lab_item *h, long *len) {
 // energy (or none free) it is rolled back to its lowest prefix, and repeated while that lowers the energy (at most
 // passes chains a pair). With a factor, dE adds u_r (Sig[b] - Sig[a]) + u_r^2 and every move at the pair's values changes
 // the others' dE: a popped move is priced again and pushed back when it rose. x, cnt (Sig) in place; E_io the energy,
-// updated. With cpu_end > 0 no pair starts once the process CPU reaches it (read every 256 pairs). Returns the steps.
+// updated. With cpu_end > 0 no pair starts once the process CPU reaches it (read every 256 pairs); with most > 0 a
+// chain ends (rolled back to its lowest prefix) once the steps reach most, and no chain follows. Returns the steps.
 static int lab_cmp_long(const void *a, const void *b) { long u = *(const long *)a, v = *(const long *)b; return (u > v) - (u < v); }
 
 long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, int passes, int stall, double *E_io, double cpu_end) {
+                      double *Sig, int passes, int stall, double *E_io, long most, double cpu_end) {
     long npairs = 0, *pairs = malloc(sizeof(long) * (ptr[n] + 1));
     for (int r = 0; r < n; r++)
         for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] < x[idx[e]]) pairs[npairs++] = (long)x[r] * q + x[idx[e]];
@@ -373,7 +375,7 @@ long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, co
     double E = *E_io;
     int fresh = -1;
     for (int v = 0; v < q; v++) if (cnt[v] == 0) { fresh = v; break; }
-    for (long p = 0; p < npairs; p++) {
+    for (long p = 0; p < npairs && !(most > 0 && steps >= most); p++) {
         if (cpu_end > 0 && !(p & 255) && cpu_now() >= cpu_end) break;
         const int A = (int)(pairs[p] / q), B = (int)(pairs[p] % q);
         if (cnt[A] == 0 || cnt[B] == 0) continue;
@@ -399,7 +401,7 @@ long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, co
                 const double d_ = s_[k_] - wa_ + (U ? U[r] * (Sig[T[k_]] - Sig[a_] + U[r]) : 0.0); \
                 if (d_ < lo_) { lo_ = d_; t_ = T[k_]; } } \
             to[r] = t_; out = lo_; }
-        for (int pass = 0; pass < passes; pass++) {
+        for (int pass = 0; pass < passes && !(most > 0 && steps >= most); pass++) {
             hlen = 0;
             for (int i = 0; i < m; i++) {
                 const int r = region[i];
@@ -408,7 +410,7 @@ long pfa_labels_pairs(int n, const int *ptr, const int *idx, const double *w, co
             }
             double low = E;
             int len = 0, keep = 0, idle = 0;
-            while (hlen > 0 && idle < stall) {
+            while (hlen > 0 && idle < stall && !(most > 0 && steps >= most)) {
                 lab_item it = lab_pop(heap, &hlen);
                 const int r = it.r;
                 if (locked[r] || it.ver != ver[r]) continue;
@@ -587,12 +589,13 @@ long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, co
 // unused value while that lowers the energy; at most cap variables queued a kick; a kicked variable may not return to its
 // old value, so the repair cannot undo the kick); the kick is undone unless the energy is not higher. A variable with more
 // than big couplings is neither kicked with another nor re-priced (pricing a hub reads more than the rest of the kick).
-// The call ends after the kick whose couplings read pass work (0: none), or once the process CPU reaches cpu_end (> 0;
-// read at the start and every LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; done the kicks
+// The call ends after the kick whose couplings read pass work (0: none), before a kick whose most steps (2 width + cap)
+// would take the steps past most (> 0), or once the process CPU reaches cpu_end (> 0; read at the start and every
+// LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; done the kicks
 // made. Returns the steps (variables priced).
 long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
                       double *Sig, long kicks, int width, long cap, int big, uint64_t seed, double *E_io, long work, long *done,
-                      double cpu_end) {
+                      long most, double cpu_end) {
     uint64_t rng = seed | 1;
     double *acc = calloc(q, sizeof(double));
     long *seen = malloc(sizeof(long) * q), stamp = 0;
@@ -618,7 +621,7 @@ long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, co
         for (int e = ptr[r]; e < ptr[(r) + 1]; e++) { const int b_ = x[idx[e]]; \
             if (seen[b_] != stamp) { seen[b_] = stamp; acc[b_] = 0.0; list[m_++] = b_; } acc[b_] += w[e]; } \
         list[n] = m_; }
-    for (k = 0; k < kicks && !(work > 0 && read >= work); k++) {
+    for (k = 0; k < kicks && !(work > 0 && read >= work) && !(most > 0 && steps + 2L * width + cap > most); k++) {
         if (cpu_end > 0 && read >= tick) {
             if (cpu_now() >= cpu_end) break;
             tick = read + LAB_CLOCK;

@@ -135,6 +135,18 @@ anneal.time, anneal.LABEL_TAIL_STEPS = real, slice0
 assert all(np.array_equal(a, b) for a, b in zip(*runs))
 print("num_steps alone: the same run under two process clocks")
 
+# num_steps: once a first state is held, a cycle runs within the steps it leaves (its last anneal or queue cut there,
+# no level formed past it): no couplings, two labels, two zero factor columns (or none)
+spent, f0 = [], anneal._label_cycle
+anneal._label_cycle = lambda *a, **kw: (lambda r: (spent.append(r[1]), r)[1])(f0(*a, **kw))
+for f, steps in ((2, 201), (2, 1000), (2, 5000), (1, 201), (1, 1000), (0, 201)):
+    del spent[:]
+    x = pfa.run(np.zeros((100, 100)), labels=2, factors=np.zeros((100, f)) if f else None, num_steps=steps,
+                seed=1)
+    assert len(x) == 100 and sum(spent) <= max(steps, spent[0]), (f, steps, spent)
+anneal._label_cycle = f0
+print("num_steps: no cycle past it once a first state is held: ok")
+
 # correlation clustering (signed couplings, any number of labels)
 
 import ctypes
@@ -177,7 +189,8 @@ for t in range(20):
     e0 = energy(J, x)
     cnt = np.bincount(x, minlength=40).astype(np.int32)
     e = ctypes.c_double(e0)
-    anneal._lib.pfa_labels_pairs(40, level.ptr, level.idx, level.w, None, 40, x, cnt, None, 4, 64, ctypes.byref(e), 0.0)
+    anneal._lib.pfa_labels_pairs(40, level.ptr, level.idx, level.w, None, 40, x, cnt, None, 4, 64, ctypes.byref(e), 0,
+                                 0.0)
     assert abs(e.value - energy(J, x)) < 1e-9 and e.value <= e0 + 1e-12, (e.value, energy(J, x), e0)
     assert np.array_equal(cnt, np.bincount(x, minlength=40))
 print("pair chains: energy and counts ok")

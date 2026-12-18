@@ -127,7 +127,7 @@ _lib.pfa_labels_pairs.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
     ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
-    ctypes.c_double,  # the process CPU no pair starts at (0: none)
+    ctypes.c_long, ctypes.c_double,  # steps at most (0: any); the process CPU no pair starts at (0: none)
 ]
 _lib.pfa_labels_pairs.restype = ctypes.c_long
 _lib.pfa_labels_joins.argtypes = [
@@ -142,7 +142,7 @@ _lib.pfa_labels_kicks.argtypes = [
     ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_int,  # kicks; variables a kick moves at most; queued a repair; couplings of one
     ctypes.c_uint64,  # it moves at most; seed
     ctypes.POINTER(ctypes.c_double), ctypes.c_long, ctypes.POINTER(ctypes.c_long),  # energy (in place); couplings read at most; kicks made
-    ctypes.c_double,  # the process CPU it ends at (0: none)
+    ctypes.c_long, ctypes.c_double,  # steps at most (0: any); the process CPU it ends at (0: none)
 ]
 _lib.pfa_labels_kicks.restype = ctypes.c_long
 _lib.pfa_labels_swaps.argtypes = [

@@ -46,7 +46,8 @@ def measured(name, solve, n):
         walk, = books["walks"]
         ok = spent == walk["work"] and walk["cycles"] == 1 and not walk["folds"] and not walk["vcycles"]
     elif name in ("cluster_edit", "labels"):
-        ok = spent == sum(charges) and len(anneal.LABEL_LOG) == 1
+        # Past num_steps only in the first cycle, the one that makes the first state.
+        ok = spent == sum(charges) and (spent <= n or len(anneal.LABEL_LOG) == 1)
     elif name in ("project", "mmproject", "msproject"):
         ok = charges == [spent] and spent <= n + 1   # finish the backward/forward pair
     else:
