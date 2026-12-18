@@ -20,7 +20,7 @@ typedef struct {
     int *opof;                   // opof[k*n + j]: the operation of job j on machine k
     int *seq, *pos;              // seq[k*n + p]: job; pos[o]: position of o on its machine
     int *mpred, *msucc;          // the machine predecessor and successor of every operation (-1 at the ends), kept with seq
-    int *r, *q, *topo, *indeg;   // heads, tails, a topological order, work
+    int *r, *q, *topo;           // heads, tails (one extra slot), a topological order
     int *jpa, *jsa;              // the job predecessor and successor of every operation (-1 at the ends)
     ShopRun *runs; int *apc;     // shop_price's runs of a block, its operations' a, p, c
     int *mark, stamp;            // a window's stamps
@@ -70,32 +70,49 @@ static inline int shop_ms(const Shop *S, int o) { return S->msucc[o]; }
 static inline int shop_end(const Shop *S, int o) { return o < 0 ? 0 : S->r[o] + S->dur[o]; }          // r + p, 0 for none
 static inline int shop_tail(const Shop *S, int o) { return o < 0 ? 0 : S->q[o] + S->dur[o]; }         // q + p, 0 for none
 
-// Heads, tails and the makespan by one topological pass; returns 0 when the orders are cyclic.
-static int shop_eval(Shop *S) {
-    const int N = S->N;
-    *S->work += SHOP_C_PASS * (uint64_t)N;
-    int *indeg = S->indeg, *topo = S->topo, head = 0, tail = 0;
-    for (int o = 0; o < N; o++) { indeg[o] = (S->jpa[o] >= 0) + (S->pos[o] ? 1 : 0); if (!indeg[o]) topo[tail++] = o; }
-    while (head < tail) {
-        int o = topo[head++], jp = shop_jp(S, o), mp = shop_mp(S, o);
-        int t = shop_end(S, jp), t2 = shop_end(S, mp);
-        S->r[o] = t > t2 ? t : t2;
-        int js = shop_js(S, o), ms = shop_ms(S, o);
-        if (js >= 0 && --indeg[js] == 0) topo[tail++] = js;
-        if (ms >= 0 && --indeg[ms] == 0) topo[tail++] = ms;
-    }
-    if (tail < N) return 0;
-    int cmax = 0;
-    for (int i = N - 1; i >= 0; i--) {
-        int o = topo[i], js = shop_js(S, o), ms = shop_ms(S, o);
-        int t = shop_tail(S, js), t2 = shop_tail(S, ms);
-        S->q[o] = t > t2 ? t : t2;
-        int c = S->r[o] + S->dur[o] + S->q[o];
-        if (c > cmax) cmax = c;
-    }
-    S->cmax = cmax;
+// All three shops share the same graph of job and machine neighbours (-1 at the ends).
+typedef struct { int *r, *q; const int *dur, *jp, *js, *mp, *ms; uint64_t *work; } ShopN7;
+static inline ShopN7 shop_n7(const Shop *S) { return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work}; }
+
+// A negative head means both predecessors are outstanding. The first leaves its finish in r,
+// the last (or only) makes the successor ready and advances the queue by one.
+static inline int shop_ready(int s, int end, int *r, int *next) {
+    if (s < 0) return 0;
+    int t = r[s];
+    r[s] = t > end ? t : end;
+    if (t < 0) return 0;
+    *next = s;
     return 1;
 }
+
+// Heads, tails and the makespan by one topological pass. Return 0 on a cycle.
+static int shop_times(ShopN7 V, int N, int *topo, int *cmax) {
+    int *r = V.r, *restrict q = V.q, tail = 0, span = 0;
+    *V.work += SHOP_C_PASS * (uint64_t)N;
+    for (int o = 0; o < N; o++) {
+        int in = (V.jp[o] >= 0) + (V.mp[o] >= 0);
+        r[o] = -(in == 2);
+        if (!in) topo[tail++] = o;
+    }
+    for (int i = 0; i < tail; i++) {
+        int o = topo[i], end = r[o] + V.dur[o];
+        if (end > span) span = end;
+        tail += shop_ready(V.js[o], end, r, topo + tail);
+        tail += shop_ready(V.ms[o], end, r, topo + tail);
+    }
+    if (tail < N) return 0;
+    // Keep duration plus tail at o + 1 so both successors, including -1, take just one read each.
+    q[0] = 0;
+    for (int i = N - 1; i >= 0; i--) {
+        int o = topo[i], a = q[V.js[o] + 1], b = q[V.ms[o] + 1];
+        q[o + 1] = V.dur[o] + (a > b ? a : b);
+    }
+    for (int o = 0; o < N; o++) q[o] = q[o + 1] - V.dur[o];
+    *cmax = span;
+    return 1;
+}
+
+static int shop_eval(Shop *S) { return shop_times(shop_n7(S), S->N, S->topo, &S->cmax); }
 
 // Positions and machine neighbours of the operations at positions lo..hi of machine k refreshed from seq.
 static void shop_reindex(Shop *S, int k, int lo, int hi) {
@@ -115,7 +132,7 @@ static Shop *shop_new(int n, int m, const int *mach, const int *dur, const int *
     S->n = n; S->m = m; S->N = n * m; S->mach = mach; S->dur = dur;
     S->opof = malloc(sizeof(int) * n * m); S->seq = malloc(sizeof(int) * n * m); S->pos = malloc(sizeof(int) * n * m);
     S->mpred = malloc(sizeof(int) * n * m); S->msucc = malloc(sizeof(int) * n * m);
-    S->r = malloc(sizeof(int) * n * m); S->q = malloc(sizeof(int) * n * m); S->topo = malloc(sizeof(int) * n * m); S->indeg = malloc(sizeof(int) * n * m);
+    S->r = malloc(sizeof(int) * n * m); S->q = malloc(sizeof(int) * (S->N + 1)); S->topo = malloc(sizeof(int) * n * m);
     S->mark = calloc(n * m, sizeof(int)); S->stamp = 0;
     S->jpa = malloc(sizeof(int) * n * m); S->jsa = malloc(sizeof(int) * n * m);
     for (int o = 0; o < n * m; o++) { S->jpa[o] = o % m ? o - 1 : -1; S->jsa[o] = (o + 1) % m ? o + 1 : -1; }
@@ -125,7 +142,7 @@ static Shop *shop_new(int n, int m, const int *mach, const int *dur, const int *
     return S;
 }
 
-static void shop_free(Shop *S) { free(S->opof); free(S->seq); free(S->pos); free(S->mpred); free(S->msucc); free(S->r); free(S->q); free(S->topo); free(S->indeg); free(S->mark); free(S->jpa); free(S->jsa); free(S->runs); free(S->apc); free(S); }
+static void shop_free(Shop *S) { free(S->opof); free(S->seq); free(S->pos); free(S->mpred); free(S->msucc); free(S->r); free(S->q); free(S->topo); free(S->mark); free(S->jpa); free(S->jsa); free(S->runs); free(S->apc); free(S); }
 
 // The makespan of the machine orders, or -1 when cyclic. r_out, q_out (n*m each) may be NULL.
 int pfa_shop_makespan(int n, int m, const int *mach, const int *dur, const int *seq, int *r_out, int *q_out) {
@@ -239,38 +256,26 @@ static int shop_critical(const Shop *S, int *path_out) {
 // shifting), on one machine's block of positions pb .. pb + k - 1.
 typedef struct { int k, pb, len, from, to, est; } ShopMove;
 
-// N7's view of a schedule, shop.c's Shop and fjsp.c's Fj alike: each operation's head r, tail q and duration, its job
-// (jp, js) and machine (mp, ms) neighbours (-1 at the ends), and the clock its estimates add to.
-typedef struct { const int *r, *q, *dur, *jp, *js, *mp, *ms; uint64_t *work; } ShopN7;
 static inline int n7_end(const ShopN7 *V, int o) { return o < 0 ? 0 : V->r[o] + V->dur[o]; }    // r + p, 0 for none
 static inline int n7_tail(const ShopN7 *V, int o) { return o < 0 ? 0 : V->q[o] + V->dur[o]; }   // q + p, 0 for none
-static inline ShopN7 shop_n7(const Shop *S) { return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work}; }
 
-// The estimate of the makespan after the move: heads forward and tails backward along the block's new order from
-// the stored values of everything outside it. order[] is work of length len; blocks of SHOP_PRICED operations or more
-// are priced by shop_price instead.
+// A path leaves the reordered block through a job successor or the final machine successor.
+// Check each exit as its operation finishes. Longer blocks use shop_price.
 #define SHOP_PRICED 8
 static int n7_estimate(const ShopN7 *V, const int *blk, int len, int from, int to, int *order) {
     int w = 0;
     for (int i = 0; i < len; i++) if (i != from) { if (w == to) order[w++] = blk[from]; order[w++] = blk[i]; }
     if (w == to) order[w++] = blk[from];
-    int R[SHOP_PRICED], Q[SHOP_PRICED];
-    int prev = n7_end(V, V->mp[blk[0]]);
+    int end = n7_end(V, V->mp[blk[0]]), est = 0;
     for (int i = 0; i < len; i++) {
         int o = order[i], t = n7_end(V, V->jp[o]);
-        R[i] = prev > t ? prev : t;
-        prev = R[i] + V->dur[o];
+        end = (end > t ? end : t) + V->dur[o];
+        int c = end + n7_tail(V, V->js[o]);
+        if (c > est) est = c;
     }
-    int next = n7_tail(V, V->ms[blk[len - 1]]);
-    for (int i = len - 1; i >= 0; i--) {
-        int o = order[i], t = n7_tail(V, V->js[o]);
-        Q[i] = next > t ? next : t;
-        next = Q[i] + V->dur[o];
-    }
-    int est = 0;
+    int c = end + n7_tail(V, V->ms[blk[len - 1]]);
     *V->work += SHOP_C_EST(len);
-    for (int i = 0; i < len; i++) { int c = R[i] + V->dur[order[i]] + Q[i]; if (c > est) est = c; }
-    return est;
+    return c > est ? c : est;
 }
 
 // The estimate as the longest stretch: with the operation before the block and the one after it as two ends of
@@ -719,7 +724,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
         }
         W.ns = ns; W.stamp = stamp;
         int cmW = 0;
-        if (ns > 0) { win_build(S, &W); cmW = win_eval(S, &W, S->indeg, S->topo); }
+        if (ns > 0) { win_build(S, &W); cmW = win_eval(S, &W, work, S->topo); }
         if (cmW < 0) { best = -2; goto cleanup; }
         if (ns > 0 && cmW > K) {
             int wbest = cmW; long widle = 0, wi = 0;

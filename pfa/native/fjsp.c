@@ -23,7 +23,7 @@ typedef struct {
     int **seq, *cnt;             // seq[k][p]: the operation at position p of machine k; cnt[k] its length
     size_t slots;                // one slot per eligible (operation, machine) pair
     int *pos, *mp, *ms;          // position on its machine, machine neighbours (-1 at the ends)
-    int *r, *q, *topo, *indeg;
+    int *r, *q, *topo;
     int cmax;
     uint64_t own, *work;
 } Fj;
@@ -65,12 +65,12 @@ static Fj *fj_new(int n, int m, const int *jfirst, const int *pd) {
         F->last[j] = jfirst[j + 1] - 1;
     }
     F->dur = malloc(sizeof(int) * N); F->mp = malloc(sizeof(int) * N); F->ms = malloc(sizeof(int) * N);
-    F->r = malloc(sizeof(int) * N); F->q = malloc(sizeof(int) * N); F->topo = malloc(sizeof(int) * N); F->indeg = malloc(sizeof(int) * N);
+    F->r = malloc(sizeof(int) * N); F->q = malloc(sizeof(int) * (N + 1)); F->topo = malloc(sizeof(int) * N);
     return F;
 }
 static void fj_free(Fj *F) {
     free(F->jp); free(F->js); free(F->last); free(F->dur); free(F->mp); free(F->ms);
-    free(F->r); free(F->q); free(F->topo); free(F->indeg); fj_view_free(F);
+    free(F->r); free(F->q); free(F->topo); fj_view_free(F);
 }
 
 static void fj_reindex(Fj *F, int k) {   // positions and machine neighbours of machine k from its order
@@ -92,30 +92,8 @@ static void fj_store(const Fj *F, int *state) {
     for (int k = 0; k < F->m; k++) { memcpy(s, F->seq[k], sizeof(int) * F->cnt[k]); s += F->cnt[k]; }
 }
 
-// Heads, tails and the makespan by one topological pass; 0 when the orders are cyclic.
-static int fj_eval(Fj *F) {
-    const int N = F->N;
-    *F->work += SHOP_C_PASS * (uint64_t)N;
-    int *indeg = F->indeg, *topo = F->topo, head = 0, tail = 0;
-    for (int o = 0; o < N; o++) { indeg[o] = (F->jp[o] >= 0) + (F->mp[o] >= 0); if (!indeg[o]) topo[tail++] = o; }
-    while (head < tail) {
-        int o = topo[head++], t = fj_end(F, F->jp[o]), t2 = fj_end(F, F->mp[o]);
-        F->r[o] = t > t2 ? t : t2;
-        int js = F->js[o], ms = F->ms[o];
-        if (js >= 0 && --indeg[js] == 0) topo[tail++] = js;
-        if (ms >= 0 && --indeg[ms] == 0) topo[tail++] = ms;
-    }
-    if (tail < N) return 0;
-    int cmax = 0;
-    for (int i = N - 1; i >= 0; i--) {
-        int o = topo[i], t = fj_tail(F, F->js[o]), t2 = fj_tail(F, F->ms[o]);
-        F->q[o] = t > t2 ? t : t2;
-        int c = F->r[o] + F->dur[o] + F->q[o];
-        if (c > cmax) cmax = c;
-    }
-    F->cmax = cmax;
-    return 1;
-}
+static inline ShopN7 fj_n7(const Fj *F) { return (ShopN7){F->r, F->q, F->dur, F->jp, F->js, F->mp, F->ms, F->work}; }
+static int fj_eval(Fj *F) { return shop_times(fj_n7(F), F->N, F->topo, &F->cmax); }
 
 // The critical path from a last operation ending at the makespan back along the predecessors attaining each head
 // (the machine predecessor preferred); in order from the source, returns its length.
@@ -138,8 +116,6 @@ static int fj_critical(const Fj *F, int *path) {
 
 // A move: operation x taken off its machine and put on machine k so that it stands at position p there.
 typedef struct { int x, k, p, est; } FjMove;
-
-static inline ShopN7 fj_n7(const Fj *F) { return (ShopN7){F->r, F->q, F->dur, F->jp, F->js, F->mp, F->ms, F->work}; }   // shop.c's N7 view
 
 // Mastrolilli and Gambardella's range for x on machine k != its own: with r- = the end of x's job predecessor and q-
 // the tail of its successor, an operation y with r_y + p_y <= r- and q_y + p_y > q- must precede x, one with
@@ -385,7 +361,7 @@ static void fj_winner(uint64_t *end, size_t i, const FjMachine *M) {
 // 2: uniform), then schedule by Giffler and Thompson (rule 1: earliest starters only).
 static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
     const int n = F->n, m = F->m, N = F->N;
-    int *load = F->cnt, *ord = F->indeg, *mach = state, *s = state + N;
+    int *load = F->cnt, *ord = F->topo, *mach = state, *s = state + N;
     memset(load, 0, sizeof(int) * m);
     for (int j = 0; j < n; j++) ord[j] = j;
     rng_shuffle(rng, ord, n);
