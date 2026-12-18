@@ -895,6 +895,42 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     return moves
 
 
+def _route_distances(points, out):
+    """Fill the kernel's distance matrix a block of rows at a time."""
+    x, y = points.T
+    for rows in _sd_blocks(len(points)):
+        np.sqrt((x[rows, None] - x) ** 2 + (y[rows, None] - y) ** 2, out=out[rows])
+
+
+def _route_near(d, K, windows, *, stable):
+    """Each customer's K nearest by distance or the cheaper direction with windows. Break ties by index for
+    orienteering and in partition order for routing."""
+    def price(dist, a, b):   # a then b, with the least wait and time warp at b (Vidal et al.'s correlation)
+        e, l, s = a.T
+        wait = np.maximum(b[:, 0] - dist - s[:, None] - l[:, None], 0.0)
+        warp = np.maximum(e[:, None] + s[:, None] + dist - b[:, 1], 0.0)
+        return dist + 0.2 * wait + warp
+
+    nn = np.empty((len(d), K), dtype=np.int32)
+    for rows in _sd_blocks(len(d)):
+        if d.ndim == 4:   # an arc in either orientation, the shortest connection in either direction
+            prox = np.minimum(d[rows], d.transpose(2, 3, 0, 1)[rows]).min(axis=(1, 3))
+        elif windows is None:
+            prox = d[rows].copy()
+        else:
+            prox = price(d[rows], windows[rows], windows)
+            back = prox.T if len(prox) == len(d) else price(d[:, rows], windows, windows[rows]).T
+            np.minimum(prox, back, out=prox)
+        np.fill_diagonal(prox[:, rows], np.inf)
+        if stable:
+            nn[rows] = _least_k(prox, K)
+        else:
+            near = np.argpartition(prox, K, axis=1)[:, :K]
+            order = np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable")
+            nn[rows] = np.take_along_axis(near, order, 1)
+    return nn
+
+
 def _tw_greedy(D, windows, demands, capacity):
     """The routes of a time-oriented nearest neighbour: each route from the depot takes, while any fits its windows, the
     load and the return by the depot's due time, the customer whose service can start earliest."""
@@ -1009,8 +1045,12 @@ class _Routes:
         self.D16 = None
         if nc <= 3000 or greedy and windows is not None and pickups is None and nc <= ROUTE_MATRIX_TW:   # a distance
             # matrix; beyond that the kernel computes distances
-            d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-            self.D = np.ascontiguousarray(np.floor(d + 0.5) if round_mode == 1 else np.ceil(d) if round_mode == 2 else np.floor(d) if round_mode == 3 else d)
+            self.D = np.empty((nc + 1, nc + 1))
+            _route_distances(points, self.D)
+            if round_mode == 1:
+                self.D += 0.5
+            if round_mode:
+                (np.ceil if round_mode == 2 else np.floor)(self.D, out=self.D)
             maxd = self.D.max()
             if ROUTE_COMPACT and round_mode and maxd < 2 ** 15:
                 self.D16 = np.ascontiguousarray(self.D.astype(np.int16))
@@ -1028,21 +1068,11 @@ class _Routes:
             by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
             self.long = min(by_time, capacity / size[1:].mean()) >= ROUTE_ILS_LONG
         self.K = min(ROUTE_ILS_NEAR if self.long else cand or ROUTE_CANDIDATES, nc - 1)
-        near_tw = windows is not None and self.D is not None   # the candidates by windows, else by distance
-        if not near_tw:
+        if windows is not None and self.D is not None:
+            self.nn = _route_near(self.D[1:, 1:], self.K, windows[1:], stable=False).ravel()
+        else:
             q = _cKDTree(points[1:]).query(points[1:], k=self.K + 1)[1]   # the nearest customers, itself dropped (coordinates may coincide)
             self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
-        if near_tw:   # i then j: the least wait at j, the least time warp at j (Vidal et al.'s correlation; an import)
-            e, l, s = windows[1:, 0], windows[1:, 1], windows[1:, 2]
-            d = self.D[1:, 1:]
-            wait = np.maximum(e[None, :] - d - s[:, None] - l[:, None], 0.0)
-            warp = np.maximum(e[:, None] + s[:, None] + d - l[None, :], 0.0)
-            prox = d + 0.2 * wait + warp
-            prox = np.minimum(prox, prox.T)
-            np.fill_diagonal(prox, np.inf)
-            near = np.argpartition(prox, self.K, axis=1)[:, :self.K]
-            near = np.take_along_axis(near, np.argsort(np.take_along_axis(prox, near, 1), axis=1, kind="stable"), 1)
-            self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / size[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
 
     def routes_of(self, i):
@@ -2438,11 +2468,8 @@ class _Arcs(_Routes):
         self.D = self._distances(ends, edges[:, 2], req, depot)
         self.D16 = None
         self.K = K = min(ROUTE_CANDIDATES, nc - 1)
-        prox = self.D[2:, 2:].reshape(nc, 2, nc, 2).min(axis=(1, 3))   # the shortest path between any ends
-        prox = np.minimum(prox, prox.T)
-        np.fill_diagonal(prox, np.inf)
-        near = np.argsort(prox, axis=1, kind="stable")[:, :K]
-        self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
+        oriented = self.D[2:, 2:].reshape(nc, 2, nc, 2)
+        self.nn = _route_near(oriented, K, None, stable=True).ravel()
         self.lam = float(min(max(self.D.max() / demands[req].max(), 0.1), 1000.0))
         self.P = ROUTE_POOL
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
@@ -2584,43 +2611,39 @@ class _Top:
     end), Dg D with the marker last."""
 
     def __init__(self, points, scores, m, limit, end, restarts, tw):
-        d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-        others = np.array([i for i in range(1, len(points)) if i != end], dtype=np.int64)
-        ds, de = d[0, others], d[others, end]
-        a = np.maximum(tw[others, 0], tw[0, 0] + ds)   # service starts alone
-        fit = (a <= tw[others, 1]) & (a + tw[others, 2] + de <= limit)
-        self.cust = cust = others[fit & (scores[others] > 0)]   # the customers some route can visit alone
-        self.points, self.scores, self.m, self.limit, self.end, self.d, self.T = points, scores, m, limit, end, d, tw
+        ds = np.sqrt(((points[0] - points) ** 2).sum(axis=1))
+        de = np.sqrt(((points - points[end]) ** 2).sum(axis=1))
+        a = np.maximum(tw[:, 0], tw[0, 0] + ds)   # service starts alone
+        fit = (a <= tw[:, 1]) & (a + tw[:, 2] + de <= limit) & (scores > 0)
+        fit[[0, end]] = False
+        self.cust = cust = np.flatnonzero(fit)
+        self.points, self.scores, self.m, self.limit, self.end, self.T = points, scores, m, limit, end, tw
         self.nc = nc = len(cust)
         if nc == 0:
             return
-        ds, de, dd = d[0, cust], d[cust, end], d[np.ix_(cust, cust)]
+        ds, de = ds[cust], de[cust]
         p = scores[cust]
         step = _score_unit(p)   # every two sums of scores differ by a multiple of it
         if p.sum() / step >= 2.0**50:   # no such unit a float cost resolves: the least score or difference of scores
             u = np.unique(p)
             step = min(u[0], np.diff(u).min()) if len(u) > 1 else u[0]
         self.W = W = (m * limit + 1.0) / step   # that step outweighs every route's length
-        D = np.zeros((nc + 1, nc + 1)); D[1:, 1:] = dd; D[0, 1:] = ds; D[1:, 0] = de
-        Dg = np.zeros((nc + 2, nc + 2)); Dg[:nc + 1, :nc + 1] = D
-        self.D, self.Dg = (np.ascontiguousarray(a.reshape(-1)) for a in (D, Dg))
+        D = np.zeros((nc + 1, nc + 1)); D[0, 1:] = ds; D[1:, 0] = de
+        dd = D[1:, 1:]
+        _route_distances(points[cust], dd)
         self.tw = np.ascontiguousarray(np.concatenate([[tw[0, 0], limit, 0.0], tw[cust].reshape(-1)]))
         self.pz = np.ascontiguousarray(np.concatenate([W * p, [0.0]]))
         self.x = np.ascontiguousarray(np.concatenate([points[cust, 0], [points[0, 0]]]))
         self.y = np.ascontiguousarray(np.concatenate([points[cust, 1], [points[0, 1]]]))
         self.K = K = max(1, min(ROUTE_CANDIDATES, nc - 1))
-        near = np.argsort(dd + np.diag(np.full(nc, np.inf)), axis=1, kind="stable")[:, :K] if nc > 1 else np.zeros((1, 1), dtype=np.int64)
+        near = _route_near(dd, K, None, stable=True)
         timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
-        self.nnw = np.ascontiguousarray(np.concatenate([near, np.argsort(ds + de, kind="stable")[None, :K]]).astype(np.int32).reshape(-1))
-        if timed and nc > 1:   # the moves' candidates by windows: i then j, the least wait and time warp at j (route()'s)
-            e, l, s = tw[cust, 0], tw[cust, 1], tw[cust, 2]
-            wait = np.maximum(e[None, :] - dd - s[:, None] - l[:, None], 0.0)
-            warp = np.maximum(e[:, None] + s[:, None] + dd - l[None, :], 0.0)
-            prox = dd + 0.2 * wait + warp
-            prox = np.minimum(prox, prox.T)
-            np.fill_diagonal(prox, np.inf)
-            near = np.argsort(prox, axis=1, kind="stable")[:, :K]
-        self.nn = np.ascontiguousarray(near.astype(np.int32).reshape(-1))
+        self.nnw = np.concatenate([near.ravel(), np.argsort(ds + de, kind="stable")[:K]], dtype=np.int32)
+        if timed and nc > 1:
+            near = _route_near(dd, K, tw[cust], stable=True)
+        self.nn = near.ravel()
+        Dg = np.zeros((nc + 2, nc + 2)); Dg[:nc + 1, :nc + 1] = D
+        self.D, self.Dg = D.ravel(), Dg.ravel()
         self.P = ROUTE_POOL
         if ROUTE_FIT and restarts is not None:
             self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
@@ -2705,6 +2728,7 @@ class _Top:
         for r in routes:   # recounted from the coordinates
             t, tol = self.T[0, 0], self.limit * 1e-9 + 1e-9
             for a, b in zip([0] + r, r + [self.end]):
-                t = max(self.T[b, 0], t + self.T[a, 2] + self.d[a, b])
+                distance = np.sqrt(((self.points[a] - self.points[b]) ** 2).sum())
+                t = max(self.T[b, 0], t + self.T[a, 2] + distance)
                 assert t <= self.T[b, 1] + tol, ("a route over the limit or a window", t, self.T[b, 1])
         return float(sum(self.scores[c] for r in routes for c in r)), routes
