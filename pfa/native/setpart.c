@@ -175,7 +175,7 @@ int pfa_sp_take(void *p, const int32_t *x, int64_t e) {
 // The LP (every row = 1, x >= 0) by a revised simplex on a sparse LU of the basis: left-looking, the logicals first,
 // then the columns by their entries in rows no logical holds, each pivot the row of fewest basic columns among those
 // within a tenth of the column's largest; between factorisations each pivot's column is kept as an eta (product
-// form), and the LU is built afresh every SPL_REFAC pivots or once the etas outgrow it, x_B and the prices then
+// form), and the LU is built afresh every BASIS_REFAC pivots or once the etas outgrow it, x_B and the prices then
 // recomputed from it. A logical per row fixed at 0 starts the basis, so the prices y = 0 are dual feasible and the
 // dual simplex drives the logicals out over all columns (dual steepest edge, the weights updated per pivot); the
 // primal simplex then prices in what the dual left out over a working set of columns, and when the set has none to
@@ -189,16 +189,14 @@ int pfa_sp_take(void *p, const int32_t *x, int64_t e) {
 // the m0 partition rows; a violated one (spl_separate) joins the basis with its slack basic, so the prices stay dual
 // feasible and the dual simplex goes on from there.
 // pfa_splp_*().
-#include <math.h>
-
-#define SPL_REFAC 64
+#include "basis.h"
 
 typedef struct {
     int m, m0, cap, n, nw, nc;   // m rows now: the m0 partition rows, then nc cuts; at most cap
     const int64_t *coff, *roff; const int32_t *crow, *rcol;
     double *c;
     int32_t *head, *pos, *W, *rhead, *rpos, *cand;
-    double *xb, *y, *dj, *al, *dv, *rho, *tau, *wa, *wb, *ar, *dse, *rdse;   // dj: the reduced costs, updated by
+    double *xb, *y, *dj, *al, *dv, *rho, *tau, *wa, *ar, *dse, *rdse;   // dj: the reduced costs, updated by
                                                                           // the dual's pivots (dstale: not by the primal's)
     int32_t *tl, *ci; uint8_t *tin;   // the pivot row's columns touched (tl, tin) and its candidates (ci)
     uint8_t *ban, *inW, *fixr, *fix;
@@ -208,15 +206,12 @@ typedef struct {
     int32_t *rs;
     uint8_t *sd;
     int rounds, per;            // cut rounds at the root; cuts a round at most
-    int32_t *prow, *pcol, *rinv, *ord, *rc, *pat, *Lp, *Up, *Li, *Ui;   // the LU: step t pivots row prow[t] of the
-    double *Lx, *Ux, *Ud;                                                // basic column at position pcol[t]
-    int64_t lcap, ucap;
-    int32_t *er, *ei; int64_t *es; double *ea, *ex;   // the etas: position er, pivot ea, entries es[k] .. es[k + 1)
-    int64_t xcap; int neta;
+    int32_t *rinv, *ord, *rc, *pat;
+    SparseBasis basis;
     int dstale;
     int32_t *bh; float *bw; int64_t *bid, last; int bk;   // the tree's bases (head, weights) by node id, slot id % bk
     int fresh;                  // 1: x_B and y recomputed since the last pivot; 2: the LU too
-    int64_t piv, since, work;   // work: entries read and written (the tree's clock)
+    int64_t piv, work;   // work: entries read and written (the tree's clock)
     int64_t plim;               // > 0: the solves stop (out of time) at this many pivots
 } SpLP;
 
@@ -238,62 +233,12 @@ static void spl_scatter(const SpLP *L, int k, double *x) {   // column k into x 
     for (int e = L->jhead[k]; e >= 0; e = L->enext[e]) x[L->m0 + L->ecut[e]] = 1;
 }
 
-// z = B^-1 a (a over the rows, left zero; z over the basis positions)
-static void spl_ftran(SpLP *L, double *a, double *z) {
-    int m = L->m; double *w = L->wb; int64_t ops = 0;
-    for (int t = 0; t < m; t++) {
-        int p = L->prow[t]; double v = a[p];
-        a[p] = 0; w[t] = v;
-        if (v == 0) continue;
-        for (int32_t e = L->Lp[t]; e < L->Lp[t + 1]; e++) a[L->Li[e]] -= L->Lx[e] * v;
-        ops += L->Lp[t + 1] - L->Lp[t];
-    }
-    for (int t = m - 1; t >= 0; t--) {
-        double v = w[t];
-        if (v != 0) {
-            v /= L->Ud[t];
-            for (int32_t e = L->Up[t]; e < L->Up[t + 1]; e++) w[L->Ui[e]] -= L->Ux[e] * v;
-            ops += L->Up[t + 1] - L->Up[t];
-        }
-        z[L->pcol[t]] = v;
-    }
-    for (int k = 0; k < L->neta; k++) {
-        int r = L->er[k]; double v = z[r];
-        if (v == 0) continue;
-        v /= L->ea[k]; z[r] = v;
-        for (int64_t e = L->es[k]; e < L->es[k + 1]; e++) z[L->ei[e]] -= L->ex[e] * v;
-        ops += L->es[k + 1] - L->es[k];
-    }
-    L->work += 3 * (int64_t)m + ops;
-}
-
-// y = B^-T e (e over the basis positions, overwritten; y over the rows)
-static void spl_btran(SpLP *L, double *e, double *y) {
-    int m = L->m; double *g = L->wb;
-    for (int k = L->neta - 1; k >= 0; k--) {
-        int r = L->er[k]; double s = e[r];
-        for (int64_t q = L->es[k]; q < L->es[k + 1]; q++) s -= L->ex[q] * e[L->ei[q]];
-        e[r] = s / L->ea[k];
-    }
-    for (int t = 0; t < m; t++) {
-        double s = e[L->pcol[t]];
-        for (int32_t q = L->Up[t]; q < L->Up[t + 1]; q++) s -= L->Ux[q] * g[L->Ui[q]];
-        g[t] = s / L->Ud[t];
-    }
-    for (int t = m - 1; t >= 0; t--) {
-        double s = g[t];
-        for (int32_t q = L->Lp[t]; q < L->Lp[t + 1]; q++) s -= L->Lx[q] * y[L->Li[q]];
-        y[L->prow[t]] = s;
-    }
-    L->work += 2 * (int64_t)m + L->Lp[m] + L->Up[m] + (L->neta ? L->es[L->neta] : 0);
-}
-
 static void spl_duals(SpLP *L) {   // x_B = B^-1 1, y = c_B B^-1, the reduced costs
     int m = L->m;
     for (int i = 0; i < m; i++) L->wa[i] = 1;
-    spl_ftran(L, L->wa, L->xb);
+    L->work += basis_ftran(&L->basis, m, L->wa, L->xb);
     for (int r = 0; r < m; r++) L->tau[r] = spl_cost(L, L->head[r]);
-    spl_btran(L, L->tau, L->y);
+    L->work += basis_btran(&L->basis, m, L->tau, L->y);
     for (int j = 0; j < L->n; j++) L->dj[j] = L->c[j] - spl_dot(L, L->y, j);
     for (int i = L->m0; i < m; i++) L->dj[L->n + i] = -L->y[i];
     L->work += L->coff[L->n] + L->ne;
@@ -303,7 +248,7 @@ static void spl_duals(SpLP *L) {   // x_B = B^-1 1, y = c_B B^-1, the reduced co
 static void spl_rho(SpLP *L, int r) {   // rho = row r of B^-1
     memset(L->tau, 0, sizeof(double) * L->m);
     L->tau[r] = 1;
-    spl_btran(L, L->tau, L->rho);
+    L->work += basis_btran(&L->basis, L->m, L->tau, L->rho);
 }
 
 // the LU of the basis afresh, then x_B and y; 0 when singular
@@ -311,7 +256,8 @@ static int spl_factor(SpLP *L) {
     int m = L->m, n = L->n;
     double *x = L->wa;
     int32_t *rinv = L->rinv, *ord = L->ord, *rc = L->rc, *pat = L->pat, *mark = L->tl;
-    L->neta = 0; L->es[0] = 0; L->since = 0;
+    SparseBasis *B = &L->basis;
+    B->neta = 0;
     for (int i = 0; i < m; i++) { rinv[i] = -1; rc[i] = 0; }
     for (int r = 0; r < m; r++) if (L->head[r] >= n) rinv[L->head[r] - n] = 0;   // rows a logical holds
     int64_t *cnt = calloc(m + 3, sizeof(int64_t));   // the columns by their entries in the other rows
@@ -333,9 +279,9 @@ static int spl_factor(SpLP *L) {
     int ok = 1;
     for (int t = 0; t < m && ok; t++) {
         int p = ord[t], k = L->head[p];
-        L->Lp[t] = (int32_t)nl; L->Up[t] = (int32_t)nu; L->pcol[t] = p;
-        if (nl + m > L->lcap) { L->lcap = 2 * (nl + m); L->Li = realloc(L->Li, sizeof(int32_t) * L->lcap); L->Lx = realloc(L->Lx, sizeof(double) * L->lcap); }
-        if (nu + m > L->ucap) { L->ucap = 2 * (nu + m); L->Ui = realloc(L->Ui, sizeof(int32_t) * L->ucap); L->Ux = realloc(L->Ux, sizeof(double) * L->ucap); }
+        B->Lp[t] = (int32_t)nl; B->Up[t] = (int32_t)nu; B->pcol[t] = p;
+        basis_reserve(&B->Li, &B->Lx, &B->lcap, nl + m);
+        basis_reserve(&B->Ui, &B->Ux, &B->ucap, nu + m);
         int np = 0;
         spl_scatter(L, k, x);
         if (k >= n) pat[np++] = k - n;
@@ -345,37 +291,21 @@ static int spl_factor(SpLP *L) {
         }
         for (int i = 0; i < np; i++) mark[pat[i]] = 1;
         for (int s = 0; s < t; s++) {   // L solve: the entries in pivoted rows go to U
-            int pr = L->prow[s]; double v = x[pr];
+            int pr = B->prow[s]; double v = x[pr];
             if (v == 0) continue;
-            x[pr] = 0; L->Ui[nu] = s; L->Ux[nu++] = v;
-            for (int32_t e = L->Lp[s]; e < L->Lp[s + 1]; e++) {
-                int i = L->Li[e];
+            x[pr] = 0; B->Ui[nu] = s; B->Ux[nu++] = v;
+            for (int32_t e = B->Lp[s]; e < B->Lp[s + 1]; e++) {
+                int i = B->Li[e];
                 if (!mark[i]) { mark[i] = 1; pat[np++] = i; }
-                x[i] -= L->Lx[e] * v;
+                x[i] -= B->Lx[e] * v;
             }
-            ops += L->Lp[s + 1] - L->Lp[s];
+            ops += B->Lp[s + 1] - B->Lp[s];
         }
         ops += t + np;
-        double amax = 0;
-        for (int a = 0; a < np; a++) { int i = pat[a]; if (rinv[i] < 0 && fabs(x[i]) > amax) amax = fabs(x[i]); }
-        int piv = -1;
-        if (amax < 1e-9) ok = 0;
-        else for (int a = 0; a < np; a++) {
-            int i = pat[a];
-            if (rinv[i] >= 0 || fabs(x[i]) < 0.1 * amax) continue;
-            if (piv < 0 || rc[i] < rc[piv] || (rc[i] == rc[piv] && fabs(x[i]) > fabs(x[piv]))) piv = i;
-        }
-        if (ok) {
-            double d = x[piv];
-            L->prow[t] = piv; rinv[piv] = t; L->Ud[t] = d;
-            for (int a = 0; a < np; a++) {
-                int i = pat[a];
-                if (rinv[i] < 0 && x[i] != 0) { L->Li[nl] = i; L->Lx[nl++] = x[i] / d; }
-            }
-        }
+        ok = basis_pivot(B, t, np, pat, rc, rinv, x, &nl);
         for (int a = 0; a < np; a++) { x[pat[a]] = 0; mark[pat[a]] = 0; }
     }
-    L->Lp[m] = (int32_t)nl; L->Up[m] = (int32_t)nu;
+    B->Lp[m] = (int32_t)nl; B->Up[m] = (int32_t)nu;
     L->work += ops + 4 * (int64_t)m;
     if (!ok) return 0;
     spl_duals(L);
@@ -385,39 +315,25 @@ static int spl_factor(SpLP *L) {
 
 static void spl_column(SpLP *L, int q) {   // al = B^-1 a_q
     spl_scatter(L, q, L->wa);
-    spl_ftran(L, L->wa, L->al);
+    L->work += basis_ftran(&L->basis, L->m, L->wa, L->al);
 }
 
 // q enters at row r (al its column, rho row r of B^-1): x_B, y, the weights and the etas updated; the LU afresh every
-// SPL_REFAC pivots; 0 when it finds the basis singular
+// BASIS_REFAC pivots; 0 when it finds the basis singular
 static int spl_pivot(SpLP *L, int r, int q, double dq) {
     int m = L->m; double *al = L->al, *rho = L->rho, *w = L->dse, a = al[r];
     memcpy(L->wa, rho, sizeof(double) * m);
-    spl_ftran(L, L->wa, L->tau);
+    L->work += basis_ftran(&L->basis, m, L->wa, L->tau);
     double wr = 0;
     for (int i = 0; i < m; i++) wr += rho[i] * rho[i];
     double th = L->xb[r] / a, f = dq / a;
-    if (L->es[L->neta] + m > L->xcap) {
-        L->xcap = 2 * (L->es[L->neta] + m);
-        L->ei = realloc(L->ei, sizeof(int32_t) * L->xcap); L->ex = realloc(L->ex, sizeof(double) * L->xcap);
-    }
-    int64_t e = L->es[L->neta];
-    for (int i = 0; i < m; i++) {
-        double v = al[i];
-        if (i == r || v == 0) continue;
-        double k = v / a, nw = w[i] - 2 * k * L->tau[i] + k * k * wr;
-        w[i] = nw > 1e-4 ? nw : 1e-4;
-        L->xb[i] -= th * v;
-        if (fabs(v) > 1e-12) { L->ei[e] = i; L->ex[e++] = v; }
-    }
-    w[r] = wr / (a * a) > 1e-4 ? wr / (a * a) : 1e-4;
+    int reuse = basis_eta(&L->basis, m, r, al, th, L->xb, w, L->tau, wr);
     L->xb[r] = th;
     for (int t = 0; t < m; t++) L->y[t] += f * rho[t];
-    L->er[L->neta] = r; L->ea[L->neta] = a; L->es[++L->neta] = e;
     int out = L->head[r];
     L->pos[out] = -1; L->head[r] = q; L->pos[q] = r;
     L->piv++; L->fresh = 0; L->work += 6 * (int64_t)m;
-    return (++L->since < SPL_REFAC && e < L->Lp[m] + L->Up[m] + 4 * (int64_t)m) || spl_factor(L);
+    return reuse || spl_factor(L);
 }
 
 static int spl_cmp(const void *a, const void *b) {
@@ -741,18 +657,16 @@ void *pfa_splp_open(int m, int n, const int64_t *roff, const int32_t *rcol, cons
     L->W = malloc(sizeof(int32_t) * n); L->cand = malloc(sizeof(int32_t) * (M + 1));
     L->xb = malloc(sizeof(double) * M); L->y = malloc(sizeof(double) * M); L->dj = malloc(sizeof(double) * (n + M)); L->al = malloc(sizeof(double) * M);
     L->rho = malloc(sizeof(double) * M); L->tau = malloc(sizeof(double) * M); L->wa = calloc(M, sizeof(double));
-    L->wb = malloc(sizeof(double) * M); L->dse = malloc(sizeof(double) * M); L->rdse = malloc(sizeof(double) * M);
+    L->dse = malloc(sizeof(double) * M); L->rdse = malloc(sizeof(double) * M);
     L->dv = malloc(sizeof(double) * 2 * (n + M + 1)); L->ar = malloc(sizeof(double) * (n + M));
     L->tl = malloc(sizeof(int32_t) * (n + M)); L->ci = malloc(sizeof(int32_t) * (n + M)); L->tin = calloc(n + M, 1);
     L->ban = calloc(n, 1); L->inW = calloc(n, 1); L->fixr = calloc(M, 1); L->fix = calloc(n, 1);
     L->jhead = malloc(sizeof(int32_t) * n); L->cbeg = calloc(M - m + 1, sizeof(int32_t));
     L->cnt = calloc(n, sizeof(int32_t)); L->mk = calloc(n, sizeof(int32_t));
     L->tch = malloc(sizeof(int32_t) * n); L->cl = malloc(sizeof(int32_t) * n); L->rs = calloc(m, sizeof(int32_t)); L->sd = calloc(n, 1);
-    L->prow = malloc(sizeof(int32_t) * M); L->pcol = malloc(sizeof(int32_t) * M); L->rinv = malloc(sizeof(int32_t) * M);
+    basis_init(&L->basis, M);
+    L->rinv = malloc(sizeof(int32_t) * M);
     L->ord = malloc(sizeof(int32_t) * M); L->rc = malloc(sizeof(int32_t) * M); L->pat = malloc(sizeof(int32_t) * M);
-    L->Lp = malloc(sizeof(int32_t) * (M + 1)); L->Up = malloc(sizeof(int32_t) * (M + 1)); L->Ud = malloc(sizeof(double) * M);
-    L->er = malloc(sizeof(int32_t) * SPL_REFAC); L->ea = malloc(sizeof(double) * SPL_REFAC);
-    L->es = malloc(sizeof(int64_t) * (SPL_REFAC + 1));
     for (int j = 0; j < n; j++) L->jhead[j] = -1;
     uint64_t s = seed;
     double cm = 1; for (int j = 0; j < n; j++) if ((double)c[j] > cm) cm = (double)c[j];
@@ -779,13 +693,13 @@ void *pfa_splp_open(int m, int n, const int64_t *roff, const int32_t *rcol, cons
 void pfa_splp_close(void *p) {
     SpLP *L = p;
     free(L->c); free(L->head); free(L->rhead); free(L->pos); free(L->rpos); free(L->W); free(L->cand);
-    free(L->xb); free(L->y); free(L->dj); free(L->al); free(L->rho); free(L->tau); free(L->wa); free(L->wb); free(L->dse);
+    free(L->xb); free(L->y); free(L->dj); free(L->al); free(L->rho); free(L->tau); free(L->wa); free(L->dse);
     free(L->rdse); free(L->dv); free(L->ar); free(L->tl); free(L->ci); free(L->tin); free(L->ban);
     free(L->inW); free(L->fixr); free(L->fix); free(L->jhead); free(L->enext); free(L->ecut); free(L->ecol); free(L->cbeg);
     free(L->cnt); free(L->mk); free(L->tch); free(L->cl); free(L->rs); free(L->sd);
-    free(L->prow); free(L->pcol); free(L->rinv); free(L->ord); free(L->rc); free(L->pat); free(L->Lp); free(L->Up);
-    free(L->Ud); free(L->Li); free(L->Lx); free(L->Ui); free(L->Ux); free(L->er); free(L->ea); free(L->es);
-    free(L->ei); free(L->ex); free(L->bh); free(L->bw); free(L->bid); free(L);
+    basis_free(&L->basis);
+    free(L->rinv); free(L->ord); free(L->rc); free(L->pat);
+    free(L->bh); free(L->bw); free(L->bid); free(L);
 }
 
 // the Lagrangian bound of the prices now on the true costs over the columns not banned: sum y + sum min(0, c_j -
