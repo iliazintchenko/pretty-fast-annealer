@@ -74,11 +74,12 @@ def entered(f):
     return g
 
 
-anneal._drive = spy
-for name in dir(anneal):   # entry points call each other: a nested one's loop is its caller's step
-    f = getattr(anneal, name)
-    if not name.startswith("_") and callable(f) and getattr(f, "__module__", "") == anneal.__name__ and not isinstance(f, type):
-        setattr(anneal, name, entered(f))
+if __name__ == "__main__":
+    anneal._drive = spy
+    for name in dir(anneal):   # entry points call each other: a nested one's loop is its caller's step
+        f = getattr(anneal, name)
+        if not name.startswith("_") and callable(f) and getattr(f, "__module__", "") == anneal.__name__ and not isinstance(f, type):
+            setattr(anneal, name, entered(f))
 
 
 def graph(n, p, s):
@@ -594,51 +595,52 @@ def cold_clock():
     return time.process_time() - t
 
 
-args = sys.argv[1:]
-parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu", "--record"}
-bad = []
-# every exported entry point with num_steps refuses num_steps 0 before it reads its problem (the arguments None)
-zero = [name for name in dir(pfa) if not name.startswith("_") and inspect.isfunction(getattr(pfa, name))
-        and "num_steps" in inspect.signature(getattr(pfa, name)).parameters]
-for name in zero:
-    f = getattr(pfa, name)
-    need = [p for p in inspect.signature(f).parameters.values() if p.default is inspect.Parameter.empty
-            and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
-    try:
-        f(**{p.name: None for p in need}, num_steps=0)
-        bad.append((name, "num_steps 0 accepted"))
-    except ValueError as err:
-        if "num_steps must be at least 1" not in str(err):
-            bad.append((name, "num_steps 0", str(err)))
-    except Exception as err:
-        bad.append((name, "num_steps 0", repr(err)))
-print(f"num_steps 0 refused by {len(zero) - len(bad)} of {len(zero)} entry points", flush=True)
-for name in [a for a in args if not a.startswith("--")] or CASES:
-    if "--steps" in parts:
-        rows = spend(name)
-        over = max(r[4] for r in rows)
-        print(f"{name}: " + ", ".join(f"{N}: {S} of {B}" + (f" (first {B + F})" if F else "") for N, B, S, F, _ in rows[1:])
-              + (f"; over {over:.4f}" if over > 0 else ""), flush=True)
-        if over > 0:
-            bad.append((name, over))
-    if "--cpu" in parts:
-        rows = clocked(name)
-        if rows is None:
-            print(f"{name} cpu_limit: not taken", flush=True)
-            continue
-        print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" + (" (proven)" if p else "") + (f" (others {o})" if o else "")
-                                                for L, r, p, o in rows), flush=True)
-        if max(r for _, r, _, _ in rows) > SLACK or any(o for *_, o in rows) \
-                or (name not in BOUND and min((r for _, r, p, _ in rows if not p), default=1) < FLOOR):
-            bad.append((name, "cpu", rows))
-    if "--record" in parts:
-        print(f"{name} record: " + "; ".join(f"{r['num_steps']} {r['unit']}: spent {r['spent']}, {r['why']}"
-                                             + ("" if r["feasible"] else ", infeasible") for r in recorded(name)), flush=True)
-if "--cpu" in parts and not [a for a in args if not a.startswith("--")]:
-    r = cold_clock()
-    print(f"swap-cold at 4000 variables cpu_limit 1.0: {r:.3f}", flush=True)
-    if r > SLACK:
-        bad.append(("swap-cold-4000", "cpu", r))
-assert blas_libs() == MAPPED, ("an OpenBLAS mapped by a call, not held", blas_libs() - MAPPED)
-assert not bad, bad
-print("ok")
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu", "--record"}
+    bad = []
+    # every exported entry point with num_steps refuses num_steps 0 before it reads its problem (the arguments None)
+    zero = [name for name in dir(pfa) if not name.startswith("_") and inspect.isfunction(getattr(pfa, name))
+            and "num_steps" in inspect.signature(getattr(pfa, name)).parameters]
+    for name in zero:
+        f = getattr(pfa, name)
+        need = [p for p in inspect.signature(f).parameters.values() if p.default is inspect.Parameter.empty
+                and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+        try:
+            f(**{p.name: None for p in need}, num_steps=0)
+            bad.append((name, "num_steps 0 accepted"))
+        except ValueError as err:
+            if "num_steps must be at least 1" not in str(err):
+                bad.append((name, "num_steps 0", str(err)))
+        except Exception as err:
+            bad.append((name, "num_steps 0", repr(err)))
+    print(f"num_steps 0 refused by {len(zero) - len(bad)} of {len(zero)} entry points", flush=True)
+    for name in [a for a in args if not a.startswith("--")] or CASES:
+        if "--steps" in parts:
+            rows = spend(name)
+            over = max(r[4] for r in rows)
+            print(f"{name}: " + ", ".join(f"{N}: {S} of {B}" + (f" (first {B + F})" if F else "") for N, B, S, F, _ in rows[1:])
+                  + (f"; over {over:.4f}" if over > 0 else ""), flush=True)
+            if over > 0:
+                bad.append((name, over))
+        if "--cpu" in parts:
+            rows = clocked(name)
+            if rows is None:
+                print(f"{name} cpu_limit: not taken", flush=True)
+                continue
+            print(f"{name} cpu_limit: " + ", ".join(f"{L}: {r:.3f}" + (" (proven)" if p else "") + (f" (others {o})" if o else "")
+                                                    for L, r, p, o in rows), flush=True)
+            if max(r for _, r, _, _ in rows) > SLACK or any(o for *_, o in rows) \
+                    or (name not in BOUND and min((r for _, r, p, _ in rows if not p), default=1) < FLOOR):
+                bad.append((name, "cpu", rows))
+        if "--record" in parts:
+            print(f"{name} record: " + "; ".join(f"{r['num_steps']} {r['unit']}: spent {r['spent']}, {r['why']}"
+                                                 + ("" if r["feasible"] else ", infeasible") for r in recorded(name)), flush=True)
+    if "--cpu" in parts and not [a for a in args if not a.startswith("--")]:
+        r = cold_clock()
+        print(f"swap-cold at 4000 variables cpu_limit 1.0: {r:.3f}", flush=True)
+        if r > SLACK:
+            bad.append(("swap-cold-4000", "cpu", r))
+    assert blas_libs() == MAPPED, ("an OpenBLAS mapped by a call, not held", blas_libs() - MAPPED)
+    assert not bad, bad
+    print("ok")
