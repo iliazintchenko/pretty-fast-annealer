@@ -1,0 +1,1 @@
+Correction: one implementation replaces three adapters (kplex, kdc, qclique) that repeated validation, reduction, CSR construction, lifting and checking; core numbers are thresholded from the k-plex bucket pass, removing a second O(V+E) peel and five V-long allocations. kplex/kdc/qclique 72 of 72 equal. The signed-overflow fix is in 31e45b1.
