@@ -335,15 +335,60 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
     return 1;
 }
 
-// A start: machines drawn (mode 0: the least load plus duration over jobs in a random order, 1: the shortest duration,
-// 2: uniform over the set), then Giffler and Thompson's non-delay construction over them (rule 1: the earliest
-// starters only).
+// One leaf per job visiting a machine, in job order. A waiting job has a release and a completion.
+// Once released it competes on duration alone, since all ready jobs can start at the machine's free time.
+// A time key carries the operation in its low bits to break completion ties by job.
+typedef struct { uint64_t duration, finish; int release, count; } FjNode;
+typedef struct { FjNode *tree; int base, time, out; } FjMachine;
+static const FjNode fj_empty = {UINT64_MAX, UINT64_MAX, INT_MAX, 0};
+
+static void fj_set(FjNode *t, int i, FjNode leaf) {
+    t[i] = leaf;
+    while ((i >>= 1)) {
+        const FjNode a = t[2 * i], b = t[2 * i + 1];
+        t[i].duration = a.duration < b.duration ? a.duration : b.duration;
+        t[i].finish = a.finish < b.finish ? a.finish : b.finish;
+        t[i].release = a.release < b.release ? a.release : b.release;
+        t[i].count = a.count + b.count;
+    }
+}
+
+static void fj_arrive(Fj *F, FjMachine *M, int o, int release) {
+    F->r[o] = release;
+    const uint64_t key = ((uint64_t)F->dur[o] << 32) | o;
+    FjNode leaf = release <= M->time ? (FjNode){key, UINT64_MAX, INT_MAX, 1}
+                                     : (FjNode){UINT64_MAX, key + ((uint64_t)release << 32), release, 0};
+    fj_set(M->tree, M->base + F->pos[o], leaf);
+}
+
+// Every operation moves from waiting to ready at most once. The chosen operation finishes at or after
+// the minimum completion, so even jobs admitted early for the draw are ready by the next decision.
+static void fj_release(FjMachine *M, int through) {
+    FjNode *t = M->tree;
+    while (t[1].release <= through) {
+        int i = 1;
+        while (i < M->base) i = 2 * i + (t[2 * i].release > through);
+        const uint64_t key = t[i].finish - ((uint64_t)t[i].release << 32);
+        fj_set(t, i, (FjNode){key, UINT64_MAX, INT_MAX, 1});
+    }
+}
+
+// Only the selected machine and the successor's machine can change the earliest completion.
+static void fj_winner(uint64_t *end, size_t i, const FjMachine *M) {
+    const FjNode root = M->tree[1];
+    uint64_t ready = root.count ? root.duration + ((uint64_t)M->time << 32) : UINT64_MAX;
+    end[i] = ready < root.finish ? ready : root.finish;
+    while ((i >>= 1)) end[i] = end[2 * i] < end[2 * i + 1] ? end[2 * i] : end[2 * i + 1];
+}
+
+// Draw machines (mode 0: least load plus duration over jobs in random order, 1: shortest duration,
+// 2: uniform), then schedule by Giffler and Thompson (rule 1: earliest starters only).
 static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
     const int n = F->n, m = F->m, N = F->N;
-    int *load = calloc(m, sizeof(int)), *next = malloc(sizeof(int) * n), *jfree = calloc(n, sizeof(int)), *mfree = calloc(m, sizeof(int));
-    int *ord = malloc(sizeof(int) * n), *cand = malloc(sizeof(int) * n), *mach = state, *s = state + N, *fill = calloc(m, sizeof(int));
+    int *load = F->cnt, *ord = F->indeg, *mach = state, *s = state + N;
+    memset(load, 0, sizeof(int) * m);
     for (int j = 0; j < n; j++) ord[j] = j;
-    for (int j = n - 1; j > 0; j--) { int i = rng_below(rng, j + 1), t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
+    rng_shuffle(rng, ord, n);
     for (int jj = 0; jj < n; jj++) {
         const int j = ord[jj];
         for (int o = F->jfirst[j]; o < F->jfirst[j + 1]; o++) {
@@ -355,36 +400,63 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
                 if (bk < 0 || v < bv) { bk = k; bv = v; ties = 1; }
                 else if (v == bv && rng_below(rng, ++ties) == 0) bk = k;
             }
-            mach[o] = bk; load[bk] += F->pd[(size_t)o * m + bk];
+            mach[o] = bk; F->dur[o] = F->pd[(size_t)o * m + bk]; load[bk] += F->dur[o];
         }
     }
-    int *off = malloc(sizeof(int) * m);   // the machines' orders as they fill
-    memset(load, 0, sizeof(int) * m);
-    for (int o = 0; o < N; o++) load[mach[o]]++;
-    for (int k = 0, t = 0; k < m; k++) { off[k] = t; t += load[k]; }
-    for (int j = 0; j < n; j++) next[j] = F->jfirst[j];
+
+    // Repeated visits by one job share a leaf. Its position and release use the graph's scratch
+    // until fj_load and fj_eval rebuild the schedule.
+    FjMachine *q = calloc(m, sizeof(*q));
+    for (int k = 0; k < m; k++) load[k] = -1;
+    for (int j = 0; j < n; j++) for (int o = F->jfirst[j]; o < F->jfirst[j + 1]; o++) {
+        int k = mach[o];
+        if (load[k] != j) { load[k] = j; q[k].base++; }
+        F->pos[o] = q[k].base - 1;
+        q[k].out++;
+    }
+    size_t slots = 0;
+    for (int k = 0, off = 0; k < m; k++) {
+        int count = q[k].out;
+        q[k].out = off; off += count;
+        q[k].base = 1 << shop_log2(q[k].base);
+        slots += 2 * (size_t)q[k].base;
+    }
+    FjNode *nodes = malloc(sizeof(*nodes) * slots), *p = nodes;
+    for (size_t i = 0; i < slots; i++) nodes[i] = fj_empty;
+    for (int k = 0; k < m; k++) { q[k].tree = p; p += 2 * (size_t)q[k].base; }
+    uint64_t *end = malloc(sizeof(*end) * 2 * m);
+    memset(end, 0xff, sizeof(*end) * 2 * m);
+    for (int j = 0; j < n; j++) {
+        int o = F->jfirst[j], k = mach[o];
+        fj_arrive(F, q + k, o, 0);
+        fj_winner(end, (size_t)m + k, q + k);
+    }
     for (int step = 0; step < N; step++) {
-        int bc = 0x7fffffff, bk = -1;
-        for (int j = 0; j < n; j++) {
-            if (next[j] >= F->jfirst[j + 1]) continue;
-            int o = next[j], k = mach[o], st = jfree[j] > mfree[k] ? jfree[j] : mfree[k], c = st + F->pd[(size_t)o * m + k];
-            if (c < bc) { bc = c; bk = k; }
+        int k = mach[(uint32_t)end[1]];
+        FjMachine *M = q + k;
+        FjNode *t = M->tree;
+        if (!rule) fj_release(M, (int)(end[1] >> 32) - 1);
+        else if (!t[1].count) fj_release(M, t[1].release);
+        int rank = rng_below(rng, t[1].count), i = 1;
+        while (i < M->base) {
+            i *= 2;
+            if (rank >= t[i].count) { rank -= t[i].count; i++; }
         }
-        int nc = 0, smin = 0x7fffffff;
-        for (int j = 0; j < n; j++) {
-            if (next[j] >= F->jfirst[j + 1] || mach[next[j]] != bk) continue;
-            int st = jfree[j] > mfree[bk] ? jfree[j] : mfree[bk];
-            if (st < bc) { cand[nc++] = j; if (st < smin) smin = st; }
+        int o = (uint32_t)t[i].duration;
+        fj_set(t, i, fj_empty);
+        s[M->out++] = o;
+        M->time = (M->time > F->r[o] ? M->time : F->r[o]) + F->dur[o];
+        fj_release(M, M->time);
+        int next = F->js[o];
+        if (next >= 0) {
+            int h = mach[next];
+            fj_arrive(F, q + h, next, M->time);
+            if (h != k) fj_winner(end, (size_t)m + h, q + h);
         }
-        if (rule == 1) { int w = 0; for (int c = 0; c < nc; c++) { int j = cand[c], st = jfree[j] > mfree[bk] ? jfree[j] : mfree[bk]; if (st == smin) cand[w++] = j; } nc = w; }
-        int j = cand[rng_below(rng, nc)], o = next[j];
-        int st = jfree[j] > mfree[bk] ? jfree[j] : mfree[bk];
-        jfree[j] = mfree[bk] = st + F->pd[(size_t)o * m + bk];
-        s[off[bk] + fill[bk]++] = o;
-        next[j]++;
+        fj_winner(end, (size_t)m + k, M);
     }
     *F->work += SHOP_C_GT(n) * (uint64_t)N * 2;
-    free(load); free(next); free(jfree); free(mfree); free(ord); free(cand); free(fill); free(off);
+    free(end); free(nodes); free(q);
 }
 
 // One relink step toward B (machB, posB): drawn uniformly among the operations on another machine than B's (put on
