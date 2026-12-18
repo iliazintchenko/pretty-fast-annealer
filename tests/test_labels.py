@@ -248,7 +248,7 @@ for t in range(60):
     J = signed(n, 0.6, rng)
     U = rng.normal(0, 0.5, (n, 1))
     x = rng.integers(0, int(rng.integers(1, n + 1)), n).astype(np.int32)
-    y = anneal._Labels(J, U, n, True).split(x, rng)
+    y = anneal._Labels(J, U, n).split(x, rng)
     assert all(len(np.unique(x[y == c])) == 1 for c in np.unique(y)), (t, x, y)
     x = pfa.run(J, labels=10 * n, factors=U, num_steps=50 * n, seed=t)
     assert len(x) == n and x.min() >= 0
