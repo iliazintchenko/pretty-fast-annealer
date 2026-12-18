@@ -353,6 +353,15 @@ Pass a dict as `books` to get `books["record"]` after a solve.
 | `why` | `"target"` (goal or bound), `"num_steps"`, `"cpu_limit"`, `"stop"`, `"stalled"` or `"done"` |
 | `feasible` | Whether the solver returned a result satisfying the hard constraints |
 
+Some searches finish a phase past `num_steps`. The record includes the full cost of that phase.
+
+- A tour finishes its first descent. Routes with windows can need another restart to find a feasible state.
+- Hypergraph partitioning can finish its first cycle. Label searches, including `cluster_edit`, finish a cycle
+  and report the label steps used to build its levels as well as those spent searching them.
+- `project`, `msproject` and `mmproject` can finish a backward and forward pair one schedule past the limit.
+- For an unweighted cover tree, exact merges add to the budget divided among the runs. The record gives
+  exchange steps and `books["spent"]` gives the underlying work count.
+
 ### General solver
 
 ```python
@@ -442,8 +451,7 @@ These solvers default to 10¹³ units of work and raise `RuntimeError` if no fea
 Tours return city indices in visit order (`int64`). Coordinates are n × 2. Where accepted, `rounding=None`
 uses Euclidean distances, `"nint"` rounds to nearest (EUC_2D) and `"ceil"` rounds up (CEIL_2D).
 
-- `pfa.tour(points, rounding=None)` visits all n ≥ 8 cities. The budget defaults to 1000 chains. The first
-  descent can exceed that count.
+- `pfa.tour(points, rounding=None)` visits all n ≥ 8 cities. The budget defaults to 1000 chains.
 - `pfa.atsp(matrix)` takes an n × n distance matrix (n ≥ 4), possibly asymmetric. It defaults to 1000 chains
   with eight candidates per city through 400 cities and five above. Timed runs may split the budget or
   restart after a stall of twice the time to the last improvement and at least 10% of the limit.
@@ -575,7 +583,9 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
   allows k − 1 missing neighbours per member. A k-defective clique allows k missing edges overall.
   A quasi-clique requires a fraction `gamma` of possible edges, 0 < γ ≤ 1.
 - `pfa.dom(edges, vertices=None)` minimises the number of vertices needed to include or neighbour
-  every vertex and returns size and mask. `pfa.cds(edges, weights=None, *, vertices=None)` also requires
+  every vertex and returns size and mask. The exchange budget starts after the greedy cover. The walk's
+  total work is `books["setup"] + books["spent"]`.
+  `pfa.cds(edges, weights=None, *, vertices=None)` also requires
   connectivity of the graph and the set. It returns weight and mask, with finite positive weights
   defaulting to one.
 - `pfa.mcs(n1, edges1, n2, edges2, *, labels1=None, labels2=None)` returns `(size, f)` for a common
