@@ -109,7 +109,7 @@ class _Shop(_Relink):
         self.n, self.m = machines.shape
         self.mach = np.ascontiguousarray(machines.reshape(-1), dtype=np.int32)
         self.dur = np.ascontiguousarray(durations.reshape(-1), dtype=np.int32)
-        self.P = P   # the relink's pool (the windowed search keeps its schedule at 0)
+        self.P = 1 if self.windows() else P   # a windowed trajectory keeps one best schedule
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
         self.cpu_end = 0.0   # the windowed search's process-CPU deadline; 0: none
