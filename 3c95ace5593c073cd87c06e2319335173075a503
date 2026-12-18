@@ -1,0 +1,1 @@
+Correction: this patch loads native signatures, SIMD identification and the one-hot conversions through normal imports, with all solvers and both conversions sharing one native handle (the loader had executed source into its own globals). The scheduler engine moves out in 06f8591, not here.
