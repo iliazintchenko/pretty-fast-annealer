@@ -21,6 +21,20 @@ UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 itera
 UFLP_WSTALL = 200              # the kick lane's weighted walk starts over after UFLP_WSTALL x n x m work without a lower least
 
 
+def _rank_rows(costs, k=None, demand=None):
+    """Rank each row by cost or cost per unit, ties by column. Keep only k ranks when requested.
+    Work in blocks so the quotients and native-width sort indices never span a large cost matrix."""
+    n, m = costs.shape
+    width = max(1, (1 << 17) // m)
+    order = np.empty((n, m if k is None else k), dtype=np.int32)
+    for i in range(0, n, width):
+        block = costs[i:i + width]
+        if demand is not None:
+            block = block / demand
+        order[i:i + width] = np.argsort(block, axis=1, kind="stable")[:, :k]
+    return order
+
+
 @_clocked
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
@@ -160,7 +174,7 @@ class _Locate:
         self.f = np.ascontiguousarray(f, dtype=np.int32)
         c = np.ascontiguousarray(c, dtype=np.int32)
         self.c = c.ravel()
-        order = np.ascontiguousarray(np.argsort(c.T, axis=1, kind="stable"), dtype=np.int32)
+        order = _rank_rows(c.T)
         self.ord = order.ravel()
         self.cs = np.take_along_axis(c.T, order, axis=1).ravel()
 
@@ -399,11 +413,11 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         vals, inv = np.unique(c, return_inverse=True)
         R2 = np.ascontiguousarray(inv.reshape(n, m), dtype=np.int32)
     R = R2.ravel()
-    ordU = np.ascontiguousarray(np.argsort(R2, axis=0, kind="stable").T.ravel(), dtype=np.int32)
+    ordU = _rank_rows(R2.T).ravel()
     if n == m and np.array_equal(R2, R2.T):   # symmetric: each facility's users in its own column's order
         ordF = ordU
     else:
-        ordF = np.ascontiguousarray(np.argsort(R2, axis=1, kind="stable").ravel(), dtype=np.int32)
+        ordF = _rank_rows(R2).ravel()
     lb = int(R2.min(axis=0).max())
     if target is None:
         stop = lb
@@ -609,16 +623,15 @@ def _cflp_arrays(f, s, d, c, ss):
     """the walks' lists: single source (ss), each customer's CFLP_NEAR cheapest facilities and their reverse CSR by
     facility then cost (else None); each facility's customers by cost a unit"""
     n, m = c.shape
+    byf = _rank_rows(c, demand=d).ravel()
     if not ss:
-        return None, None, None, None, None, np.ascontiguousarray(np.argsort(c / d[None, :], axis=1, kind="stable").ravel(), dtype=np.int32)
+        return None, None, None, None, None, byf
     K, Ks = min(n, CFLP_NEAR), min(n, CFLP_SWAPK)
-    order = np.argsort(c, axis=0, kind="stable")[:K].T   # m x K: each customer's K cheapest
-    near = np.ascontiguousarray(order.ravel(), dtype=np.int32)
-    ii, jj = order.ravel(), np.repeat(np.arange(m), K)
-    o = np.lexsort((c[ii, jj], ii))   # by facility, then by cost
+    near = _rank_rows(c.T, K).ravel()
+    jj = np.repeat(np.arange(m), K)
+    o = np.lexsort((c[near, jj], near))   # by facility, then by cost
     rn = np.ascontiguousarray(jj[o], dtype=np.int32)
-    rnp = np.ascontiguousarray(np.concatenate([[0], np.cumsum(np.bincount(ii, minlength=n))]), dtype=np.int32)
-    byf = np.ascontiguousarray(np.argsort(c / d[None, :], axis=1, kind="stable").ravel(), dtype=np.int32)   # each facility's customers by cost a unit
+    rnp = np.ascontiguousarray(np.concatenate([[0], np.cumsum(np.bincount(near, minlength=n))]), dtype=np.int32)
     return near, K, Ks, rnp, rn, byf
 
 
