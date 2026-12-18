@@ -1,4 +1,9 @@
-"""Part of pfa.anneal (convert): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Conversions between one-hot and categorical variables."""
+import numpy as np
+
+from .bindings import _lib
+
+
 def _one_hot_layout(groups):
     """Variable of each slot (labels in sorted order), slots grouped by variable in input order, values per variable,
     and where each variable's slots start in that order."""

@@ -1,7 +1,10 @@
-"""Part of pfa.anneal (bindings): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
-# built by running `make` in the repository root
-_LIB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native", "libpfa.so")
-_lib = ctypes.CDLL(_LIB_PATH)
+"""Native function signatures shared by the solvers and the one-hot conversion."""
+import ctypes
+from pathlib import Path
+
+import numpy as np
+
+_lib = ctypes.CDLL(str(Path(__file__).parent.parent / "native" / "libpfa.so"))
 
 _f64 = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags="C_CONTIGUOUS")
 _f32 = np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS")

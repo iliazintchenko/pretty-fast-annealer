@@ -15,20 +15,22 @@ import weakref
 
 import numpy as np
 
+from ._anneal.bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _u64, simd_path
+from ._anneal.convert import from_one_hot, to_one_hot
 from .utils import validate
 
 
 def _load(*parts):
-    """Executes pfa/_anneal/<part>.py for each part, in order, in this module's namespace (moved code, one namespace)."""
+    """Load the solver fragments that share pfa.anneal's mutable settings."""
     import importlib.machinery
     for part in parts:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_anneal", part + ".py")
         exec(importlib.machinery.SourceFileLoader(__name__ + "._" + part, path).get_code(None), globals())
 
 
-_load("bindings", "run", "core", "loop", "spins", "cats", "labels", "counts", "levels", "tours", "routing",
+_load("run", "core", "loop", "spins", "cats", "labels", "counts", "levels", "tours", "routing",
       "scheduling", "graphs", "sat", "packing", "ordering", "graph_orders", "partition", "timetabling", "programs",
-      "location", "convert")
+      "location")
 del _load
 
 # every public entry point with a cpu_limit: given alone, the limit is the run's length (_clocked)

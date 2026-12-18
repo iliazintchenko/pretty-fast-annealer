@@ -10,8 +10,14 @@ import platform
 import numpy as np
 
 import pfa
+from pfa._anneal import bindings, convert
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+assert pfa.anneal._lib is convert._lib is bindings._lib
+assert pfa.simd_path is bindings.simd_path
+assert pfa.from_one_hot is convert.from_one_hot and pfa.to_one_hot is convert.to_one_hot
+print("one-hot conversion and solvers share one native handle")
 
 
 def symmetric(rng, n):
