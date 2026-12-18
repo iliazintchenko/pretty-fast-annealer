@@ -732,6 +732,7 @@ static void ils_put(LS *S, int c, int near) {
 int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *par, double *st) {
     RIls *I = h;
     LS *S = &I->S;
+    S->ntr = &route_tries;   // (this call's thread)
     const int nc = S->nc, m = S->m, n = nc + m, K = S->K;
     if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
     if (!(I->cur < INFINITY)) {   // the pool's best, read into the routes

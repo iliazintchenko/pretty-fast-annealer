@@ -124,6 +124,7 @@ typedef struct {
     int *vst, vlast;       // per vehicle the clock when vd last changed, and the latest such: a route's tests are made
                            // again after its vehicle's sum changed (the overtime prices them)
     int nd;                // with depot capacities: the depots (dl's length)
+    uint64_t *ntr;         // the calling thread's route_tries (a thread-local read once per call, not once per test)
     PairSt *kpair;         // a kernel kept across descents (ls_solve): ls_run's pair stamps and scratch, or NULL
     int *kmark;
     Ins3 *kI1, *kI2;
@@ -780,9 +781,9 @@ static int ls_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
 #include "route_arcs.c"
 
 // Each test counted (route_tries): a customer against a place one, a SWAP* pair its two routes' customers.
-static int ls_try(LS *S, int u, int rv, int j) { route_tries++; return S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j); }
+static int ls_try(LS *S, int u, int rv, int j) { (*S->ntr)++; return S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j); }
 static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
-    route_tries += (uint64_t)(S->R[r1].len + S->R[r2].len);
+    *S->ntr += (uint64_t)(S->R[r1].len + S->R[r2].len);
     return S->ori ? arc_swapstar_pair_(S, r1, r2, I1, I2) : ls_swapstar_pair_(S, r1, r2, I1, I2);
 }
 
@@ -989,7 +990,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     for (int r = 0; md && r < m; r++) { xs[nc + 1 + r] = x[nc + r]; ys[nc + 1 + r] = y[nc + r]; dem[nc + 1 + r] = 0; }
     for (int i = 0; i < nc * K; i++) cnn[i] = nn[i] + 1;
     S->x = xs; S->y = ys; S->dem = dem; S->nn = cnn;
-    S->dn = nc + 1; S->Dmd = NULL;
+    S->dn = nc + 1; S->Dmd = NULL; S->ntr = &route_tries;
     if (md && (long)ncity * ncity <= (1L << 22)) {   // depots: the distances over the customers and copies, each read once
         // from the coordinates (the same doubles as tour_dist's on every lookup)
         S->Dmd = malloc(sizeof(double) * ncity * ncity);
