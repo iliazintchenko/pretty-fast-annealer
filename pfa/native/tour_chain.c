@@ -44,7 +44,7 @@ double pfa_tour_deadline(double t) {
 static inline int tour_late(void) { return tour_cpu_end > 0 && cpu_now() >= tour_cpu_end; }
 
 typedef struct { int k; int rem[KOPT_MAXK][2], add[KOPT_MAXK][2]; } Move;   // k removed and k added edges
-typedef struct { int na, nr, tick, late; int add[CHAIN_MAX * KOPT_MAXK][2], rem[CHAIN_MAX * KOPT_MAXK][2]; } Chain;
+typedef struct { int na, nr, tick, late, options; int add[CHAIN_MAX * KOPT_MAXK][2], rem[CHAIN_MAX * KOPT_MAXK][2]; } Chain;
 
 // One queue entry can generate many exchanges and each bridge can scan half the tour.
 static inline int chain_late(Chain *C, int work) {
@@ -143,17 +143,6 @@ static void kopt_apply(Tour *T, const Move *M, const int *e, const int *order, c
 // start, and otherwise the exchange whose open path is shortest. dL is the chain's change of the tour so far.
 typedef struct { double dL, best_close, best_open; int has_close, has_open; Move mc, mo; } Best;
 
-// a city's neighbours after the exchange M: its tour neighbours with M's removed edges taken out and added ones in
-static inline void kopt_nbs(const Tour *T, const Move *M, int u, int *out) {
-    int cnt = 0;
-    for (int j = 0; j < 2; j++) { int v = T->nb[2 * u + j]; if (!edge_in(M->rem, M->k, u, v)) out[cnt++] = v; }
-    for (int i = 0; i < M->k && cnt < 2; i++) {
-        if (M->add[i][0] == u) out[cnt++] = M->add[i][1];
-        else if (M->add[i][1] == u) out[cnt++] = M->add[i][0];
-    }
-    while (cnt < 2) out[cnt++] = -1;
-}
-
 // The bridge: M leaves two cycles (the walk from segment 0 visited cnt of its k segments); an edge (u, u') of the
 // smaller cycle and (v, v') of the other, v a candidate of u, are exchanged for (u, v) and (u', v'), which joins the
 // cycles either way round. The best such, when the whole is shorter than best_close, becomes the close.
@@ -161,62 +150,53 @@ static void kopt_bridge(const Tour *T, const Move *M, double total, const int *e
     const int n = T->n, k = M->k;
     unsigned char first[KOPT_MAXK] = {0};
     for (int i = 0; i < cnt; i++) first[order[i]] = 1;
-    long size_first = 0, size_all = 0;
-    for (int i = 0; i < k; i++) { long len = (e[(i + 1) % k] - e[i] + n) % n; size_all += len; if (first[i]) size_first += len; }
-    const int small = 2 * size_first <= size_all ? 1 : 0;   // the cycle to walk: the smaller
-    if (chain_late(C, small ? size_first : size_all - size_first)) return;
+    int len[KOPT_MAXK], size_first = 0;
+    for (int i = 0; i < k; i++) {
+        len[i] = i + 1 < k ? e[i + 1] - e[i] : n - e[i] + e[0];
+        if (first[i]) size_first += len[i];
+    }
+    const int small = size_first <= n - size_first;   // the cycle to walk: the smaller
+    if (chain_late(C, small ? size_first : n - size_first)) return;
     double best = B->best_close - total - 1e-9;   // the bridge must beat this
     int bu = -1, bu2 = 0, bv = 0, bv2 = 0;
     const int stamp = ++T->mark[n];
     for (int i = 0; i < k; i++) {   // the cycle's cities stamped: a candidate on it is passed over at one read
         if (first[i] != small) continue;
-        long len = (e[(i + 1) % k] - e[i] + n) % n;
-        for (long q = 0, p = (e[i] + 1) % n; q < len; q++, p = p + 1 == n ? 0 : p + 1) T->mark[T->tour[p]] = stamp;
+        int p = e[i] + 1 == n ? 0 : e[i] + 1;
+        for (int q = 0; q < len[i]; q++, p = p + 1 == n ? 0 : p + 1) T->mark[T->tour[p]] = stamp;
+    }
+    // The bridge can cut only surviving tour edges. Mask both slots of each distinct cut for the scan,
+    // keeping neighbour order and the cached lengths even at segment ends.
+    int *cut[2 * KOPT_MAXK];
+    for (int i = 0; i < k; i++) for (int j = 0; j < 2; j++) {
+        int *nb = T->nb + 2 * M->rem[i][j], v = M->rem[i][1 - j];
+        int *slot = nb + (nb[0] != v);
+        cut[2 * i + j] = slot;
+        *slot = ~v;
     }
     for (int i = 0; i < k; i++) {
         if (first[i] != small) continue;
-        long len = (e[(i + 1) % k] - e[i] + n) % n;
-        int p = (e[i] + 1) % n;
-        for (long q = 0; q < len; q++, p = p + 1 == n ? 0 : p + 1) {
+        int p = e[i] + 1 == n ? 0 : e[i] + 1;
+        for (int q = 0; q < len[i]; q++, p = p + 1 == n ? 0 : p + 1) {
             const int u = T->tour[p];
-            // a segment's interior city keeps its tour neighbours and their cached lengths; its ends ask M
-            int nu[2], ui = q > 0 && q < len - 1;
-            double cu[2];
-            if (ui) for (int a = 0; a < 2; a++) { nu[a] = T->nb[2 * u + a]; cu[a] = T->ec[2 * u + a]; }
-            else {
-                kopt_nbs(T, M, u, nu);
-                for (int a = 0; a < 2; a++) if (nu[a] >= 0 && edge_in(M->add, k, u, nu[a])) nu[a] = -1;
-                for (int a = 0; a < 2; a++) if (nu[a] >= 0) cu[a] = tour_c(T, u, nu[a]);
-            }
             for (int kk = 0; kk < T->K; kk++) {
                 const int v = T->nn[u * T->K + kk];
-                if (T->mark[v] == stamp) continue;   // v must lie on the other cycle
-                // v's segment: the position's place among the sorted cut positions
-                int pv = T->pos[v], sv = 0;
-                for (int j = 1; j < k; j++) sv += e[j] < pv;
-                if (e[0] >= pv) sv = k - 1;   // before the first cut: the wrapping segment
-                int nv[2];
-                double cv[2], cuv = T->cc[u * T->K + kk];
-                if (pv != (e[sv] + 1 < n ? e[sv] + 1 : 0) && pv != e[sv + 1 < k ? sv + 1 : 0])
-                    for (int b = 0; b < 2; b++) { nv[b] = T->nb[2 * v + b]; cv[b] = T->ec[2 * v + b]; }
-                else {
-                    kopt_nbs(T, M, v, nv);
-                    for (int b = 0; b < 2; b++) if (nv[b] >= 0 && edge_in(M->add, k, v, nv[b])) nv[b] = -1;
-                    for (int b = 0; b < 2; b++) if (nv[b] >= 0) cv[b] = tour_c(T, v, nv[b]);
-                }
+                if (T->mark[v] == stamp) continue;   // surviving edges at u and v lie on disjoint cycles
+                const double cuv = T->cc[u * T->K + kk];
                 for (int a = 0; a < 2; a++) {
-                    const int u2 = nu[a];
+                    const int u2 = T->nb[2 * u + a];
                     if (u2 < 0) continue;
                     for (int b = 0; b < 2; b++) {
-                        const int v2 = nv[b];
-                        if (v2 < 0 || u2 == v2 || u == v2 || v == u2) continue;
-                        double d = cuv + tour_c(T, u2, v2) - cu[a] - cv[b];
+                        const int v2 = T->nb[2 * v + b];
+                        if (v2 < 0) continue;
+                        double d = cuv + tour_c(T, u2, v2) - T->ec[2 * u + a] - T->ec[2 * v + b];
                         if (d < best) { best = d; bu = u; bu2 = u2; bv = v; bv2 = v2; }
                     }
                 }
             }
         }
     }
+    for (int i = 0; i < 2 * k; i++) *cut[i] = ~*cut[i];
     if (bu < 0 || k + 2 > KOPT_MAXK) return;
     Move M2 = *M;
     M2.rem[k][0] = bu; M2.rem[k][1] = bu2; M2.rem[k + 1][0] = bv; M2.rem[k + 1][1] = bv2;
@@ -238,19 +218,20 @@ static inline int kopt_added(const int *t, int k, int u, int v) {   // among the
 // The options from the exchange t[0 .. 2k) with k removed edges, g its removed minus added length so far, C the chain.
 // Only an option that would be chosen is checked for being a tour; the enumeration ends at the first improving close,
 // or after STEP_BUDGET options with the best open one found.
-static _Thread_local int step_options;   // options enumerated by the present kopt_extend, per thread
 static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best *B, Chain *C) {
     const int f = t[2 * k - 1];
-    if (++step_options > STEP_BUDGET) return;
+    if (++C->options > STEP_BUDGET) return;
     if (k >= 2 && !tour_adjacent(T, f, t[0])) {   // close: (f, t1) is neither present nor just removed
         double total = B->dL + tour_c_from(T, t[0], f) - g, G = g - B->dL;   // from t1's row: one row for every close of the chain
         int improving = total < B->best_close - 1e-9;
-        int better_open = !B->has_close && k == depth + 1 && G > B->best_open + 1e-9
-                          && !edge_in(C->add, C->na, t[2 * k - 2], f) && !edge_in(C->rem, C->nr, t[2 * k - 2], f);   // the last removed edge: of the start tour, not removed before
-        if (better_open) {   // the open gain must pay for the cheapest candidate edge at the tip
-            double cheapest = INFINITY;
-            for (int kk = 0; kk < T->K; kk++) if (!tour_adjacent(T, f, T->nn[f * T->K + kk]) && T->cc[f * T->K + kk] < cheapest) cheapest = T->cc[f * T->K + kk];
-            better_open = G > cheapest;
+        int better_open = 0;
+        if (!improving && !B->has_close && k == depth + 1 && G > B->best_open + 1e-9
+            && !edge_in(C->add, C->na, t[2 * k - 2], f) && !edge_in(C->rem, C->nr, t[2 * k - 2], f)) {
+            // One candidate the open gain can pay for suffices.
+            for (int kk = 0; kk < T->K; kk++) {
+                int q = f * T->K + kk;
+                if (T->cc[q] < G && !tour_adjacent(T, f, T->nn[q])) { better_open = 1; break; }
+            }
         }
         if (improving || better_open) {
             Move M;
@@ -262,7 +243,7 @@ static void kopt_extend(const Tour *T, int *t, int k, double g, int depth, Best 
                 else { B->best_open = G; B->has_open = 1; B->mo = M; }
             } else if (ok == 0 && improving) {   // two cycles (or more, which the bridge's own check rejects)
                 kopt_bridge(T, &M, total, e, order, cnt, B, C);
-                if (C->late) { step_options = STEP_BUDGET; return; }
+                if (C->late) { C->options = STEP_BUDGET; return; }
             }
         }
     }
@@ -292,9 +273,9 @@ static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf,
     for (int s = 0; s < CHAIN_MAX; s++) {
         int t[2 * KOPT_MAXK] = {t1, f};
         Best B = {dL, 0.0, 0.0, 0, 0};
-        step_options = 0;
+        C->options = 0;
         kopt_extend(T, t, 1, tour_c(T, t1, f), depth, &B, C);
-        if (C->late || chain_late(C, step_options)) break;   // undo any open exchanges
+        if (C->late || chain_late(C, C->options)) break;   // undo any open exchanges
         if (!B.has_close && !B.has_open) break;
         const Move *M = B.has_close ? &B.mc : &B.mo;
         int e[KOPT_MAXK], order[KOPT_MAXK], rev[KOPT_MAXK], cnt;
