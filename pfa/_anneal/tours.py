@@ -144,7 +144,7 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
         def order(t):
             return _atsp_order(t, n)
     if n <= schedule:
-        problem = _Tour(D, 4, ATSP_SCHEDULE_K, 1)
+        problem = _Tour(D, 4, min(ATSP_SCHEDULE_K, len(D) - 1), 1)
     elif schedule:
         problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n,
                         t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
@@ -897,12 +897,11 @@ class _Tour:
         self.n = n = len(points)
         sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4
         extra = TOUR_QUADRANT if sparse else 0
-        if K is None:
-            # The walk has 16 slots. The sparse graph guarantees ALPHA_NEAR neighbours per city.
-            limit = min(n - 1, 8 if sparse else 16) - extra
-            if extra < 0 or not 1 <= CANDIDATES <= limit:
-                raise ValueError(f"need nonnegative TOUR_QUADRANT and 1 to {limit} CANDIDATES")
-            K = CANDIDATES
+        # A city has at most n-1 neighbours. The walk has 16 slots, the sparse graph guarantees eight.
+        limit = min(n - 1, 8 if sparse else 16) - extra
+        K = CANDIDATES if K is None else K
+        if extra < 0 or not 1 <= K <= limit:
+            raise ValueError(f"need nonnegative TOUR_QUADRANT and 1 to {limit} CANDIDATES")
         self.K = K + extra
         self.pairs = pairs
         self.round_mode = round_mode
