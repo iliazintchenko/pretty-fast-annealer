@@ -31,13 +31,14 @@ typedef struct {
     uint64_t *key, *h1, *h2, *srt;
     int64_t *tabu;
     uint64_t rng, work, step, last;
+    WorkClock clock;
     long cend; int capped;   // the slice's end (cap_open); a step refused in this slice
 } Mcs;
 
 // `cost` more work fits under the slice's end; else the walk is capped
 static int mcs_fits(Mcs *R, int64_t cost) {
     if (R->capped) return 0;
-    if (cap_fits((long)R->work, (long)cost, R->cend)) return 1;
+    if (!work_late(&R->clock, R->work) && cap_fits((long)R->work, (long)cost, R->cend)) return 1;
     R->capped = 1;
     return 0;
 }
@@ -177,6 +178,7 @@ void pfa_mcs_free(void *p) {
 }
 
 int64_t pfa_mcs_work(void *p) { return (int64_t)((Mcs *)p)->work; }
+void pfa_mcs_deadline(void *p, double end) { ((Mcs *)p)->clock.end = end; }
 
 // steps until `left` more work is counted (cells of the counts read or changed), none past the run's end (common.c's
 // cap: once refused, the slice ends); returns n1 less the best size

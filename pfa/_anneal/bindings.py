@@ -691,6 +691,7 @@ _bind("fas", ("new", [_I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _D]
       ("listed", [_I, _i64, _i64], _L))
 # maximum common induced subgraph (mcs.c): the modular product's clique walk on an n1 x n2 table of conflict counts
 _bind("mcs", ("new", [_I, _I, ctypes.c_void_p, _i64, _i32, _i32, _i32, ctypes.c_uint64], _V), *_WALK,
+      ("deadline", [_V, _D]),
       ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # one-sided crossing minimisation (ocm.c on perm.c): a walk of the windowed insertion descent, local kicks and folds
 _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _I, _I, _D, _I], _V), ("matrix", [_I, _i32, _i32, _i32]), *_WALK, ("best", [_V, _i32], _L),
@@ -701,7 +702,7 @@ _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double],
 # maximum k-plex (kplex.c): Nukplex's walk (an import), the reductions
 _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
-      ("best", [ctypes.c_void_p, _i32]),
+      ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
       ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double, _i32, _i32], ctypes.c_int))
 # maximum k-defective clique, gamma-quasi-clique (kdc.c): the clique walk with the missing edges priced against a budget
 # by size, the reductions

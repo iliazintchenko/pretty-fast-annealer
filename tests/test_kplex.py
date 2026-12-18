@@ -1,5 +1,6 @@
 """kplex(): maximum k-plex against brute force on small random graphs, k = 1 against clique(), refusals."""
 import itertools
+import time
 from unittest.mock import patch
 
 import numpy as np
@@ -36,6 +37,16 @@ def test_unpeeled_graph():
 
 test_unpeeled_graph()
 print("kplex, kdc and qclique each built the unpeeled graph once")
+
+# A nominal work slice can last longer than the remaining process time.
+A = np.triu(np.random.default_rng(37).random((60, 60)) < 0.5, 1)
+edges = np.argwhere(A)
+with patch.object(pfa.anneal, "KPLEX_UNIT", 5e11):
+    start = time.process_time()
+    size, x = pfa.kplex(edges, 2, vertices=60, seed=1, cpu_limit=.05)
+    elapsed = time.process_time() - start
+print("kplex long slice limit 0.05 cpu", elapsed)
+assert elapsed <= .1005 and size == x.sum() and is_kplex(A | A.T, np.flatnonzero(x), 2)
 
 rng = np.random.default_rng(5)
 cases = 0

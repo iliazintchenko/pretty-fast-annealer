@@ -4,6 +4,8 @@ empty one, an edge and a vertex in a path of a million vertices, determinism for
 Every returned map is checked here to be a common induced subgraph of the size returned.
 Usage: PYTHONPATH=. python tests/test_mcs.py"""
 import itertools
+import time
+from unittest.mock import patch
 
 import numpy as np
 
@@ -47,6 +49,16 @@ def solve(n1, E1, n2, E2, **kw):
     assert valid(n1, E1, n2, E2, f, kw.get("labels1"), kw.get("labels2")), f
     return s, f
 
+
+# Keep the deadline inside a single native slice.
+g = rand_graph(20, .3, np.random.default_rng(42))
+h = rand_graph(25, .3, np.random.default_rng(43))
+with patch.object(pfa.anneal, "MCS_UNIT", 1e12):
+    t = time.process_time()
+    size, f = pfa.mcs(20, g, 25, h, seed=1, cpu_limit=.05)
+    elapsed = time.process_time() - t
+print("mcs long slice limit 0.05 cpu", elapsed)
+assert elapsed <= .1005 and size == (f >= 0).sum() and valid(20, g, 25, h, f)
 
 r = np.random.default_rng(5)
 for t in range(12):   # optima by enumeration

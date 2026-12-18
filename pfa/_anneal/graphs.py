@@ -343,7 +343,7 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
 class _CliqueSubset(_Subset):
     """kplex()'s, kdc()'s and qclique()'s pricer (run()'s subset form): kplex.c's or kdc.c's walk (pfa_<pre>_open,
     _close) on the n kernel vertices, bound its k (kdc.c: the missing edges allowed at each size), each lane's seed
-    drawn from the reductions' Generator g, kdc.c's deadline end; the cost minus the size, the first state the
+    drawn from the reductions' Generator g, process deadline end; the cost minus the size, the first state the
     reductions' size L (its set kept by the class)."""
 
     def __init__(self, pre, unit, n, bound, koff, kadj, g, L, end):
@@ -352,8 +352,8 @@ class _CliqueSubset(_Subset):
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
         h = getattr(_lib, f"pfa_{self.pre}_open")(self.n, self.bound, self.koff, self.kadj, int(self.g.integers(1, 2**63)))
-        if self.end is not None:
-            _lib.pfa_kd_deadline(h, self.end)
+        if self.end:
+            getattr(_lib, f"pfa_{self.pre}_deadline")(h, self.end)
         return h
 
     def best(self, h):
@@ -447,7 +447,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     if plex:
         bound = int(limit)
         L = int(_lib.pfa_kp_reduce(V, bound, off, adj, KPLEX_STARTS, draw, end, keep, best))
-        pre, unit, deadline = "kp", KPLEX_UNIT, None
+        pre, unit = "kp", KPLEX_UNIT
     else:
         if name == "kdc":
             bound = np.full(V + 2, int(limit), dtype=np.int64)
@@ -455,7 +455,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
             bound = pairs - np.ceil(float(limit) * pairs - 1e-9).astype(np.int64)
         L = int(_lib.pfa_kd_reduce(V, bound, off, adj, KDC_STARTS, draw, keep, best))
-        pre, unit, deadline = "kd", KDC_UNIT, end
+        pre, unit = "kd", KDC_UNIT
     members = best[:L]
     K = np.flatnonzero(keep)
     nk = len(K)
@@ -463,7 +463,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
         books[name] = (V, nk, L)
     if nk > L:
         koff, kadj = (off, adj) if nk == V else _induced_csr(V, e, K)
-        c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, deadline)
+        c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, end)
         xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
         if xb is not None and -c.result > L:
             members, L = K[xb != 0], -c.result
@@ -1776,7 +1776,10 @@ class _McsSubset(_Subset):
         self.first = (float(n1), np.full(n1, -1, dtype=np.int32), 0)
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
-        return _lib.pfa_mcs_new(self.n, self.n2, self.a1.ctypes.data, self.h2[0], self.h2[1], self.i1, self.i2, seed)
+        h = _lib.pfa_mcs_new(self.n, self.n2, self.a1.ctypes.data, self.h2[0], self.h2[1], self.i1, self.i2, seed)
+        if cpu_limit:
+            _lib.pfa_mcs_deadline(h, _entry_t0() + cpu_limit)
+        return h
 
     def valid(self, f):
         return bool(((f >= -1) & (f < self.n2)).all())

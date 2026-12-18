@@ -48,6 +48,7 @@ typedef struct {
     int *live, *adeg, nlive, dmin;   // the walk's live vertices, live degrees (-1: peeled), their least
     uint32_t *mark, stamp;
     uint64_t rng, work, step;
+    WorkClock clock;
     long cend; int capped;   // the slice's end (cap_open; LONG_MAX outside a slice); a step refused in this slice
 } KPlex;
 
@@ -66,7 +67,7 @@ static inline int64_t kp_deg(KPlex *R, int v) { return R->off[v + 1] - R->off[v]
 // `cost` more work fits under the slice's end; else the walk is capped
 static int kp_fits(KPlex *R, int64_t cost) {
     if (R->capped) return 0;
-    if (cap_fits((long)R->work, (long)cost, R->cend)) return 1;
+    if (!work_late(&R->clock, R->work) && cap_fits((long)R->work, (long)cost, R->cend)) return 1;
     R->capped = 1;
     return 0;
 }
@@ -358,6 +359,7 @@ void pfa_kp_close(void *p) {
 }
 
 uint64_t pfa_kp_work(void *p) { return ((KPlex *)p)->work; }
+void pfa_kp_deadline(void *p, double end) { ((KPlex *)p)->clock.end = end; }
 
 // steps until `left` more work is counted, none past the run's end (common.c's cap: once refused, the slice ends);
 // returns V less the best k-plex's size
@@ -459,12 +461,14 @@ int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
         free(bin);
     }
     KPlex *R = kp_new(V, k, off, adj, seed);
+    R->clock.end = end;
     int L = 0;
     for (int s = 0; s < starts && s < V && !(s && end > 0 && cpu_now() >= end); s++) {
         while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
         kp_add(R, ord[V - 1 - s], 0);
         for (;;) {
             kp_sets(R, R->k);
+            if (R->capped) break;
             int pick = -1, pc = -1;
             for (int i = 0; i < R->na; i++) if (R->cnt[R->addl[i]] > pc) { pc = R->cnt[R->addl[i]]; pick = R->addl[i]; }
             if (pick < 0) break;

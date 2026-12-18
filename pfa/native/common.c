@@ -27,6 +27,15 @@ static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x
 #define MEM_LINE 16ULL
 static double wall_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // seconds
 static inline double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // process CPU seconds
+// A nominal slice can take longer than the time left. Check the clock at work boundaries inside it.
+typedef struct { double end; uint64_t tick; } WorkClock;
+static inline int work_late(WorkClock *clock, uint64_t work) {
+    if (!clock->end || work < clock->tick) return 0;
+    if (cpu_now() >= clock->end) return 1;
+    clock->tick = work + 65536;
+    return 0;
+}
+
 // The run's end in a loop's slice: what is left of the budget in counted work, set by pfa_cap before the slice (-1:
 // none) and lowered by what each kernel call of the slice counts (cap_close). A kernel makes no step whose most work
 // would pass it: cap_fits() is false then, the refusal is counted (pfa_cap_refused) and the call returns at once. While
