@@ -75,7 +75,8 @@ _lib.pfa_anneal_sparse_categorical.argtypes = [
     _i32,  # where each variable's neighbours start
     _i32,  # the neighbours: the variables it is coupled to
     _i64,  # where each variable's couplings start
-    _f64,  # per variable, a table: one line per value other than 0, its couplings to the neighbours' values
+    _f64,  # couplings in full tables or compressed rows
+    ctypes.POINTER(ctypes.c_int32),  # column indices for compressed rows, NULL for tables
 ] + _cat_args[1:4] + _cat_args[5:6] + _cat_args[7:]
 _lib.pfa_anneal_sparse_categorical.restype = None
 _lib.pfa_eliminate.argtypes = [
@@ -108,7 +109,7 @@ _lib.pfa_breakout_take.argtypes = [ctypes.c_void_p, _f32, ctypes.c_double]
 _lib.pfa_breakout_take.restype = None
 _lib.pfa_breakout_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_breakout_close.restype = None
-_lib.pfa_fold_categorical.argtypes = _lib.pfa_eliminate.argtypes[:9] + [_i32, _i32]   # two states, as rows
+_lib.pfa_fold_categorical.argtypes = _lib.pfa_eliminate.argtypes[:8] + [ctypes.POINTER(ctypes.c_int32), _f64, _i32, _i32]
 _lib.pfa_fold_categorical.restype = ctypes.c_double
 _lib.pfa_labels.argtypes = [
     ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR: row starts, columns, values (no diagonal)

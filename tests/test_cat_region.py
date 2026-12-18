@@ -39,3 +39,30 @@ _, peak = tracemalloc.get_traced_memory()
 tracemalloc.stop()
 print(f"{len(small)} of {len(x)} variables, {C.nnz} couplings, peak {peak} bytes, {entries.call_count} CSR expansions")
 assert peak < C.nnz and entries.call_count == 1
+
+# The same sparse walk with tables and with just the nonzero entries of each row.
+sizes = np.full(32, 129)
+m = 32 * 128
+C = sp.diags([2., -3.], [128, 129], shape=(m, m))
+C = (C + C.T).tocsr()
+
+
+def trajectory(mb, seed):
+    with patch.object(anneal, "_memory", return_value=mb << 20):
+        form = anneal._Form(C, sizes)
+        assert form.sparse
+        assert (form.columns is not None) == (mb == 2)
+        p = anneal._Cats(form, np.arange(m) % 7 - 4., 3., 0.25)
+        x = form.starts[:-1].astype(np.int32)
+        rng = np.random.default_rng(seed)
+        walk = p.walk(x, rng)
+        states = [walk.step(0.25, 1.), walk.step(1., 4.)]
+        gain = p.fold(x, states[-1][1])
+        e = p.fields_of(x)[1]
+        states.append((gain, x))
+        states.extend(p.reanneal(np.arange(24), x, e, None, 1., 256, rng))
+        return [(cost, y.tolist()) for cost, y in states]
+
+
+for seed in range(1, 5):
+    assert trajectory(32, seed) == trajectory(2, seed)

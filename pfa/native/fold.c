@@ -103,6 +103,16 @@ double pfa_fold_sparse_spin(const int64_t *ptr, const int *idx, const double *va
 // field and no couplings.
 static inline double fc_T(const FoldCtx *X, int r, int64_t e, int xr, int xs) {
     if (xr < 0 || xs < 0) return 0.0;
+    if (X->idx) {
+        int64_t lo = X->rows[xr], hi = X->rows[xr + 1];
+        while (lo < hi) {
+            int64_t mid = lo + (hi - lo) / 2;
+            if (X->idx[mid] < xs) lo = mid + 1;
+            else if (X->idx[mid] > xs) hi = mid;
+            else return X->vals[mid];
+        }
+        return 0.0;
+    }
     return X->vals[X->rows[r] + (int64_t)(xr - X->first[r]) * X->len[r] + X->seg[e] - X->first[X->adj[e]] + xs];
 }
 static void fc_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
@@ -134,8 +144,9 @@ static void fc_terms(void *ctx, int32_t r, PfaFold *F) {   // a table is listed 
 static const PfaFoldClass fc_class = {fc_terms, fc_charge, fc_joins};
 
 double pfa_fold_categorical(const int *first, int V, const int *vptr, const int *adj, const int64_t *seg, const int64_t *rows, const int64_t *len,
-                            const double *vals, const double *fields, int *a, const int *b) {
+                            const double *vals, const int *col, const double *fields, int *a, const int *b) {
     FoldCtx X = {0}; X.first = first; X.vptr = vptr; X.adj = adj; X.seg = seg; X.rows = rows; X.len = len; X.vals = vals; X.fields = fields; X.a = a; X.b = b;
+    X.idx = col;
     X.sum = malloc(sizeof(double) * V); X.mag = malloc(sizeof(double) * V);
     double g = fn_run(&X, &fc_class, V, fi_set, fi_differs);
     free(X.sum); free(X.mag);

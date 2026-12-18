@@ -23,7 +23,9 @@ def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tab
         return x
     form = _Form(couplings, sizes[multi])
     alive = np.empty(form.starts[-1] + len(form.starts) - 1, dtype=np.int8)
-    if not _lib.pfa_eliminate(*form.lines, np.ascontiguousarray(fields), alive):
+    # Rebasing on a surviving value can fill an entire sparse block. Keep the original zero
+    # and all values when even the unreduced tables exceed memory.
+    if form.columns is not None or not _lib.pfa_eliminate(*form.lines, np.ascontiguousarray(fields), alive):
         x[multi] = _anneal_categorical(form, fields, *args, kinds=sizes[multi])
         return x
     couplings, fields, count, value = _reduced(form, fields, alive.astype(bool))
@@ -43,13 +45,16 @@ class _Form:
     both pfa_eliminate() and the sparse kernel find the couplings of a row to a neighbour's rows (see
     eliminate.c): first row of each variable, number of variables, where each variable's neighbours
     start, the neighbours, where a neighbour's rows start in a line, where each variable's lines start, the length
-    of its lines, and the lines, which are the sparse kernel's tables or the array itself."""
+    of its lines, and the lines. With columns, rows index individual CSR rows instead and the
+    segment offsets and line lengths are empty."""
 
     def __init__(self, couplings, sizes):
         V = len(sizes)
         width = sizes - 1                                                     # rows per variable
         starts = np.concatenate(([0], np.cumsum(width)))
         m = int(starts[-1])
+        if m > np.iinfo(np.int32).max:
+            raise OverflowError("categorical row indices must fit in int32")
         grp = np.repeat(np.arange(V), width)
         if isinstance(couplings, np.ndarray):   # the variables with any coupling between their rows
             entries = None
@@ -63,24 +68,40 @@ class _Form:
             row, col, data = entries
             count = len(data)
             pairs = np.unique(grp[row].astype(np.int64) * V + grp[col])       # coupled (variable, neighbour), as one number
+        if len(pairs) > np.iinfo(np.int32).max:
+            raise OverflowError("categorical neighbour offsets must fit in int32")
         left, right = pairs // V, pairs % V
-        tables = int(np.sum(width[left] * width[right]))                      # the sparse kernel stores these in full
+        tables = int(np.sum(width[left] * width[right]))
         self.starts, self.grp = starts, grp.astype(np.int32)
         self.sparse = _use_sparse(tables / m, m, False, 8 * tables + 24 * count)   # the tables and the entries
         need = 8 * tables + 24 * count if self.sparse else 8 * m * m
-        if need > _memory():
-            raise MemoryError(f"the categorical kernel needs about {need / 1e9:.1f} GB on {m} rows ("
-                              + ("full tables between coupled variables" if self.sparse else "the rows as an array")
-                              + f"), over this machine's {_memory() / 1e9:.1f} GB")
         vptr = np.searchsorted(left, np.arange(V + 1))
-        if self.sparse:
+        self.columns = None
+        if need > _memory():
+            # Entries, neighbour indices, row offsets and the linear field and sampling workspaces.
+            need = 24 * count + 4 * len(pairs) + 80 * m + 64 * V
+            if need > _memory():
+                raise MemoryError(f"the categorical kernel needs about {need / 1e6:.1f} MB on {m} rows "
+                                  f"even in compressed rows, over this machine's {_memory() / 1e6:.1f} MB")
+            self.sparse = True
+            row, col, vals = entries if entries is not None else _entries(couplings)
+            self.couplings = row, np.ascontiguousarray(col, dtype=np.int32), vals
+            (rows, col, _), _ = self._region_rows
+            self.columns = col.ctypes.data_as(ctypes.POINTER(ctypes.c_int32))
+            seg = line = np.empty(0, np.int64)
+        elif self.sparse:
             self.couplings = entries if entries is not None else _entries(couplings)
             seg, line, rows, vals = _tables(*self.couplings, pairs, grp, starts)
         else:
             self.couplings = _array(couplings, m)
             seg, line, rows, vals = starts[right], np.full(V, m), starts[:-1] * m, self.couplings.reshape(-1)
         self.lines = (starts.astype(np.int32), V, vptr.astype(np.int32), right.astype(np.int32), seg.astype(np.int64),
-                      rows.astype(np.int64), line.astype(np.int64), vals)
+                      rows.astype(np.int64, copy=False), line.astype(np.int64), vals)
+
+    @property
+    def stored(self):
+        first, _, vptr, adj, _, rows, _, vals = self.lines
+        return first, vptr, adj, rows, vals, self.columns
 
     @functools.cached_property
     def _region_rows(self):
@@ -329,15 +350,14 @@ class _Cats:
         self.m = int(self.starts[-1])
         self.sizes = np.diff(self.starts) + 1
         if form.sparse:
-            first, _, vptr, adj, _, rows, _, vals = form.lines
-            self.stored = first, vptr, adj, rows, vals
+            self.stored = form.stored
             row, _, data = form.couplings
             per_row = np.bincount(row, weights=np.abs(data), minlength=self.m)
         else:
             per_row = np.abs(form.couplings).sum(axis=1)
         # a variable's weight, the energy it can move: the sum over its rows of their |couplings| and |field|
         self.weight = np.bincount(self.grp, weights=per_row + np.abs(fields), minlength=V)
-        self.fold = lambda a, b: _lib.pfa_fold_categorical(*form.lines, fields, a, b)
+        self.fold = lambda a, b: _lib.pfa_fold_categorical(*form.lines, form.columns, fields, a, b)
         self.lam, self.tenure = tabu_lambda, int(tabu_tenure * V)
 
     @functools.cached_property
@@ -440,8 +460,6 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
     grp, sparse, couplings = form.grp, form.sparse, form.couplings
     if sparse:
         row, col, data = couplings
-        first, _, vptr, adj, _, rows, _, vals = form.lines
-        stored = first, vptr, adj, rows, vals
     tenure = int(tabu_tenure * V)
     cur = cur0[S]
     cur = np.where(cur >= 0, cur - whole_starts[S] + starts[:-1], -1).astype(np.int32)   # the rows renumbered to the sub-problem
@@ -463,7 +481,7 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
     marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
     if sparse:
         _lib.pfa_anneal_sparse_categorical(
-            *stored, F, m, V, cur, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
+            *form.stored, F, m, V, cur, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
             marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     else:

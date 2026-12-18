@@ -1,9 +1,10 @@
 // PFA sparse categorical kernel (included by pfa.c): the anneal of categorical.c for problems
 // where each variable is coupled to few others, with the same schedule, moves, fields, tabu and bookkeeping.
 // Slots, F, S, cur and the tabu are as there; first[r] is the first slot of variable r (first[V] = m).
-//   - Couplings are stored per pair of coupled variables, as full tables. The neighbours of variable r are
+//   - Couplings are stored per pair of coupled variables or in compressed rows. The neighbours of variable r are
 //     adj[vptr[r] .. vptr[r + 1]); the row of a slot k of r holds its couplings to the slots of those neighbours, one
-//     neighbour after the other: vals[rows[r] + (k - first[r]) * len[r] ..), len[r] values.
+//     neighbour after the other: vals[rows[r] + (k - first[r]) * len[r] ..), len[r] values. With col present,
+//     rows[k] .. rows[k + 1] indexes the nonzero couplings of slot k, at slots col[i].
 //   - A move of r from value a to b changes the fields of its neighbours' slots only, by the row of b minus the row
 //     of a, applied at once.
 //   - The next move is drawn from a tree of sums (sums.c) with probability proportional to
@@ -27,7 +28,7 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
                             double beta_max, double *E_io, double *best_io, int *best_cur, double *late_io,
                             int *late_cur, double *marks, uint64_t seed, double lambda, int tenure, double *pen,
                             long *last, int *recent, int *moved, float *S, const int *grp, const long *len,
-                            Sums *sums) {
+                            Sums *sums, const int *col) {
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
     uint64_t rng = seed | 1;
     int at_best = 0;     // the current state is the best one of this half and best_cur does not hold it yet
@@ -72,14 +73,20 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
             if (spin) F[k] -= (double)S[k] * pen[r];
         }
         if (E < best) { best = E; at_best = 1; }
-        const double *ra = c >= 0 ? vals + rows[r] + (c - first[r]) * len[r] : 0;   // rows of the old and new value
-        const double *rb = b >= 0 ? vals + rows[r] + (b - first[r]) * len[r] : 0;
+        const double *ra = NULL, *rb = NULL;
+        if (col) {
+            if (c >= 0) for (int64_t i = rows[c]; i < rows[c + 1]; i++) F[col[i]] -= vals[i];
+            if (b >= 0) for (int64_t i = rows[b]; i < rows[b + 1]; i++) F[col[i]] += vals[i];
+        } else {
+            if (c >= 0) ra = vals + rows[r] + (c - first[r]) * len[r];
+            if (b >= 0) rb = vals + rows[r] + (b - first[r]) * len[r];
+        }
         for (int e = vptr[r]; e < vptr[r + 1]; e++) {
             const int q = adj[e], w = first[q + 1] - first[q];
             double *Fq = F + first[q];
             if (ra && rb) { for (int i = 0; i < w; i++) Fq[i] = (Fq[i] - ra[i]) + rb[i]; ra += w; rb += w; }
             else if (ra) { for (int i = 0; i < w; i++) Fq[i] -= ra[i]; ra += w; }
-            else { for (int i = 0; i < w; i++) Fq[i] += rb[i]; rb += w; }
+            else if (rb) { for (int i = 0; i < w; i++) Fq[i] += rb[i]; rb += w; }
             sparse_cat_values(sums, F, S, first, cur, pen, q);
         }
         sparse_cat_values(sums, F, S, first, cur, pen, r);
@@ -94,7 +101,7 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
 // first: V + 1 slot offsets; vptr, adj, rows, vals: the couplings, see above; F: m fields (updated in place); cur: V
 // current slots (updated in place); seed: for the draws. No noise buffer; everything else as pfa_anneal_categorical.
 void pfa_anneal_sparse_categorical(const int *first, const int *vptr, const int *adj, const int64_t *rows,
-                                   const double *vals, double *F, int m, int V, int *cur, long nmoves,
+                                   const double *vals, const int *col, double *F, int m, int V, int *cur, long nmoves,
                                    double beta_start, double beta_max, double *E_io, double *best_io, int *best_cur,
                                    double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
                                    int tenure) {
@@ -113,7 +120,7 @@ void pfa_anneal_sparse_categorical(const int *first, const int *vptr, const int 
     }
     sparse_cat_loop(first, vptr, adj, rows, vals, F, m, V, cur, nmoves, beta_start, beta_max, E_io, best_io, best_cur,
                     late_io, late_cur, marks, seed, lambda, tenure, pen, last, recent, moved, S, grp, len,
-                    &sums);
+                    &sums, col);
     sums_free(&sums);
     free(pen); free(S); free(last); free(len); free(recent); free(moved); free(grp);
 }

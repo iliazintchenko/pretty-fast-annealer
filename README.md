@@ -186,8 +186,9 @@ give different answers with the same seed.
   changes in β between rebuilds. The sparse kernel wins on estimated speed below n/30 − 7 neighbours per
   spin or n/9 − 20 coupled rows per row for n categorical rows.
 - When the 8n²-byte array exceeds half of RAM, PFA compares storage estimates instead. Sparse categorical
-  storage includes full tables for coupled variable pairs. If the chosen categorical storage or the selected
-  sparse exchange workspace estimate exceeds physical memory, PFA raises `MemoryError`.
+  storage uses full tables for coupled variable pairs. If the selected layout exceeds RAM, the walk stores
+  only nonzeros in compressed rows and keeps all values, since elimination can make a sparse table dense.
+  If even compressed rows or the sparse exchange workspace exceed RAM, PFA raises `MemoryError`.
 - Array exchanges update pair costs incrementally using Taillard's rule. The dense estimate includes
   8n² bytes for couplings, 4n(n + 64) bytes of workspace and 24 bytes per padded pair. Sparse exchanges
   factor uncoupled pairs by value. A separable draw avoids the pair table when the mean degree reaches
