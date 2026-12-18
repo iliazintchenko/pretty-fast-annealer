@@ -648,8 +648,9 @@ For the one-dimensional problems the default goal is the larger of the Martelloâ
 the rounded-up LP bound. When first fit decreasing exceeds L2 and the pricing table fits, `binpack`
 runs relax-and-fix with branch-and-price and cuts through SciPy's private `scipy.optimize._highspy`
 (tested with SciPy 1.18.1). `BIN_RF` (0.95) scales this phase's budget. This work is additional to
-the walks' `num_steps`. With a CPU limit, `BIN_COVER` (0.1) sets the share available to finish the
-root LP and search its patterns for a packing at the goal.
+the walks' `num_steps`. With a CPU limit, each of the phase's LPs gets the time left and a time stop ends
+the phase at its best packing; `BIN_COVER` (0.1) sets the share available to finish the root LP and
+search its patterns for a packing at the goal.
 
 With at least `BIN_LP_STEEP` (256) distinct sizes or a total size divisible by capacity, the LP uses
 steepest-edge pivots and smoothed prices with up to `BIN_LP_MORE` (5) extra patterns per pricing round. After

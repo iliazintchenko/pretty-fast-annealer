@@ -827,9 +827,10 @@ _lib.pfa_bin_cover.argtypes = [_I, _I, _i64_2d, _i64w, _f64, _i32, _D, _I, _D, _
 _lib.pfa_bin_cover.restype = _I
 _f64w = np.ctypeslib.ndpointer(dtype=np.float64, flags=("C_CONTIGUOUS", "WRITEABLE"))
 _lib.pfa_rf_price.argtypes = [_I, _i64, _f64, _i64] + [_I] * 4 + [ctypes.c_void_p, _I, _i32, _f64, _f64w, _i64w, _f64w,
-                                                                    _i64w]
+                                                                    _i64w, _D]
 _lib.pfa_rf_price.restype = _I   # relax-and-fix pricing: m, sizes, prices, copies, C, waste, most, per size; sizes kept
-                                 # apart (m x m uint8 or None); cuts: count, sizes (3 each), prices; table, out, best, work
+                                 # apart (m x m uint8 or None); cuts: count, sizes (3 each), prices; table, out, best,
+                                 # work; the CPU end (0: none; -1 returned once reached)
 _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
 # course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
 for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32])):

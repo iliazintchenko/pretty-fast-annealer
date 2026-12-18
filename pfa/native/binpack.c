@@ -675,7 +675,8 @@ done:
 // them: still a bound) and a pattern is kept only below -RF_EPS. They are returned by reduced cost, a pattern
 // skipped when a size it holds is in mf of those already returned, at most maxc. dp: the table's room, (copies + 1) x
 // (C + 1) doubles. Returns their count (patterns into out, m counts each); *best the least reduced cost, *work the
-// cells filled plus the steps.
+// cells filled plus the steps. With cpu_end > 0 (process CPU; read every table row and every 2^16 steps) a call that
+// reaches it returns -1, its work counted.
 #define RF_CANDS 8192
 #define RF_EPS 1e-11
 typedef struct {
@@ -686,6 +687,7 @@ typedef struct {
     const double *mu; int *cs, *cl, *sc;   // the cuts: the cuts of size j cl[cs[j] .. cs[j + 1]), their counts so far
     int64_t *cur; int *freq, *on, non; double *rc;
     int *off, *ct, *cc, cap;    // the patterns found: sizes ct[off[r] .. off[r + 1]), their counts cc
+    double end; int out;        // the CPU end (0: none); reached
 } RfPrice;
 
 static void rf_rec(RfPrice *k, int i, int res, double val) {   // val: 1 - v . the pattern so far
@@ -703,6 +705,8 @@ static void rf_rec(RfPrice *k, int i, int res, double val) {   // val: 1 - v . t
         return;
     }
     if ((--k->trys < 0 && k->nc > 0) || --k->most < 0) return;
+    if (k->end > 0 && !(k->most & 0xffff) && cpu_now() >= k->end) k->out = 1;
+    if (k->out) return;
     const double *P = k->dp + (long)(i - 1) * (k->C + 1);
     int t = k->it[i], w2 = res - (int)k->s[t];
     int apart = 0;
@@ -728,7 +732,7 @@ static int rf_cmp(const void *a, const void *b) {
 
 int pfa_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, int C, int ra, int maxc, int mf,
                  const uint8_t *cf, int nk, const int *ks, const double *mu, double *dp, int64_t *out, double *best,
-                 int64_t *work) {
+                 int64_t *work, double cpu_end) {
     int N = 0;
     for (int j = 0; j < m; j++) if (cap[j] > 0) N += cap[j] < C / s[j] ? (int)cap[j] : (int)(C / s[j]);
     int *it = malloc(sizeof(int) * (N + 1)), x = 1;
@@ -739,6 +743,7 @@ int pfa_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, i
     }
     for (int w = 0; w <= C; w++) dp[w] = w <= ra ? 0.0 : 1e30;
     for (int i = 1; i <= N; i++) {
+        if (cpu_end > 0 && cpu_now() >= cpu_end) { *work = (int64_t)i * (C + 1); free(it); return -1; }
         double vv = v[it[i]];
         int wg = (int)s[it[i]];
         const double *A = dp + (long)(i - 1) * (C + 1);
@@ -759,7 +764,7 @@ int pfa_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, i
     }
     RfPrice k = {m, C, mf, 0, (long)N * C / 20, (long)N * C / 5, it, s, v, dp, cf, mu, cs, cl, sc, calloc(m, sizeof(int64_t)), calloc(m, sizeof(int)),
                  malloc(sizeof(int) * (m + 1)), 0, malloc(sizeof(double) * RF_CANDS), calloc(RF_CANDS + 1, sizeof(int)),
-                 malloc(sizeof(int) * 4096), malloc(sizeof(int) * 4096), 4096};
+                 malloc(sizeof(int) * 4096), malloc(sizeof(int) * 4096), 4096, cpu_end, 0};
     if (*best < -RF_EPS) rf_rec(&k, N, C, 1.0);
     *work = (int64_t)(N + 1) * (C + 1) + (int64_t)N * C / 5 - (k.most > 0 ? k.most : 0);
     int *ord = malloc(sizeof(int) * (k.nc + 1)), nout = 0;
@@ -777,7 +782,7 @@ int pfa_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, i
     }
     free(it); free(k.cur); free(k.freq); free(k.on); free(k.rc); free(k.off); free(k.ct);
     free(k.cc); free(ord); free(cs); free(cl); free(sc);
-    return nout;
+    return k.out ? -1 : nout;
 }
 
 void pfa_bin_free(void *h) {

@@ -1,6 +1,9 @@
 """binpack()'s tests: optima by dynamic programming over subsets on small random instances, the lower bound, perfect
-packings, determinism for a seed and a budget, the target, validation. Every returned packing is checked here.
+packings, determinism for a seed and a budget, the target, the relax-and-fix within a CPU end, validation. Every
+returned packing is checked here.
 Usage: PYTHONPATH=. python tests/test_binpack.py"""
+import time
+
 import numpy as np
 
 import pfa
@@ -90,6 +93,26 @@ check(w, 1000, *a)
 k, x = pfa.binpack(w, 1000, num_steps=10**12, seed=3, target=10**6)
 check(w, 1000, k, x)
 print("determinism, target: ok")
+
+# the relax-and-fix under a CPU end: no LP begun with no time left (the first packing back, no work); an LP given the
+# time left and stopped by it ends the search at its best packing so far, near the end
+A = pfa.anneal
+w = np.random.default_rng(7).integers(3000, 15000, 1000)
+sz, d = np.unique(w.astype(np.int64), return_counts=True)
+start = A._ffd_types(sz, d, 30000)
+bound = A._bin_bound(w, 30000)
+assert sum(c for _, c in start) > bound   # the relax-and-fix's case
+best, work = A._bin_rf(sz, d, 30000, start, bound, 1e12, time.process_time() - 1.0)
+assert work == 0 and sum(c for _, c in best) == sum(c for _, c in start), ("relax-and-fix past its end", work)
+for limit in (0.02, 0.05, 0.2):
+    t = time.process_time()
+    best, work = A._bin_rf(sz, d, 30000, start, bound, 1e12, t + limit)
+    over = time.process_time() - (t + limit)
+    k = sum(c for _, c in best)
+    assert sum(c * a for a, c in best).tolist() == d.tolist(), "a packing of the sizes"
+    assert k <= sum(c for _, c in start), "more bins than the first packing"
+    assert over < 0.05, ("relax-and-fix past its end", limit, over)
+print("relax-and-fix within its end: ok")
 
 for bad in ((np.array([1.5, 2.0]), 10), (np.array([0, 3]), 10), (np.array([11, 3]), 10), (np.array([], dtype=int), 10)):
     try:

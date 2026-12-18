@@ -566,9 +566,11 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     both bounded at 0, the pricing's recovery skipping them, a merged size apart from every size apart from either of
     its two); with no node left, the run ends. It runs until its work (the LP's simplex pivots times the sizes, an
     interior point iteration as RF_IPM pivots, plus the pricing's cells and steps) passes budget or RF_PATIENCE times
-    the root's, a packing reaches bound (a lower bound) or, with end, until that process time; at least one LP. start:
-    a packing [(pattern, count)], the first incumbent. Returns (the packing of the fewest bins found as [(pattern,
-    count)], the work)."""
+    the root's, a packing reaches bound (a lower bound) or, with end, until that process time (each LP solved within the
+    time left, each pricing and rounding stopped there: one stopped, or no time left before an LP, ends the search with
+    its best packing so far; without end, at least one LP, and an LP not solved raises). start: a packing
+    [(pattern, count)], the first incumbent. Returns (the packing of the fewest bins found as [(pattern, count)], the
+    work)."""
     from scipy.optimize._highspy._core import _Highs
     m0, tot = len(sz), int(sz @ d)
     M = m0 + RF_MERGES   # the sizes, then room for the merged ones
@@ -660,10 +662,16 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
         for j in ch:
             h.changeColBounds(base + int(j), 0.0, inf if ok[j] else 0.0); on[j] = bool(ok[j])
 
-    def lp():
+    def lp():   # with end, the simplex within the time left (HiGHS's limit, on its run clock summed over its
+        if end is not None:   # runs): none left or stopped by it, the search ends (_RfStop) at its best packing so far
+            left = end - time.process_time()
+            if left <= 0: raise _RfStop
+            h.setOptionValue("time_limit", h.getRunTime() + left)
         h.run()
         work[0] += h.getInfo().simplex_iteration_count * M
-        if h.modelStatusToString(h.getModelStatus()) != "Optimal":
+        status = h.modelStatusToString(h.getModelStatus())
+        if end is not None and status == "Time limit reached": raise _RfStop
+        if status != "Optimal":
             raise RuntimeError("the relax-and-fix LP did not solve")
         s = h.getSolution()
         x, rd = np.array(s.col_value), np.array(s.row_dual) / RF_MF
@@ -675,7 +683,8 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
         return x[base:], x[:M], np.maximum(rd[:M], 0.0), h.getInfo().objective_function_value / RF_MF + len(fixed)
 
     def rnd(x, target):   # SSBCP's rounding, then best fit decreasing; a better packing becomes the best
-        sa = (target - L0) * C
+        out = lambda: end is not None and time.process_time() > end   # past end the search ends (_RfStop), read every
+        sa = (target - L0) * C                                         # 64 bins and every size
         bins = []
         for r in np.flatnonzero(x > 0.6):
             f = int(np.floor(x[r] + 1e-9))
@@ -683,12 +692,14 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             if x[r] > f + 0.6: bins.append((x[r] - f, order(r), r))
         bins.sort(reverse=True)
         r2, got = rest.copy(), [a.copy() for a in fixed]
-        for _, _, r in bins:
+        for i, (_, _, r) in enumerate(bins):
+            if not i % 64 and out(): raise _RfStop
             a = np.minimum(P[r], r2)
             if r2[P[r] > 0].sum() >= 2 and waste_of(a) <= sa:
                 sa -= waste_of(a); r2 -= a; got.append(a)
         res = sorted((waste_of(a), b) for b, a in enumerate(got))
         for j in big[0]:
+            if r2[j] and out(): raise _RfStop
             s = int(sz[j])
             for _ in range(int(r2[j])):
                 k = bisect.bisect_left(res, (s, -1))
@@ -698,16 +709,21 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
                     w, k = res.pop(k)
                 got[k][j] += 1
                 bisect.insort(res, (w - s, k))
-        if len(got) < best[0]:
-            best[:] = [len(got), [(a @ E, 1) for a in got]]
+        if len(got) < best[0]:   # in the original sizes: a merged size's count through E (rows of the sizes in use)
+            G = np.array(got); on = m0 + np.flatnonzero(G[:, m0:].any(axis=0))
+            best[:] = [len(got), [(a, 1) for a in G[:, :m0] + G[:, on] @ E[on]]]
             if rf[0]: ra[0] = min(C - 1, room()); bound()
 
     def ipm():   # SSBCP's FastPL: the LP solved afresh by the interior point method and crossover (the simplex then
-        h.setOptionValue("solver", "ipm"); h.clearSolver()   # warm from its basis), within end
-        if end is not None: h.setOptionValue("time_limit", max(end - time.process_time(), 1e-3))
+        h.setOptionValue("solver", "ipm"); h.clearSolver()   # warm from its basis), within end as lp()
+        if end is not None:
+            left = end - time.process_time()
+            if left <= 0: raise _RfStop
+            h.setOptionValue("time_limit", h.getRunTime() + left)
         h.run()
         i = h.getInfo()
         work[0] += (RF_IPM * i.ipm_iteration_count + i.crossover_iteration_count) * M
+        if end is not None and h.modelStatusToString(h.getModelStatus()) == "Time limit reached": raise _RfStop
         h.setOptionValue("solver", "simplex"); h.setOptionValue("time_limit", inf)
 
     def late():
@@ -733,8 +749,10 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             k = _lib.pfa_rf_price(M, sz, y, np.ascontiguousarray(cap), C, ra[0], RF_COLS, 3,
                                   cf.ctypes.data if cf.any() else None, len(live),
                                   np.ascontiguousarray(np.array(cuts, dtype=np.int32)[live].ravel()) if len(live) else
-                                  np.zeros(0, dtype=np.int32), np.ascontiguousarray(mu[0][live]), table[0], out, b, w)
+                                  np.zeros(0, dtype=np.int32), np.ascontiguousarray(mu[0][live]), table[0], out, b, w,
+                                  0.0 if end is None else end)
             work[0] += int(w[0])
+            if k < 0: raise _RfStop   # the pricing reached the end
             if not k or not add(out[:k]): return x, (np.inf if used else obj)
 
     def fix(x, obj):   # SSBCP's fixing: a new fixing on the stack, the sizes it takes out of the LP
@@ -854,40 +872,47 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             big[0] = np.argsort(-sz[:t], kind="stable")
         conflicts(); rows()
 
-    x, obj = cg(False, binary=int(np.minimum(d, C // sz[:m0]).sum()) > 1.2 * m0)
-    for i in range(m0): h.changeColBounds(M + i, 0.0, 0.0)
-    if best[0] > goal and not late():
-        x, obj = cg(True)
-    rf[0] = True
-    patience[0] = RF_PATIENCE * work[0]
-    if room() >= 0: ra[0] = min(C - 1, room()); bound()
-    open_ = lambda: best[0] > goal and not late()
-    fresh, lefts = True, 0   # a node reached by a merge (not by a right branch); the merges made
-    while open_():
-        if fresh and np.ceil(obj - 1e-6) < best[0] and lefts % RF_EVERY == 0:
-            for runs in (2, 1, 0):
-                b0 = best[0]
-                while open_() and np.ceil(obj - 1e-6) < best[0] and room() >= 0:
-                    fix(x, obj)
-                    x, obj = cg(False, old=obj)
+    try:
+        x, obj = cg(False, binary=int(np.minimum(d, C // sz[:m0]).sum()) > 1.2 * m0)
+        for i in range(m0): h.changeColBounds(M + i, 0.0, 0.0)
+        if best[0] > goal and not late():
+            x, obj = cg(True)
+        rf[0] = True
+        patience[0] = RF_PATIENCE * work[0]
+        if room() >= 0: ra[0] = min(C - 1, room()); bound()
+        open_ = lambda: best[0] > goal and not late()
+        fresh, lefts = True, 0   # a node reached by a merge (not by a right branch); the merges made
+        while open_():
+            if fresh and np.ceil(obj - 1e-6) < best[0] and lefts % RF_EVERY == 0:
+                for runs in (2, 1, 0):
+                    b0 = best[0]
+                    while open_() and np.ceil(obj - 1e-6) < best[0] and room() >= 0:
+                        fix(x, obj)
+                        x, obj = cg(False, old=obj)
+                    if not open_(): break
+                    undo(len(stack) if best[0] < b0 or runs == 0 else len(stack) - (3 * len(stack)) // 4)
+                    x, obj = cg(False)
                 if not open_(): break
-                undo(len(stack) if best[0] < b0 or runs == 0 else len(stack) - (3 * len(stack)) // 4)
-                x, obj = cg(False)
-            if not open_(): break
-            if RF_IPM:
-                ipm()
-                if not open_(): break
-                x, obj = cg(False)
-            x, obj = cutting(x, obj)
-        p = pair(x) if np.ceil(obj - 1e-6) < best[0] and slots[0] < RF_MERGES else None
-        if p is None:   # pruned (or no pair): the right nodes above the last left one undone, that one kept apart
-            while nodes and nodes[-1][3]: pop()
-            if not nodes: break   # the tree searched whole
-            right(); fresh = False
-        else:
-            merge(*p); lefts += 1; fresh = True
-        x, obj = cutting(*cg(False))
+                if RF_IPM:
+                    ipm()
+                    if not open_(): break
+                    x, obj = cg(False)
+                x, obj = cutting(x, obj)
+            p = pair(x) if np.ceil(obj - 1e-6) < best[0] and slots[0] < RF_MERGES else None
+            if p is None:   # pruned (or no pair): the right nodes above the last left one undone, that one kept apart
+                while nodes and nodes[-1][3]: pop()
+                if not nodes: break   # the tree searched whole
+                right(); fresh = False
+            else:
+                merge(*p); lefts += 1; fresh = True
+            x, obj = cutting(*cg(False))
+    except _RfStop:   # an LP out of time at the end: the search ends there, with its work counted
+        pass
     return best[1], work[0]
+
+
+class _RfStop(Exception):
+    """_bin_rf: an LP stopped at the search's end (end) by its time limit, or none begun with no time left."""
 
 
 @_clocked
