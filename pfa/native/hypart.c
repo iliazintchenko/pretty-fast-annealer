@@ -10,10 +10,9 @@
 // less, the second cycle is fresh by the other while the time left holds the first's, and later fresh ones take the
 // coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
 // else clusters); the coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin
-// vertices and KaHyPar's pool of flat starts there (or by annealed tries at k); each finer level annealed from its
-// projection, the move log rolled back to the lowest feasible cost seen, or n-level: clusters split one at a time, a
-// local search around each split. The levels run with slack in lmax; the finest state is brought back under lmax by the
-// cheapest moves out of each overloaded block, then quenched. A cycle may be restricted to one or two partitions
+// vertices and KaHyPar's pool of flat starts there (or by annealed tries at k). Uncoarsening splits one cluster at
+// a time and searches around each split. The levels allow slack in lmax. At the finest level the cheapest moves out
+// of overloaded blocks restore the bound before the quench. A cycle may be restricted to one or two partitions
 // (clusters only within a block of each): the V-cycle from the walk's best (after a cycle that lowered it, else a fresh
 // cycle) and the fold of two partitions, whose coarsest takes the better parent. Flow refinement of block pairs by the
 // most balanced minimum cut on a region (wcover.c's Dinic, included before). A deadline (pfa_hp_deadline), read every
@@ -55,7 +54,7 @@ typedef struct {
     int starts;   // the pool's start types: grow's first 5, or all 8 with the round-robin growings (hypart()'s runs)
     double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
-    int nlevel, nidle, pen; double cap;
+    int nidle, pen; double cap;
     int *best; long bc;
     int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
     int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
@@ -1200,9 +1199,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
 
 static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl);
 
-// two blocks under lm by the partitioner's own levels: g coarsened to about cmin vertices (a cluster at most 2 lm / cmin),
-// the coarsest by tries, then uncoarsened (split by split with nlevel, else each level annealed) and descended by the
-// cold move
+// Coarsen to about cmin vertices, partition into two blocks under lm, then refine each split and finish cold.
 static void halve(Hyp *H, HG *g, long lm, int *part) {
     HG *lv[64]; int *maps[64], L = 0;
     lv[0] = g;
@@ -1224,15 +1221,7 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     H->pend = end;
     if (!H->capped) {   // past the run's end part is left unmade (the callers stop)
         St s; st_init(&s, lv[L], 2, p, lm);
-        if (H->nlevel && L > 0) nlevel(H, lv, maps, L, &s, 2, lm, 0);
-        else for (int l = L - 1; l >= 0 && !H->capped; l--) {
-            int *fp = malloc(sizeof(int) * lv[l]->n);
-            for (int v = 0; v < lv[l]->n; v++) fp[v] = s.part[maps[l][v]];
-            st_free(&s);
-            st_init(&s, lv[l], 2, fp, lm);
-            free(fp);
-            anneal(H, &s, H->sweeps, H->b0, H->b1);
-        }
+        if (L > 0) nlevel(H, lv, maps, L, &s, 2, lm, 0);
         if (H->idle && !H->capped) cold(H, &s, H->idle);
         if (!H->capped) memcpy(part, s.part, sizeof(int) * g->n);   // capped, s may stand at a coarser level
         st_free(&s);
@@ -1258,7 +1247,7 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
     H->pend = end;
     if (H->capped) { free(p2); return; }   // past the run's end: part left unmade (the callers stop)
     if (k == 2) { memcpy(part, p2, sizeof(int) * n); free(p2); return; }
-    int *loc = malloc(sizeof(int) * n), *cnt = malloc(sizeof(int) * (g->m + 1));
+    int *loc = malloc(sizeof(int) * n);
     for (int side = 0; side < 2; side++) {
         if (!hp_take(H, (long)g->eptr[g->m] * MEM_SEQ)) break;   // the half's hypergraph
         HG h; memset(&h, 0, sizeof h);
@@ -1285,11 +1274,10 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
         free(sp); free(back); hg_free(&h);
         if (H->capped) break;
     }
-    free(loc); free(cnt); free(p2);
+    free(loc); free(p2);
 }
 
-// the coarsest partitioned: by recursive bisection when k is a power of two, then annealed and descended at k;
-// otherwise by tries at k
+// For powers of two, bisect recursively and restore balance at k. Otherwise run tries directly at k.
 static void initial(Hyp *H, HG *g, int *part) {
     int k = H->k;
     if ((k & (k - 1)) == 0) {
@@ -2175,10 +2163,11 @@ static int levels(Hyp *H, HG **lv, int **maps, int **grp, int L, long stop, long
     return L;
 }
 
-// the levels below lv[L] down to lv[E] freed (with their maps and groups)
-static void drop(HG **lv, int **maps, int **grp, int L, int E) {
-    for (int l = L + 1; l <= E; l++) { hg_free(lv[l]); free(lv[l]); free(grp[l]); }
-    for (int l = L; l < E; l++) free(maps[l]);
+// Each cycle owns the coarse graphs, maps and groups. The input graph lv[0] belongs to the walk.
+static void drop(HG **lv, int **maps, int **grp, int L) {
+    for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
+    for (int l = 0; l < L; l++) free(maps[l]);
+    for (int l = 0; l <= L; l++) free(grp[l]);
 }
 
 // the input's Louvain communities in H->com, returns their modularity (NULL and -1 when Louvain gave up past
@@ -2258,8 +2247,8 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
     L = coarse(H, lv, maps, grp, k, goal, cmax, fresh);
     int *part = malloc(sizeof(int) * lv[L]->n);
     St s;
-    int quit = hp_quit(H), ran = !quit;
-    double tip = 0;   // quit: the cycle dropped (hp_quit between levels); ran: s was made
+    int ran = !hp_quit(H);   // whether the cycle builds a state in s
+    double tip = 0;
     if (a && ran) {
         for (int v = 0; v < lv[L]->n; v++) part[v] = grp[L][v] % k;
         st_init(&s, lv[L], k, part, H->lslack);
@@ -2282,37 +2271,25 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
                 if (!won) st_free(&sw);
             }
             if (won) {
-                drop(lv, maps, grp, 0, L); free(grp[0]); st_free(&s); free(part);
+                drop(lv, maps, grp, L); st_free(&s); free(part);
                 for (int l = 0; l <= Lw; l++) { lv[l] = lw[l]; grp[l] = gw[l]; if (l < Lw) maps[l] = mw[l]; }
                 L = Lw; s = sw; part = pw; tip = tw; path = 1;
             } else {
-                drop(lw, mw, gw, 0, Lw); free(gw[0]); free(pw);
+                drop(lw, mw, gw, Lw); free(pw);
                 H->kah = 0; H->pair = H->pair0; H->pen = H->pen0;
             }
         }
     }
     if (path == 2) path = 0;
-    int top = L;
-    if (ran && !H->capped && H->nlevel && L > 0) {   // split by split (a fresh cycle's first levels by a beam at k <= HP_BEAMK), then
-        double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);   // the finest level as below
+    if (ran && !H->capped && L > 0) {
+        double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);
         int m = !a && k <= HP_BEAMK && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
         H->pend = end;
         nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow);
-        L = 0;
     }
     H->pend = 0;
-    for (int l = L - 1; ran && l >= 0 && !(quit = hp_quit(H)); l--) {
-        int *fp = malloc(sizeof(int) * lv[l]->n);
-        for (int v = 0; v < lv[l]->n; v++) fp[v] = s.part[maps[l][v]];
-        st_free(&s);
-        st_init(&s, lv[l], k, fp, H->lslack);
-        free(fp);
-        anneal(H, &s, H->sweeps, H->b0, H->b1);
-        if (H->idle) cold(H, &s, H->idle);
-        if (H->flow && l > 0) flows(H, &s);
-    }
     long c = LONG_MAX;
-    if (!(quit |= H->capped)) {
+    if (ran && !H->capped) {
         restore(H, &s, H->lmax);
         anneal(H, &s, 0, H->b1, H->b1);
         if (H->idle) cold(H, &s, H->idle);
@@ -2325,10 +2302,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         if (!H->capped) { c = s.over ? LONG_MAX : s.cost; memcpy(out, s.part, sizeof(int) * H->g0.n); }
     }
     if (ran) st_free(&s);
-    L = top;
-    for (int l = 1; l <= L; l++) { hg_free(lv[l]); free(lv[l]); }
-    for (int l = 0; l < L; l++) free(maps[l]);
-    for (int l = 0; l <= L; l++) free(grp[l]);
+    drop(lv, maps, grp, L);
     free(part);
     if (path >= 0) { H->tn[path]++; if (c < H->tb[path]) H->tb[path] = c; }
     H->cycles++;
@@ -2470,15 +2444,14 @@ int pfa_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, in
     return nc;
 }
 
-// n-level uncoarsening (clusters split one at a time, a local search after each; idle: its moves without a lower
-// cost), a pair's rating divided by the product of the weights; cap > 0: a cluster weighs at most
-// lmax / cap; lcom: a fresh cycle's coarse levels within the input's Louvain communities (or KaHyPar's coarsening)
 // the deadline (process CPU, 0: none); need: the walk's first partition is made whole past it
 void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = cpu_end; ((Hyp *)h)->need = need; }
 
+// Limit local search to idle moves without improvement after each split. Scale pair ratings by inverse weight
+// products. A positive cap bounds cluster weight by lmax / cap. With lcom, fresh cycles use Louvain communities.
 void pfa_hp_nlevel(void *h, int idle, double cap, int lcom) {
     Hyp *H = h;
-    H->nlevel = 1; H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair; H->starts = 8;
+    H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair; H->starts = 8;
 }
 
 // h's rating as h0's: KaHyPar's when h0 chose its coarsening

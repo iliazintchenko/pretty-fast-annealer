@@ -12,11 +12,11 @@ from .run import _planned
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
 HP_T = 160              # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
 HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about HP_CMIN vertices)
-HP_SWEEPS = 6           # annealing sweeps per level (then greedy sweeps until one gains nothing)
+HP_SWEEPS = 6           # annealing sweeps on the coarsest state of a V-cycle or fold
 HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
 HP_TRIES = 16           # annealed tries at the coarsest level of a fresh cycle (per bisection when no pool)
 HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, then is brought back under the levels' bound and descends by the cold move
-HP_B0 = 0.5             # a level's anneal runs from beta HP_B0 to HP_B1, in units of the level's mean net weight
+HP_B0 = 0.5             # a coarsest try anneals from HP_B0 / 4 to HP_B1 in units of the mean net weight
 HP_B1 = 8.0
 HP_KICK = 1.0           # a V-cycle's (or a fold's) coarsest state is annealed from this beta
 HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost; 0: not
