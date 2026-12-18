@@ -322,15 +322,12 @@ int pfa_ttp_take(void *h, const int *x, double s) {
 // far each team's bound on its travel left: with S the venues it has still to visit, at home g(S, k), the least travel
 // of k trips of at most three venues from home covering S (a capacitated VRP solved over the subsets of S); away at loc
 // after j games, the least of going home or extending the trip by up to 3 - j venues of S, then g of the rest; the
-// least over the trip counts k its home games left allow (the specialist's CVRP-H bound). Two copies (ttp_beam.c):
-// n <= 16 in 16-bit masks; n 17-18 in 32-bit masks with the a1/a2 rows over the subsets without loc (1 GB at n 18);
-// none above.
+// least over the trip counts k its home games left allow (the specialist's CVRP-H bound). The nodes use 16-bit
+// masks through 16 teams and 32-bit masks through 18.
 #define TTP_TRIPS 6                 // the trip counts k told apart: 0 .. TTP_TRIPS - 2 exactly, the last at least that many
 
 static inline long tb_sub(int t, unsigned s) { return (long)((s & ((1u << t) - 1)) | ((s >> (t + 1)) << t)); }   // drop bit t
 static inline unsigned tb_full(int t, long c) { return (unsigned)((c & ((1L << t) - 1)) | ((c >> t) << (t + 1))); }
-// the index of c (a subset of the venues other than t's) in t's a1/a2 rows at loc: c itself, or without loc when half
-static inline long tb_ai(int half, int t, int loc, long c) { return half ? tb_sub(loc - (loc > t), (unsigned)c) : c; }
 
 // the travel of k - 1 trips (k counting the one under way) from a row v[] of trip counts
 static inline float tb_less(const float *v, int k) {
@@ -354,6 +351,13 @@ typedef struct {
     Beam B;
 } TtpBeam;
 
+// An away trip has already visited loc, which differs from home t. Drop both bits from the subset index
+// and store only trip counts 1 and up, including the trip in progress.
+static inline long tb_away(const TtpBeam *T, int t, int loc, long c) {
+    const int v = loc - (loc > t);   // index after removing t
+    return (((long)t * (T->n - 1) + v) * (T->ns / 2) + tb_sub(v, c)) * (TTP_TRIPS - 1);
+}
+
 void pfa_ttp_beam_free(void *h) {
     TtpBeam *T = h;
     free(T->g); free(T->a1); free(T->a2); free(T);
@@ -362,21 +366,17 @@ void pfa_ttp_beam_free(void *h) {
 #define TB_(x) x##16
 #define TB_MAX 16
 #define TB_MASK uint16_t
-#define TB_HALF 0
 #include "ttp_beam.c"
 #undef TB_
 #undef TB_MAX
 #undef TB_MASK
-#undef TB_HALF
 #define TB_(x) x##18
 #define TB_MAX 18
 #define TB_MASK uint32_t
-#define TB_HALF 1
 #include "ttp_beam.c"
 #undef TB_
 #undef TB_MAX
 #undef TB_MASK
-#undef TB_HALF
 
 // the beam's tables for n teams (NULL above 18, or when the process CPU passes cpu_end > 0 while they are built)
 void *pfa_ttp_beam_new(int n, const double *D, double cpu_end) {

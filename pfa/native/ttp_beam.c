@@ -1,6 +1,5 @@
 // ttp()'s beam construction, included twice by ttp.c: its node, bound, children, tables and root, their names suffixed
-// TB_(x), for at most TB_MAX teams, the bit masks TB_MASK, the a1/a2 rows over the subsets without loc when TB_HALF
-// (half the memory), else over all of them
+// TB_(x), for at most TB_MAX teams and bit masks TB_MASK
 #define TtpNode TB_(TtpNode)
 #define tb_bound TB_(tb_bound)
 #define tb_game TB_(tb_game)
@@ -26,12 +25,12 @@ static float tb_bound(const TtpBeam *T, int t, int loc, int run, unsigned s, int
     float add = 0.0f;
     int lo = (H + 2) / 3, hi = H + 1;
     if (run >= 0) { v = g; lo = (run + H + 2) / 3 - 1; }
-    else if (run == -1) v = T->a1 + ((t * n + loc) * (ns >> TB_HALF) + tb_ai(TB_HALF, t, loc, c)) * TTP_TRIPS;
-    else if (run == -2) v = T->a2 + ((t * n + loc) * (ns >> TB_HALF) + tb_ai(TB_HALF, t, loc, c)) * TTP_TRIPS;
+    else if (run >= -2) v = (run == -1 ? T->a1 : T->a2) + tb_away(T, t, loc, c);
     else { v = g; add = (float)T->D[(long)loc * n + t]; lo--; hi--; }
     if (lo < 0) lo = 0;
     if (lo > TTP_TRIPS - 1) lo = TTP_TRIPS - 1;
     if (hi > TTP_TRIPS - 1) hi = TTP_TRIPS - 1;
+    if (v != g) { if (lo) lo--; hi--; }   // first stored trip count is one
     float b = v[lo];
     for (int k = lo + 1; k <= hi; k++) b = fminf(b, v[k]);
     return add + b;
@@ -104,9 +103,11 @@ static void tb_make(void *ctx, const void *node, int mv, void *out) {
 static void *tb_new(int n, const double *D, double cpu_end) {
     TtpBeam *T = calloc(1, sizeof(TtpBeam));
     T->n = n; T->R = 2 * (n - 1); T->D = D; T->ns = 1L << (n - 1);
-    const long ns = T->ns, na = ns >> TB_HALF;
+    const long ns = T->ns;
     const int K = TTP_TRIPS;
-    T->g = malloc(sizeof(float) * n * ns * K); T->a1 = malloc(sizeof(float) * n * n * na * K); T->a2 = malloc(sizeof(float) * n * n * na * K);
+    const size_t away = sizeof(float) * n * (n - 1) * (ns / 2) * (K - 1);
+    T->g = malloc(sizeof(float) * n * ns * K);
+    T->a1 = malloc(away); T->a2 = malloc(away);
     for (int t = 0; t < n; t++) {
         float *g = T->g + t * ns * K;
         const double *Dt = D + (long)t * n;
@@ -137,22 +138,22 @@ static void *tb_new(int n, const double *D, double cpu_end) {
             memcpy(g + c * K, b, sizeof(b));
         }
         for (int pass = 2; pass >= 1; pass--) {   // a2: home now or one more venue; a1: home now or one more, then a2
-            float *a = (pass == 2 ? T->a2 : T->a1) + (long)t * n * na * K;
-            const float *nx = T->a2 + (long)t * n * na * K;
+            float *a = pass == 2 ? T->a2 : T->a1;
             for (int l = 0; l < n; l++) {
                 if (l == t) continue;
                 const double *Dl = D + (long)l * n;
                 for (long c = 0; c < ns; c++) {
                     const unsigned s = tb_full(t, c);
                     if (s >> l & 1) continue;
-                    float *b = a + ((long)l * na + tb_ai(TB_HALF, t, l, c)) * K;
-                    for (int k = 0; k < K; k++) b[k] = (float)Dl[t] + tb_less(g + c * K, k);
+                    float *b = a + tb_away(T, t, l, c);
+                    for (int k = 1; k < K; k++) b[k - 1] = (float)Dl[t] + tb_less(g + c * K, k);
                     for (unsigned e = s; e; e &= e - 1) {
                         const int v = __builtin_ctz(e);
                         const long cv = tb_sub(t, s & ~(1u << v));
                         for (int k = 1; k < K; k++)
-                            b[k] = fminf(b[k], pass == 2 ? (float)(Dl[v] + D[(long)v * n + t]) + tb_less(g + cv * K, k)
-                                                         : (float)Dl[v] + nx[((long)v * na + tb_ai(TB_HALF, t, v, cv)) * K + k]);
+                            b[k - 1] = fminf(b[k - 1], pass == 2
+                                ? (float)(Dl[v] + D[(long)v * n + t]) + tb_less(g + cv * K, k)
+                                : (float)Dl[v] + T->a2[tb_away(T, t, v, cv) + k - 1]);
                     }
                 }
             }
