@@ -11,6 +11,64 @@ import pfa.anneal as A
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
 
+def callback_errors():
+    def fail():
+        raise RuntimeError("failed poll")
+
+    def go(e, x, rng):
+        return e, x, 1
+
+    with np.testing.assert_raises_regex(RuntimeError, "failed poll"):
+        A._drive((1., 1, 0), [A._Move(go)], 2, None, end=fail)
+    with np.testing.assert_raises_regex(RuntimeError, "failed poll"):
+        A._drive((1., 1, 0), [A._Move(go, own=fail)], 2, None, lanes=lambda k: [])
+    with np.testing.assert_raises_regex(RuntimeError, "failed poll"):
+        A._drive((1., 1, 0), [A._Move(go, done=fail)], 2, None)
+
+
+def finished_moves():
+    @A._clocked
+    def solve(lanes, num_steps=10, cpu_limit=0.):
+        def move(polls):
+            return A._Move(lambda e, x, rng: (e, x, 1), own=lambda: 1, done=iter(polls).__next__)
+
+        # A completed slot must never be polled again, even to identify the reason for stopping.
+        A._drive((1, 1, 0), [move([True]), move([False, True])], num_steps, None, lanes=lanes)
+
+    for lanes in (None, lambda k: []):
+        books = {}
+        solve(lanes, books=books)
+        record = books["record"]
+        assert record["why"] == "done" and record["spent"] == 3, record
+
+
+def stop_record():
+    # Read exactly one event, just as a routing entry point would on its final slice.
+    @A._clocked
+    def route(num_steps=10, cpu_limit=0.):
+        return A._end(0, 0)()
+
+    events = iter([True, False])
+    books = {}
+    assert route(stop=events.__next__, books=books)
+    assert books["record"]["why"] == "stop" and list(events) == [False], books
+
+
+def reused_books():
+    # The greedy solution is already maximum. No walk reports a work count.
+    books = {"spent": 1000}
+    pfa.kplex([(0, 1), (1, 2), (2, 0)], 1, num_steps=100, books=books)
+    assert "spent" not in books and books["record"]["spent"] is None and books["record"]["why"] == "done", books
+
+
+callback_errors()
+finished_moves()
+print("finished moves retired once, with and without lanes")
+stop_record()
+reused_books()
+print("callback exceptions propagated, stop and work recorded from this solve alone")
+
+
 class World:
     def __init__(self):
         self.work_a = 0; self.calls = 0; self.declined = 0; self.taken = 0; self.b_slices = 0; self.b_after_fall = 0; self.fell = False

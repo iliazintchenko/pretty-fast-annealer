@@ -389,10 +389,7 @@ static int loop_run(Loop *L) {
     }
 }
 
-// The same loop for a caller through ctypes (pfa/anneal.py, its moves Python functions): the table as arrays of the
-// three functions, the contexts NULL. least, first, evidence, lead and top may be NULL. out, when given, receives per move its work, slices, turns passed over, hand-overs taken, last share and gain
-// (6 doubles a move). Returns why the loop ended.
-// pfa_loop_lanes: the same with lanes (above). The table has room for `cap` moves, the first n the class's own (lane
+// ctypes entry point. The table has room for cap moves. Its first n are the class's own (lane
 // 0); the slots of lane k, [k n, (k + 1) n), are filled by open(NULL, k) before the loop asks them. fell(NULL, i): move
 // i's last slice lowered its lane's own best. lanes_out, when given, receives the lanes opened, then per lane its
 // clock at opening, W, F and its own falls (1 + 4 per lane). out has room for cap moves. open NULL: no lanes.
@@ -416,10 +413,5 @@ int pfa_loop_lanes(uint64_t (*clock)(void *), int (*stop)(void *), double unit, 
     }
     if (lanes_out) { lanes_out[0] = L.lanes; for (int l = 0; l < L.lanes; l++) { double *o = lanes_out + 1 + 4 * l; o[0] = (double)L.lane_at[l]; o[1] = (double)L.lane_w[l]; o[2] = (double)L.lane_f[l]; o[3] = (double)L.lane_falls[l]; } }
     return why;
-}
-int pfa_loop(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience,
-             int giveup, uint64_t end, int n, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *), const double *least, const double *first,
-             const int *evidence, const int *lead, int (*top)(void *, int), double *out) {
-    return pfa_loop_lanes(clock, stop, unit, cycle, carry, patience, giveup, end, n, n, slice, take, stalled, least, first, evidence, lead, top, NULL, NULL, out, NULL);
 }
 #endif

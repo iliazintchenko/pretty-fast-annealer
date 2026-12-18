@@ -38,7 +38,7 @@
 //   openshop.c             open shop: fjsp.c's kernel on machine and job orders both free, its relink, its decision
 //                          form by lazy clause generation on cd.c, pfa_openshop_*()
 //   colour.c               graph colouring: TabuCol, pfa_colour_tabu(); partition crossover, pfa_colour_gpx()
-//   loop.c                 the shared loop of moves under one work clock: pfa_loop()
+//   loop.c                 the shared loop of moves under one work clock: pfa_loop_lanes()
 //   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh()
 //   fw.c                   failure weights with NuMVC's forgetting (cover and Max-SAT hard clauses)
 //   cover.c                minimum vertex cover: two-stage exchange with edge weights, pfa_cover_*()
