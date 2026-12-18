@@ -103,7 +103,7 @@ static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
     double one = rem <= s->Q ? fresh : INFINITY; int oi = rem <= s->Q && free_slot >= 0 ? -1 : -2;
     for (int k = 0; k < R; k++) if (sp[k] >= rem && ca[k] < one) { one = ca[k]; oi = k; }
     // greedy cover, simulated on a copy of the spares (a used route leaves the list)
-    double tot = 0.0; int left = rem, used[64], nu = 0, fresh_n = 0;
+    double tot = 0.0; int left = rem, used[64], nu = 0;
     for (int k = 0; k < R; k++) ps[R + k] = sp[k];
     while (left > 0) {
         double br = fresh / (left < s->Q ? left : s->Q); int bk = -1;
@@ -112,7 +112,7 @@ static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
             double q = ca[k] / t;
             if (q < br) { br = q; bk = k; }
         }
-        if (bk < 0) { int t = left < s->Q ? left : s->Q; tot += fresh; left -= t; fresh_n++; continue; }
+        if (bk < 0) { int t = left < s->Q ? left : s->Q; tot += fresh; left -= t; continue; }
         int t = ps[R + bk] < left ? ps[R + bk] : left;
         tot += ca[bk]; left -= t; ps[R + bk] = 0;
         if (nu == 64) { tot = INFINITY; break; }
@@ -128,12 +128,10 @@ static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
         int k = used[u], r = pick[k], t = sp[k] < s->un[v] ? sp[k] : s->un[v];
         if (ps[k] < 0) sd_give(s, r, -1 - ps[k], t); else sd_insert(s, r, ps[k], v, t);
     }
-    while (s->un[v] > 0) {
-        int r = -1;
-        for (int q = 0; q < s->M; q++) if (s->len[q] == 0) { r = q; break; }
-        if (r < 0) return;   // no free slot: left undelivered (the caller rejects)
-        sd_insert(s, r, 0, v, s->un[v] < s->Q ? s->un[v] : s->Q);
-    }
+    // No insertion frees an earlier slot. Any undelivered remainder makes the caller reject the move.
+    if (free_slot >= 0)
+        for (int r = free_slot; r < s->M && s->un[v] > 0; r++)
+            if (!s->len[r]) sd_insert(s, r, 0, v, s->un[v] < s->Q ? s->un[v] : s->Q);
 }
 
 // Free up to x units of route r by moving amounts of its other split customers (not v) to their other routes' spare
@@ -158,12 +156,22 @@ static int sd_free(Sd *s, int r, int v, int x) {
     return got;
 }
 
+// Single visits at capacity have no room to receive a delivery or another customer to move out.
+// The only nontrivial tail exchange would combine two such visits on one vehicle.
+static int sd_full_singles(const Sd *s, const int *rs, int n) {
+    for (int i = 0; i < n; i++) {
+        int r = rs[i];
+        if (s->len[r] && (s->len[r] != 1 || s->load[r] != s->Q)) return 0;
+    }
+    return 1;
+}
+
 // v's visits, largest detour first: a visit leaves when v's other routes absorb its amount, from their spare or
 // spare freed by one move of another split customer's amount; else its amount shrinks by what they absorb.
 static void sd_drop(Sd *s, int v, int *rs, double *sv) {
     int nv = 0;
     for (int r = 0; r < s->M; r++) if (s->len[r] && sd_find(s, r, v) >= 0) rs[nv++] = r;
-    if (nv < 2) return;
+    if (nv < 2 || sd_full_singles(s, rs, nv)) return;
     for (int k = 0; k < nv; k++) {
         int i = sd_find(s, rs[k], v);
         int p = sd_at(s, rs[k], i - 1), q = sd_at(s, rs[k], i + 1);
@@ -219,6 +227,7 @@ static void sd_redist(Sd *s, int r) {   // route r's length and load recomputed 
 // customer twice on a route. Returns 1 if a move was made.
 static int sd_inter(Sd *s, const int *rs, int n) {
     int N = s->N, Q = s->Q, *pos = s->pos;
+    if (sd_full_singles(s, rs, n)) return 0;
     for (int x = 0; x < n; x++) for (int y = 0; y < n; y++) {
         int r = rs[x], q = rs[y];
         if (r == q || !s->len[r] || !s->len[q]) continue;

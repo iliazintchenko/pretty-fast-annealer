@@ -8,12 +8,27 @@ no more iterations than its budget, a region's walk among them.
 Usage: PYTHONPATH=. python tests/test_sdvrp.py"""
 import itertools
 import os
+import time
 
 import numpy as np
 
 import pfa
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+
+
+def test_full_deliveries():
+    distance = np.array([[0., 1.], [1., 0.]])
+    for n, iters in ((100_000, 0), (20_000, 1)):
+        start = time.process_time()
+        out = pfa.anneal._sd_visits(distance, np.array([0, n]), 1, [], 1, 0., iters)
+        elapsed = time.process_time() - start
+        assert len(out) == n and all(r == {1: 1} for r in out)
+        print(f"{n} full deliveries, {iters} iterations in {elapsed:.4f}s")
+        assert elapsed < 1., elapsed
+
+
+test_full_deliveries()
 
 
 def length(seq, D):
