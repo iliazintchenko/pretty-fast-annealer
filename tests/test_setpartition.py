@@ -3,6 +3,8 @@ import itertools
 import os
 import subprocess
 import sys
+import time
+from unittest.mock import patch
 
 import numpy as np
 
@@ -69,7 +71,6 @@ assert len(outs) == 1, outs
 print("60 rows with cuts: the same run and books with the heap filled")
 # under cpu_limit the first dive runs even when the LP leaves none of its share (SETPART_LP_CPU of the limit): the root
 # here is followed by CPU spun past that share; its dive is the walks' first best (books "dive"), the later ones skipped
-import time
 import pfa.anneal as A
 rows, cost, _ = inst(60, 600)
 lp_root = A._lib.pfa_splp_root
@@ -90,6 +91,44 @@ finally:
     A._lib.pfa_splp_root = lp_root
 assert b["dive"] is not None and c > 0 and c <= b["dive"], (b["dive"], c)
 print(f"the first dive past the LP's share: {b['dive']}, the run {c}")
+
+# Advance the process clock past the whole budget as the root or a fractional tree node returns.
+# Neither the first dive nor the strong-branching children may start after that point.
+def end_after(phase):
+    solve = getattr(A._lib, phase)
+    now = time.process_time
+    calls = []
+
+    def last(*args):
+        v = solve(*args)
+        calls.append(v)
+        return v
+
+    with patch.object(A, "SETPART_CUT_ROUNDS", 0), patch.object(A._lib, phase, last), \
+            patch.object(time, "process_time", lambda: now() + (3 if calls else 0)), \
+            patch.object(A._lib, "pfa_splp_dive", wraps=A._lib.pfa_splp_dive) as dives:
+        b = {}
+        assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], cpu_limit=2, books=b) == (-1, None)
+    assert len(calls) == 1 and np.isfinite(calls[0]) and not b["proven"], (phase, calls, b)
+    if phase == "pfa_splp_root":
+        assert not dives.called and b["spent"] == 0, (dives.call_count, b)
+    print(phase, "stopped without another solve")
+
+
+end_after("pfa_splp_root")
+end_after("pfa_splp_node")
+
+# Subgradient iterations alone can consume the entire budget before the LP opens.
+g = np.random.default_rng(12)
+rows = [g.choice(10000, size=100, replace=False).tolist() for _ in range(800)]
+cost = g.integers(1, 500, 10000)
+t = time.process_time()
+c, x = pfa.setpartition(rows, cost, cpu_limit=.05, seed=1)
+elapsed = time.process_time() - t
+print("setpartition limit 0.05 cpu", elapsed)
+assert elapsed <= 1.01 * .05 + .02, elapsed
+assert x is None or all(x[r].sum() == 1 for r in rows), c
+
 assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], [1, 1, 1], num_steps=100_000) == (-1, None)   # an odd cycle
 c, x = pfa.setpartition([[0], [0, 1], [2]], [4, 1, 2], num_steps=100_000)
 assert c == 6 and x.tolist() == [1, 0, 1]

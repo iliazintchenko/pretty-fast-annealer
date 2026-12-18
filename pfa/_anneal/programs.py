@@ -68,7 +68,9 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     dive's cost), "spent", "log", "lanes", "proven" (True when the tree was searched whole: the best optimal, or no
     partition exists; the run then ends early).
     """
-    t0 = _entry_t0()   # the setup counts against cpu_limit
+    t0 = _entry_t0()
+    end = t0 + cpu_limit if cpu_limit else 0.0
+    expired = _end(cpu_limit, t0)
     from itertools import chain
     rows = [list(r) for r in rows]
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
@@ -85,12 +87,12 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         raise ValueError("costs must give one non-negative int per column")
     _check_budget(num_steps, seed, cpu_limit)
     m = len(rows)
+    del rows
     ri = np.repeat(np.arange(m, dtype=np.int64), ln)
-    pairs = np.sort(cj * m + ri)   # by column, then row, each once (a sort: np.unique hashes, slower on millions)
-    pairs = pairs[np.r_[True, pairs[1:] != pairs[:-1]]]
-    pc, pr = pairs // m, pairs % m
-    if len(pairs) != len(cj):
+    pairs = np.sort(cj * m + ri)
+    if (pairs[1:] == pairs[:-1]).any():
         raise ValueError("a column named twice in one row")
+    pc, pr = divmod(pairs, m)
     cnt = np.bincount(pc, minlength=n)
     used = np.flatnonzero(cnt)
     sig = {}   # columns with the same rows folded to the cheapest
@@ -98,6 +100,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     for j in used[np.argsort(c[used], kind="stable")]:
         sig.setdefault(pr[starts[j]:starts[j + 1]].tobytes(), j)
     K = np.sort(np.fromiter(sig.values(), dtype=np.int64, count=len(sig)))
+    del sig
 
     def csr(K):   # the columns K: (column offsets, their rows, row offsets, their columns, costs)
         pos = np.full(n, -1, dtype=np.int64)
@@ -105,48 +108,49 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         keep = pos[pc] >= 0
         kc_, kr = pos[pc[keep]], pr[keep]
         coff = np.concatenate([[0], np.cumsum(np.bincount(kc_, minlength=len(K)))]).astype(np.int64)
-        o = np.lexsort((kc_, kr))
+        o = np.argsort(kr, kind="stable")   # already in column order
         roff = np.concatenate([[0], np.cumsum(np.bincount(kr, minlength=m))]).astype(np.int64)
         return coff, np.ascontiguousarray(kr, dtype=np.int32), roff, np.ascontiguousarray(kc_[o], dtype=np.int32), np.ascontiguousarray(c[K], dtype=np.int64)
 
     coff, crow, roff, rcol, kc = csr(K)
-    unit = max(float(np.mean(kc / np.diff(coff))), 1.0)
-    S = SETPART_GRAIN   # the kernel's costs and weights in units of 1 / S
-    inc = max(int(round(SETPART_INC * unit * S)), 1)
-    if SETPART_DUALS:
-        u = _sp_duals(m, len(K), coff, crow, kc, max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow)))))
-        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
-    else:
-        w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
     kn = len(K)
     if books is not None:
         books["setpart"] = (m, n, kn)
     if (np.diff(roff) == 0).any():
         return -1, None
+    unit = max(float(np.mean(kc / np.diff(coff))), 1.0)
+    S = SETPART_GRAIN   # the kernel's costs and weights in units of 1 / S
+    inc = max(int(round(SETPART_INC * unit * S)), 1)
+    if SETPART_DUALS:
+        iters = max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow))))
+        u = _sp_duals(coff, crow, roff, rcol, kc, iters, end)
+        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
+    else:
+        w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
     goal, dive, lpv, hl, rc = None, None, None, None, None
     K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol   # the LP reads its arrays in place
     keep = np.ones(kn, dtype=bool)
-    if m <= SETPART_LP_ROWS:   # the LP and its dives (setpart.c): the best dive the first best, the bound the target
-        stop = t0 + SETPART_LP_CPU * cpu_limit if cpu_limit > 0 else None
-        left = (lambda: max(stop - time.process_time(), 1e-3)) if stop else (lambda: 0.0)
-        rest = (lambda: max(t0 + cpu_limit - time.process_time(), 1e-3)) if stop else (lambda: 0.0)   # the first dive's: the run's
+    stop = t0 + SETPART_LP_CPU * cpu_limit if end else 0.0
+    if m <= SETPART_LP_ROWS and (not stop or time.process_time() < stop):
         hl = _lib.pfa_splp_open(m, kn, roff, rcol, coff, crow, kc, int(seed), int(SETPART_CUTS * m), SETPART_CUT_ROUNDS,
                                 max(1, int(SETPART_CUT_PER * m)))
         out, xd = np.zeros(2), np.empty(kn, dtype=np.int32)
-        lb = _lib.pfa_splp_root(hl, kc, left(), out)
+        rc = np.empty(kn)
+        lb = _lib.pfa_splp_root(hl, kc, stop, out, rc)
         lpv = (float(lb), int(out[0]), int(out[1]))
-        rc = np.empty(kn); _lib.pfa_splp_rc(hl, kc, rc)
         if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
         for q in range(SETPART_DIVES if goal is not None else 0):
-            if q and stop and time.process_time() >= stop: break
-            if _lib.pfa_splp_dive(hl, 1 if q == 0 else SETPART_DIVE_TOP, int(seed) * 7919 + q, left() if q else rest(), xd):
+            until = stop if q else end   # the first dive may use the rest of the run
+            if until and time.process_time() >= until: break
+            if _lib.pfa_splp_dive(hl, SETPART_DIVE_TOP if q else 1, int(seed) * 7919 + q, until, xd):
                 e = int(kc[xd != 0].sum())
                 if dive is None or e < dive[0]: dive = (e, xd.copy())
                 if e <= goal: break
         if goal is None:
             _lib.pfa_splp_close(hl); hl = None
-    if dive is not None and dive[0] > goal:   # a partition holding column j costs at least the bound plus its reduced
-        keep = (rc <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)   # cost: those above the dive dropped
+    if dive is not None and dive[0] > goal and not expired():
+        # A partition holding j costs at least the bound plus j's reduced cost.
+        keep = (rc <= dive[0] - lb + 1e-6 * max(1.0, abs(lb))) | (dive[1] != 0)
         K, dive = K[keep], (dive[0], np.ascontiguousarray(dive[1][keep]))
         coff, crow, roff, rcol, kc = csr(K)
         kn = len(K)
@@ -162,8 +166,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
             fx = np.array([f for _, f in path if f >= 0], dtype=np.int32)
             bn = np.concatenate([ban[0]] + [np.asarray(b, dtype=np.int32) for b, _ in path])
             x = np.zeros(len(K0))
-            v = _lib.pfa_splp_node(hl, kc0, len(fx), fx, len(bn), np.ascontiguousarray(bn, dtype=np.int32),
-                                   max(cpu_limit - (time.process_time() - t0), 1e-3) if cpu_limit > 0 else 0.0,
+            v = _lib.pfa_splp_node(hl, kc0, len(fx), fx, len(bn), np.ascontiguousarray(bn, dtype=np.int32), end,
                                    max(lpv[1], m), ids.setdefault(path, len(ids)), ids[path[:-1]] if path else -1, x)
             nz = np.flatnonzero(x > 1e-6)
             return v, nz, x[nz]
@@ -173,6 +176,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
                 ps[s, j] += max(w - v, 0.0) / d; pn[s, j] += 1
 
         def node(path):
+            if expired():
+                return None
             v, nz, xz = pre.pop(path) if path in pre else lp(path)
             if path in par:
                 s, j, pv, d = par.pop(path); learn(s, j, pv, v, d)
@@ -202,6 +207,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
                 else:
                     w = []
                     for s, (kp, d) in enumerate(zip(kids, (1 - f[i], f[i]))):
+                        if expired():
+                            return None   # an incomplete branch cannot prove the bound
                         pre[kp] = lp(kp)
                         w.append(pre[kp][0]); learn(s, j, v, w[-1], d)
                     lo = min(w)
@@ -237,20 +244,26 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
                 ban[0] = np.flatnonzero(rc > b - 1 - lb + tol).astype(np.int32)
             return b
         return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
-                           done=lambda: proven.__setitem__(0, True), end=_end(cpu_limit, t0))]
+                           done=lambda: proven.__setitem__(0, True), end=expired)]
 
     walk = (m, kn, roff, rcol, coff, crow, kc * S, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024),
-            int(SETPART_TARGET * 1024), int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]))
-    cp = _SetpartSubset(walk, kc, np.random.default_rng(seed), None if hl is None else tree, hl, proven)
-    cp.first = (float(dive[0]), dive[1], 0) if dive is not None else (np.inf, None, 0)
-    log = {}
-    xb = _run(subset=kn, cost=cp, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=log)
+            int(SETPART_TARGET * 1024), int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), end)
+    eb, xb = dive if dive is not None else (np.inf, None)
+    if expired():
+        if hl is not None:
+            _lib.pfa_splp_close(hl)
+        log = dict(spent=0, log=[], lanes=None)
+    else:
+        cp = _SetpartSubset(walk, kc, np.random.default_rng(seed), None if hl is None else tree, hl, proven)
+        cp.first = (float(eb), xb, 0)
+        log = {}
+        xb = _run(subset=kn, cost=cp, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=log)
+        eb = cp.result
     if books is not None:
         books.update(lp=lpv, dive=None if dive is None else dive[0], spent=log["spent"], log=log["log"],
                      lanes=log["lanes"], proven=proven[0])
     if xb is None:
         return -1, None
-    eb = cp.result
     x = np.zeros(n, dtype=np.int32)
     x[K[np.asarray(xb) != 0]] = 1
     cov = np.bincount(pr[x[pc] != 0], minlength=m)   # the check: every row covered once
@@ -299,18 +312,20 @@ class _SetpartSubset(_Subset):
 
 
 
-def _sp_duals(m, n, coff, crow, c, iters):
+def _sp_duals(coff, crow, roff, rcol, c, iters, end):
     """Lagrangian multipliers of the rows of a set partitioning (each row = 1): subgradient steps on
     L(u) = sum u + sum_j min(0, c_j - u(rows of j)), from u_r the least c_j / |j| through r, the step toward 2 per cent
     above the best L, halved after 20 steps without a higher L. Returns the best u found."""
-    size = np.diff(coff)
-    col = np.repeat(np.arange(n), size)
-    ratio = c / size
-    u = np.full(m, np.inf)
-    np.minimum.at(u, crow, ratio[col])
+    from scipy.sparse import csr_matrix
+    # The gradient counts selected columns per row. Keep the column sums in their original reduction order.
+    rows = csr_matrix((np.ones(len(rcol)), rcol, roff), shape=(len(roff) - 1, len(c)))
+    ratio = c / np.diff(coff)
+    u = np.minimum.reduceat(ratio[rcol], roff[:-1])
     best, ub, lam, idle = -np.inf, u.copy(), 2.0, 0
     for _ in range(iters):
-        rc = c - np.add.reduceat(u[crow], coff[:-1])
+        if end and time.process_time() >= end:
+            break
+        rc = c - np.add.reduceat(u.take(crow), coff[:-1])
         L = float(u.sum() + np.minimum(rc, 0).sum())
         if L > best + 1e-9:
             best, ub, idle = L, u.copy(), 0
@@ -318,7 +333,7 @@ def _sp_duals(m, n, coff, crow, c, iters):
             idle += 1
             if idle >= 20:
                 lam, idle = lam / 2, 0
-        gr = 1.0 - np.bincount(crow, weights=(rc < 0)[col].astype(np.float64), minlength=m)
+        gr = 1.0 - rows @ (rc < 0)
         nn = float(gr @ gr)
         if nn == 0 or lam < 1e-4:
             break

@@ -22,6 +22,7 @@ typedef struct {
     int32_t *x, *cov, *U, *upos, *bx, *mark, *ej;
     uint32_t stamp;
     uint64_t rng, work, step, last;
+    WorkClock clock;
 } SetPart;
 
 static void sp_out(SetPart *P, int r) { P->cov[r] = -1; P->upos[r] = P->nu; P->U[P->nu++] = r; }
@@ -86,8 +87,9 @@ static void sp_restore(SetPart *P) {   // the walk back to the best partition
 // rows' starting weights, inc their rise, smooth (steps) and rho (/1024) their scaling, stall the restart, tt and ttd the tabu
 void *pfa_sp_open(int m, int n, const int64_t *roff, const int32_t *rcol, const int64_t *coff, const int32_t *crow,
                   const int64_t *c, const int64_t *w0, int64_t inc, int64_t smooth, int64_t rho, int64_t target, int64_t stall, int64_t tt, int64_t ttd,
-                  uint64_t seed) {
+                  double end, uint64_t seed) {
     SetPart *P = calloc(1, sizeof(SetPart));
+    P->clock.end = end;
     P->m = m; P->n = n; P->roff = roff; P->rcol = rcol; P->coff = coff; P->crow = crow; P->c = c;
     P->inc = inc; P->smooth = smooth; P->rho = rho; P->target = target; P->stall = stall; P->tt = tt; P->ttd = ttd; P->rng = seed;
     P->w = malloc(sizeof(int64_t) * m); P->v = malloc(sizeof(int64_t) * n); P->tabu = calloc(n, sizeof(int64_t));
@@ -112,13 +114,14 @@ uint64_t pfa_sp_work(void *p) { return ((SetPart *)p)->work; }
 int64_t pfa_sp_slice(void *p, uint64_t left) {
     SetPart *P = p;
     uint64_t end = P->work + left;
-    while (P->work < end) {
+    while (P->work < end && !work_late(&P->clock, P->work)) {
         P->step++;
         if (P->nbest > 0 && P->step - P->last > (uint64_t)P->stall) sp_restore(P);
         int r = P->nu > 0 ? P->U[split_next(&P->rng) % (uint64_t)P->nu] : (int)(split_next(&P->rng) % (uint64_t)P->m);
         int pick = -1, ties = 0;
         int64_t bd = INT64_MAX, st = (int64_t)P->step;
         for (int64_t q = P->roff[r]; q < P->roff[r + 1]; q++) {
+            if (!(q & 1023) && work_late(&P->clock, P->work)) return P->best;
             int j = P->rcol[q];
             if (P->x[j]) continue;
             if (++P->stamp == 0) { memset(P->mark, 0, sizeof(int32_t) * P->n); P->stamp = 1; }
@@ -187,7 +190,6 @@ int pfa_sp_take(void *p, const int32_t *x, int64_t e) {
 // feasible and the dual simplex goes on from there.
 // pfa_splp_*().
 #include <math.h>
-#include <time.h>
 
 #define SPL_REFAC 64
 
@@ -465,12 +467,12 @@ static int spl_row(SpLP *L) {
 // the dual simplex over all columns and cut slacks until x_B is within its bounds: the row of the largest
 // infeasibility squared over its weight leaves (dual steepest edge); 0 done, 1 out of time, 2 infeasible (its row a
 // proof), -1 numerical trouble
-static int spl_dual(SpLP *L, clock_t end) {
+static int spl_dual(SpLP *L, double end) {
     int n = L->n;
     if (L->dstale) spl_duals(L);
     for (;;) {
         int m = L->m;
-        if ((end && (L->piv & 63) == 0 && clock() > end) || (L->plim && L->piv >= L->plim)) return 1;
+        if ((end && cpu_now() >= end) || (L->plim && L->piv >= L->plim)) return 1;
         int r = -1; double worst = 0;
         for (int i = 0; i < m; i++) {
             double v = L->xb[i], inf = v < 0 ? -v : spl_zero(L, L->head[i]) ? v : 0;
@@ -524,11 +526,11 @@ static int spl_dual(SpLP *L, clock_t end) {
 
 // the primal simplex over the columns not banned and the cut slacks (x_B feasible); 0 optimal, 1 out of time, -1
 // numerical trouble
-static int spl_primal(SpLP *L, clock_t end) {
+static int spl_primal(SpLP *L, double end) {
     int n = L->n;
     for (;;) {
         int m = L->m;
-        if ((end && (L->piv & 63) == 0 && clock() > end) || (L->plim && L->piv >= L->plim)) return 1;
+        if ((end && cpu_now() >= end) || (L->plim && L->piv >= L->plim)) return 1;
         int q = -1; double dq = -1e-9;
         for (int t = 0; t < L->nw; t++) {
             int j = L->W[t];
@@ -578,7 +580,7 @@ static int spl_primal(SpLP *L, clock_t end) {
     }
 }
 
-static int spl_solve(SpLP *L, clock_t end) {   // 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
+static int spl_solve(SpLP *L, double end) {   // 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
     for (int round = 0; round < 50; round++) {
         int st = spl_dual(L, end);
         if (st) return st;
@@ -632,7 +634,7 @@ static void spl_mwc(const uint64_t *adj, const double *w, uint64_t P, uint64_t R
 // this round, largest first, the clique of largest value among the 64 largest fractional columns it meets (a search
 // of at most 4096 calls), lifted by the 256 columns of least reduced cost meeting all, each meeting the lifted before
 // it; returns how many were added (-1 when the LU fails)
-static int spl_separate(SpLP *L) {
+static int spl_separate(SpLP *L, double end) {
     int n = L->n, ns = 0, added = 0;
     double *S = L->dv;
     for (int r = 0; r < L->m; r++) {
@@ -643,6 +645,7 @@ static int spl_separate(SpLP *L) {
     for (int t = 0; t < ns; t++) L->sd[(int)S[2 * t + 1]] = 0;
     int nb[64]; double w[64]; uint64_t adj[64];
     for (int s = 0; s < ns && added < L->per && L->m < L->cap; s++) {
+        if (end && cpu_now() >= end) break;   // finish the basis for the cuts already added
         int j0 = (int)S[2 * s + 1], k = 0;
         if (L->sd[j0]) continue;
         for (int t = 0; t < ns && k < 64; t++) {
@@ -707,14 +710,14 @@ static int spl_separate(SpLP *L) {
 
 // up to L->rounds rounds of cuts, each until the LP's value gains less than 1e-4 of it, the LP solved again from the
 // basis; the solve's status
-static int spl_cuts(SpLP *L, clock_t end) {
+static int spl_cuts(SpLP *L, double end) {
     double last = -INFINITY;
     for (int t = 0; t < L->rounds && L->m < L->cap; t++) {
         double z = 0;
         for (int i = 0; i < L->m; i++) z += L->y[i];
         if (z < last + 1e-4 * fabs(z)) break;
         last = z;
-        int a = spl_separate(L);
+        int a = spl_separate(L, end);
         if (a < 0) return -1;
         if (!a) break;
         int st = spl_solve(L, end);
@@ -787,12 +790,13 @@ void pfa_splp_close(void *p) {
 
 // the Lagrangian bound of the prices now on the true costs over the columns not banned: sum y + sum min(0, c_j -
 // y(rows of j)) + sum over cuts min(0, -y_k), valid for any prices as every x_j and slack lies in [0, 1]
-static double spl_bound(const SpLP *L, const int64_t *cost) {
+static double spl_bound(const SpLP *L, const int64_t *cost, double *rc) {
     double lb = 0;
     for (int r = 0; r < L->m; r++) lb += L->y[r] - (r >= L->m0 && L->y[r] > 0 ? L->y[r] : 0);
     for (int j = 0; j < L->n; j++) {
         if (L->ban[j]) continue;
         double d = (double)cost[j] - spl_dot(L, L->y, j);
+        if (rc) rc[j] = d;
         if (d < 0) lb += d;
     }
     return lb;
@@ -804,24 +808,17 @@ static int spl_back(SpLP *L) {   // the root's basis and weights again; 0 when i
     return spl_factor(L);
 }
 
-// the root LP and its cut rounds within `secs` of CPU (0: no limit); its basis kept for the dives. Returns the
-// Lagrangian bound of its prices on the true costs (valid for any prices), -inf when the LP is not solved; out: the
-// pivots, the cuts
-double pfa_splp_root(void *p, const int64_t *cost, double secs, double *out) {
+// Root LP and cuts until the absolute process CPU deadline (0: unlimited). Keep the basis for dives.
+// Return the true-cost bound and reduced costs, or -inf if unsolved. Report pivots and cuts in out.
+double pfa_splp_root(void *p, const int64_t *cost, double end, double *out, double *rc) {
     SpLP *L = p;
-    clock_t end = secs > 0 ? clock() + (clock_t)(secs * CLOCKS_PER_SEC) : 0;
     int st = spl_solve(L, end);
-    if (st == 0 && spl_cuts(L, end) == -1) spl_factor(L);   // cuts kept even when not solved again
+    if (!st && spl_cuts(L, end) == -1 && !spl_factor(L)) st = -1;
     out[0] = (double)L->piv; out[1] = L->nc;
+    if (st) return -INFINITY;
     memcpy(L->rhead, L->head, sizeof(int32_t) * L->m); memcpy(L->rpos, L->pos, sizeof(int32_t) * (L->n + L->m));
     memcpy(L->rdse, L->dse, sizeof(double) * L->m);
-    return st != 0 ? -INFINITY : spl_bound(L, cost);
-}
-
-// the reduced costs on the true costs at the prices now
-void pfa_splp_rc(void *p, const int64_t *cost, double *d) {
-    SpLP *L = p;
-    for (int j = 0; j < L->n; j++) d[j] = (double)cost[j] - spl_dot(L, L->y, j);
+    return spl_bound(L, cost, rc);
 }
 
 static void spl_fix(SpLP *L, int j) {   // x_j = 1: the other columns through its rows banned
@@ -835,12 +832,12 @@ static void spl_fix(SpLP *L, int j) {   // x_j = 1: the other columns through it
 }
 
 // a dive from the root LP: the columns at 1 fixed, else one drawn among the `top` largest (top 1: the largest),
-// the LP solved again from its basis, until every row is fixed; within `secs` of CPU (0: no limit). Returns 1 with
+// the LP solved again from its basis until every row is fixed or the CPU deadline is reached. Returns 1 with
 // the partition in x (1 on its columns), 0 when a dive's LP is infeasible or out of time.
-int pfa_splp_dive(void *p, int top, uint64_t seed, double secs, int32_t *x) {
+int pfa_splp_dive(void *p, int top, uint64_t seed, double end, int32_t *x) {
     SpLP *L = p;
     int m = L->m, n = L->n;
-    clock_t end = secs > 0 ? clock() + (clock_t)(secs * CLOCKS_PER_SEC) : 0;
+    if (end && cpu_now() >= end) return 0;
     memset(L->ban, 0, n); memset(L->fix, 0, n); memset(L->fixr, 0, m);
     if (!spl_back(L)) return 0;
     uint64_t s = seed;
@@ -899,14 +896,14 @@ static int spl_load(SpLP *L, int64_t id) {
 // a node of the tree, id `id` (from 0), its parent's `parent` (-1 at the root): the columns fx[0 .. nf) at 1 (the
 // others through their rows banned) and bn[0 .. nb) at 0, the LP solved again from the parent's basis (the present
 // one when the parent was the last node solved; the root LP's when the parent's is not kept, or that fails or passes
-// `pivots`) within `secs` of CPU (0: no limit) and `pivots` pivots a try; the basis then kept by its id. Returns the
+// `pivots`) until the CPU deadline and at most `pivots` pivots a try; the basis then kept by its id. Returns the
 // Lagrangian bound of its prices on the true costs over the columns not banned (inf when infeasible, -inf when not
 // solved); x: the LP's value of each column.
-double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, int nb, const int32_t *bn, double secs,
+double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, int nb, const int32_t *bn, double end,
                      int64_t pivots, int64_t id, int64_t parent, double *x) {
     SpLP *L = p;
     int n = L->n, m = L->m;
-    clock_t end = secs > 0 ? clock() + (clock_t)(secs * CLOCKS_PER_SEC) : 0;
+    if (end && cpu_now() >= end) return -INFINITY;
     if (!L->bk) {   // the store: 8192 bases, fewer when larger than 64 MB
         L->bk = (int)(((int64_t)1 << 26) / (8 * (int64_t)m) < 8192 ? ((int64_t)1 << 26) / (8 * (int64_t)m) : 8192);
         L->bh = malloc(sizeof(int32_t) * L->bk * m); L->bw = malloc(sizeof(float) * L->bk * m);
@@ -925,7 +922,7 @@ double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, in
     L->last = -1;
     L->plim = L->piv + pivots;
     int st = ok ? spl_solve(L, end) : -1;
-    if (st == -1 || (st == 1 && L->piv >= L->plim)) {   // trouble or too long: once more from the root's basis
+    if ((st == -1 || (st == 1 && L->piv >= L->plim)) && (!end || cpu_now() < end)) {
         L->plim = L->piv + pivots;
         st = spl_back(L) ? spl_solve(L, end) : -1;
     }
@@ -937,5 +934,5 @@ double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, in
     for (int r = 0; r < m; r++) { L->bh[(int64_t)s * m + r] = L->head[r]; L->bw[(int64_t)s * m + r] = (float)L->dse[r]; }
     memset(x, 0, sizeof(double) * n);
     for (int r = 0; r < L->m; r++) if (L->head[r] < n) x[L->head[r]] = L->xb[r];
-    return spl_bound(L, cost);
+    return spl_bound(L, cost, NULL);
 }
