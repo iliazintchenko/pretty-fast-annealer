@@ -26,7 +26,7 @@
 #define MS_NONE UINT32_MAX
 
 typedef struct {
-    uint32_t n, m, mall, nh;       // variables, clauses in use (hard first), clauses in all, hard clauses
+    uint32_t n, m, nh;             // variables, clauses in use (hard first), hard clauses
     const int32_t *off, *lits;     // clauses as literal ranges: lits[off[c]..off[c+1]), a literal 2v + negated
     const int64_t *w;              // original weights, 0 for hard
     int32_t *voff;                 // per variable the range of occurrences in vcl (CSR), in clause order
@@ -38,8 +38,8 @@ typedef struct {
     uint32_t *brk;                 // per variable the hard clauses it alone satisfies (ms_prob's break count)
     int64_t *score;
     uint32_t *dec, *decpos, ndec;                   // positive-score variables
-    uint32_t *fh, *fhpos, nfh;                      // falsified hard clauses
-    uint32_t *fs, *fspos, nfs;                      // falsified soft clauses
+    uint32_t *fh, nfh, *fs, nfs;                    // falsified hard and soft clauses
+    uint32_t *fpos;                                 // position of each false clause in its list, hard for c < nh
     uint32_t *hw, *hwpos, nhw;                      // soft clauses of raised weight (non-partial only)
     // the soft rise kept lazily (weighted partial, ms_rise) while the soft clauses the eager rises visit outnumber the
     // occurrences the flips visit MS_LAZY-fold (sv, fo): a soft clause's weight is cw + rises * tuned; a variable's
@@ -86,7 +86,7 @@ typedef struct {
     double *cscore; uint32_t *ctimes; uint32_t sel[54]; uint64_t ltimes, pre_cost;   // the bandit
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
     // the fold (ms_fold, opened by ms_fold_open): its arrays, the state each try ends in (kept), the copies made
-    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int keep, kept_set, f_skipped; uint64_t kept_copies, f_scan, f_work;
+    PfaFold *F; int32_t *fdv; int64_t *fgain; uint8_t *fbad, *kept; int kept_set, f_skipped; uint64_t kept_copies, f_scan, f_work;
     uint32_t *fstamp;              // per clause, the fold's pass that read it last (pfa_fold_term_once)
 } MS;
 
@@ -285,7 +285,7 @@ static void ms_init_weights(MS *S, uint64_t avg) {
 }
 
 static void ms_update_scores(MS *S, uint32_t c, int64_t inc) {
-    if (S->fspos[c] != MS_NONE) {
+    if (S->cl[c].nsat == 0) {
         for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t v = ms_var(S->lits[p]); S->score[v] += inc; ms_dec_add(S, v); }
     } else if (S->cl[c].nsat == 1) { uint32_t v = S->cl[c].satx; S->score[v] -= inc; ms_dec_del(S, v); }
 }
@@ -386,7 +386,7 @@ static void ms_update_weights(MS *S) {
         MS_WORK(S, SOFT, (uint64_t)S->nhw);
         for (long i = 0; i < (long)S->nhw; i++) {
             uint32_t c = S->hw[i];
-            if (S->fspos[c] == MS_NONE) {
+            if (S->cl[c].nsat != 0) {
                 S->cw[c] -= dec;
                 if (S->cw[c] < dec) { ms_ldel(c, S->hw, S->hwpos, &S->nhw); i--; }
                 if (S->cl[c].nsat == 1) { uint32_t v = S->cl[c].satx; S->score[v] += (int64_t)dec; ms_dec_add(S, v); }
@@ -414,7 +414,6 @@ static void ms_init_algo(MS *S) {
     for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; S->brk[v] = 0; }
     if (S->lazy) for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = S->rises; }
     for (uint32_t c = 0; c < S->m; c++) {
-        S->fhpos[c] = S->fspos[c] = MS_NONE;
         uint32_t k = 0, x = 0;
         for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { k++; x ^= ms_var(S->lits[p]); }
         S->cl[c].nsat = k; S->cl[c].satx = x;
@@ -422,8 +421,8 @@ static void ms_init_algo(MS *S) {
         if (k == 1) { S->score[x] -= cs; ms_kr(S, x, c, 1, S->lazy); if (ms_hard(S, c)) S->brk[x]++; }
         else if (k == 0) {
             for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { S->score[ms_var(S->lits[p])] += cs; ms_ka(S, ms_var(S->lits[p]), c, 1, S->lazy); }
-            if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fhpos, &S->nfh);
-            else { ms_ladd(c, S->fs, S->fspos, &S->nfs); S->cost += (uint64_t)S->w[c]; }
+            if (ms_hard(S, c)) ms_ladd(c, S->fh, S->fpos, &S->nfh);
+            else { ms_ladd(c, S->fs, S->fpos, &S->nfs); S->cost += (uint64_t)S->w[c]; }
         }
     }
     for (uint32_t v = 0; v < S->n; v++) ms_dec_add(S, v);
@@ -531,8 +530,8 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
                 S->score[v] -= cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 0, lazy); S->score[u] -= cs; ms_dec_del(S, u); ms_class(S, u, lazy); }
                 ms_kr(S, v, c, 1, lazy);
-                if (ms_hard(S, c)) { S->brk[v]++; ms_ldel(c, S->fh, S->fhpos, &S->nfh); }
-                else { S->cost -= (uint64_t)S->w[c]; ms_ldel(c, S->fs, S->fspos, &S->nfs); }
+                if (ms_hard(S, c)) { S->brk[v]++; ms_ldel(c, S->fh, S->fpos, &S->nfh); }
+                else { S->cost -= (uint64_t)S->w[c]; ms_ldel(c, S->fs, S->fpos, &S->nfs); }
             } else if (k->nsat == 2) {
                 uint32_t u = k->satx ^ v; ms_due(S, u, lazy); ms_kr(S, u, c, 0, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy);
                 if (ms_hard(S, c)) S->brk[u]--;
@@ -545,8 +544,8 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
             } else if (k->nsat == 0) {
                 ms_kr(S, v, c, 0, lazy); S->score[v] += cs; scan += (uint64_t)(S->off[c + 1] - S->off[c]);
                 for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) { uint32_t u = ms_var(S->lits[p]); ms_due(S, u, lazy); ms_ka(S, u, c, 1, lazy); S->score[u] += cs; ms_dec_add(S, u); ms_class(S, u, lazy); }
-                if (ms_hard(S, c)) { S->brk[v]--; ms_ladd(c, S->fh, S->fhpos, &S->nfh); }
-                else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fspos, &S->nfs); }
+                if (ms_hard(S, c)) { S->brk[v]--; ms_ladd(c, S->fh, S->fpos, &S->nfh); }
+                else { S->cost += (uint64_t)S->w[c]; ms_ladd(c, S->fs, S->fpos, &S->nfs); }
             }
         }
     }
@@ -562,7 +561,7 @@ static inline int ms_stop(const MS *S) {
 
 static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights
     if (S->stamp) memset(S->stamp, 0, S->n * sizeof(uint64_t));
-    if (S->cscore) { for (uint32_t c = 0; c < S->m; c++) { S->cscore[c] = 1.0; S->ctimes[c] = 0; } S->ltimes = 0; }
+    if (S->cscore) { for (uint32_t c = S->nh; c < S->m; c++) { S->cscore[c] = 1.0; S->ctimes[c] = 0; } S->ltimes = 0; }
 }
 
 // nsms_params: the reference's settings by the instance's kind
@@ -649,7 +648,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
                    long max_flips, uint64_t seed, uint8_t *best_out, const uint8_t *init, int spb,
                    void (*on_best)(void *, int64_t), void *on_ctx) {
     MS *S = calloc(1, sizeof *S); S->on_best = on_best; S->on_ctx = on_ctx;
-    S->n = (uint32_t)n; S->m = S->mall = (uint32_t)m; S->nh = (uint32_t)nh; S->off = off; S->lits = lits; S->w = w;
+    S->n = (uint32_t)n; S->m = (uint32_t)m; S->nh = (uint32_t)nh; S->off = off; S->lits = lits; S->w = w;
     S->t0 = wall_now(); S->max_flips = (uint64_t)max_flips;
     S->cap_flips = S->max_flips;
     S->rng = (seed << 1) | 1;
@@ -673,12 +672,13 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     S->voff[0] = 0;
     S->val = calloc(n, 1); S->best = best_out;
     if (init) { memcpy(S->val, init, n); S->init_set = 1; }
-    S->cw = malloc(m * sizeof(uint64_t)); S->tuned = malloc(m * sizeof(uint64_t));
+    S->cw = malloc(m * sizeof(uint64_t));
+    if (!nh || S->weighted) S->tuned = malloc(m * sizeof(uint64_t));
     S->cl = malloc(m * sizeof *S->cl); S->brk = calloc(n, sizeof(uint32_t));
     S->score = malloc(n * sizeof(int64_t));
     S->dec = malloc(n * sizeof(uint32_t)); S->decpos = malloc(n * sizeof(uint32_t));
-    S->fh = malloc(m * sizeof(uint32_t)); S->fhpos = malloc(m * sizeof(uint32_t));
-    S->fs = malloc(m * sizeof(uint32_t)); S->fspos = malloc(m * sizeof(uint32_t));
+    S->fh = malloc(nh * sizeof(uint32_t)); S->fs = malloc((m - nh) * sizeof(uint32_t));
+    S->fpos = malloc(m * sizeof(uint32_t));
     S->flips = calloc(n, sizeof(uint64_t));
     if (!nh) {
         S->hw = malloc(m * sizeof(uint32_t)); S->hwpos = malloc(m * sizeof(uint32_t));
@@ -761,11 +761,9 @@ static uint64_t ms_fold(MS *S, uint8_t *a, const uint8_t *b, int b_state, uint64
     return won;
 }
 static void ms_fold_open(MS *S) {   // the loop has a fold move: the arrays, and every try's end state kept for it
-    if (S->F) return;
     S->F = pfa_fold_new((int32_t)S->n);
     S->fdv = malloc(S->n * sizeof *S->fdv); S->fgain = malloc(S->n * sizeof *S->fgain); S->fbad = malloc(S->n); S->kept = malloc(S->n);
-    S->fstamp = calloc(S->mall, sizeof *S->fstamp);
-    S->keep = 1;
+    S->fstamp = calloc(S->m, sizeof *S->fstamp);
 }
 
 static int ms_hit(const MS *S, int64_t target) { return S->status != 3 && (int64_t)S->best_cost <= target; }
@@ -819,7 +817,7 @@ static void ms_go(MS *S, uint64_t budget, uint64_t work_end, double until, int64
         { int u = ms_update_result(S, S->nfh > 0); S->skip |= u; S->own |= u; }
         if (ms_hit(S, target)) return;
         if (S->f < S->max_flips && !ms_done(S)) return;   // stopped inside the try
-        if (S->keep) { memcpy(S->kept, S->val, S->n); S->kept_set = 1; S->kept_copies++; }   // the try's end state, for the loop's fold move
+        if (S->F) { memcpy(S->kept, S->val, S->n); S->kept_set = 1; S->kept_copies++; }   // the try's end state, for the loop's fold move
         S->wo = S->own ? 0 : S->wo + 1; S->tries++; S->in_try = 0;   // only the try's own improvement resets the length
     }
 }
@@ -862,7 +860,7 @@ static void ms_close(MS *S) {
     free(S->score); free(S->decpos);
     free(S->cw); free(S->cl); free(S->brk); free(S->pw);
     free(S->vcl);
-    free(S->dec); free(S->fh); free(S->fhpos); free(S->fs); free(S->fspos); free(S->hw); free(S->hwpos); free(S->flips);
+    free(S->dec); free(S->fh); free(S->fs); free(S->fpos); free(S->hw); free(S->hwpos); free(S->flips);
     free(S->un); free(S->unpos); free(S->unit); free(S->upos); free(S->prevdec); free(S->cnl);
     free(S);
 }
