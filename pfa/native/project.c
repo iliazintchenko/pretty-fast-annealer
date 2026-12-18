@@ -33,7 +33,12 @@
 // the cells it wrote; no relaxed decodes (slack 0).
 // Modes (ms: CSR into mdur, mreq, mnr; NULL: one each): every list carries a mode per activity (Hartmann's encoding),
 // the decoders reading its durations and requests; a child's modes one-point from its parents by activity, each
-// activity's mode redrawn with probability pmut, then walked to no nonrenewable excess (pj_repair), else the mother's.
+// activity's mode redrawn with probability pmut, then walked to no nonrenewable excess (pj_repair), else the mother's;
+// while the best schedule ends at the critical path of its own modes (pj_bound), a share `cut` (pfa_project_cut) of
+// the children's modes, and of the initial lists', then walked by cut moves on the critical path of the modes
+// (pj_cut: a minimum cut of the zero-float network at least added nonrenewable use made shorter, the stock restored
+// off the path), each move shortening that path by one or more; the share halved for each walked list in a row that
+// decodes above the best (pj_cut_due, pj_cut_kept).
 // The loop's state is then the list followed by the modes.
 // Time lags (lag: n x n, NULL none): lag[a * n + b] the least S_b - S_a over every path of the generalized
 // precedences (PJ_NOLAG: no path), the list's arcs those of positive lag. The SGS puts an activity at its earliest
@@ -356,6 +361,8 @@ typedef struct {
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
     double drop;                                // a child's first decode above the worst by this share: dropped before FBI
     int *M, *D, *R, *tM, *tD, *tR, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
+    double cut; int *hd, *tl, *cheap, *m2, *fh, *fn, *ft, *fq, *seen; long *fc, *u2; unsigned char *fx;   // pj_cut's
+    int cbest, cbound, walked, cfail; long copp, cnext;   // pj_bound's cache; pj_cut_due's and pj_cut_kept's count
 } PjGA;
 
 // list i's durations and requests from its modes, made the decoders' own
@@ -403,8 +410,162 @@ static int pj_repair(PjGA *g, int *m) {
     return ex <= 0;
 }
 
+// The critical path of modes m on the precedence arcs alone: each activity's head into hd (the longest path to its
+// start) and tail into tl (from its finish to the end); the length returned. The labels are topological. Not counted.
+static int pj_path(PjGA *g, const int *m) {
+    PjP *p = &g->p; int n = p->n, cp = 0, *h = g->hd, *t = g->tl;
+    for (int a = 0; a < n; a++) {
+        int x = 0;
+        for (int e = p->ps[a]; e < p->ps[a + 1]; e++) { int b = p->pl[e], v = h[b] + p->mdur[m[b]]; if (v > x) x = v; }
+        h[a] = x;
+    }
+    for (int a = n - 1; a >= 0; a--) {
+        int x = 0;
+        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) { int b = p->sl[e], v = p->mdur[m[b]] + t[b]; if (v > x) x = v; }
+        t[a] = x;
+        if (h[a] + p->mdur[m[a]] + x > cp) cp = h[a] + p->mdur[m[a]] + x;
+    }
+    return cp;
+}
+
+static int pj_heads(PjGA *g, const int *m) {   // pj_path, counted
+    g->p.work += 2L * (g->p.n + g->p.ps[g->p.n]);
+    return pj_path(g, m);
+}
+
+// whether the best schedule so far ends at the critical path of its own modes (the resources do not lengthen it, so
+// only other modes can shorten it); read again only when the best has changed, not counted
+static int pj_bound(PjGA *g) {
+    if (g->best != g->cbest) { g->cbest = g->best; g->cbound = g->best == pj_path(g, g->bestM); }
+    return g->cbound;
+}
+
+static void pj_edge(PjGA *g, int *ne, int a, int b, long c) {   // the arc a -> b of capacity c and its reverse (e ^ 1)
+    int e = (*ne)++; g->ft[e] = b; g->fc[e] = c; g->fn[e] = g->fh[a]; g->fh[a] = e;
+    e = (*ne)++; g->ft[e] = a; g->fc[e] = 0; g->fn[e] = g->fh[b]; g->fh[b] = e;
+}
+
+// The maximum flow from s to t over the arcs (fh, fn, ft, fc: residual capacities), by shortest augmenting paths,
+// stopped once it reaches lim; seen[v] != -2 then marks the nodes the last search reached (below lim: the source's
+// side of a minimum cut).
+static long pj_flow(PjGA *g, int nv, int s, int t, long lim) {
+    long f = 0; int *q = g->fq, *pe = g->seen;
+    for (;;) {
+        for (int v = 0; v < nv; v++) pe[v] = -2;
+        int qh = 0, qt = 0; q[qt++] = s; pe[s] = -1;
+        while (qh < qt && pe[t] == -2) {
+            int v = q[qh++];
+            for (int e = g->fh[v]; e >= 0; e = g->fn[e]) if (g->fc[e] > 0 && pe[g->ft[e]] == -2) { pe[g->ft[e]] = e; q[qt++] = g->ft[e]; }
+        }
+        g->p.work += nv + qt;
+        if (pe[t] == -2 || f >= lim) return f;
+        long b = lim;
+        for (int v = t; v != s; v = g->ft[pe[v] ^ 1]) if (g->fc[pe[v]] < b) b = g->fc[pe[v]];
+        for (int v = t; v != s; v = g->ft[pe[v] ^ 1]) { g->fc[pe[v]] -= b; g->fc[pe[v] ^ 1] += b; }
+        f += b;
+    }
+}
+
+#define PJ_CUT_INF (1L << 40)
+#define PJ_CUT_TRIES 4     // a descent ends after this many failed moves in a row (the first undrawn, then drawn)
+#define PJ_CUT_NOISE 200   // the drawn part of a capacity, in units of 1e-4 of a stock
+
+// One cut move on modes m (nonrenewable use u, within the stock): the critical network of m (the activities of zero
+// float, the arcs with none) cut at least added use: an activity's capacity the cheapest of its shorter modes (its
+// added use over each stock, summed, in units of 1e-4; one more, plus a draw below `noise`), unbounded when none is
+// shorter; every activity of a minimum cut to that mode, then the stock restored by the walk of least excess (ties
+// drawn) over the other activities' changes whose path stays below the critical path, heads and tails redone after
+// each. 1 with m and u changed when the stock holds (every path then shorter than the critical path was) and each
+// renewable resource's work (durations times requests) fits its capacity over the new critical path; else 0, m and u
+// as they were.
+static int pj_cut_move(PjGA *g, int *m, long *u, int noise) {
+    PjP *p = &g->p; int n = p->n, Kn = p->Kn, cp = pj_heads(g, m), *h = g->hd, *t = g->tl, ne = 0, s = 2 * n, z = 2 * n + 1;
+    for (int v = 0; v < 2 * n + 2; v++) g->fh[v] = -1;
+    for (int a = 0; a < n; a++) {
+        int d = p->mdur[m[a]];
+        g->cheap[a] = -1;
+        if (h[a] + d + t[a] != cp) continue;
+        double bc = 1e300;
+        for (int q = p->ms[a]; q < p->ms[a + 1]; q++) {
+            if (p->mdur[q] >= d) continue;
+            double c = 0;
+            for (int k = 0; k < Kn; k++) c += (double)(p->mnr[(long)q * Kn + k] - p->mnr[(long)m[a] * Kn + k]) / (p->stock[k] > 0 ? p->stock[k] : 1);
+            if (c < bc) { bc = c; g->cheap[a] = q; }
+        }
+        pj_edge(g, &ne, 2 * a, 2 * a + 1, g->cheap[a] < 0 ? PJ_CUT_INF : (long)(1e4 * (bc > 0 ? bc : 0)) + 1 + (noise ? pj_below(p, noise) : 0));
+        if (h[a] == 0) pj_edge(g, &ne, s, 2 * a, PJ_CUT_INF * 64);
+        if (h[a] + d == cp) pj_edge(g, &ne, 2 * a + 1, z, PJ_CUT_INF * 64);
+        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) {
+            int b = p->sl[e];
+            if (h[b] == h[a] + d && h[b] + p->mdur[m[b]] + t[b] == cp) pj_edge(g, &ne, 2 * a + 1, 2 * b, PJ_CUT_INF * 64);
+        }
+        p->work += 1 + (long)(p->ms[a + 1] - p->ms[a]) * Kn + (p->ss[a + 1] - p->ss[a]);
+    }
+    if (pj_flow(g, 2 * n + 2, s, z, PJ_CUT_INF) >= PJ_CUT_INF) return 0;
+    memcpy(g->m2, m, sizeof(int) * n); memcpy(g->u2, u, sizeof(long) * Kn);
+    for (int a = 0; a < n; a++) {
+        g->fx[a] = 0;
+        if (g->cheap[a] >= 0 && g->seen[2 * a] != -2 && g->seen[2 * a + 1] == -2) {
+            for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)g->cheap[a] * Kn + k] - p->mnr[(long)m[a] * Kn + k];
+            m[a] = g->cheap[a]; g->fx[a] = 1;
+        }
+    }
+    for (double ex = pj_excess(p, u); ex > 0;) {
+        pj_heads(g, m);
+        int bb = -1, bq = -1, cnt = 0; double be = ex;
+        for (int i = 0; i < g->nmulti; i++) {
+            int b = g->multi[i];
+            if (g->fx[b]) continue;
+            for (int k = 0; k < Kn; k++) u[k] -= p->mnr[(long)m[b] * Kn + k];
+            for (int q = p->ms[b]; q < p->ms[b + 1]; q++) {
+                if (q == m[b] || h[b] + p->mdur[q] + t[b] >= cp) continue;
+                for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)q * Kn + k];
+                double e = pj_excess(p, u);
+                for (int k = 0; k < Kn; k++) u[k] -= p->mnr[(long)q * Kn + k];
+                if (e < be - 1e-12) { be = e; bb = b; bq = q; cnt = 1; }
+                else if (bb >= 0 && e < be + 1e-12 && pj_below(p, ++cnt) == 0) { bb = b; bq = q; }
+            }
+            for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)m[b] * Kn + k];
+            p->work += (long)(p->ms[b + 1] - p->ms[b]) * Kn;
+        }
+        if (bb < 0) { memcpy(m, g->m2, sizeof(int) * n); memcpy(u, g->u2, sizeof(long) * Kn); return 0; }
+        for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)bq * Kn + k] - p->mnr[(long)m[bb] * Kn + k];
+        m[bb] = bq; g->fx[bb] = 1; ex = be;
+    }
+    int c2 = pj_heads(g, m), K = p->K;   // the renewable work of each resource must fit its capacity over the new path
+    for (int k = 0; k < K; k++) {
+        long w = 0;
+        for (int a = 0; a < n; a++) w += (long)p->mdur[m[a]] * p->mreq[(long)m[a] * K + k];
+        if (w > (long)p->cap[k] * c2) { memcpy(m, g->m2, sizeof(int) * n); memcpy(u, g->u2, sizeof(long) * Kn); p->work += (long)n * (k + 1); return 0; }
+    }
+    p->work += (long)n * K;
+    return 1;
+}
+
+// modes m (within the stock) walked by cut moves until PJ_CUT_TRIES fail in a row or the deadline passes
+static void pj_cut(PjGA *g, int *m) {
+    PjP *p = &g->p; int Kn = p->Kn; long *u = g->nu;
+    for (int k = 0; k < Kn; k++) u[k] = 0;
+    for (int a = 0; a < p->n; a++) for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)m[a] * Kn + k];
+    p->work += (long)p->n * Kn;
+    for (int fail = 0; fail < PJ_CUT_TRIES && !pj_late(p);) fail = pj_cut_move(g, m, u, fail ? PJ_CUT_NOISE : 0) ? 0 : fail + 1;
+}
+
+// Whether this list's modes are walked: while pj_bound holds each list is one opportunity, and a walk falls due once
+// the opportunities reach cnext (the first at once). pj_cut_kept, after a walked list's decode, puts the next walk
+// 1/cut opportunities on, times 2 for each walked list in a row that decoded above the best so far (a walk exists to
+// shorten the best: one whose lists never reach it runs O(log) times in a run, one whose lists do runs at `cut`).
+static int pj_cut_due(PjGA *g) {
+    return g->cut > 0 && pj_bound(g) && ++g->copp >= g->cnext;
+}
+
+static void pj_cut_kept(PjGA *g, int v) {   // v: the walked list's makespan, against the best before it
+    g->cfail = v <= g->best ? 0 : g->cfail < 40 ? g->cfail + 1 : 40;
+    g->cnext = g->copp + (long)(ldexp(1.0 / g->cut, g->cfail) + 0.5);
+}
+
 // child c's modes: one-point by activity from mother jm and father jf, each multi-mode activity redrawn with
-// probability pmut, repaired, else the mother's
+// probability pmut, repaired, else the mother's; then walked by cut moves (pj_cut) when pj_cut_due
 static void pj_child_modes(PjGA *g, int jm, int jf, int c) {
     PjP *p = &g->p; int n = p->n, q = pj_below(p, n + 1), *m = g->M + (long)c * n;
     const int *mm = g->M + (long)jm * n, *mf = g->M + (long)jf * n;
@@ -412,6 +573,7 @@ static void pj_child_modes(PjGA *g, int jm, int jf, int c) {
     for (int i = 0; i < g->nmulti; i++)
         if (rng_unit(p->rs) < g->pmut) { int a = g->multi[i]; m[a] = p->ms[a] + pj_below(p, p->ms[a + 1] - p->ms[a]); }
     if (!pj_repair(g, m)) memcpy(m, mm, sizeof(int) * n);
+    if ((g->walked = pj_cut_due(g))) pj_cut(g, m);
 }
 
 // The peak crossover: in the father's schedule fs (makespan fm), the window of length l in [fm/10, fm/2] with the
@@ -470,6 +632,11 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
         g->last = malloc(sizeof(int) * n); g->nu = malloc(sizeof(long) * (Kn + 1));
         for (int a = 0; a < n; a++) if (ms[a + 1] - ms[a] > 1) g->multi[g->nmulti++] = a;
         memcpy(g->M, m0, sizeof(int) * n); memcpy(g->bestM, m0, sizeof(int) * n);
+        long ne = 2L * (3 * n + ss[n]);   // the cut's network: each activity in and out, the source and the sink
+        g->hd = malloc(sizeof(int) * n); g->tl = malloc(sizeof(int) * n); g->cheap = malloc(sizeof(int) * n);
+        g->m2 = malloc(sizeof(int) * n); g->fx = malloc(n); g->u2 = malloc(sizeof(long) * (Kn + 1));
+        g->fh = malloc(sizeof(int) * (2 * n + 2)); g->fq = malloc(sizeof(int) * (2 * n + 2)); g->seen = malloc(sizeof(int) * (2 * n + 2));
+        g->fn = malloc(sizeof(int) * ne); g->ft = malloc(sizeof(int) * ne); g->fc = malloc(sizeof(long) * ne);
     }
     g->p.use = calloc((size_t)K * (g->p.H + 1), sizeof(int));
     g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
@@ -485,6 +652,7 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
         free(ef);
     }
     g->drop = as || ms || lag ? 0 : drop;
+    g->cbest = -1;
     g->slack = slack; g->lam = 2.0; g->cw = malloc(sizeof(double) * (g->p.H + 1));
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
@@ -493,10 +661,12 @@ void pfa_project_free(void *h) {
     PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
     free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
     free(g->lf); free(g->M); free(g->D); free(g->R); free(g->tM); free(g->tD); free(g->tR); free(g->bestM); free(g->multi);
-    free(g->last); free(g->nu); free(g->p.lb); free(g);
+    free(g->last); free(g->nu); free(g->p.lb); free(g->hd); free(g->tl); free(g->cheap); free(g->m2);
+    free(g->fx); free(g->u2); free(g->fh); free(g->fq); free(g->seen); free(g->fn); free(g->ft); free(g->fc); free(g);
 }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none
+void pfa_project_cut(void *h, double share) { ((PjGA *)h)->cut = share; }   // with modes: the share of lists walked by pj_cut
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
 static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct schedules of tot kept (a stable rank: children win ties)
@@ -578,11 +748,13 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                     for (int a = 0; a < n; a++) m[a] = p->ms[a] + pj_below(p, p->ms[a + 1] - p->ms[a]);
                     if (!pj_repair(g, m)) memcpy(m, g->M, sizeof(int) * n);
                 }
+                if ((g->walked = pj_cut_due(g))) pj_cut(g, m);
                 pj_on(g, i);
             }
             if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
             if (p->count < back_cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi, g->mk[i]);
+            if (g->M && g->walked) pj_cut_kept(g, g->mk[i]);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
             if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)i * n, sizeof(int) * n); }
             g->np = i + 1;
@@ -627,6 +799,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             if (p->count < back_cap) v = pj_fbi(p, ch, g->st, g->fi, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
+            if (g->M && g->walked) pj_cut_kept(g, v);
             if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)(g->np + nc - 1) * n, sizeof(int) * n); }
         }
         pj_survive(g, g->np + nc);

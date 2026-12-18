@@ -353,6 +353,8 @@ PROJECT_SLACK = 0.5     # children first decoded relaxed (overload at a steered 
 PROJECT_BIAS = 1.0      # the initial lists by regret-based biased random sampling on the latest finish times, this exponent; 0 uniform
 PROJECT_DROP = 0.02     # a child whose first decode is above the population's worst by this share is dropped before FBI
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
+PROJECT_CUT = 0.1       # mmproject(): the share of lists whose modes are walked by critical-path cut moves while the
+                        # best ends at its modes' path, halved per walked list in a row above the best; 0 none
 
 
 @_clocked
@@ -459,8 +461,14 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     project()'s search (the bidirectional GA on activity lists, FBI on every child, the peak crossover, biased initial
     lists, lanes of the loop) with a mode per activity in every list: a child's modes one-point from its parents by
     activity, each redrawn with probability PROJECT_PMUT, then walked to no nonrenewable excess (each step the one mode
-    change of least excess, an activity changed in the last 5 steps left out), else the mother's; the serial SGS and
-    FBI read each list's durations and requests.
+    change of least excess, an activity changed in the last 5 steps left out), else the mother's. While the GA's best
+    schedule ends at the critical path of its own modes (precedence arcs alone: the resources do not lengthen it),
+    every 1/PROJECT_CUT-th child (and initial list) then has its modes walked by cut moves on that path: a minimum cut
+    of the zero-float activities, each at the added nonrenewable use of its cheapest shorter mode, made shorter, then
+    the stock restored by changes of least excess off the path (each keeping every path through it below the old
+    length), a move refused when a renewable resource's work exceeds its capacity over the new path, until a move
+    fails 4 times in a row. Each walked list that decodes above the best so far doubles the gap to the next walk,
+    one that reaches the best resets it. The serial SGS and FBI read each list's durations and requests.
     Modes over a capacity, or whose nonrenewable use with every other activity at its least exceeds the stock, are left
     out. The first modes: each activity's least nonrenewable use over the stock, then the same walk.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds of
@@ -710,6 +718,8 @@ class _Project:
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
             _lib.pfa_project_deadline(h, end)
+            if modes is not None:
+                _lib.pfa_project_cut(h, PROJECT_CUT)
             hs.append(h); owns.append(np.inf)
             i = len(hs) - 1
 

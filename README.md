@@ -237,6 +237,10 @@ is `PROJECT_POP` (100), scaled by √(budget / `PROJECT_FIT`) below 50,000 sched
 `PROJECT_PEAK` the percentage of children from peak resource crossover. Children whose first makespan exceeds
 the population's worst by more than `PROJECT_DROP` (2%) skip forward-backward improvement. Rankings update
 at slice boundaries, so changing `PROJECT_UNIT` (1000 decodes per nominal second) can change the result.
+In `mmproject()`, while the best schedule ends at the critical path of its own modes, every 1/`PROJECT_CUT`
+(0.1) children a child's modes take cut moves: a minimum cut of the zero-float activities, priced by the stock
+their shorter modes add, is shortened and the stock restored off the path. Each walked child that ends above
+the best so far doubles the gap to the next walk; one that reaches the best resets it.
 
 ### Colouring and vertex cover
 

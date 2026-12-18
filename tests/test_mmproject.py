@@ -72,6 +72,40 @@ C = [np.array([[0], [5]]), np.array([[0]]), np.array([[1], [4]])]
 mk, st, md = pfa.mmproject(D, Q, C, np.array([1]), np.array([4]), [[1], [2], []], num_steps=10**6, seed=1)
 assert (mk, list(md)) == (7, [0, 0, 1]), (mk, md)
 
+
+def chains(rng, w, L):   # w parallel chains of L activities, 3 modes (long and free to short and dear), no renewable use
+    D = [np.array([0])] + [np.array([6, 3, 1]) + rng.integers(0, 2, 3) for _ in range(w * L)] + [np.array([0])]
+    C = [np.zeros((1, 1), int)] + [np.array([[0], [2], [5]]) + rng.integers(0, 2, (3, 1)) for _ in range(w * L)] + [np.zeros((1, 1), int)]
+    Q = [np.zeros((len(d), 1), int) for d in D]
+    succ = [[1 + c * L for c in range(w)]] + [[a + 1] if a % L else [w * L + 1] for a in range(1, w * L + 1)] + [[]]
+    stock = np.array([int(sum(c[1, 0] for c in C[1:-1]))])   # every activity's middle mode affordable on average
+    return D, Q, C, np.array([1]), stock, succ
+
+
+def chains_optimum(inst, w, L):   # the least longest chain within the stock: a knapsack over each chain, then over chains
+    D, _, C, _, stock, _ = inst
+    S = int(stock[0]); big = 10**9
+    best = None   # best[b]: the least longest chain over the chains so far with use b
+    for c in range(w):
+        f = [0] + [big] * S   # f[b]: the chain's least length with use exactly b
+        for a in range(1 + c * L, 1 + (c + 1) * L):
+            g = [big] * (S + 1)
+            for b in range(S + 1):
+                if f[b] < big:
+                    for q in range(3):
+                        if b + C[a][q, 0] <= S: g[b + C[a][q, 0]] = min(g[b + C[a][q, 0]], f[b] + int(D[a][q]))
+            f = g
+        best = f if best is None else [min(max(best[x], f[b - x]) for x in range(b + 1)) for b in range(S + 1)]
+    return min(best)
+
+
+crng = np.random.default_rng(13)
+for k in range(8):   # precedence-bound: the run must find how to spend the stock along every chain; the cut walk does
+    inst = chains(crng, 4, 6)
+    mk, st, md = pfa.mmproject(*inst, num_steps=10_000, seed=k)
+    check(inst, mk, st, md)
+    assert mk == chains_optimum(inst, 4, 6), (k, mk, chains_optimum(inst, 4, 6))
+
 inst = instance(np.random.default_rng(9), 30, 3, 3)   # determinism
 a = pfa.mmproject(*inst, num_steps=2000, seed=3)
 b = pfa.mmproject(*inst, num_steps=2000, seed=3)
