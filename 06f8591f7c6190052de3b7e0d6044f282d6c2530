@@ -1,0 +1,1 @@
+Correction: the run loop's callbacks: one module owns the callback table and one adapter serves both modes; an exception from a lane's score or a stop poll is stored and re-raised after native return (HEAD lost both); the stop poll and work are recorded per solve. Unused move-cost scan, kick helper and a redundant native entry removed. 20,000 pulls 0.131 to 0.108 CPU s.
