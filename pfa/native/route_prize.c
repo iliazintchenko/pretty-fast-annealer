@@ -92,24 +92,37 @@ static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int 
     free(S->ang); S->ang = NULL;   // routes from a start to another end: no sectors about one point
 }
 
-// The cycle t (customers 0 .. nc - 1, the marker nc, copies nc + 1 .. nc + m + 1) read into S's routes.
-static void pz_load(LS *S, const int *t) {
-    const int nc = S->nc, m = S->m, n = nc + m + 2;
-    int p0 = 0, nr = 0, L = 0, marked = 0, *b = S->buf;
+// Pack the nonempty routes of cycle t into seq, with route r at off[r] .. off[r + 1] - 1.
+// The segment containing the marker nc holds the unvisited customers and can wrap around the cycle.
+static int pz_routes(int nc, int m, const int *t, int *seq, int *off) {
+    const int n = nc + m + 2;
+    int p0 = 0, nr = 0, k = 0, marked = 0;
+    off[0] = 0;
     while (t[p0] <= nc) p0++;
-    for (int q = 1; q <= n; q++) {   // the segments between copies; the marker's is the unvisited
+    for (int q = 1; q <= n; q++) {
         const int c = t[(p0 + q) % n];
         if (c == nc) { marked = 1; continue; }
-        if (c < nc) { b[L++] = c + 1; continue; }
-        if (L && !marked) {
+        if (c < nc) { seq[k++] = c; continue; }
+        if (marked) k = off[nr];
+        else if (k > off[nr]) {
             if (nr == m) abort();   // more routes than vehicles: a cycle the loop cannot make
-            memcpy(S->R[nr].seq, b, sizeof(int) * L); S->R[nr++].len = L;
+            off[++nr] = k;
         }
-        L = marked = 0;
+        marked = 0;
     }
-    for (int r = nr; r < m; r++) S->R[r].len = 0;
-    for (int c = 0; c <= nc; c++) S->rof[c] = -1;
-    for (int r = 0; r < m; r++) ls_update(S, r);
+    return nr;
+}
+
+static void pz_load(LS *S, const int *t) {
+    int *seq = S->buf, *off = seq + S->nc;   // at most nc nonempty routes
+    const int nr = pz_routes(S->nc, S->m, t, seq, off);
+    for (int c = 0; c <= S->nc; c++) S->rof[c] = -1;
+    for (int r = 0; r < S->m; r++) {
+        Route *R = &S->R[r];
+        R->len = r < nr ? off[r + 1] - off[r] : 0;
+        for (int i = 0; i < R->len; i++) R->seq[i] = seq[off[r] + i] + 1;
+        ls_update(S, r);
+    }
 }
 
 // S's routes written as a cycle t (the routes, then the last copy, the marker and the unvisited ascending). Returns the
@@ -129,6 +142,21 @@ static double pz_store(const LS *S, int *t, double *warp) {
     return cost;
 }
 
+// Restore just the changed routes from pz_store's cycle, preserving empty slots and the other routes' stamps.
+static void pz_undo(LS *S, const int *t, int clock) {
+    int k = 0;
+    for (int r = 0; r < S->m; r++) {
+        const int start = ++k;
+        while (t[k] < S->nc) k++;
+        Route *R = &S->R[r];
+        if (R->stamp <= clock) continue;
+        R->len = k - start;
+        for (int i = 0; i < R->len; i++) R->seq[i] = t[start + i] + 1;
+        ls_update(S, r);
+    }
+    for (k += 2; k < S->nc + S->m + 2; k++) S->rof[t[k] + 1] = -1;
+}
+
 // The descent of the cycle t at mu per unit of time warp, its passes stopped at the route deadline (route_late); t
 // rewritten (pz_store's). Returns the cost, the time warp in *warp.
 static double pz_descend(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
@@ -146,10 +174,10 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
 
 // Split for prizes (Bouly, Dang and Moukrim's optimal split of a giant tour; an import): from each position of the
 // order the longest run of customers that fits in the limit and their windows (tw, from the depot's ready time),
-// then at most m disjoint runs of greatest total prize
-// (by position, f[k][i]: the best from position i with k vehicles left). Writes the cycle as pz_descend reads it.
+// then at most m disjoint runs of greatest total prize. Keep two rows of suffix scores and one decision bit per
+// vehicle and position. A new run consumes at least one customer, so nc vehicles suffice even for a larger fleet.
 static void pz_split(int nc, int m, const int *order, const double *D, const double *tw, const double *pzc, int *t,
-                     int *pos, int *jend, double *sc, double *f, unsigned char *take) {
+                     int *pos, int *jend, double *sc, double *f, unsigned char *take, unsigned char *in) {
     const double limit = tw[1];
     const long N1 = nc + 1;
 #define DT(a, b) D[(long)(a) * N1 + (b)]   // a, b: 0 the depot, a customer c at c + 1
@@ -167,30 +195,31 @@ static void pz_split(int nc, int m, const int *order, const double *D, const dou
         jend[i] = j; sc[i] = s;
     }
 #undef DT
-    for (int k = 0; k <= m; k++) f[(long)k * (L + 1) + L] = 0.0;
-    for (int i = 0; i < L; i++) f[i] = 0.0;
-    for (int k = 1; k <= m; k++)
+    const int rows = m < L ? m : L, stride = (L + 7) / 8;
+    memset(take, 0, (size_t)rows * stride);
+    double *prev = f, *row = f + L + 1;
+    memset(prev, 0, sizeof(double) * (L + 1));
+    row[L] = 0.0;
+    for (int k = 0; k < rows; k++) {
+        unsigned char *bits = take + (long)k * stride;
         for (int i = L - 1; i >= 0; i--) {
-            const double skip = f[(long)k * (L + 1) + i + 1], use = sc[i] + f[(long)(k - 1) * (L + 1) + jend[i] + 1];
-            take[(long)k * (L + 1) + i] = use > skip;
-            f[(long)k * (L + 1) + i] = use > skip ? use : skip;
+            const double skip = row[i + 1], use = sc[i] + prev[jend[i] + 1];
+            if (use > skip) bits[i >> 3] |= 1u << (i & 7);
+            row[i] = use > skip ? use : skip;
         }
-    int k = 0, r = 0;
-    unsigned char *in = take;   // reused below as the visited marks, the table read first
-    int *runs = malloc(sizeof(int) * 2 * (m + 1)), nr = 0;
-    for (int i = 0, left = m; i < L && left > 0;) {
-        if (take[(long)left * (L + 1) + i]) { runs[2 * nr] = i; runs[2 * nr + 1] = jend[i]; nr++; i = jend[i] + 1; left--; }
-        else i++;
+        double *tmp = prev; prev = row; row = tmp;
     }
+    int k = 0, r = 0;
     memset(in, 0, nc);
-    for (r = 0; r < nr; r++) {
-        t[k++] = nc + 1 + r;
-        for (int i = runs[2 * r]; i <= runs[2 * r + 1]; i++) { t[k++] = pos[i]; in[pos[i]] = 1; }
+    for (int i = 0; i < L && r < rows;) {
+        if (!(take[(long)(rows - 1 - r) * stride + (i >> 3)] & (1u << (i & 7)))) { i++; continue; }
+        t[k++] = nc + 1 + r++;
+        const int end = jend[i];
+        for (; i <= end; i++) { t[k++] = pos[i]; in[pos[i]] = 1; }
     }
     for (; r < m; r++) t[k++] = nc + 1 + r;
     t[k++] = nc + 1 + m; t[k++] = nc;
     for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
-    free(runs);
 }
 
 // `restarts` restarts of the loop for prizes, route()'s loop: a pool of P solutions (pool, plen, cnt persist; route
@@ -216,8 +245,8 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
     int *dem = calloc(nc, sizeof(int)), *order = malloc(sizeof(int) * nc1), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
     int *bn = malloc(sizeof(int) * 2 * nc1), *pos = malloc(sizeof(int) * nc), *jend = malloc(sizeof(int) * nc);
-    double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * (m + 1) * (nc + 1)), *was = malloc(sizeof(double) * P);
-    unsigned char *take = malloc((size_t)(m + 1) * (nc + 1) + nc1), *taken = malloc(nc1), *used = malloc(P);
+    double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * 2 * nc1), *was = malloc(sizeof(double) * P);
+    unsigned char *take = malloc((size_t)(m < nc ? m : nc) * ((nc + 7) / 8)), *taken = malloc(nc1), *used = malloc(P);
     DivPool V;
     div_open(&V, P, nc1, m1, pool, plen);
 #define offer(t_, l_) pool_offer_div(&V, P, nc1, m1, pool, plen, t_, l_, cnt)
@@ -239,7 +268,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         const int crossed = j2 >= 0 && (r + (int)par[2]) % 4 != 3;
         if (crossed) pool_ox(nc1, m1, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
         else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
-        pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take);
+        pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take, taken);
         double wp, len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
         if (target > 0) {
             st[1] += wp == 0; st[2] += 1;
@@ -272,21 +301,6 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     return improved;
 }
 
-// The routes of the cycle t as pz_load reads them: route r's customers (0 .. nc - 1) at seq + r nc, len[r] of them.
-static void pz_routes(int nc, int m, const int *t, int *seq, int *len, int *buf) {
-    const int n = nc + m + 2;
-    int p0 = 0, nr = 0, L = 0, marked = 0;
-    while (t[p0] <= nc) p0++;
-    for (int q = 1; q <= n; q++) {
-        const int c = t[(p0 + q) % n];
-        if (c == nc) { marked = 1; continue; }
-        if (c < nc) { buf[L++] = c; continue; }
-        if (L && !marked) { memcpy(seq + (long)nr * nc, buf, sizeof(int) * L); len[nr++] = L; }
-        L = marked = 0;
-    }
-    for (; nr < m; nr++) len[nr] = 0;
-}
-
 // A child of the cycles a and b (m >= 2) by whole routes (Nagata and Braysy's SREX, its idea): 1 .. m - 1 of a's
 // routes at random, then while a vehicle is free b's route of greatest prize among the customers not yet taken (those
 // left out, b's order kept: no longer by the triangle inequality), descended at the loop's mu (st[0]) and again at ten,
@@ -296,13 +310,13 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
                      const double *pzc, const double *par, const double *st, const int *a, const int *b, uint64_t seed,
                      int P, int *pool, double *plen, int *cnt, int *t) {
     const int repair = (int)par[1];
-    int *sa = malloc(sizeof(int) * 2 * (size_t)m * nc), *sb = sa + (long)m * nc, *la = malloc(sizeof(int) * 3 * m), *lb = la + m, *pick = lb + m;
-    int *buf = malloc(sizeof(int) * nc), *dem = calloc(nc, sizeof(int));
+    int *sa = malloc(sizeof(int) * 2 * nc), *sb = sa + nc, *dem = calloc(nc, sizeof(int));
+    int *oa = malloc(sizeof(int) * 2 * (m + 1)), *ob = oa + m + 1, *pick = malloc(sizeof(int) * m);
     unsigned char *in = calloc(nc + m, 1), *done = in + nc;
     double *pzl = malloc(sizeof(double) * (nc + 1));
     pzl[0] = 0.0;
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
-    pz_routes(nc, m, a, sa, la, buf); pz_routes(nc, m, b, sb, lb, buf);
+    const int na = pz_routes(nc, m, a, sa, oa), nb = pz_routes(nc, m, b, sb, ob);
     uint64_t rng = seed | 1;
     for (int r = 0; r < m; r++) pick[r] = r;
     for (int r = m - 1; r > 0; r--) { const int j = rng_mod(&rng, r + 1), w = pick[r]; pick[r] = pick[j]; pick[j] = w; }
@@ -311,20 +325,21 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
     for (int q = 0; q < ka; q++) {
         const int r = pick[q];
         t[k++] = nc + 1 + q;
-        for (int i = 0; i < la[r]; i++) { const int c = sa[(long)r * nc + i]; t[k++] = c; in[c] = 1; }
+        if (r < na) for (int i = oa[r]; i < oa[r + 1]; i++) { t[k++] = sa[i]; in[sa[i]] = 1; }
     }
     for (int q = ka; q < m; q++) {
         int rb = -1;
         double bs = -1.0;
-        for (int r = 0; r < m; r++) {
+        for (int r = 0; r < nb; r++) {
             if (done[r]) continue;
             double s = 0.0;
-            for (int i = 0; i < lb[r]; i++) if (!in[sb[(long)r * nc + i]]) s += pzc[sb[(long)r * nc + i]];
+            for (int i = ob[r]; i < ob[r + 1]; i++) if (!in[sb[i]]) s += pzc[sb[i]];
             if (s > bs) { bs = s; rb = r; }
         }
-        done[rb] = 1;
         t[k++] = nc + 1 + q;
-        for (int i = 0; i < lb[rb]; i++) { const int c = sb[(long)rb * nc + i]; if (!in[c]) { t[k++] = c; in[c] = 1; } }
+        if (rb < 0) continue;
+        done[rb] = 1;
+        for (int i = ob[rb]; i < ob[rb + 1]; i++) if (!in[sb[i]]) { t[k++] = sb[i]; in[sb[i]] = 1; }
     }
     t[k++] = nc + 1 + m; t[k++] = nc;
     for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
@@ -337,7 +352,7 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
         pool_offer_div(&V, P, nc + 1, m + 1, pool, plen, t, cost, cnt);
         div_close(&V);
     }
-    free(sa); free(la); free(buf); free(dem); free(in); free(pzl);
+    free(sa); free(oa); free(pick); free(dem); free(in); free(pzl);
     return cost;
 }
 
@@ -410,8 +425,8 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     double *pzl = malloc(sizeof(double) * (nc + 1));
     pzl[0] = 0.0;
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
-    int *dem = calloc(nc, sizeof(int)), *t = malloc(sizeof(int) * n), *save = malloc(sizeof(int) * (size_t)m * (nc + 1));
-    int *slen = malloc(sizeof(int) * m), *srof = malloc(sizeof(int) * (nc + 1)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
+    int *dem = calloc(nc, sizeof(int)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
+    int *t = malloc(sizeof(int) * 2 * n), *save = t + n;   // pz_load packs nonempty routes, so cur can differ at first
     PairSt *pair = pst_new();
     int *mark = malloc(sizeof(int) * 2 * m), *rd = malloc(sizeof(int) * m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
@@ -428,7 +443,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     if (cur[0] < 0) memcpy(cur, pool + (long)pool_best(P, plen) * n, sizeof(int) * n);
     pz_load(&S, cur);
     memset(S.prom, 0, nc + 1);
-    double wp, now = pz_store(&S, t, &wp);
+    double wp, now = pz_store(&S, save, &wp);
     if (now < ist[3]) ist[3] = now;
     DivPool V;
     div_open(&V, P, nc1, m1, pool, plen);
@@ -437,8 +452,6 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     for (int i = 0; i < iters && !route_late(); i++) {
         mu = S.mu = ist[0];
         const double best0 = plen[pool_best(P, plen)];
-        for (int r = 0; r < m; r++) { memcpy(save + (long)r * (nc + 1), S.R[r].seq, sizeof(int) * S.R[r].len); slen[r] = S.R[r].len; }
-        memcpy(srof, S.rof, sizeof(int) * (nc + 1));
         const int c0 = S.clock, k = 1 + rng_mod(&rng, kmax);
         const int s = 1 + rng_mod(&rng, nc);
         int no = 0, ni = 0, *in = pick + kmax + 1, only = -1, strings = 0, retour = 0;
@@ -513,18 +526,15 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
             pool_offer_div(&V, P, nc1, m1, pool, plen, t, cost, cnt);
         }
         const int take = wp == 0 && cost < now - par[5] * log(1.0 - rng_unit(&rng));
-        if (take) memcpy(cur, t, sizeof(int) * n);
-        else {   // rejected: the changed routes put back, the unvisited unvisited again
-            for (int r = 0; r < m; r++) if (S.R[r].stamp > c0) { memcpy(S.R[r].seq, save + (long)r * (nc + 1), sizeof(int) * slen[r]); S.R[r].len = slen[r]; S.R[r].stamp = -1; }
-            for (int r = 0; r < m; r++) if (S.R[r].stamp == -1) ls_update(&S, r);
-            for (int c = 1; c <= nc; c++) if (srof[c] < 0) S.rof[c] = -1;
-        }
-        if (take) { now = cost; if (cost < ist[3]) ist[3] = cost; }
+        if (take) {
+            memcpy(cur, t, sizeof(int) * n); save = cur;
+            now = cost; if (cost < ist[3]) ist[3] = cost;
+        } else pz_undo(&S, save, c0);
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
     div_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
-    free(pzl); free(dem); free(t); free(save); free(slen); free(srof); free(pick); pst_free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);
+    free(pzl); free(dem); free(t); free(pick); pst_free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);
     return improved;
 }
