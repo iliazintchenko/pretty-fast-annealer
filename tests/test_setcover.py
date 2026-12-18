@@ -271,7 +271,7 @@ class Spy:
     """within the block, anneal._lib and anneal._setcover_clauses wrapped: the native loop's calls and the clause builds counted;
     every other name the library's own"""
     def __enter__(self):
-        self.loops = self.clauses = 0
+        self.loops = self.clauses = self.work = 0
         self.real_lib, self.real_clauses = anneal._lib, anneal._setcover_clauses
         spy, real = self, self.real_lib
 
@@ -281,7 +281,9 @@ class Spy:
 
             def pfa_maxsat_solve(self, *a):
                 spy.loops += 1
-                return real.pfa_maxsat_solve(*a)
+                cost = real.pfa_maxsat_solve(*a)
+                spy.work += int(a[-1][5])
+                return cost
 
         def clauses(*a, **k):
             spy.clauses += 1
@@ -407,7 +409,12 @@ def basics():
     for t, (m, n, d, wmax) in enumerate([(300, 600, 0.01, 9), (1000, 400, 0.01, 20), (2000, 3000, 0.002, 20)]):
         rows, A, c = dense(g, m, n, d, wmax)
         anneal.SETCOVER_SWAP_LAST[0] = None
-        got = pfa.setcover(rows, c, num_steps=40_000_000, seed=21 + t, columns=n)
+        books = {}
+        with Spy() as spy:
+            got = pfa.setcover(rows, c, num_steps=40_000_000, seed=21 + t, columns=n, books=books)
+        swap = anneal.SETCOVER_SWAP_LAST[0]
+        expected = spy.work + ((int(swap[8]) * 10 + 15) // 16 if swap is not None else 0)
+        assert books["record"]["spent"] == expected, (books, expected)
         ran += anneal.SETCOVER_SWAP_LAST[0] is not None
         assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum())
         with pinned(SETCOVER_WSWAP=0):
@@ -425,7 +432,8 @@ def basics():
             assert got[0] > 0 and covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"no cover at {kw}, costs to {wmax}"
 
     # degenerate inputs right, bad ones refused
-    assert pfa.setcover([[0]])[0] == 1
+    assert pfa.setcover([[0]], books=books)[0] == 1
+    assert books["record"]["spent"] == 0, books
     cost, x = pfa.setcover([[0, 1], [1]], [5, 2])
     assert cost == 2 and list(x) == [0, 1]
     cost, x = pfa.setcover([[0], [0]], [3, 1], columns=2)        # column 1 covers nothing
@@ -520,7 +528,9 @@ def split():
         assert N - nl_of(N) >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), f"split case {t}: floored at {N}"
         s0, f0 = anneal.SETCOVER_SWAP_SKIPPED[0], anneal.SETCOVER_SWAP_FLOORED[0]
         anneal.SETCOVER_SWAP_LAST[0] = None
-        got = pfa.setcover(rows, c, num_steps=N, seed=60 + t, columns=n)
+        books = {}
+        with Spy() as spy:
+            got = pfa.setcover(rows, c, num_steps=N, seed=60 + t, columns=n, books=books)
         assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"split case {t}: not a cover at its cost"
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"split case {t}: floored"
         proof = []
@@ -531,6 +541,7 @@ def split():
             assert same(got, cost, x), f"split case {t}: proven optimal at N // 4 and not the first half's cover"
             continue
         size, kb, st = swap(K, kx if cost >= 0 else None, r, hx_of(N))
+        assert books["record"]["spent"] == spy.work + (int(st[8]) + 12) // 13, books
         y = lift(K, kb)
         assert same(got, int(c[y].sum()), y), f"split case {t}: not the composition at N // 4 and hx"
         assert anneal.SETCOVER_SWAP_LAST[0] == [float(v) for v in st], f"split case {t}: setcover()'s stats are not the swap's"
@@ -699,8 +710,10 @@ def loopless():
         c4 = np.tile(c, 4)
         assert parted(rows4, 4 * n, c4), f"band parts case {t}: four copies read as one part"
         with Spy() as k:
-            got = pfa.setcover(rows4, c4, num_steps=4 * N, seed=90 + t, columns=4 * n)
+            books = {}
+            got = pfa.setcover(rows4, c4, num_steps=4 * N, seed=90 + t, columns=4 * n, books=books)
         cost, x, log = walked(rows4, 4 * n, c4, 4 * N, 90 + t)
+        assert books["record"]["spent"] == (log["spent"] + 12) // 13, books
         assert k.loops == 0 and covers(A4, got[1]) and same(got, cost, x), f"band parts case {t}: not dom()'s walk (4N x 130 // 10)"
         assert log["spent"] > 0, f"band parts case {t}: the walks counted no work"
         many += 1

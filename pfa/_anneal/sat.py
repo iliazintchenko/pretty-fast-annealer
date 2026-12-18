@@ -268,6 +268,14 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     km, kn, kri, kcj, cols, fixed, folds = _setcover_presolve(m, n, c, ri, cj, cap=cap,
                                                               cpu_end=t0 + SETCOVER_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0)
     x = fixed.copy()
+
+    def finish(loop=0, exchange=0):
+        # The least integer allowance for this much exchange work reverses the floor used to compute hx.
+        rate, scale = SETCOVER_RATE
+        _report(int(loop) + (int(exchange) * scale + rate - 1) // rate)
+        cover = _setcover_unfold(x, folds)
+        return int(c[cover].sum()), cover.astype(np.int32)
+
     if km > 0:
         kc = c[cols]
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
@@ -292,15 +300,15 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             x[cols[done == 1]] = True
             live = (done == 0)[kcj]   # a row's columns lie in one part: its entries are all open or all closed
             orow = np.unique(kri[live]); ocol = np.flatnonzero(done == 0)
+            log = {"spent": 0}
             if len(orow):
                 rmap = np.zeros(km, dtype=np.int64); rmap[orow] = np.arange(len(orow))
                 cmap = np.zeros(kn, dtype=np.int64); cmap[ocol] = np.arange(len(ocol))
                 from .graphs import _dom_walk
-                bx, _ = _dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed, hx, cpu_limit, t0, {},
+                bx, _ = _dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed, hx, cpu_limit, t0, log,
                                   target=kt // unit - int((done == 1).sum()) if kt > 0 else None)
                 x[cols[ocol[np.asarray(bx).astype(bool)]]] = True
-            x = _setcover_unfold(x, folds)
-            return int(c[x].sum()), x.astype(np.int32)
+            return finish(exchange=log["spent"])
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \
             and int(num_steps) - nl >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, len(kri))   # the weighted exchange follows
         ns = nl if swap or wswap else int(num_steps)
@@ -333,8 +341,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             if got < 0:
                 raise RuntimeError("setcover_wswap: a kernel row with no column")
             x[cols[kb.astype(bool)]] = True
-            x = _setcover_unfold(x, folds)
-            return int(c[x].sum()), x.astype(np.int32)
+            return finish(st[5], sst[8])
         if swap and st[3]:
             SETCOVER_SWAP_SKIPPED[0] += 1
         if swap and not st[3] and not (kt > 0 and 0 <= cost <= kt // unit):   # unless the loop proved optimality (st[3]) or met target
@@ -348,10 +355,10 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             if size < 0:
                 raise RuntimeError("setcover_swap: a kernel row with no column")
             x[cols[kb.astype(bool)]] = True
-            x = _setcover_unfold(x, folds)
-            return int(c[x].sum()), x.astype(np.int32)
+            return finish(st[5], sst[8])
         if cost < 0:
+            _report(st[5])
             return -1, x.astype(np.int32)
         x[cols[best[:kn].astype(bool)]] = True
-    x = _setcover_unfold(x, folds)
-    return int(c[x].sum()), x.astype(np.int32)
+        return finish(st[5])
+    return finish()
