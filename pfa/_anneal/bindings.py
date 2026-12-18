@@ -400,37 +400,33 @@ _lib.pfa_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i3
                                ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, ctypes.c_int,
                                _f64, _f64, _i32, _f64, _f64, _f64, _f64, ctypes.c_double]
 _lib.pfa_pair_loop.restype = ctypes.c_int
-# the relink restart, resumable at a count of its clock (shop_loop.c): n, m, the operations' machines and durations,
-# the long search's cutoff, the pool's size, the pool, its makespans, its distances
-_lib.pfa_shop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
-_lib.pfa_shop_relink_new.restype = ctypes.c_void_p
+
+
+def _restarts(ended, func, args):
+    if ended < 0:
+        raise RuntimeError("cyclic schedule during job-shop relinking")
+    return ended
+
+
+# Fixed and flexible job shops share the restart state machine and clock.
+for _new in (_lib.pfa_shop_relink_new, _lib.pfa_fjsp_relink_new):
+    _new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
+    _new.restype = ctypes.c_void_p
 _lib.pfa_shop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-_lib.pfa_shop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]   # restarts at most, the count to stop at; returns the restarts ended
+_lib.pfa_shop_relink_seed.restype = None
+_lib.pfa_shop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
 _lib.pfa_shop_relink_run.restype = ctypes.c_long
+_lib.pfa_shop_relink_run.errcheck = _restarts
 _lib.pfa_shop_relink_work.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_work.restype = ctypes.c_uint64
-_lib.pfa_shop_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
-_lib.pfa_shop_relink_offer.restype = ctypes.c_int
 _lib.pfa_shop_relink_free.argtypes = [ctypes.c_void_p]
+_lib.pfa_shop_relink_free.restype = None
 _lib.pfa_shop_relink_flush.argtypes = [ctypes.c_void_p]
+_lib.pfa_shop_relink_flush.restype = None
 _lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_shop_relink_busy.restype = ctypes.c_int
-# the flexible job shop's relink (fjsp.c): n, m, each job's first operation (n + 1), durations per operation and machine
-# (0: not in its set), the cutoff, the pool's size, the pool (states of 2N), its makespans, its distances, reassignment on
-_lib.pfa_fjsp_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
-_lib.pfa_fjsp_relink_new.restype = ctypes.c_void_p
-_lib.pfa_fjsp_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-_lib.pfa_fjsp_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
-_lib.pfa_fjsp_relink_run.restype = ctypes.c_long
-_lib.pfa_fjsp_relink_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_fjsp_relink_work.restype = ctypes.c_uint64
-_lib.pfa_fjsp_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
-_lib.pfa_fjsp_relink_offer.restype = ctypes.c_int
-_lib.pfa_fjsp_relink_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_fjsp_relink_flush.argtypes = [ctypes.c_void_p]
-_lib.pfa_fjsp_relink_busy.argtypes = [ctypes.c_void_p]
-_lib.pfa_fjsp_relink_busy.restype = ctypes.c_int
-_lib.pfa_fjsp_relink_stats.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_shop_relink_stats.argtypes = [ctypes.c_void_p, _i64]
+_lib.pfa_shop_relink_stats.restype = None
 _lib.pfa_fjsp_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 _lib.pfa_fjsp_makespan.restype = ctypes.c_int
 # the open shop's relink (openshop.c): n, m, durations (n x m, row-major), the cutoff, the pool's size, the pool (states

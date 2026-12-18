@@ -1,8 +1,6 @@
-// The loop on the job shop: Peng, Lu and Cheng's path relinking (TS/PR) over a pool of schedules. A restart walks the
-// path from one member toward another (adjacent inverted pairs bubbled toward the other's order, each swap passed
-// through an O(1) acyclicity test), searches points on it briefly and the last of them long with the tabu search of
-// shop.c, and offers the result to the pool, which drops its worst member by makespan for it unless it repeats a
-// member. The budget is the number of restarts.
+// Peng, Lu and Cheng's path relinking for fixed and flexible job shops. A restart walks from one pool member
+// toward another, searches sampled points briefly and the last one long, then offers the result to the pool.
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,30 +16,16 @@ static long shop_inversions(int *v, int *tmp, int lo, int hi) {   // of v[lo..hi
     memcpy(v + lo, tmp + lo, sizeof(int) * (hi - lo));
     return d;
 }
-// The arc distance of two machine orders: job pairs ordered differently, summed over machines.
-static long shop_arc_dist(int n, int m, const int *A, const int *B, int *work, uint64_t *count) {   // work: 3n ints
-    int *posB = work, *v = work + n, *tmp = work + 2 * n;
-    long d = 0;
-    *count += SHOP_C_ARC(n) * (uint64_t)n * m;
-    for (int k = 0; k < m; k++) {
-        const int *a = A + k * n, *b = B + k * n;
-        for (int p = 0; p < n; p++) posB[b[p]] = p;
-        for (int p = 0; p < n; p++) v[p] = posB[a[p]];
-        d += shop_inversions(v, tmp, 0, n);
-    }
-    return d;
-}
 
 // One relink step toward B: an adjacent pair of A's order inverted relative to B, drawn at random among those whose
 // swap the O(1) test allows (u before v adjacent on the machine; a cycle would need a path JS(u) -> ... -> JP(v), which
 // forces r_JP(v) >= r_JS(u) + p_JS(u)); heads are recomputed after. Returns 0 when no admissible inverted pair is left.
-static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
+static int shop_relink_step(Shop *S, const int *rank, uint64_t *rng) {
     const int n = S->n, m = S->m;
     *S->work += SHOP_C_STEP * (uint64_t)n * m;   // the scan for the inverted pairs
     int cand_k = -1, cand_p = -1, seen = 0;
     for (int k = 0; k < m; k++) {
-        const int *b = B + k * n, *a = S->seq + k * n;
-        for (int p = 0; p < n; p++) posB[b[p]] = p;
+        const int *posB = rank + k * n, *a = S->seq + k * n;
         for (int p = 0; p + 1 < n; p++) {
             if (posB[a[p]] <= posB[a[p + 1]]) continue;
             int u = S->opof[k * n + a[p]], v = S->opof[k * n + a[p + 1]], js = shop_js(S, u), jp = shop_jp(S, v);
@@ -56,149 +40,217 @@ static int shop_relink_step(Shop *S, const int *B, int *posB, uint64_t *rng) {
     return 1;
 }
 
-// The pool: P members of n*m ints and their makespans (INT_MAX where empty). A newcomer equal to a member (the same
-// order on every machine) is refused; while the pool fills it takes the next slot, then the place of the member of the
-// largest makespan when it is lower. The clock charges an offer one arc distance (shop_arc_dist's count) for each member
-// it compares, up to an equal one, and for each other slot when it takes the newcomer: the work model the loop's
-// budgets are counted in.
-static int shop_pool_offer_worst(int P, int N, int n, int m, int *pool, int *pcost, const int *t, int c, uint64_t *count) {
-    const uint64_t arc = SHOP_C_ARC(n) * (uint64_t)n * m;
-    int filled = 0, worst = -1;
-    for (int i = 0; i < P; i++) filled += pcost[i] < 0x7fffffff;
-    for (int i = 0; i < filled; i++) { *count += arc; if (!memcmp(t, pool + (long)i * N, sizeof(int) * N)) return 0; }
-    if (filled < P) worst = filled;
-    else { worst = 0; for (int i = 1; i < P; i++) if (pcost[i] > pcost[worst]) worst = i; if (c >= pcost[worst]) return 0; }
-    pcost[worst] = c; memcpy(pool + (long)worst * N, t, sizeof(int) * N);
-    *count += arc * (uint64_t)(P - 1);
+// A path borrows two pool entries until the long search offers its result. Only the path mutates S or W.
+// The tabu search uses a separate state so a slice can stop between any two moves and resume exactly.
+enum { RL_START, RL_LONG, RL_ALPHA, RL_POINT, RL_SHORT, RL_BETA, RL_FINAL };
+typedef struct {
+    int n, m, N, width, P, filled, phase;   // width: ints per schedule (N fixed, 2N flexible)
+    int *pool, *pcost, *t, *best, *posB;
+    const int *A, *B;
+    long cutoff, d, alpha, beta, walked, left, st[4];
+    int bestc;
+    uint64_t rng, clock, arc;
+    const int *mach, *dur;
+    Shop *S; ShopSearch *X;
+    Fj *F, *W; FjSearch *Y; FjTabu *tab; long itg;
+} ShopRelink;
+
+static ShopRelink *rl_new(int n, int m, int N, int width, long cutoff, int P, int *pool, int *pcost) {
+    ShopRelink *R = calloc(1, sizeof(ShopRelink));
+    R->n = n; R->m = m; R->N = N; R->width = width; R->P = P; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost;
+    R->t = malloc(sizeof(int) * width); R->best = malloc(sizeof(int) * width); R->posB = malloc(sizeof(int) * N);
+    R->arc = SHOP_C_ARC(width == N ? n : N) * (uint64_t)N;
+    while (R->filled < P && pcost[R->filled] < INT_MAX) R->filled++;
+    return R;
+}
+
+ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, long cutoff, int P, int *pool, int *pcost) {
+    ShopRelink *R = rl_new(n, m, n * m, n * m, cutoff, P, pool, pcost);
+    R->mach = mach; R->dur = dur;
+    return R;
+}
+
+ShopRelink *pfa_fjsp_relink_new(int n, int m, const int *jfirst, const int *pd, long cutoff, int P, int *pool, int *pcost) {
+    ShopRelink *R = rl_new(n, m, jfirst[n], 2 * jfirst[n], cutoff, P, pool, pcost);
+    R->F = fj_new(n, m, jfirst, pd); R->F->work = &R->clock;
+    R->tab = fj_tabu_new(); R->itg = 1;
+    return R;
+}
+
+void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }
+uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
+int pfa_shop_relink_busy(const ShopRelink *R) { return R->phase != RL_START; }
+void pfa_shop_relink_stats(const ShopRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
+void pfa_shop_relink_free(ShopRelink *R) {
+    if (R->X) shop_search_free(R->X);
+    if (R->Y) fj_search_free(R->Y);
+    if (R->S) shop_free(R->S);
+    if (R->W) fj_free(R->W);
+    if (R->F) { fj_free(R->F); fj_tabu_free(R->tab); }
+    free(R->t); free(R->best); free(R->posB); free(R);
+}
+
+// Compare the schedule with every member up to the first duplicate. Charge one distance per comparison,
+// and one per other slot on insertion. Equal-cost newcomers never evict a member.
+static void rl_offer(ShopRelink *R, int c) {
+    int i = R->filled;
+    for (int j = 0; j < R->filled; j++) {
+        R->clock += R->arc;
+        if (!memcmp(R->best, R->pool + (long)j * R->width, sizeof(int) * R->width)) return;
+    }
+    if (i == R->P) {
+        i = 0;
+        for (int j = 1; j < R->P; j++) if (R->pcost[j] > R->pcost[i]) i = j;
+        if (c >= R->pcost[i]) return;
+    } else R->filled++;
+    R->pcost[i] = c;
+    memcpy(R->pool + (long)i * R->width, R->best, sizeof(int) * R->width);
+    R->clock += R->arc * (R->P - 1);
+    R->st[3]++;
+}
+
+static int rl_construct(ShopRelink *R) {
+    if (R->F) {
+        if (R->filled) fj_construct(R->F, &R->rng, rng_below(&R->rng, 3), 0, R->t);
+        else {
+            int low = INT_MAX;
+            for (int i = 0; i < SHOP_STARTS; i++) {
+                fj_construct(R->F, &R->rng, 0, 1, R->best);
+                fj_load(R->F, R->best);
+                if (!fj_eval(R->F)) return 0;
+                if (R->F->cmax < low) { low = R->F->cmax; memcpy(R->t, R->best, sizeof(int) * R->width); }
+            }
+        }
+    } else if (R->filled) {
+        pfa_shop_gt(R->n, R->m, R->mach, R->dur, rng_next(&R->rng), 0, R->t);
+        R->clock += SHOP_C_GT(R->n) * R->N;
+    } else {
+        if (pfa_shop_start(R->n, R->m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t) < 0) return 0;
+        R->clock += pfa_shop_start_work(R->n, R->m, SHOP_STARTS);
+    }
     return 1;
 }
 
-// The restart as a machine (ShopRelink) that stops when its clock reaches a count and goes on from there: between two
-// iterations of a search, between two steps of the path, or before a restart. Everything a restart holds is kept (the
-// path's schedule and members, its counters, the search in progress, the generator), so where it is stopped changes
-// nothing it does. Its clock counts the heads and tails its searches compute and the operations it scans (a
-// Giffler-Thompson draw, a relink step, an arc distance).
-//
-// A restart: until the pool holds P members, a search from a Giffler-Thompson start (the first member the best of the
-// non-delay draws, the others a random choice). Then TS/PR's (Peng, Lu and Cheng): two members
-// drawn uniformly, the path from A toward B walked with a point taken every beta = max(d/10, 2) steps from distance
-// alpha = max(d/5, 1) until within alpha of B, a tabu search of a 25th of `cutoff` (at least 50) non-improving
-// iterations from each point, then one of `cutoff` (from the last point's best when that search lowered the
-// restart's best, else from where it ended; from A when the path held no point), the result offered to the pool.
-struct ShopRelink {
-    int n, m, N, P; const int *mach, *dur; long cutoff;
-    int *pool, *pcost;                           // the pool: the caller's, persistent
-    int *t, *best, *work, *A, *B;                // the restart's schedule, a search's best, scratch, the path's two members
-    uint64_t rng, clock;                         // the generator; the work counted
-    long st[4], tst[8];                          // restarts, tabu iterations, relink steps, offers taken; a search's counts
-    int phase;                                   // what the restart does next (RL_*)
-    ShopSearch *X; Shop *S;                      // the search in progress; the schedule walked along the path
-    long d, alpha, beta, walked, s2, si; int bestc;
-};
-enum { RL_START, RL_LONG, RL_ALPHA, RL_POINT, RL_SHORT, RL_BETA, RL_FINAL };
-typedef struct ShopRelink ShopRelink;
-
-ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, long cutoff, int P, int *pool, int *pcost) {
-    ShopRelink *R = calloc(1, sizeof(ShopRelink));
-    const int N = n * m;
-    R->n = n; R->m = m; R->N = N; R->P = P; R->mach = mach; R->dur = dur; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost;
-    R->t = malloc(sizeof(int) * N); R->best = malloc(sizeof(int) * N); R->work = malloc(sizeof(int) * (N > 3 * n ? N : 3 * n));
-    R->A = malloc(sizeof(int) * N); R->B = malloc(sizeof(int) * N);
-    R->phase = RL_START;
-    return R;
-}
-void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }
-uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
-int pfa_shop_relink_busy(const ShopRelink *R) { return R->phase != RL_START; }   // a restart is in progress
-void pfa_shop_relink_free(ShopRelink *R) {
-    if (R->X) shop_search_end(R->X, -1, NULL);
-    if (R->S) shop_free(R->S);
-    free(R->t); free(R->best); free(R->work); free(R->A); free(R->B); free(R);
+// Distance counts machine changes and inversions among operations staying on each machine.
+// Rank the destination just once. Its concatenated order also ranks every flexible machine separately.
+static int rl_path(ShopRelink *R) {
+    const int n = R->n, N = R->N;
+    int a = R->F ? rng_below(&R->rng, R->P) : rng_mod(&R->rng, R->P), b;
+    do { b = R->F ? rng_below(&R->rng, R->P) : rng_mod(&R->rng, R->P); } while (a == b);
+    const int *A = R->A = R->pool + (long)a * R->width, *B = R->B = R->pool + (long)b * R->width;
+    int *v = R->t, *tmp = R->best;   // unused until the first path point
+    long d = 0;
+    R->clock += R->arc;
+    if (R->F) {
+        if (!R->W) {
+            R->W = fj_new(n, R->m, R->F->jfirst, R->F->pd);
+            R->W->work = &R->clock;
+        }
+        fj_load(R->W, A);
+        if (!fj_eval(R->W)) return 0;
+        for (int i = 0; i < N; i++) { R->posB[B[N + i]] = i; d += A[i] != B[i]; }
+        for (int k = 0; k < R->m; k++) {
+            const int *s = R->W->seq + (size_t)k * N;
+            int w = 0;
+            for (int p = 0; p < R->W->cnt[k]; p++) if (B[s[p]] == k) v[w++] = R->posB[s[p]];
+            d += shop_inversions(v, tmp, 0, w);
+        }
+    } else {
+        R->S = shop_new(n, R->m, R->mach, R->dur, A); R->S->work = &R->clock;
+        if (!shop_eval(R->S)) return 0;
+        for (int i = 0; i < N; i += n) {
+            for (int p = 0; p < n; p++) R->posB[i + B[i + p]] = p;
+            for (int p = 0; p < n; p++) v[p] = R->posB[i + A[i + p]];
+            d += shop_inversions(v, tmp, 0, n);
+        }
+    }
+    R->d = d; R->alpha = d / 5 > 1 ? d / 5 : 1; R->beta = d / 10 > 2 ? d / 10 : 2;
+    R->walked = 0; R->left = R->alpha; R->bestc = INT_MAX;
+    return 1;
 }
 
-static ShopSearch *rl_search(ShopRelink *R, long cutoff) {
-    ShopSearch *X = shop_search_new(R->n, R->m, R->mach, R->dur, R->t, 0x7fffffffffffL, cutoff, 0.0, rng_next(&R->rng), R->best, &R->clock);
-    if (!X) abort();   // a restart's schedule is acyclic by construction
-    return X;
+static int rl_search(ShopRelink *R, int phase) {
+    long cutoff = phase == RL_LONG ? R->cutoff : R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
+    R->phase = phase;
+    if (R->F) {
+        fj_load(R->F, R->t);
+        if (!fj_eval(R->F)) return 0;
+        R->Y = fj_search_new(R->F, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best);
+    } else {
+        R->X = shop_search_new(R->n, R->m, R->mach, R->dur, R->t, cutoff, rng_next(&R->rng), R->best, &R->clock);
+        if (!R->X) return 0;
+    }
+    return 1;
 }
 
-// Restarts until `restarts` of them have ended in this call or the clock reaches `until` (then stopped where it is, to
-// go on at the next call). Returns the restarts that ended.
+// Sample after alpha steps and every beta thereafter until within alpha of B. At a slice boundary
+// the phase records the next action. Return completed restarts, or -1 for a cyclic schedule.
 long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
-    const int n = R->n, m = R->m, N = R->N, P = R->P;
     long ended = 0;
-    while (ended < restarts) {
-        if (R->clock >= until) return ended;
+    while (ended < restarts && R->clock < until) {
         switch (R->phase) {
-        case RL_START: {
-            int filled = 0;
-            for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
-            if (filled < P || filled < 2) {   // a relink needs two distinct parents
-                if (filled == 0) { pfa_shop_start(n, m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t); R->clock += pfa_shop_start_work(n, m, SHOP_STARTS); }   // the first member the best of the non-delay draws, the rest random
-                else { pfa_shop_gt(n, m, R->mach, R->dur, rng_next(&R->rng), 0, R->t); R->clock += SHOP_C_GT(n) * (uint64_t)N; }
-                R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
-                break;
+        case RL_START:
+            if (R->filled < R->P || R->filled < 2) {
+                if (!rl_construct(R) || !rl_search(R, RL_LONG)) return -1;
+            } else {
+                if (!rl_path(R)) return -1;
+                R->phase = RL_ALPHA;
             }
-            int ia = rng_mod(&R->rng, filled), ib;
-            do { ib = rng_mod(&R->rng, filled); } while (ib == ia);
-            R->si = R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
-            memcpy(R->A, R->pool + (long)ia * N, sizeof(int) * N); memcpy(R->B, R->pool + (long)ib * N, sizeof(int) * N);
-            R->d = shop_arc_dist(n, m, R->A, R->B, R->work, &R->clock);
-            R->alpha = R->d / 5 > 1 ? R->d / 5 : 1; R->beta = R->d / 10 > 2 ? R->d / 10 : 2;
-            R->S = shop_new(n, m, R->mach, R->dur, R->A); R->S->work = &R->clock;
-            shop_eval(R->S);
-            R->bestc = 0x7fffffff; R->walked = 0; R->s2 = 0; R->phase = RL_ALPHA;
+            break;
+        case RL_ALPHA:
+        case RL_BETA: {
+            int next = R->phase == RL_ALPHA ? RL_POINT : RL_FINAL;
+            if (!R->left) { R->phase = RL_POINT; break; }
+            int step = R->F ? fj_relink_step(R->W, R->B, R->posB, &R->rng) : shop_relink_step(R->S, R->posB, &R->rng);
+            if (step < 0) return -1;
+            if (step) { R->left--; R->walked++; }
+            else R->phase = next;
             break;
         }
-        case RL_ALPHA:   // to distance alpha from A
-            if (R->s2 < R->alpha) { if (shop_relink_step(R->S, R->B, R->work, &R->rng) <= 0) R->phase = RL_POINT; else { R->walked++; R->s2++; } }
-            else R->phase = RL_POINT;
+        case RL_POINT:
+            if (R->walked > R->d - R->alpha) { R->phase = RL_FINAL; break; }
+            if (R->F) fj_store(R->W, R->t);
+            else memcpy(R->t, R->S->seq, sizeof(int) * R->width);
+            if (!rl_search(R, RL_SHORT)) return -1;
             break;
-        case RL_POINT:   // a path point, while not within alpha of B: the short search from it
-            if (R->walked <= R->d - R->alpha) { memcpy(R->t, R->S->seq, sizeof(int) * N); R->X = rl_search(R, R->si); R->phase = RL_SHORT; }
-            else R->phase = RL_FINAL;
-            break;
-        case RL_SHORT: {
-            int status = shop_search_run(R->X, until);
-            if (status == 0) return ended;
-            int c = shop_search_end(R->X, status, R->tst); R->X = NULL;
-            R->st[1] += R->tst[0];
-            if (c < R->bestc) { R->bestc = c; memcpy(R->t, R->best, sizeof(int) * N); }
-            R->s2 = 0; R->phase = RL_BETA;
+        case RL_SHORT:
+        case RL_LONG: {
+            int c;
+            if (R->F) {
+                if (!fj_search_run(R->Y, until)) return ended;
+                c = R->Y->bestc; R->st[1] += R->Y->it;
+                fj_search_free(R->Y); R->Y = NULL;
+            } else {
+                int status = shop_search_run(R->X, until);
+                if (status < 0) return -1;
+                if (!status) return ended;
+                c = R->X->best; R->st[1] += R->X->it;
+                // Without a new record the fixed shop continues from the terminal schedule,
+                // the flexible shop from the sampled point.
+                if (R->phase == RL_SHORT && c >= R->bestc) memcpy(R->t, R->X->S->seq, sizeof(int) * R->width);
+                shop_search_free(R->X); R->X = NULL;
+            }
+            if (R->phase == RL_SHORT) {
+                if (c < R->bestc) { R->bestc = c; memcpy(R->t, R->best, sizeof(int) * R->width); }
+                R->left = R->beta; R->phase = RL_BETA;
+            } else {
+                rl_offer(R, c); R->st[0]++; ended++; R->phase = RL_START;
+            }
             break;
         }
-        case RL_BETA:    // beta steps to the next point; a path that ends ends the walk
-            if (R->s2 < R->beta) { if (shop_relink_step(R->S, R->B, R->work, &R->rng) <= 0) R->phase = RL_FINAL; else { R->walked++; R->s2++; } }
-            else R->phase = RL_POINT;
-            break;
         case RL_FINAL:
             R->st[2] += R->walked;
-            shop_free(R->S); R->S = NULL;
-            if (R->bestc == 0x7fffffff) memcpy(R->t, R->A, sizeof(int) * N);
-            R->X = rl_search(R, R->cutoff); R->phase = RL_LONG;
+            if (R->S) { shop_free(R->S); R->S = NULL; }
+            if (R->bestc == INT_MAX) memcpy(R->t, R->A, sizeof(int) * R->width);
+            if (!rl_search(R, RL_LONG)) return -1;
             break;
-        case RL_LONG: {   // the long search, then the offer to the pool: the restart's end
-            int status = shop_search_run(R->X, until);
-            if (status == 0) return ended;
-            int c = shop_search_end(R->X, status, R->tst); R->X = NULL;
-            R->st[1] += R->tst[0];
-            R->st[3] += shop_pool_offer_worst(P, N, n, m, R->pool, R->pcost, R->best, c, &R->clock);
-            R->st[0]++; ended++; R->phase = RL_START;
-            break;
-        }
         }
     }
     return ended;
 }
 
-// A run cut inside a search: the search's best offered to the pool (a cut first search leaves the pool empty).
+// When the budget ends inside a search, keep its best even if no restart has finished.
 void pfa_shop_relink_flush(ShopRelink *R) {
-    if (R->X) R->st[3] += shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, R->best, R->X->best, &R->clock);
-}
-
-// The hand-over: a schedule (the loop's best, from another move) offered to the pool by the pool's own rule for a
-// newcomer. A restart in progress is not disturbed: it holds copies of its path's two members. Returns 1 when the pool
-// took it.
-int pfa_shop_relink_offer(ShopRelink *R, const int *seq, int cost) {
-    return shop_pool_offer_worst(R->P, R->N, R->n, R->m, R->pool, R->pcost, seq, cost, &R->clock);
+    if (R->X) rl_offer(R, R->X->best);
+    if (R->Y) rl_offer(R, R->Y->bestc);
 }

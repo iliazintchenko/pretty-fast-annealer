@@ -806,25 +806,19 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
     return best;
 }
 
-// The tabu search from the given orders: at most `iters` iterations or `seconds` of CPU time (0: no limit), stopping
-// after `cutoff` iterations without a new best. Tenure drawn per iteration from [L, 1.5 L], L = 10 + n / m (Zhang et al.). seq_io ends as the last
-// state; best_seq the best found, its makespan returned. stats (8 longs): iterations, moves evaluated, iterations
-// with every move tabu, improvements of the best, applied moves whose estimate missed the exact makespan, moves that
-// were adjacent swaps, the sum of path lengths, 0.
-// The search can stop between two iterations and resume (shop_search_run until a clock count) with its state kept, so
-// where it stops changes nothing it does.
+// Resumable tabu search. Stop after cutoff iterations without a new best. Draw tenure on
+// [L, 1.5 L], L = 10 + n / m (Zhang et al.).
 typedef struct {
     Shop *S; ShopTabu *T; int L;
-    int *path, *work, *seq_io, *best_seq; ShopMove *moves; ShopZView V;
-    int best; long since, it, iters, cutoff, st[8]; clock_t t_end;
+    int *path, *work, *best_seq; ShopMove *moves; ShopZView V;
+    int best; long since, it, cutoff;
 } ShopSearch;
 
-// NULL when the orders are cyclic. counter: the count the search's work is added to (NULL: its own).
-static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur, int *seq_io, long iters, long cutoff, double seconds,
+// NULL when the orders are cyclic.
+static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur, const int *seq, long cutoff,
                                    uint64_t seed, int *best_seq, uint64_t *counter) {
-    clock_t t_end = seconds > 0 ? clock() + (clock_t)(seconds * CLOCKS_PER_SEC) : 0;
-    Shop *S = shop_new(n, m, mach, dur, seq_io);
-    if (counter) S->work = counter;
+    Shop *S = shop_new(n, m, mach, dur, seq);
+    S->work = counter;
     if (!shop_eval(S)) { shop_free(S); return NULL; }
     ShopSearch *X = calloc(1, sizeof(ShopSearch));
     X->S = S; X->L = 10 + n / m;
@@ -833,9 +827,9 @@ static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur
     X->moves = malloc(sizeof(ShopMove) * 4 * S->N);
     const int cap = X->T->Z->cap;
     X->V.head = malloc(sizeof(int) * m); X->V.stamp = calloc(m, sizeof(long)); X->V.next = malloc(sizeof(int) * cap); X->V.rank = malloc(sizeof(int) * cap);
-    X->best = S->cmax; X->best_seq = best_seq; X->seq_io = seq_io;
+    X->best = S->cmax; X->best_seq = best_seq;
     memcpy(best_seq, S->seq, sizeof(int) * S->N);
-    X->iters = iters; X->cutoff = cutoff; X->t_end = t_end;
+    X->cutoff = cutoff;
     S->rng = shop_seed(seed);
     return X;
 }
@@ -845,15 +839,13 @@ static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur
 static int shop_search_run(ShopSearch *X, uint64_t until) {
     Shop *S = X->S; ShopTabu *T = X->T;
     int *path = X->path, *work = X->work, *best_seq = X->best_seq; ShopMove *moves = X->moves;
-    const int n = S->n, L = X->L; const long iters = X->iters, cutoff = X->cutoff; const clock_t t_end = X->t_end;
-    int best = X->best, ended = 1; long since = X->since, it = X->it, *st = X->st;
-    for (; it < iters && since < cutoff; it++) {
-        if (*S->work >= until) { ended = 0; break; }   // the slice is over: stopped between two iterations
-        if (t_end && (it & 1023) == 0 && clock() >= t_end) break;   // the wall-clock limit, checked every 1024 iterations
+    const int L = X->L;
+    int best = X->best, ended = 1; long since = X->since, it = X->it;
+    for (; since < X->cutoff; it++) {
+        if (*S->work >= until) { ended = 0; break; }
         int plen = shop_critical(S, path);
         int nm = shop_moves(S, path, plen, moves, work);
-        st[1] += nm; st[6] += plen;
-        if (nm == 0) break;   // one block of length one everywhere: no move (cannot happen with n, m > 1)
+        if (nm == 0) break;
         int pick = -1, bestest = 0, ties = 0, admissible = 0;
         shop_z_view(T->Z, it, &X->V);
         for (int i = 0; i < nm; i++) {
@@ -863,31 +855,20 @@ static int shop_search_run(ShopSearch *X, uint64_t until) {
             else if (moves[i].est == bestest && rng_mod(&S->rng, ++ties) == 0) pick = i;
         }
         if (!admissible || (since > 0 && since % SHOP_KICK == 0)) {   // every move tabu, or the kick: a random move
-            st[2] += !admissible; pick = rng_mod(&S->rng, nm); bestest = moves[pick].est;
+            pick = rng_mod(&S->rng, nm);
         }
         const ShopMove *M = &moves[pick];
-        if (M->from + 1 == M->to || M->to + 1 == M->from) st[5]++;
         long tenure = L + (long)((rng_next(&S->rng) >> 33) % (uint64_t)(L / 2 + 1));
         shop_apply(S, T, M, it + tenure, it);
         if (!shop_eval(S)) return -2;   // the condition failed: a bug
-        if (S->cmax != bestest) st[4]++;
-        if (S->cmax < best) { best = S->cmax; memcpy(best_seq, S->seq, sizeof(int) * S->N); since = 0; st[3]++; }
+        if (S->cmax < best) { best = S->cmax; memcpy(best_seq, S->seq, sizeof(int) * S->N); since = 0; }
         else since++;
-        st[0]++;
     }
     X->best = best; X->since = since; X->it = it;
     return ended;
 }
 
-// The end of a search: on a status of its run (1, or -2 for the bug) the last state to seq_io and the counts to stats,
-// the object freed; returns the best makespan (-2 for the bug, nothing written).
-static int shop_search_end(ShopSearch *X, int status, long *stats) {
-    Shop *S = X->S; int best = X->best;
-    if (status >= 0) {
-        memcpy(X->seq_io, S->seq, sizeof(int) * S->N);
-        if (stats) memcpy(stats, X->st, sizeof(X->st));
-    }
-    shop_free(S); shop_tabu_free(X->T); free(X->path); free(X->work); free(X->moves);
+static void shop_search_free(ShopSearch *X) {
+    shop_free(X->S); shop_tabu_free(X->T); free(X->path); free(X->work); free(X->moves);
     free(X->V.head); free(X->V.stamp); free(X->V.next); free(X->V.rank); free(X);
-    return status < 0 ? -2 : best;
 }

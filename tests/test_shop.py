@@ -75,6 +75,24 @@ def test_shop_budget():
         pfa.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=0)
 
 
+def test_cyclic_parent():
+    # Both machines put a job's second operation before the other job's first.
+    # End the slice immediately after path setup. An invalid parent must surface at once.
+    lib = pfa.anneal._lib
+    mach = np.array([0, 1, 1, 0], dtype=np.int32)
+    dur = np.ones(4, dtype=np.int32)
+    pool = np.tile(np.array([1, 0, 0, 1], dtype=np.int32), 2)
+    costs = np.array([2, 2], dtype=np.int32)
+    h = lib.pfa_shop_relink_new(2, 2, mach, dur, 10, 2, pool, costs)
+    try:
+        lib.pfa_shop_relink_seed(h, 1)
+        with np.testing.assert_raises_regex(RuntimeError, "cyclic schedule"):
+            lib.pfa_shop_relink_run(h, 1, 1)
+    finally:
+        lib.pfa_shop_relink_free(h)
+    print("cyclic restart parent rejected at path setup")
+
+
 def test_durations():
     with np.testing.assert_raises_regex(ValueError, "durations"):
         pfa.shop([[0, 1], [1, 0]], [[1.5, 1], [1, 1]], num_steps=1)
@@ -104,6 +122,7 @@ def test_window_queue():
     assert search(1) == search(2**15)
 
 
+test_cyclic_parent()
 test_waiting_keys()
 test_singleton_pool()
 test_shop_budget()

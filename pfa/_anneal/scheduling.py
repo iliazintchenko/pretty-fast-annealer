@@ -38,23 +38,14 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
         cpu = _end(cpu_limit, t0)
         _run(plan=n, cost=_Plan(n, dict(moves=[_Move(problem.window_step, rest=True)],
                                             end=lambda: problem.done or cpu())), num_steps=num_steps, seed=rng)
-    else:   # the relink, sliced by the loop at its counted work; ends with the num_steps-th restart
-        problem.budget, problem.pull = num_steps, min(10, num_steps)
-        problem.relink_open()
-        try:
-            clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-            plan = dict(moves=[_Move(problem.relink_go, take=problem.relink_take, cut=True)], budget=2**63,
-                        end=lambda: problem.restarts >= num_steps or cpu(), **clk)
-            _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
-            _report(problem.restarts)
-            _lib.pfa_shop_relink_flush(problem.R)
-        finally:
-            problem.relink_close()
+    else:
+        R = _lib.pfa_shop_relink_new(n, m, problem.mach, problem.dur, SHOP_CUTOFF, problem.P, problem.pool, problem.cost)
+        problem.relink(R, n, rng, num_steps, cpu_limit, t0)
     return problem.best()
 
 
 class _Relink:
-    """Path relinking over a native pool (pfa_<pre>_relink_*: shop.c's, fjsp.c's) as a cut move of the loop: R the restart
+    """Path relinking over a native pool (pfa_<pre>_relink_*) as a cut move of the loop: R the restart
     object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
     pre, R, cost, restarts, budget, pull, seeded = "shop", None, None, 0, 0, 10, -1
 
@@ -77,14 +68,24 @@ class _Relink:
         c = int(self.cost.min())
         return (float(c) if c < 0x7fffffff else np.inf), state, int(work(self.R) - w0)
 
-    def relink_take(self, energy, state, rng):
-        """The hand-over: another move's schedule (state), when lower than the pool's best, is offered to the pool by its
-        rule for a newcomer; declined otherwise. Returns (taken, work)."""
-        if state is None or not energy < float(self.cost.min()):
-            return False, 0
-        w0 = self._f("work")(self.R)
-        taken = self._f("offer")(self.R, np.ascontiguousarray(state, dtype=np.int32), int(energy))
-        return bool(taken), int(self._f("work")(self.R) - w0)
+    def relink(self, R, n, rng, num_steps, cpu_limit, t0, books=None):
+        """Drive one restart pool up to its restart or CPU limit. Publish a cut search before freeing it."""
+        self.R, self.budget, self.pull = R, num_steps, min(10, num_steps)
+        try:
+            clk = _clock(SHOP_UNIT, cpu_limit, t0)
+            cpu = clk.pop("end")
+            plan = dict(moves=[_Move(self.relink_go, cut=True)], budget=2**63,
+                        end=lambda: self.restarts >= num_steps or cpu(), **clk)
+            _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
+            _report(self.restarts)
+            _lib.pfa_shop_relink_flush(R)
+            if books is not None:
+                st = np.empty(4, dtype=np.int64)
+                _lib.pfa_shop_relink_stats(R, st)
+                books.update(restarts=int(st[0]), iterations=int(st[1]), steps=int(st[2]), taken=int(st[3]))
+        finally:
+            _lib.pfa_shop_relink_free(R)
+            self.R = None
 
 
 class _Shop(_Relink):
@@ -97,21 +98,12 @@ class _Shop(_Relink):
         self.P = P   # the relink's pool (the windowed search keeps its schedule at 0)
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
-        self.R, self.restarts, self.budget, self.pull, self.seeded = None, 0, 0, 10, -1
         self.cpu_end = 0.0   # the windowed search's process-CPU deadline; 0: none
         self.done = False    # the windowed search exhausted (at the lower bound, or a sweep without a move): the run ends
 
     def windows(self):
         """Whether to search as one trajectory in time windows rather than by the relink."""
         return self.n * self.m >= SHOP_WINDOWS and 2 * self.m >= self.n
-
-    def relink_open(self):
-        """Open the relink's restart object over the pool (relink_go seeds it once per pull)."""
-        self.R = _lib.pfa_shop_relink_new(self.n, self.m, self.mach, self.dur, SHOP_CUTOFF, self.P, self.pool, self.cost)
-
-    def relink_close(self):
-        _lib.pfa_shop_relink_free(self.R)
-        self.R = None
 
     def window_step(self, energy, state, rng, left):
         """Continue the window trajectory for up to ten restarts. Charge completed blocks of SHOP_CUTOFF iterations."""
@@ -184,20 +176,8 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost)
     rng = np.random.default_rng(seed)
     rl = _Relink()
-    rl.pre, rl.R, rl.cost, rl.budget, rl.pull = "fjsp", R, cost, num_steps, min(10, num_steps)
-    try:
-        clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-        plan = dict(moves=[_Move(rl.relink_go, take=rl.relink_take, cut=True)], budget=2**63,
-                    end=lambda: rl.restarts >= num_steps or cpu(), **clk)
-        _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
-        _report(rl.restarts)
-        _lib.pfa_fjsp_relink_flush(R)
-        st = np.zeros(4, dtype=np.int64)
-        _lib.pfa_fjsp_relink_stats(R, st)
-    finally:
-        _lib.pfa_fjsp_relink_free(R)
-    if books is not None:
-        books.update(restarts=int(st[0]), iterations=int(st[1]), steps=int(st[2]), taken=int(st[3]))
+    rl.cost = cost
+    rl.relink(R, n, rng, num_steps, cpu_limit, t0, books)
     i = int(np.argmin(cost))
     state = pool[i * 2 * N:(i + 1) * 2 * N]
     mk = _lib.pfa_fjsp_makespan(n, m, jfirst, pd, np.ascontiguousarray(state))
