@@ -24,6 +24,7 @@ typedef struct {
     const int *st, *adj, *eid, *eu, *ev;
     int *pos, *at, *best, *vl, *vi;   // vl: the violated edges; vi[e] its index there or -1
     long *w, *last, work, steps, rises, fell;   // fell: the step of the last fall of k
+    WorkLimit limit;
     uint64_t rng;
 } Bw;
 
@@ -36,16 +37,16 @@ static void bw_set(Bw *B, int e) {   // e's place in the violated list follows i
 }
 
 static void bw_level(Bw *B, int k) {   // the decision version at k: the violated list rebuilt
+    WORK_ADD(B, B->m);
     B->k = k; B->nv = 0;
     for (int e = 0; e < B->m; e++) { B->vi[e] = -1; bw_set(B, e); }
     B->least = B->nv;
-    B->work += B->m;
 }
 
 static int bw_max(Bw *B) {
+    WORK_ADD(B, B->m);
     int b = 0;
     for (int e = 0; e < B->m; e++) { int l = bw_len(B, e); if (l > b) b = l; }
-    B->work += B->m;
     return b;
 }
 
@@ -60,13 +61,13 @@ static void bw_price(Bw *B, int u, int q, long *dw, long *dx) {
     long w = 0, x = 0;
     for (int s = 0; s < 2; s++) {
         int a = s ? z : u, to = s ? pu : q, from = B->pos[a];
+        WORK_ADD(B, B->st[a + 1] - B->st[a]);
         for (int i = B->st[a]; i < B->st[a + 1]; i++) {
             int b = B->adj[i];
             if (b == u || b == z) continue;   // the edge between the two keeps its length
             int o = B->pos[b], l0 = from > o ? from - o : o - from, l1 = to > o ? to - o : o - to;
             bw_acc(k, l0, l1, B->w[B->eid[i]], &w, &x);
         }
-        B->work += B->st[a + 1] - B->st[a];
     }
     *dw = w; *dx = x;
 }
@@ -84,6 +85,7 @@ static int bw_rot_best(Bw *B, int u, int a, int b, long *bw, long *bx) {
     int best = -1;
     for (int q = p - sh; ; q -= sh) {   // the shifted range: from p - sh to q
         int x = B->at[q];
+        WORK_ADD(B, B->st[x + 1] - B->st[x]);
         for (int i = B->st[x]; i < B->st[x + 1]; i++) {
             int y = B->adj[i];
             if (y == u) continue;
@@ -91,14 +93,13 @@ static int bw_rot_best(Bw *B, int u, int a, int b, long *bw, long *bx) {
             if (in) bw_acc(k, q > o + sh ? q - o - sh : o + sh - q, l0, B->w[B->eid[i]], &W, &X);
             else bw_acc(k, l0, q + sh > o ? q + sh - o : o - q - sh, B->w[B->eid[i]], &W, &X);
         }
-        B->work += B->st[x + 1] - B->st[x];
         if (sh < 0 ? q >= a : q <= b) {
+            WORK_ADD(B, B->st[u + 1] - B->st[u]);
             long w = W, xx = X;
             for (int i = B->st[u]; i < B->st[u + 1]; i++) {
                 int o = B->pos[B->adj[i]], o1 = (sh < 0 ? o > p && o <= q : o < p && o >= q) ? o + sh : o;
                 bw_acc(k, p > o ? p - o : o - p, q > o1 ? q - o1 : o1 - q, B->w[B->eid[i]], &w, &xx);
             }
-            B->work += B->st[u + 1] - B->st[u];
             if (best < 0 || w < *bw || (w == *bw && xx < *bx)) { best = q; *bw = w; *bx = xx; }
         }
         if (q == end) return best;
@@ -112,8 +113,8 @@ static void bw_rot(Bw *B, int u, int q) {   // u to position q, the vertices bet
     B->at[q] = u; B->pos[u] = q;
     for (int c = lo; c <= hi; c++) {
         int v = B->at[c];
+        WORK_ADD(B, B->st[v + 1] - B->st[v]);
         for (int i = B->st[v]; i < B->st[v + 1]; i++) bw_set(B, B->eid[i]);
-        B->work += B->st[v + 1] - B->st[v];
     }
 }
 
@@ -158,10 +159,7 @@ long pfa_bw_best(void *h, int *out) {   // the best layout's position of each ve
     return B->best_k;
 }
 
-// steps until `left` more counted work or a layout at bandwidth lb; returns the best bandwidth
-long pfa_bw_slice(void *h, long left, int lb) {
-    Bw *B = h;
-    long end = B->work + left;
+static void bw_walk(Bw *B, long end, int lb) {
     while (B->work < end && B->best_k > lb) {
         if (B->nv == 0) {   // a layout within k: the new best, the next decision version
             B->best_k = bw_max(B);
@@ -175,8 +173,8 @@ long pfa_bw_slice(void *h, long left, int lb) {
         long bw = 0, bx = 0;
         for (int s = 0; s < 2; s++) {
             int u = s ? B->ev[e] : B->eu[e], lo = B->n, hi = -1;
+            WORK_ADD(B, B->st[u + 1] - B->st[u]);
             for (int i = B->st[u]; i < B->st[u + 1]; i++) { int o = B->pos[B->adj[i]]; if (o < lo) lo = o; if (o > hi) hi = o; }
-            B->work += B->st[u + 1] - B->st[u];
             int a = hi - k, b = lo + k;   // the window where every edge of u is within k
             if (a > b) { a = lo; b = hi; }
             if (a < 0) a = 0;
@@ -205,9 +203,19 @@ long pfa_bw_slice(void *h, long left, int lb) {
         }
         if (B->nv < B->least) B->least = B->nv;
         if (bw >= 0) {   // no fall: the violated edges weigh more
+            WORK_ADD(B, B->nv);
             for (int i = 0; i < B->nv; i++) if (B->w[B->vl[i]] < BW_WMAX) B->w[B->vl[i]]++;
-            B->work += B->nv; B->rises++;
+            B->rises++;
         }
     }
+}
+
+long pfa_bw_slice(void *h, long left, int lb) {
+    Bw *B = h;
+    long w0 = B->work;
+    B->limit.end = cap_open(w0);
+    if (setjmp(B->limit.stop)) pfa_cap_refuse();
+    else bw_walk(B, B->work + left, lb);
+    cap_close(B->work - w0);
     return B->best_k;
 }

@@ -4,8 +4,8 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .drive import _Move
-from .loop import _check_budget, _clock, _clocked
+from .drive import _Move, _cap_count, _cap_fits
+from .loop import _check_budget, _clock, _clocked, _report
 from .run import _Order, _planned, _run
 
 LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
@@ -290,6 +290,7 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     E = np.unique(np.sort(E, axis=1), axis=0) if len(E) else E.reshape(0, 2)
     m = len(E)
     if m == 0:
+        _report(0)
         return 0, np.arange(n, dtype=np.int64)
     eu, ev = np.ascontiguousarray(E[:, 0], dtype=np.int32), np.ascontiguousarray(E[:, 1], dtype=np.int32)
     ends = np.concatenate([eu, ev]); other = np.concatenate([ev, eu]); ids = np.concatenate([np.arange(m)] * 2)
@@ -303,32 +304,44 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     from scipy.sparse.csgraph import reverse_cuthill_mckee
     rcm = np.ascontiguousarray(reverse_cuthill_mckee(csr_matrix((np.ones(2 * m), adj, st), shape=(n, n)), symmetric_mode=True),
                                dtype=np.int32)
-    hs, walks = [], []
+    if num_steps < 2 * m:   # the two opening edge scans cannot fit, so return the starting layout
+        pos = np.argsort(rcm)
+        b = int(np.abs(pos[eu] - pos[ev]).max())
+        if books is not None:
+            books.update(spent=0, log=[], lanes=None, walks=[], optimal=b <= lb)
+        _report(0, why="num_steps")
+        return b, rcm.astype(np.int64)
+    hs = []
 
     def lane(k):
+        if k and not _cap_fits(2 * m):
+            return []
         g = np.random.default_rng([int(seed), int(k)])
         order = rcm if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
         h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)))
-        hs.append(h); walks.append(h)
+        hs.append(h)
         pos = np.empty(n, dtype=np.int32)
-        told = [0]
+        if k:
+            _cap_count(2 * m)
 
         def go(e, x, rng, left):
+            w0 = _lib.pfa_bw_work(h)
             b = int(_lib.pfa_bw_slice(h, max(1, int(left)), stop))
-            c = int(_lib.pfa_bw_work(h)); work = c - told[0]; told[0] = c
+            work = _lib.pfa_bw_work(h) - w0
             if b < e:
                 _lib.pfa_bw_best(h, pos)
-                return b, np.argsort(pos).astype(np.int64), max(1, work)
-            return e, x, max(1, work)
+                return b, np.argsort(pos).astype(np.int64), work
+            return e, x, work
 
         return [_Move(go, cut=True, own=lambda: int(_lib.pfa_bw_best(h, pos)))]
 
     out = {}
     try:
-        e, order = _planned((np.inf, None, 0), lane(0), int(num_steps), None, target=float(stop), books=out, lanes=lane,
-                          **_clock(BW_UNIT, cpu_limit, t0))
+        moves = lane(0)
+        e, order = _planned((moves[0].own(), rcm, 2 * m), moves, int(num_steps), None, target=float(stop),
+                            books=out, lanes=lane, **_clock(BW_UNIT, cpu_limit, t0))
         wb = []
-        for h in walks:
+        for h in hs:
             a = np.zeros(3, dtype=np.int64); _lib.pfa_bw_books(h, a); wb.append(dict(steps=int(a[0]), rises=int(a[1]), work=int(a[2])))
     finally:
         for h in hs:
@@ -341,4 +354,4 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
         raise RuntimeError(f"the best layout's bandwidth is {b}, the search's {int(e)}")
     if books is not None:
         books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=wb, optimal=b <= lb)
-    return b, order
+    return b, order.astype(np.int64, copy=False)
