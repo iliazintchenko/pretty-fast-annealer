@@ -2,7 +2,8 @@
 // u ~ u' in G exactly when f(u) ~ f(u') in H, a clique of the modular product walked without building it.
 // cnt[u n2 + v] counts the mapped pairs (a, b) in conflict with (u, v) (u = a, v = b, or a ~ u in G but b !~ v in H
 // or the converse), so (u, v) may be added at 0 and swapped in for its one conflict at 1; an add or drop changes
-// every row of G by one of two byte rows of H (n1 n2 counts). A pair with different vertex labels starts at MCS_OFF.
+// every row of G by one of two byte rows of H (n1 n2 counts). A mapped pair counts itself twice to stay out of
+// the swap set. A pair with different vertex labels starts at MCS_OFF.
 // G is read in the caller's n1 x n1 byte matrix, H (whose order may be far above G's) in the caller's neighbour
 // lists, a row of H set from them where it is read.
 // A step adds, of up to MCS_SAMPLE drawn addable pairs, the one leaving the largest bound: free vertices of G and H
@@ -21,6 +22,7 @@
 #define MCS_SAMPLE 16
 #define MCS_STALL 4000
 #define MCS_OFF 16384
+#define MCS_BLOCK 16
 
 typedef struct {
     int n1, n2, k, na, ns, nbest, nfu, nfv;
@@ -28,7 +30,7 @@ typedef struct {
     uint8_t *r0, *r1, *hrow;                                    // scratch rows of H (hrow zero between uses)
     int16_t *cnt;
     int *f, *g, *mu, *pos, *best, *addl, *swl, *fu, *fv, *cu, *cv, *tl, *tr;
-    uint64_t *key, *h1, *h2, *srt;
+    uint64_t *key, *h1, *h2, *hash;
     int64_t *tabu;
     uint64_t rng, work, step, last;
     WorkClock clock;
@@ -45,20 +47,26 @@ static int mcs_fits(Mcs *R, int64_t cost) {
 
 static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s (+1 add, -1 drop) for the pair (a, b)
     int n1 = R->n1, n2 = R->n2;
-    for (int v = 0; v < n2; v++) { R->r1[v] = 1; R->r0[v] = 0; }
-    for (int64_t e = R->hp[b]; e < R->hp[b + 1]; e++) { R->r1[R->hi[e]] = 0; R->r0[R->hi[e]] = 1; }
+    uint64_t z = R->key[a];
+    memset(R->r1, 1, n2); memset(R->r0, 0, n2);
+    for (int64_t e = R->hp[b]; e < R->hp[b + 1]; e++) {
+        int v = R->hi[e];
+        R->r1[v] = 0; R->r0[v] = 1; R->h2[v] ^= z;
+    }
     R->r1[b] = R->r0[b] = 1;
     const uint8_t *ga = R->A1 + (int64_t)a * n1;
     for (int u = 0; u < n1; u++) {
         int16_t *row = R->cnt + (int64_t)u * n2;
-        if (u == a) { for (int v = 0; v < n2; v++) row[v] += (int16_t)s; continue; }
+        if (u == a) {
+            for (int v = 0; v < n2; v++) row[v] += (int16_t)s;
+            row[b] += (int16_t)s;
+            continue;
+        }
         const uint8_t *r = ga[u] ? R->r1 : R->r0;
         if (s > 0) for (int v = 0; v < n2; v++) row[v] += r[v];
         else for (int v = 0; v < n2; v++) row[v] -= r[v];
     }
-    uint64_t z = R->key[a];
     for (int u = 0; u < n1; u++) if (ga[u]) R->h1[u] ^= z;
-    for (int64_t e = R->hp[b]; e < R->hp[b + 1]; e++) R->h2[R->hi[e]] ^= z;
     R->work += (uint64_t)n1 * n2;
 }
 
@@ -82,45 +90,41 @@ static void mcs_record(Mcs *R) {
     }
 }
 
-static void mcs_sets(Mcs *R) {   // pairs at 0 (addable) and 1 (swappable, not a mapped pair)
-    int n1 = R->n1, n2 = R->n2;
-    R->na = R->ns = 0;
-    for (int u = 0; u < n1; u++) {
-        const int16_t *row = R->cnt + (int64_t)u * n2;
-        for (int v = 0; v < n2; v++) {
-            int c = row[v];
-            if (c > 1) continue;
-            if (c == 0) R->addl[R->na++] = u * n2 + v;
-            else if (R->f[u] != v) R->swl[R->ns++] = u * n2 + v;
+// Read the counts a block at a time, emitting only addable and swappable pairs in row order.
+static void mcs_sets(Mcs *R) {
+    int n = R->n1 * R->n2, na = 0, ns = 0;
+    for (int i = 0; i < n; i += MCS_BLOCK) {
+        unsigned mask = 0;
+        for (int j = 0; j < MCS_BLOCK; j++) mask |= (unsigned)(R->cnt[i + j] <= 1) << j;
+        for (; mask; mask &= mask - 1) {
+            int q = i + __builtin_ctz(mask);
+            if (R->cnt[q] == 0) R->addl[na++] = q;
+            else R->swl[ns++] = q;
         }
     }
-    R->work += (uint64_t)n1 * n2;
+    R->na = na; R->ns = ns;
+    R->work += n;
 }
 
-static int mcs_by_hash(const void *a, const void *b) {
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-    return x < y ? -1 : x > y;
+// The bound sums over classes in any order. Assign IDs on first sight, using its count buffer for linear probing.
+static inline int mcs_id(Mcs *R, uint64_t h, int slots, int *count) {
+    int p = ((uint64_t)(uint32_t)h * slots) >> 32;
+    while (R->tl[p] >= 0 && R->hash[R->tl[p]] != h) if (++p == slots) p = 0;
+    if (R->tl[p] < 0) { R->tl[p] = *count; R->hash[(*count)++] = h; }
+    return R->tl[p];
 }
 
 static int mcs_classes(Mcs *R) {   // class ids of the free vertices (cu[u], cv[v]) by hash; returns their count
-    int m = 0;
+    int c = 0, slots = 2 * (R->n1 + R->n2 - 2 * R->k);
+    memset(R->tl, -1, sizeof(int) * slots);
     R->nfu = R->nfv = 0;
-    for (int u = 0; u < R->n1; u++) if (R->f[u] < 0) { R->fu[R->nfu++] = u; R->srt[m++] = R->h1[u]; }
-    for (int v = 0; v < R->n2; v++) if (R->g[v] < 0) { R->fv[R->nfv++] = v; R->srt[m++] = R->h2[v]; }
-    qsort(R->srt, m, sizeof(uint64_t), mcs_by_hash);
-    int c = 0;
-    for (int i = 0; i < m; i++) if (i == 0 || R->srt[i] != R->srt[i - 1]) R->srt[c++] = R->srt[i];
-    for (int i = 0; i < R->nfu; i++) {
-        uint64_t h = R->h1[R->fu[i]];
-        int lo = 0, hi = c - 1;
-        while (lo < hi) { int md = (lo + hi) / 2; if (R->srt[md] < h) lo = md + 1; else hi = md; }
-        R->cu[R->fu[i]] = lo;
+    for (int u = 0; u < R->n1; u++) if (R->f[u] < 0) {
+        R->fu[R->nfu++] = u;
+        R->cu[u] = mcs_id(R, R->h1[u], slots, &c);
     }
-    for (int i = 0; i < R->nfv; i++) {
-        uint64_t h = R->h2[R->fv[i]];
-        int lo = 0, hi = c - 1;
-        while (lo < hi) { int md = (lo + hi) / 2; if (R->srt[md] < h) lo = md + 1; else hi = md; }
-        R->cv[R->fv[i]] = lo;
+    for (int v = 0; v < R->n2; v++) if (R->g[v] < 0) {
+        R->fv[R->nfv++] = v;
+        R->cv[v] = mcs_id(R, R->h2[v], slots, &c);
     }
     R->work += (uint64_t)(R->nfu + R->nfv) * 8;
     return c;
@@ -152,7 +156,8 @@ void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const int64_t *hp, const in
     R->n1 = n1; R->n2 = n2; R->rng = seed;
     R->A1 = A1; R->hp = hp; R->hi = hi;
     R->r0 = malloc(n2); R->r1 = malloc(n2); R->hrow = calloc(n2, 1);
-    R->cnt = malloc(sizeof(int16_t) * P);
+    R->cnt = malloc(sizeof(int16_t) * (P + MCS_BLOCK - 1));
+    for (int64_t i = P; i < P + MCS_BLOCK - 1; i++) R->cnt[i] = MCS_OFF;
     for (int u = 0; u < n1; u++)
         for (int v = 0; v < n2; v++) R->cnt[(int64_t)u * n2 + v] = l1[u] == l2[v] ? 0 : MCS_OFF;
     R->f = malloc(sizeof(int) * n1); R->g = malloc(sizeof(int) * n2); R->mu = malloc(sizeof(int) * n1);
@@ -162,7 +167,7 @@ void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const int64_t *hp, const in
     R->cu = malloc(sizeof(int) * n1); R->cv = malloc(sizeof(int) * n2);
     R->tl = malloc(sizeof(int) * 2 * (n1 + n2)); R->tr = malloc(sizeof(int) * 2 * (n1 + n2));
     R->key = calloc(n1, sizeof(uint64_t)); R->h1 = calloc(n1, sizeof(uint64_t)); R->h2 = calloc(n2, sizeof(uint64_t));
-    R->srt = malloc(sizeof(uint64_t) * (n1 + n2));
+    R->hash = malloc(sizeof(uint64_t) * (n1 + n2));
     R->tabu = calloc(P, sizeof(int64_t));
     for (int u = 0; u < n1; u++) { R->f[u] = R->best[u] = -1; R->pos[u] = -1; }
     for (int v = 0; v < n2; v++) R->g[v] = -1;
@@ -173,7 +178,7 @@ void pfa_mcs_free(void *p) {
     Mcs *R = p;
     free(R->r0); free(R->r1); free(R->hrow); free(R->cnt); free(R->f); free(R->g);
     free(R->mu); free(R->pos); free(R->best); free(R->addl); free(R->swl); free(R->fu); free(R->fv); free(R->cu);
-    free(R->cv); free(R->tl); free(R->tr); free(R->key); free(R->h1); free(R->h2); free(R->srt); free(R->tabu);
+    free(R->cv); free(R->tl); free(R->tr); free(R->key); free(R->h1); free(R->h2); free(R->hash); free(R->tabu);
     free(R);
 }
 
