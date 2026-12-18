@@ -896,9 +896,11 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
         raise ValueError("p must hold non-negative integers whose sum stays below 2^52")
     P = P.astype(np.int64)
     n = len(P)
-    done, before = np.cumsum(P, axis=1), np.cumsum(P, axis=1) - P   # a job's time to each machine's end, to its start
+    done = np.cumsum(P, axis=1)
+    before = done - P
     C = np.zeros((n + 1, n + 1), dtype=np.int64)
-    C[1:, 1:] = (done[:, None, :] - before[None, :, :]).max(axis=2)
+    for ends, row in zip(done, C[1:, 1:]):
+        np.max(ends - before, axis=1, out=row)
     C[1:, 0] = done[:, -1]
     t = _atsp(C, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE, t0)
     t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
