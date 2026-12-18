@@ -514,6 +514,9 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     for (int q = 0; q < repair; q++) fmax *= 10;
     double len, ex;
     long mv;
+    LS S;   // one kernel for every descent of the call (ls_solve resets it)
+    ls_open(&S, nc, m, x, y, round_mode, demand, Q, lam, K, nn, dist, d16, tw, mu, arcs, md);
+    ls_keep(&S);
     for (int r = 0; r < restarts && !route_late(); r++) {
         int filled = 0, ifilled = 0;
         for (int i = 0; i < PT; i++) filled += plen[i] < INFINITY;
@@ -545,7 +548,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd);
         else if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
         if (!rx && !el && !md && vt_nv) vt_assign(nc, m, x, y, round_mode, dist, t);   // vehicles: the trips to them
-        pfa_route_ls(nc, m, x, y, round_mode, demand, Q, lam, K, nn, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, dist, d16, tw, mu, &wp, arcs, md);
+        ls_solve(&S, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, lam, mu, &wp, arcs);
         if (target > 0) {   // the penalty, the loop's: towards the target share of descents within the capacity
             st[1] += ex == 0; st[2] += 1;
             if (W) st[4] += wp == 0;
@@ -567,7 +570,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         }
         if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, W ? itw : NULL, wp, mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
-            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) pfa_route_ls(nc, m, x, y, round_mode, demand, Q, f * lam, K, nn, t, &len, &ex, &mv, NULL, dist, d16, tw, f * mu, &wp, arcs, md);
+            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) ls_solve(&S, t, &len, &ex, &mv, NULL, f * lam, f * mu, &wp, arcs);
         if (ex == 0 && wp == 0) {
             offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
@@ -584,6 +587,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         for (int i = 0; i < PT; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }   // a member replaced in the restart has left
     }
 #undef offer
+    ls_close(&S);
     div_close(&V);
     free(order); free(t); free(child); free(bn); free(taken); free(used); free(was);
     return improved;

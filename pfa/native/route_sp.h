@@ -83,6 +83,9 @@
 #define vt_per RS_(vt_per)
 #define vt_s RS_(vt_s)
 #define ls_route_cost RS_(ls_route_cost)
+#define ls_solve RS_(ls_solve)
+#define ls_reset RS_(ls_reset)
+#define ls_keep RS_(ls_keep)
 #define ls_run RS_(ls_run)
 #define ls_run_ RS_(ls_run_)
 #define ls_samedep RS_(ls_samedep)
@@ -204,6 +207,9 @@
 #undef vt_per
 #undef vt_s
 #undef ls_route_cost
+#undef ls_solve
+#undef ls_reset
+#undef ls_keep
 #undef ls_run
 #undef ls_run_
 #undef ls_samedep

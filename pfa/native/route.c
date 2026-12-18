@@ -120,6 +120,10 @@ typedef struct {
     const double *vs;      // at mu per unit (as time warp) beside the length; vs per city its service
     int *vst, vlast;       // per vehicle the clock when vd last changed, and the latest such: a route's tests are made
                            // again after its vehicle's sum changed (the overtime prices them)
+    int nd;                // with depot capacities: the depots (dl's length)
+    PairSt *kpair;         // a kernel kept across descents (ls_solve): ls_run's pair stamps and scratch, or NULL
+    int *kmark;
+    Ins3 *kI1, *kI2;
 } LS;
 // What the setters below set for the next calls is held per thread.
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
@@ -888,6 +892,11 @@ static int route_late(void);   // the route deadline (route_fold.c)
 // improves, or until the route deadline (route_late, read before each pass). Returns the moves applied.
 static long ls_run_(LS *S, PairSt *pair_tested, int *mark, Ins3 *I1, Ins3 *I2);
 static long ls_run(LS *S) {
+    if (S->kpair) {   // a kept kernel: its scratch, the pair stamps cleared
+        for (long i = 0; i < S->kpair->cap; i++) S->kpair->key[i] = -1;
+        S->kpair->n = 0;
+        return ls_run_(S, S->kpair, S->kmark, S->kI1, S->kI2);
+    }
     PairSt *pair_tested = pst_new();
     int *mark = malloc(sizeof(int) * 2 * S->m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (S->nc + 1)), *I2 = malloc(sizeof(Ins3) * (S->nc + 1));
@@ -962,7 +971,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
         S->vof = malloc(sizeof(int) * m); S->vd = calloc(vt_nv, sizeof(double)); S->vst = calloc(vt_nv, sizeof(int));
         for (int r = 0; r < m; r++) S->vof[r] = r / vt_per;
     }
-    if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); } }
+    if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); S->nd = dc_nd; } }
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
 #ifdef ROUTE_CC
     S->mu = 1.0;   // the cumulative cost, read as time warp, at its own price
@@ -1025,6 +1034,30 @@ static void ls_close(LS *S) {
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
     free(S->vof); free(S->vd); free(S->vst);
+    pst_free(S->kpair); free(S->kmark); free(S->kI1); free(S->kI2);
+}
+// The kernel kept across descents (ls_solve's): ls_run's scratch held
+static void ls_keep(LS *S) {
+    S->kpair = pst_new(); S->kmark = malloc(sizeof(int) * 2 * S->m);
+    S->kI1 = malloc(sizeof(Ins3) * (S->nc + 1)); S->kI2 = malloc(sizeof(Ins3) * (S->nc + 1));
+}
+// The state ls_open leaves (every route empty, no test made, the clock at zero), at penalties lambda and mu
+static void ls_reset(LS *S, double lambda, double mu) {
+    const int nc = S->nc, m = S->m, K = S->K;
+    S->lambda = lambda; S->mu = mu;
+#ifdef ROUTE_CC
+    S->mu = 1.0;
+#endif
+    S->eps = S->tw ? fmax(1e-9, 1e-11 * mu * fabs(S->tw[1])) : S->vof ? fmax(1e-9, 1e-11 * mu * S->vT) : 1e-9;
+    for (int r = 0; r < m; r++) { S->R[r].len = 0; S->R[r].load = 0; S->R[r].du = 0.0; S->R[r].warp = 0.0; }
+    memset(S->tested, 0, sizeof(int) * (nc + 1)); S->clock = 0; S->moves = 0;
+    memset(S->seen, 0, sizeof(int) * (size_t)nc * K); memset(S->dck, 0, sizeof(int) * (size_t)nc * K);
+    memset(S->ock, 0, sizeof(int) * (nc + 1)); memset(S->eck, 0, sizeof(int) * (nc + 1));
+    if (S->emk) memset(S->emk, 0, sizeof(int) * m);
+    S->etk = 0;
+    if (S->ick) memset(S->ick, 0, sizeof(int) * (size_t)(nc + 1) * m);
+    if (S->dl) memset(S->dl, 0, sizeof(int) * S->nd);
+    if (S->vof) { memset(S->vd, 0, sizeof(double) * S->nv); memset(S->vst, 0, sizeof(int) * S->nv); }
 }
 // vehicles: the overtime over all vehicles
 static double ls_vex(const LS *S) {
@@ -1040,12 +1073,24 @@ static double ls_vex(const LS *S) {
 // (route_arcs.c's DA; dist and d16 then unread), or NULL; each route's length is then its best orientations'.
 // md: depots; each copy at its depot's coordinates (x, y), route r the one after copy nc + r and from its depot, the
 // distances from the coordinates (dist and d16 unread), tw then with a row per copy after the customers' (nc + 1 + r).
+// ls_solve: the same on an open kernel S, reset first (its penalties lambda and mu, not those of the open)
+static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, long *moves, const int *bn, double lambda,
+                       double mu, double *warp, const double *arcs);
 double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                     int K, const int *nn, int *tour_io, double *length, double *excess, long *moves, const int *bn, const double *dist,
                     const short *d16, const double *tw, double mu, double *warp, const double *arcs, int md) {
-    const int n = nc + m;
     LS S;
     ls_open(&S, nc, m, x, y, round_mode, demand, Q, lambda, K, nn, dist, d16, tw, mu, arcs, md);
+    const double c = ls_solve(&S, tour_io, length, excess, moves, bn, lambda, mu, warp, arcs);
+    ls_close(&S);
+    return c;
+}
+static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, long *moves, const int *bn, double lambda,
+                       double mu, double *warp, const double *arcs) {
+    LS S = *S_;
+    const int nc = S.nc, m = S.m, n = nc + m, Q = S.Q, md = S.md;
+    const double *tw = S.tw;
+    ls_reset(&S, lambda, mu);
     int *aback = arcs ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL;
     int p0 = 0;
     while (tour_io[p0] < nc) p0++;
@@ -1088,7 +1133,7 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
     *length = L; *excess = X; *moves = S.moves;
     if (warp) *warp = Wp < 1e-9 ? 0.0 : Wp;   // (a sum of rounded segment reads: below this it is none)
     free(aback);
-    ls_close(&S);
+    *S_ = S;
     return tw || S.vof ? L + lambda * X + mu * Wp : L + lambda * X;
 }
 
