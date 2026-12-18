@@ -1242,72 +1242,101 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         }
     }
     int R = cnt[nc];
-    if (R > m) {   // too many routes for the copies: a limited-fleet pass, exactly m routes at most
-        double *b2 = malloc(sizeof(double) * (nc + 1) * (m + 1));
-        int *p2 = malloc(sizeof(int) * (nc + 1) * (m + 1));
-        int vb = 1;
-        // segments of at most twice the capacity; where m of them cannot hold the order, again with no bound
-        for (int cap = 2 * Q;; cap = INT_MAX) {
-            for (int v = 0; v <= m; v++) for (int i = 0; i <= nc; i++) b2[v * (nc + 1) + i] = INFINITY;
-            b2[0] = 0.0;
-            if (lin)   // count by count: row v + 1 from row v
-                for (int v = 0; v < m; v++) {
-                    const double *in = b2 + v * (nc + 1);
+    if (R > m) {
+        // Save costs every B routes. Keep predecessors for one block and replay earlier blocks only up
+        // to the cut already found. O(nc sqrt(m)) space, at most two passes. Small tables fit in one block.
+        const long N = nc + 1L;
+        const int B = m * N <= 65536 ? m : (int)ceil(sqrt(m));
+        double *saved = malloc(sizeof(double) * N * ((m - 1) / B + 1));
+        double *b2 = malloc(sizeof(double) * N * (B + 1));
+        int *p2 = malloc(sizeof(int) * N * B);
+        if (!saved || !b2 || !p2) abort();
+        saved[0] = 0.0;
+        for (int i = 1; i <= nc; i++) saved[i] = INFINITY;
+        long cap = 2L * Q;
+        double opt = INFINITY;
+        R = 0;
+        int back = 0, end = nc;
+        for (int k = 0; k >= 0; k += back ? -1 : 1) {
+            const int a = k * B, last = back ? R : m;
+            if (a >= last) continue;
+            const int rows = last - a < B ? last - a : B;
+            // Counts a .. a + rows. Each route consumes at least one customer. Store adjacent cells
+            // along the inner loop: by position for sliding minima, by route count for the scan.
+            const long di = lin ? 1 : rows + 1, dv = lin ? N : 1;
+            const double *start = saved + k * N;
+            if (lin) {
+                memcpy(b2 + a, start + a, sizeof(double) * (end - a + 1));
+                for (int v = 0; v < rows; v++) {
+                    const double *in = b2 + v * N + a;
                     double inmax = 0.0;
-                    for (int i = 0; i <= nc; i++) if (in[i] < INFINITY) inmax = fmax(inmax, fabs(in[i]));
-                    split_slide(nc, in, b2 + (v + 1) * (nc + 1), p2 + (v + 1) * (nc + 1), L, C, dq, dh, Q, cap, lambda,
+                    for (int i = 0; i <= end - a; i++) if (in[i] < INFINITY) inmax = fmax(inmax, fabs(in[i]));
+                    double *out = b2 + (v + 1) * N + a;
+                    out[0] = INFINITY;
+                    split_slide(end - a, in, out, p2 + v * N + a, L + a, C + a, dq + a, dh + a, Q, cap, lambda,
                                 (inmax + base) * 0x1p-36, qa, qb, ka, kb);
                 }
-            else
-            // by start i, each route i .. j - 1 priced once for every count v (b2's row v at i is final once the starts
-            // before i are done; each cell sees its offers in the order of i, as by count first)
-            for (int i = 0; i < nc; i++) {
-                const int vt = i < m ? i + 1 : m;   // at most i routes reach i
+            } else {
+                for (int i = a; i <= end; i++) {
+                    b2[i * di] = start[i];
+                    for (int v = 1; v <= rows; v++) b2[i * di + v] = INFINITY;
+                }
+            }
+            // Price a segment only once per block. All offers to position i are final before it is read.
+            for (int i = a; !lin && i < end; i++) {
+                const int vt = i - a < rows ? i - a + 1 : rows;
                 int lo = 0;
-                while (lo < vt && b2[lo * (nc + 1) + i] == INFINITY) lo++;
+                while (lo < vt && b2[i * di + lo] == INFINITY) lo++;
                 if (lo == vt) continue;
-                int load = 0;
                 double len = 0.0;
                 Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
                 double fa[2] = {0.0, 0.0};
-                for (int j = i + 1; j <= nc; j++) {
+                for (int j = i + 1; j <= end; j++) {
                     int c = order[j - 1];
-                    load += demand[c];
+                    const long load = L[j] - L[i];
                     if (load > cap) break;
                     const double pen = lambda * (load > Q ? load - Q : 0);
-                    double rc, rw = 0.0;   // the route's length (with orientations its whole cost but the penalty), mu times its warp
+                    double rc, rw = 0.0;
                     if (arcs) {
                         const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
                         fa[0] = f0; fa[1] = f1;
                         rc = fmin(f0 + arc_d(arcs, nc, c + 1, 0, 0, 0), f1 + arc_d(arcs, nc, c + 1, 1, 0, 0));
-                        for (int v = lo; v < vt; v++) {
-                            const double bi = b2[v * (nc + 1) + i];
-                            if (bi == INFINITY) continue;
-                            const double cost = bi + rc + pen;
-                            if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
-                        }
-                        continue;
+                    } else {
+                        const double dc = j == i + 1 ? dq[j - 1] : dn[j - 1];
+                        len += dc;
+                        rc = CC_L(dh[j - 1]);
+                        if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); rw = mu * sg_join(A, sg_city(tw, 0, depot), dh[j - 1]).warp; }
                     }
-                    const double dc = j == i + 1 ? dq[j - 1] : dn[j - 1];
-                    len += dc;
-                    rc = CC_L(dh[j - 1]);
-                    if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); rw = mu * sg_join(A, sg_city(tw, 0, depot), dh[j - 1]).warp; }
                     for (int v = lo; v < vt; v++) {
-                        const double bi = b2[v * (nc + 1) + i];
-                        if (bi == INFINITY) continue;
-                        double cost = bi + CC_L(len) + rc + pen;
-                        if (tw) cost += rw;
-                        if (cost < b2[(v + 1) * (nc + 1) + j]) { b2[(v + 1) * (nc + 1) + j] = cost; p2[(v + 1) * (nc + 1) + j] = i; }
+                        const long at = j * di + v + 1;
+                        const double bi = b2[i * di + v];
+                        double cost = arcs ? bi + rc + pen : bi + CC_L(len) + rc + pen;
+                        if (tw && !arcs) cost += rw;
+                        if (cost < b2[at]) { b2[at] = cost; p2[(long)j * rows + v] = i - a; }
                     }
                 }
             }
-            vb = 1;
-            for (int v = 1; v <= m; v++) if (b2[v * (nc + 1) + nc] < b2[vb * (nc + 1) + nc]) vb = v;
-            if (b2[vb * (nc + 1) + nc] < INFINITY || cap == INT_MAX) break;
+            if (!back) {
+                for (int v = 1; v <= rows; v++) {
+                    const double cost = b2[nc * di + v * dv];
+                    if (cost < opt) { opt = cost; R = a + v; }
+                }
+                if (a + rows < m) {
+                    for (int i = a + rows; i <= nc; i++) saved[(k + 1) * N + i] = b2[i * di + rows * dv];
+                    continue;
+                }
+                if (!R) {   // m routes at twice the capacity cannot hold the order
+                    if (cap == LONG_MAX) abort();
+                    cap = LONG_MAX; k = -1; continue;
+                }
+                back = 1;
+            }
+            for (int v = (R - a < rows ? R - a : rows) - 1; v >= 0; v--) {
+                prev[end] = a + p2[lin ? v * N + end : (long)end * rows + v];
+                end = prev[end];
+            }
         }
-        R = vb;
-        for (int v = vb, j = nc; v >= 1; v--) { int i = p2[v * (nc + 1) + j]; prev[j] = i; j = i; }
-        free(b2); free(p2);
+        free(saved); free(b2); free(p2);
     }
     int *starts = malloc(sizeof(int) * (R + 1)), r = R;
     for (int j = nc; j > 0; j = prev[j]) starts[--r] = prev[j];
