@@ -71,9 +71,10 @@ def _lop_gens(h, e, x, left):
 class _LopOrder(_Order):
     """The linear ordering's pricer (run()'s order form, lop()): A[i, j] gained with i before j, the cost the weight of
     the pairs against the order (lop.c's walk, its pool from LOP_POOL_N items)."""
-    pre, unit = "lop", LOP_UNIT
+    pre = "lop"
 
     def __init__(self, A):
+        self.unit = LOP_UNIT
         self.n = len(A)
         # Take absolute values after widening, including the most negative signed integer.
         if A.dtype.kind not in "iu":
@@ -187,9 +188,10 @@ class _OcmOrder(_Order):
     """ocm()'s pricer (run()'s order form): ocm.c's walk on the n reduced vertices (groups of free vertices with the
     same neighbours, weights w); lane 0 from the barycentre order, ties by median (an import), later lanes ties at
     random and renewed once stalled; perm.c's fold up to OCM_FOLD_N vertices; the result counted on the whole graph."""
-    pre, unit, deadline = "ocm", OCM_UNIT, False
+    pre, deadline = "ocm", False
 
     def __init__(self, n, n_fixed, sub_st, sub_adj, w, n_free, st32, adj32, groups, last, inner, med, fx, st, rep, deg):
+        self.unit = OCM_UNIT
         self.n, self.n_fixed, self.sub_st, self.sub_adj, self.w = n, n_fixed, sub_st, sub_adj, w
         self.n_free, self.st32, self.adj32, self.groups, self.last, self.inner = n_free, st32, adj32, groups, last, inner
         self.med = med
@@ -215,7 +217,7 @@ class _OcmOrder(_Order):
     def renew(self, k):   # a later lane starts over from a fresh barycentre order once stalled (OCM_RENEW, _lane)
         if k == 0 or OCM_RENEW <= 0:
             return None
-        return OCM_RENEW, lambda: self.walk(k, int(self.rngs[k].integers(2**63))), _lib.pfa_ocm_free, OCM_UNIT
+        return OCM_RENEW, lambda: self.walk(k, int(self.rngs[k].integers(2**63))), _lib.pfa_ocm_free, self.unit
 
     def full(self, x):   # the free vertices in sequence: each group's in turn, then those without edges
         return np.array([v for i in np.asarray(x) for v in self.groups[i]] + self.last, dtype=np.int64)

@@ -380,7 +380,8 @@ class _Cats:
         de = np.abs(de[de != 0.0])
         return 1.0 / de.mean() if len(de) else 1.0
 
-    def walk(self, cur, rng, sweeps=W):
+    def walk(self, cur, rng, sweeps=None):
+        sweeps = W if sweeps is None else sweeps
         V, m, w = self.n, self.m, sweeps * self.n
         cur = cur.copy()
         F, energy = self.fields_of(cur)

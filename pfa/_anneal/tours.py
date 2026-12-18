@@ -491,11 +491,14 @@ BEAM_FIRST = 16      # the first beam's width
 BEAM_MAX = 1 << 19   # the widest beam
 
 
-def _beam_widen(run, left, first=BEAM_FIRST, most=BEAM_MAX):
+def _beam_widen(run, left):
     """Iterative widening of a beam construction: run(width, k) -> (cost, x, the run's cost in budget units), k
-    numbering the runs, from width `first`, doubled while twice the last run's cost fits in left(spent) (the budget's
-    share left after `spent`) and the width stays at most `most`, then run again at the last width while one more run
+    numbering the runs, from width BEAM_FIRST, doubled while twice the last run's cost fits in left(spent) (the budget's
+    share left after `spent`) and the width stays at most BEAM_MAX, then run again at the last width while one more run
     fits. Returns the best (cost, x) met ((inf, None) when no beam completed) and the beams' cost summed."""
+    first, most = BEAM_FIRST, BEAM_MAX
+    if not 1 <= first <= most < 2**31:
+        raise ValueError("beam widths must satisfy 1 <= BEAM_FIRST <= BEAM_MAX < 2^31")
     best, spent, w, k = (np.inf, None), 0, first, 0
     while True:
         c, x, u = run(w, k)
@@ -810,13 +813,21 @@ class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
     stop = 0.0   # the descents' process-CPU deadline (pfa_tour_deadline); 0: none
 
-    def __init__(self, points, round_mode, K=CANDIDATES, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
+    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
         # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
         # on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city i and
         # i + pairs are twins, each walk going from one to the other; pi: given penalties, the candidates read off them
         # without an ascent
         self.n = n = len(points)
-        self.K = K
+        sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4
+        extra = TOUR_QUADRANT if sparse else 0
+        if K is None:
+            # The walk has 16 slots. The sparse graph guarantees ALPHA_NEAR neighbours per city.
+            limit = min(n - 1, 8 if sparse else 16) - extra
+            if extra < 0 or not 1 <= CANDIDATES <= limit:
+                raise ValueError(f"need nonnegative TOUR_QUADRANT and 1 to {limit} CANDIDATES")
+            K = CANDIDATES
+        self.K = K + extra
         self.pairs = pairs
         self.round_mode = round_mode
         if round_mode == 4:
@@ -824,15 +835,12 @@ class _Tour:
             self.y = self.x[n:]   # the matrix's second row: the C side reads the row length as y - x
         else:
             self.x, self.y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
-        sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4   # the sparse graph is built from coordinates
-        if sparse:
-            self.K += TOUR_QUADRANT
         self.nn, self.pi = np.empty(n * self.K, dtype=np.int32), np.empty(n)
         if pi is not None:
             self.pi[:] = pi
             _lib.pfa_tour_alpha_given(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, ATSP_SUBPI_STEPS, ATSP_SUBPI_LAMBDA)
         elif sparse:   # returns the Held-Karp bound, not used
-            _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, TOUR_QUADRANT, end)
+            _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, extra, end)
         else:
             _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end)
         if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the

@@ -465,9 +465,10 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
 class _DfvsSubset(_Subset):
     """dfvs()'s pricer (run()'s subset form): dfvs.c's closing walk on the N vertices the reductions leave (the vertices
     kept in a topological order, the others the set), its threshold's budget the run's from t0; the cost the set's size."""
-    pre, unit, take, keys = "dfvs", DFVS_UNIT, True, ("moves", "accepted", "work")
+    pre, take, keys = "dfvs", True, ("moves", "accepted", "work")
 
     def __init__(self, N, off, adj, ioff, iadj, t0):
+        self.unit = DFVS_UNIT
         self.n, self.off, self.adj, self.ioff, self.iadj, self.t0 = N, off, adj, ioff, iadj, t0
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
@@ -705,10 +706,11 @@ class _FasOrder(_Order):
     """fas()'s pricer (run()'s order form): fas.c's walk on the N vertices the reductions leave (off, adj, wd: arcs
     out positive, in negative), its region move as the fold (FAS_W consecutive items by lop()'s kernel), its own CPU
     deadline (end); the best order finished (the reductions undone) and its weight checked on the whole graph."""
-    pre, unit, deadline = "fas", FAS_UNIT, False
+    pre, deadline = "fas", False
     keys = ("kicks", "accepted", "regions", "region_falls", "work")
 
     def __init__(self, N, off, adj, wd, keep, finish, base, end):
+        self.unit = FAS_UNIT
         self.n, self.off, self.adj, self.wd, self.keep, self.finish, self.base, self.end = N, off, adj, wd, keep, finish, base, end
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the region move
@@ -793,9 +795,10 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
 class _FvsSubset(_Subset):
     """fvs()'s pricer (run()'s subset form): fvs.c's walk on the N vertices the reductions leave (the set's vertices
     out of a forest of rooted trees, annealed), the cost the set's size."""
-    pre, unit, take, keys = "fvs", FVS_UNIT, True, ("moves", "accepted", "restarts", "work")
+    pre, take, keys = "fvs", True, ("moves", "accepted", "restarts", "work")
 
     def __init__(self, N, off, adj):
+        self.unit = FVS_UNIT
         self.n, self.off, self.adj = N, off, adj
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32

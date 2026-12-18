@@ -539,9 +539,10 @@ class _CdsSubset(_Subset):
     """cds()'s pricer (run()'s subset form): cds.c's walk (pfa_cds_open, _close) keeping the set connected and
     dominating, the cut vertices fixed in; each lane's seed drawn from g; the cost the set's weight; the run's first
     state lane 0's first walk's (its weight e0)."""
-    pre, unit, first, e0 = "cds", CDS_UNIT, None, None
+    pre, first, e0 = "cds", None, None
 
     def __init__(self, V, off, adj, w, fix, g, end):
+        self.unit = CDS_UNIT
         self.n, self.off, self.adj, self.w, self.fix, self.g, self.end = V, off, adj, w, fix, g, end
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
@@ -1765,9 +1766,10 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
 class _McsSubset(_Subset):
     """mcs()'s pricer (run()'s subset form, its state a map): mcs.c's walk, f[u] the vertex of the larger graph that
     u maps to or -1; the cost the vertices left unmapped, the first state the empty map."""
-    pre, unit, take, keys = "mcs", MCS_UNIT, True, ("steps", "best", "work")
+    pre, take, keys = "mcs", True, ("steps", "best", "work")
 
     def __init__(self, n1, n2, a1, h2, i1, i2):   # a1: G's n1 x n1 0/1 matrix; h2: H's neighbour lists (_mcs_lists) or matrix
+        self.unit = MCS_UNIT
         if getattr(h2, "ndim", 0) == 2:
             h2 = _mcs_lists(n2, np.argwhere(h2).astype(np.int64))
         self.n, self.n2, self.a1, self.h2, self.i1, self.i2 = n1, n2, np.ascontiguousarray(a1, dtype=np.uint8), h2, i1, i2

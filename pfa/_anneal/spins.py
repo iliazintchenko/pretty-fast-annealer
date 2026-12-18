@@ -94,10 +94,11 @@ class _Spins:
 
     fields_of = half_fields   # the name the levels read (_refine)
 
-    def walk(self, spins, rng, sweeps=W, counted=False):
+    def walk(self, spins, rng, sweeps=None, counted=False):
         """A _Slicer of the kernel from spins. counted: each step's work is taken off what is left of the run's
         budget (_cap_count), and the sparse kernel makes no flip, computation of the weights or rejected draw past
         what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made."""
+        sweeps = W if sweeps is None else sweeps
         n, w = self.n, sweeps * self.n
         phi, energy = self.half_fields(spins)
         energy_c = ctypes.c_double(energy)

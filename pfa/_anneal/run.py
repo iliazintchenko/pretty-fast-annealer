@@ -284,6 +284,8 @@ def run(
             raise ValueError("Couplings between values of the same variable must be zero")
 
     variables = len(sizes) if sizes is not None else couplings.shape[0]
+    if K < 1 or W < 1:
+        raise ValueError("K and W must be positive")
     if num_steps < K * W * variables:
         raise ValueError(f"num_steps must be at least {K * W} per variable, one doubling of the scan")
     if tabu_lambda < 0.0:

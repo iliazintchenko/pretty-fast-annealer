@@ -53,9 +53,10 @@ class _Bp2Order(_Order):
     """binpack2d()'s pricer (run()'s order form): binpack2d.c's walk, an order decoded into K bins; the cost
     K, falling at each order that leaves nothing out. Its second move the join (_bp2_join), no take; the best
     decoded on lane 0's walk (h0)."""
-    pre, unit, take, deadline = "bp2", BP2_UNIT, None, False
+    pre, take, deadline = "bp2", None, False
 
     def __init__(self, wi, hi, W, H, rot, lb):
+        self.unit = BP2_UNIT
         self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, self.h0 = len(wi), wi, hi, W, H, rot, lb, None
         self.fold = _bp2_join
 

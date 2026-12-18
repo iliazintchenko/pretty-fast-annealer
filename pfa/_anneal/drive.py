@@ -110,6 +110,8 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
     budget can still pay for its most expensive first slice.
     """
     n = len(moves)
+    if not 0 < unit < np.inf:
+        raise ValueError("the work unit must be positive and finite")
     if lanes is None:
         slots = n
     if not 1 <= n <= slots <= _LOOP_SLOTS:

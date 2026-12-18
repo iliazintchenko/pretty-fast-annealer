@@ -923,9 +923,10 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
 class _FlowOrder(_Order):
     """The flow shops' pricer (run()'s order form): flowshop.c's walk on Taillard's tables, blocking (bfsp(): one walk,
     no fold) or the flowtime (sum_)."""
-    pre, unit = "flow", FLOW_UNIT
+    pre = "flow"
 
     def __init__(self, P, blocking, sum_):
+        self.unit = FLOW_UNIT
         (self.n, self.m), self.blocking, self.sum_ = P.shape, blocking, sum_
         self.pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
         self.lanes = not blocking   # flowshop() and flowtime(): lanes and the fold
@@ -1085,9 +1086,10 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
 
 class _PmsOrder(_Order):
     """pmsetup()'s pricer (run()'s order form): pmsetup.c's walk on the jobs and m - 1 separators, fixed and in order."""
-    pre, unit, keys = "pms", PMS_UNIT, ("kicks", "folds", "fold_falls", "bests", "work")
+    pre, keys = "pms", ("kicks", "folds", "fold_falls", "bests", "work")
 
     def __init__(self, n, m, P, S, F):
+        self.unit = PMS_UNIT
         self.jobs, self.m, self.n = n, m, n + m - 1
         self.pf = np.ascontiguousarray(P.T.ravel(), dtype=np.int32)
         self.sf = np.ascontiguousarray(S.ravel(), dtype=np.int32)
@@ -1176,6 +1178,7 @@ class _RcmaxOrder(_PmsOrder):
     left out by the LP cost at least the start's makespan; the result's makespan read on the true times P."""
 
     def __init__(self, P, pk):
+        self.unit = PMS_UNIT
         n, m = P.shape
         self.jobs, self.m, self.n, self.P, self.pk = n, m, n + m - 1, P, pk
 
@@ -1283,9 +1286,10 @@ def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: floa
 class _HfsOrder(_Order):
     """hfs()'s pricer (run()'s order form): a lane holds two walks of hfs.c, on the shop and on it read backwards; the
     state is the order and its walk's direction (n + 1 entries); fold and take only between walks of one direction."""
-    pre, unit, keys = "hfs", HFS_UNIT, ("kicks", "folds", "fold_falls", "bests", "cuts", "work")
+    pre, keys = "hfs", ("kicks", "folds", "fold_falls", "bests", "cuts", "work")
 
     def __init__(self, P, mc):
+        self.unit = HFS_UNIT
         (self.jobs, self.s), self.n, self.P, self.mc, self.dirs = P.shape, P.shape[0] + 1, P, mc, {}
         self.pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
         self.mf = np.ascontiguousarray(mc, dtype=np.int32)
@@ -1436,9 +1440,10 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
 
 class _WtOrder(_Order):
     """wtardiness()'s pricer (run()'s order form): wt.c's walk, with setups (has) and release dates (rel)."""
-    pre, unit, keys = "wt", WT_UNIT, ("kicks", "folds", "fold_falls", "dynas", "dyna_moves", "work")
+    pre, keys = "wt", ("kicks", "folds", "fold_falls", "dynas", "dyna_moves", "work")
 
     def __init__(self, P, Wg, D, S, F, Rl, has, rel):
+        self.unit = WT_UNIT
         self.n, self.has, self.rel = P.shape[0], has, rel
         self.arrays = tuple(np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F, Rl))
         self.mode = 2 if rel and not has else has

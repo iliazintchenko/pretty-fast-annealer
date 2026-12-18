@@ -297,9 +297,10 @@ class _Swap:
         de = np.abs(de[de != 0.0])
         return 1.0 / de.mean() if len(de) else 1.0
 
-    def walk(self, x, rng, sweeps=W):
+    def walk(self, x, rng, sweeps=None):
         """A walk from x advanced a slice of `sweeps` sweeps (W unless given) at a time, on the kernel chosen for the
         problem; the slice's lowest state is returned as the value of each variable."""
+        sweeps = W if sweeps is None else sweeps
         n, q, w = self.n, self.q, sweeps * self.n
         lay = self.layout
         val, pos = lay.val, _swap_pos(lay, x)
