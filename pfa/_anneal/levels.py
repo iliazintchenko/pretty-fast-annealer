@@ -871,47 +871,25 @@ def _mended(problem, x, until=0.0):
     return x
 
 
-RING_BLOCK = 1 << 24   # the most entries of one block of a min-plus product (_ring_search)
-
-
 def _ring_search(W, longest, values=None):
-    """The most negative simple cycle of the gain matrix W (W[a, b]: the gain of the best move from a to b; inf on the
-    diagonal and where there is none), over closed walks of 2 .. min(longest, values) edges by min-plus powers, values
-    the problem's (len(W) by default); a walk is cut into its simple cycles. A closed walk enters and leaves each of its
-    values, so the powers run over the values with a finite gain in and out alone, in their order (the same minima and
-    the same first argmins), and each product in blocks of rows of at most RING_BLOCK entries. Returns the cycle as a
-    list of indices of W [a1, .., aL] (a1 -> a2 -> .. -> aL -> a1), or None."""
-    fin = np.isfinite(W)
-    on = np.flatnonzero(fin.any(axis=0) & fin.any(axis=1))
-    if len(on) < 2:
-        return None
+    """Split the cheapest closed walk of 2 .. min(longest, values) moves into simple cycles and return the
+    cheapest negative one, or None. W[a, b] is the gain from a to b, inf for missing moves and the diagonal.
+    A closed walk needs both an incoming and an outgoing move at each value. Keep those values in tie order."""
     longest = min(longest, len(W) if values is None else values)
-    W = W[np.ix_(on, on)]
-    q = len(W)
-    rows = max(1, RING_BLOCK // (q * q))
-    D, preds, best = W.copy(), [None], (0.0, 0)
-    for L in range(2, longest + 1):
-        pred, Dn = np.empty((q, q), dtype=np.intp), np.empty((q, q))
-        for i in range(0, q, rows):                   # S[s, m, t]: s to m in L - 1 edges, then m -> t
-            S = D[i:i + rows, :, None] + W[None, :, :]
-            pred[i:i + rows] = S.argmin(axis=1)
-            Dn[i:i + rows] = np.take_along_axis(S, pred[i:i + rows, None, :], axis=1)[:, 0, :]
-        D = Dn
-        preds.append(pred)
-        d = np.diag(D)
-        s = int(np.argmin(d))
-        if d[s] < best[0]:
-            best = (float(d[s]), L, s)
-    if best[0] >= 0.0:
+    if longest < 2 or len(W) < 2:
         return None
-    _, L, s = best
-    back, t = [], s                                   # back from s to s over L edges
-    for l in range(L, 1, -1):
-        t = int(preds[l - 1][s, t])
-        back.append(t)
-    walk = [s] + back[::-1]                           # forward: each next value the move's target, the last back to s
+    on = np.flatnonzero((W.min(axis=0) < np.inf) & (W.min(axis=1) < np.inf))
+    q = len(on)
+    if q < 2:
+        return None
+    W = np.ascontiguousarray(W if q == len(W) else W[np.ix_(on, on)], dtype=np.float64)
+    rows, path = np.empty((longest - 2, q)), np.empty(longest, dtype=np.int32)
+    length = _lib.pfa_ring_walk(q, W, longest, rows, path)
+    if not length:
+        return None
+    walk = path[:length].tolist()
     seen, cycles, stack = {}, [], []
-    for a in walk + [s]:
+    for a in walk + walk[:1]:
         if a in seen:
             i = seen[a]
             cyc = stack[i:]
@@ -927,7 +905,7 @@ def _ring_search(W, longest, values=None):
     return [int(on[a]) for a in c] if gain(c) < 0.0 else None
 
 
-RING_LONGEST = 8     # the longest cycle of values a cyclic exchange (_cycled) moves along
+RING_LONGEST = 8     # maximum closed walk length for a cyclic exchange (_cycled_seq)
 
 
 RING_STOP = 12       # a pair search (_pair_run) ends this many moves after its last best

@@ -257,6 +257,8 @@ _lib.pfa_mend_take.restype = ctypes.c_int64
 # the best single move between each two values (pairing.c): n, q, F (n x q), x, W and B (q x q each, out)
 _lib.pfa_balance_best.argtypes = [ctypes.c_int64, ctypes.c_int, _f64_2d, _i32, _f64_2d, _i64_2d]
 _lib.pfa_balance_best.restype = None
+_lib.pfa_ring_walk.argtypes = [ctypes.c_int, _f64_2d, ctypes.c_int, _f64_2d, _i32]
+_lib.pfa_ring_walk.restype = ctypes.c_int
 # a pair run of the cyclic exchanges (pairing.c): q, row starts, columns, couplings, table (q x q), x and F (in place,
 # rolled back), the energy (in place), a, b, the starts' count and starts, stop, cap, the moves' variables and values
 # left (cap each, out), the best gains (2, out) and their moves' counts (2, out), scratch (n bytes, zero); returns the

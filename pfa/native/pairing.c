@@ -213,6 +213,54 @@ void pfa_balance_best(int64_t n, int q, const double *F, const int *x, double *W
     free(seen);
 }
 
+// First minimizer of the cost of reaching t via m, given the costs d of reaching each m.
+static int ring_prev(int q, const double *W, const double *d, int t) {
+    double best = INFINITY;
+    int p = 0;
+    for (int m = 0; m < q; m++) {
+        double v = d[m] + W[(size_t)m * q + t];
+        if (v < best) { best = v; p = m; }
+    }
+    return p;
+}
+
+// The cheapest negative closed walk, ties by length then start. For one start s keep just its row of each
+// min-plus power. Close each walk at s directly. Recover the rest of the path only for a winning walk.
+int pfa_ring_walk(int q, const double *W, int longest, double *rows, int *walk) {
+    double best = 0.0;
+    int len = 0;
+    for (int s = 0; s < q; s++) {
+        const double *first = W + (size_t)s * q, *d = first;
+        for (int l = 2; l <= longest; l++) {
+            int p = ring_prev(q, W, d, s);
+            double cost = d[p] + W[(size_t)p * q + s];
+            if (cost < best || (cost == best && l < len)) {
+                best = cost;
+                len = l;
+                walk[0] = s;
+                walk[l - 1] = p;
+                for (int i = l - 2; i > 0; i--) {
+                    const double *prev = i == 1 ? first : rows + (size_t)(i - 2) * q;
+                    walk[i] = ring_prev(q, W, prev, walk[i + 1]);
+                }
+            }
+            if (l == longest) break;
+            double *next = rows + (size_t)(l - 2) * q;
+            for (int t = 0; t < q; t++) next[t] = INFINITY;
+            for (int m = 0; m < q; m++) {
+                if (d[m] == INFINITY) continue;
+                const double *w = W + (size_t)m * q;
+                for (int t = 0; t < q; t++) {
+                    double v = d[m] + w[t];
+                    if (v < next[t]) next[t] = v;
+                }
+            }
+            d = next;
+        }
+    }
+    return len;
+}
+
 // A heap of (gain, variable) ordered as Python's tuples, by gain then variable, made and read as Python's heapq makes
 // and reads a list: a push sifts the new last item up; a pop moves the last item to the root, takes the smaller child
 // up to a leaf, and sifts the item up from there. The same pushes and pops leave the same items in the same places.
