@@ -122,7 +122,13 @@ static void st_push(StW *W, double d, int v) {
 static StH st_pop(StW *W) {
     WORK_ADD(W, 1);
     StH *H = W->heap, top = H[0], x = H[--W->hn]; int i = 0, n = W->hn;
-    while (1) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && H[c + 1].d < H[c].d) c++; if (H[c].d >= x.d) break; H[i] = H[c]; i = c; }
+    while (i < n / 2) {
+        int c = 2 * i + 1;
+        // A missing right child is the vacated slot holding x. Selecting it ends the sift.
+        c += H[c + 1].d < H[c].d;
+        if (H[c].d >= x.d) break;
+        H[i] = H[c]; i = c;
+    }
     if (n) H[i] = x;
     return top;
 }
