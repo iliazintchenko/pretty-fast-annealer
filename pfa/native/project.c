@@ -58,7 +58,7 @@ typedef struct {
     const int *as, *al;               // alternatives, CSR (NULL: none)
     int *res;                         // n: the resource each activity with alternatives holds
     const int *ms, *mdur, *mreq, *mnr, *stock; int Kn;   // modes (CSR, NULL: none): durations, requests, nonrenewable use
-    const int *lag; int *lb, *sch;    // time lags (NULL: none), scratch of n each
+    const int *lag; int *lb;          // time lags (NULL: none), lower bounds for retries
     double end;                       // the process-CPU deadline (0: none); a decode with lags past it is cut
 } PjP;
 
@@ -81,21 +81,21 @@ static inline int pj_lag(const PjP *p, int a, int b, int back) {
 
 // The serial SGS with time lags (see the head); back: on the reversed project.
 static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finish) {
-    int n = p->n, K = p->K, H = p->H, mk = 0, *lb = p->lb, *sch = p->sch, tries = 2 + n / 5; long viol = 0;
+    int n = p->n, K = p->K, H = p->H, mk = 0, *lb = p->lb, tries = 2 + n / 5; long viol = 0;
     for (int a = 0; a < n; a++) lb[a] = 0;
     for (int r = 0;; r++) {
         if (pj_late(p)) { p->count++; return 2 * H + PJ_CUT; }   // read before each pass: cut, above any decode
-        int ns = 0, again = 0; mk = 0; viol = 0;
-        memset(p->use, 0, sizeof(int) * K * (H + 1)); p->work += K * (H + 1);
+        int again = 0; mk = 0; viol = 0;
+        p->work += K * (H + 1);
         for (int i = 0; i < n && !again; i++) {
             int a = list[i], es = lb[a], ls = 1 << 30, d = p->dur[a];
-            for (int j = 0; j < ns; j++) {
-                int b = sch[j], l = pj_lag(p, b, a, back);
+            for (int j = 0; j < i; j++) {
+                int b = list[j], l = pj_lag(p, b, a, back);
                 if (l != PJ_NOLAG && start[b] + l > es) es = start[b] + l;
                 l = pj_lag(p, a, b, back);
                 if (l != PJ_NOLAG && start[b] - l < ls) ls = start[b] - l;
             }
-            p->work += 1 + 2 * ns;
+            p->work += 1 + 2 * i;
             int t = es;
             for (;;) {
                 if (t + d > H) break;
@@ -110,8 +110,8 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
                 t = bad + 1;
             }
             if (t > ls && r < tries) {   // the binding scheduled ones later by what a lacks, then a fresh decode
-                for (int j = 0; j < ns; j++) {
-                    int b = sch[j], l = pj_lag(p, a, b, back);
+                for (int j = 0; j < i; j++) {
+                    int b = list[j], l = pj_lag(p, a, b, back);
                     if (l == PJ_NOLAG || start[b] - l >= t || t + l <= lb[b]) continue;
                     lb[b] = t + l;
                     for (int x = 0; x < n; x++) {
@@ -129,8 +129,9 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
                 if (q) { for (int tau = t; tau < t + d; tau++) p->use[k * (H + 1) + tau] += q; p->work += d; }
             }
             start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
-            sch[ns++] = a;
         }
+        // The profile starts empty. Even a pass cut for a retry only wrote time slots below mk.
+        for (int k = 0; k < K; k++) memset(p->use + (long)k * (H + 1), 0, sizeof(int) * mk);
         if (!again) break;
     }
     p->count++;
@@ -439,7 +440,7 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
 
 // with lags the horizon: twice the sum over activities of the larger of its duration and its longest lag out
 static void pj_lag_on(PjP *p, const int *lag) {
-    int n = p->n; p->lag = lag; p->lb = malloc(sizeof(int) * n); p->sch = malloc(sizeof(int) * n);
+    int n = p->n; p->lag = lag; p->lb = malloc(sizeof(int) * n);
     long h = 0;
     for (int a = 0; a < n; a++) {
         int m = p->dur[a];
@@ -492,7 +493,7 @@ void pfa_project_free(void *h) {
     PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
     free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
     free(g->lf); free(g->M); free(g->D); free(g->R); free(g->tM); free(g->tD); free(g->tR); free(g->bestM); free(g->multi);
-    free(g->last); free(g->nu); free(g->p.lb); free(g->p.sch); free(g);
+    free(g->last); free(g->nu); free(g->p.lb); free(g);
 }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none
@@ -668,7 +669,7 @@ int pfa_project_first(int n, int K, const int *dur, const int *req, const int *c
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); p.end = end;
     int *fi = malloc(sizeof(int) * n);
     int mk = pj_ssgs(&p, list, ps, pl, start, fi);
-    *work = p.work; free(p.use); free(fi); free(p.res); free(p.lb); free(p.sch);
+    *work = p.work; free(p.use); free(fi); free(p.res); free(p.lb);
     return lag && mk >= 2 * p.H && pj_late(&p) ? -1 : mk;
 }
 
@@ -681,5 +682,5 @@ int pfa_project_decode(int n, int K, const int *dur, const int *req, const int *
     if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); int *fi = malloc(sizeof(int) * n);
     int m = pj_ssgs(&p, list, ps, pl, start, fi);
-    free(p.use); free(fi); free(p.lb); free(p.sch); return m;
+    free(p.use); free(fi); free(p.lb); return m;
 }
