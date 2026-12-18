@@ -619,30 +619,65 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     their amount, a descent by moves between the routes touched, annealed; as many iterations again re-solve regions
     of routes linked by the customers they share or in a sector around the depot, each by a walk of its own.
     num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that many seconds of
-    process CPU instead (the start's tour and splits are left once it passes, the walk then recreating every
-    demand). Returns the routes, each a list of (customer, amount) in visiting order.
+    process CPU instead. If setup exhausts it before an exact split is ready, fill vehicles in tour order
+    (input order before the tour). Returns the routes, each a list of (customer, amount) in visiting order.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    t0 = time.process_time()
+    end = _entry_t0() + cpu_limit if cpu_limit else 0.0
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or len(demands) != len(points) or capacity < 1:
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first; capacity positive")
     if demands[0] != 0 or (demands[1:] <= 0).any() or (demands != np.round(demands)).any() or demands.sum() >= 2**28:
         raise ValueError("the depot's demand must be zero, every customer's a positive integer, the total below 2^28")
-    d = np.hypot(*(points[:, None, :] - points[None, :, :]).transpose(2, 0, 1))
-    d = {None: d, "nint": np.floor(d + 0.5), "ceil": np.ceil(d), "floor": np.floor(d)}[rounding]
+    n, Q = len(points), int(capacity)
+    order = range(1, n)
+    late = lambda: end and time.process_time() >= end
+    _report(0, loops=False)
+
+    def packed():
+        # Splitting at each capacity boundary gives a feasible solution in one pass.
+        routes, left = [], 0
+        for c in order:
+            need = int(demands[c])
+            while need:
+                if not left:
+                    routes.append([])
+                    left = Q
+                take = min(left, need)
+                routes[-1].append((c, take))
+                left -= take
+                need -= take
+        return routes
+
+    round_ = {None: None, "nint": np.floor, "ceil": np.ceil, "floor": np.floor}[rounding]
+    if late():
+        return packed()
+    x, y = points.T
+    d = np.empty((n, n))
+    for rows in _sd_blocks(n):
+        if late():
+            return packed()
+        block = d[rows]
+        np.hypot(x[rows, None] - x, y[rows, None] - y, out=block)
+        if rounding == "nint":
+            block += 0.5
+        if round_:
+            round_(block, out=block)
     start = []
-    late = lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
-    if len(points) >= 8 and not late():   # past the limit the kernel's recreate is the start
-        order = [int(c) for c in tour(points, num_steps=SDVRP_TOUR, seed=seed)]
+    remaining = end - time.process_time() if end else 0.0
+    if n >= 8 and (not end or remaining > 0):
+        order = [int(c) for c in tour(points, num_steps=SDVRP_TOUR, seed=seed, cpu_limit=remaining)]
         z = order.index(0)
         order = order[z + 1:] + order[:z]
-        splits = [s for s in (_sd_split(d, demands, int(capacity), o, late) for o in (order, order[::-1])) if s is not None]
+        splits = [s for s in (_sd_split(d, demands, Q, o, late if end else None) for o in (order, order[::-1])) if s is not None]
         start = min(splits, key=lambda x: x[0])[1] if splits else []
-    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
-    out = _sd_visits(d, demands.astype(np.int64), int(capacity), start, seed, end,
-                     10**15 if cpu_limit > 0 else int(num_steps) * SDVRP_ITERS)
+    if late():
+        if not start:
+            return packed()
+        out = start
+    else:
+        out = _sd_visits(d, demands, Q, start, seed, end, 10**15 if end else int(num_steps) * SDVRP_ITERS)
     return [list(a.items()) for a in out]
 
 
@@ -654,18 +689,25 @@ SDVRP_REGION = 40   # visits in a region re-solved by a walk of its own (as many
 SDVRP_TOUR = 200   # tour()'s steps for the giant tour whose exact split starts the walk
 
 
+def _sd_blocks(n):
+    """Bound the work and temporary storage of distance and neighbour construction between clock reads."""
+    width = max(1, (1 << 17) // n)
+    for i in range(0, n, width):
+        yield slice(i, min(n, i + width))
+
+
 def _sd_split(d, demands, Q, seq, late=None):
     """The shortest routes that take seq's customers in its order, each route a run of consecutive customers, a
     customer split between consecutive routes: a shortest path over states (i, a), the next route starting at seq[i]
     with a of its demand delivered; a route ending inside a customer takes all it can (the next visits it anyway).
-    Returns the length and the routes as dicts customer -> amount; None once late() is true (read at each i)."""
+    Returns the length and the routes as dicts customer -> amount; None once late() is true."""
     m, best = len(seq), {(0, 0): (0.0, None)}
     at = [[0]] + [[] for _ in range(m)]
     for i in range(m):
-        if late is not None and late():
-            return None
         heapq.heapify(at[i])
         while at[i]:
+            if late is not None and late():
+                return None
             a = heapq.heappop(at[i])
             c0, load, path = best[(i, a)][0], 0, d[0, seq[i]]
             for j in range(i, m):
@@ -706,8 +748,14 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     D = np.ascontiguousarray(d, dtype=np.float64).ravel()
     dem = np.ascontiguousarray(demands, dtype=np.int32)
     K = min(N - 2, 40)
-    far = d[:, 1:] + np.where(np.eye(N, dtype=bool)[:, 1:], np.inf, 0.0)
-    nn = np.ascontiguousarray(1 + _least_k(far, K), dtype=np.int32).ravel()
+    nn = np.empty((N, K), dtype=np.int32)
+    for rows in _sd_blocks(N):
+        if cpu_end and time.process_time() >= cpu_end:
+            K = 0   # no search iterations, only the initial delivery
+            break
+        far = D.reshape(N, N)[rows].copy()
+        np.fill_diagonal(far[:, rows], np.inf)
+        nn[rows] = 1 + _least_k(far[:, 1:], K)
     M = len(routes) + int(np.ceil(demands.sum() / Q)) + N
     start = np.zeros(len(routes) + 1, dtype=np.int32)
     start[1:] = np.cumsum([len(a) for a in routes])
@@ -715,12 +763,13 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     am = np.array([x for a in routes for x in a.values()] + [0], dtype=np.int32)
     os_, oc, oa = np.zeros(M + 1, dtype=np.int32), np.zeros(M * N, dtype=np.int32), np.zeros(M * N, dtype=np.int32)
     best, done = ctypes.c_double(0.0), ctypes.c_long(0)
-    nr = _lib.pfa_sdvrp_rr(N, D, dem, Q, K, nn, M, len(routes), start, cu, am, int(min(iters, 2**62)), float(cpu_end),
+    nr = _lib.pfa_sdvrp_rr(N, D, dem, Q, K, nn.ravel(), M, len(routes), start, cu, am, int(min(iters, 2**62)), float(cpu_end),
                            SDVRP_T0, SDVRP_RUIN, SDVRP_STRINGS, SDVRP_REGION, seed & (2**64 - 1), os_, oc, oa,
                            ctypes.byref(best), ctypes.byref(done))
     if nr == 0:
         raise RuntimeError("sdvrp(): no delivery of every demand found")
     assert done.value <= iters, f"sdvrp(): {done.value} iterations made of {iters}"
+    _report(done.value, per=SDVRP_ITERS, loops=False)
     return [{int(oc[k]): int(oa[k]) for k in range(os_[r], os_[r + 1])} for r in range(nr)]
 
 

@@ -15,8 +15,10 @@ typedef struct {
     int *un;                         // amount not delivered, per customer
     int *stamp, it, *tl, nt, *bl, *bload, *bcu, *bam; double *bdist;   // slots touched this iteration, as they were
     int *tc, *ta, *pos;              // a tail in a 2-opt* move; per customer its position on a route (-1: none)
-    double cost;
+    double cost, deadline;
 } Sd;
+
+static inline int sd_expired(const Sd *s) { return s->deadline > 0 && cpu_now() >= s->deadline; }
 
 #define SD_INTER 64   // at most this many moves between routes an iteration
 #define SD_REGION_ITERS 50   // a region walk's iterations a visit of the region
@@ -202,13 +204,16 @@ static void sd_two_opt(Sd *s, int r) {   // first improvement until none
     int *c = s->cu + (size_t)r * s->N, *a = s->am + (size_t)r * s->N, n = s->len[r];
     for (int more = 1; more; ) {
         more = 0;
-        for (int i = 0; i < n - 1; i++) for (int j = i + 1; j < n; j++) {
-            int p = i ? c[i - 1] : 0, q = j + 1 < n ? c[j + 1] : 0;
-            double dl = SDD(s, p, c[j]) + SDD(s, c[i], q) - SDD(s, p, c[i]) - SDD(s, c[j], q);
-            if (dl < -1e-9) {
-                sd_touch(s, r);
-                for (int x = i, y = j; x < y; x++, y--) { int t = c[x]; c[x] = c[y]; c[y] = t; t = a[x]; a[x] = a[y]; a[y] = t; }
-                s->dist[r] += dl; s->cost += dl; more = 1;
+        for (int i = 0; i < n - 1; i++) {
+            if (n >= 64 && !(i & 63) && sd_expired(s)) return;
+            for (int j = i + 1; j < n; j++) {
+                int p = i ? c[i - 1] : 0, q = j + 1 < n ? c[j + 1] : 0;
+                double dl = SDD(s, p, c[j]) + SDD(s, c[i], q) - SDD(s, p, c[i]) - SDD(s, c[j], q);
+                if (dl < -1e-9) {
+                    sd_touch(s, r);
+                    for (int x = i, y = j; x < y; x++, y--) { int t = c[x]; c[x] = c[y]; c[y] = t; t = a[x]; a[x] = a[y]; a[y] = t; }
+                    s->dist[r] += dl; s->cost += dl; more = 1;
+                }
             }
         }
     }
@@ -229,12 +234,14 @@ static int sd_inter(Sd *s, const int *rs, int n) {
     int N = s->N, Q = s->Q, *pos = s->pos;
     if (sd_full_singles(s, rs, n)) return 0;
     for (int x = 0; x < n; x++) for (int y = 0; y < n; y++) {
+        if (n >= 64 && !y && sd_expired(s)) return 0;
         int r = rs[x], q = rs[y];
         if (r == q || !s->len[r] || !s->len[q]) continue;
         int *c = s->cu + (size_t)r * N, *a = s->am + (size_t)r * N, *e = s->cu + (size_t)q * N, *b = s->am + (size_t)q * N;
         int lr = s->len[r], lq = s->len[q];
         for (int j = 0; j < lq; j++) pos[e[j]] = j;
         for (int i = 0; i < lr; i++) {   // relocate visit i of r into q
+            if (lr >= 64 && !(i & 63) && sd_expired(s)) break;
             int v = c[i], p = i ? c[i - 1] : 0, w = i + 1 < lr ? c[i + 1] : 0;
             double g = SDD(s, p, v) + SDD(s, v, w) - SDD(s, p, w);
             if (g <= 1e-9) continue;
@@ -257,6 +264,7 @@ static int sd_inter(Sd *s, const int *rs, int n) {
         if (x < y) {   // 2-opt*: r = c[..i] + e[j+1..], q = e[..j] + c[i+1..]
             int pr = 0;
             for (int i = -1; i < lr; i++) {
+                if (lr >= 64 && !((i + 1) & 63) && sd_expired(s)) break;
                 if (i >= 0) pr += a[i];
                 int ci = i >= 0 ? c[i] : 0, cn = i + 1 < lr ? c[i + 1] : 0, pq = 0;
                 for (int j = -1; j < lq; j++) {
@@ -365,21 +373,24 @@ static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_vi
             }
             st[k + 1] = st[k] + s->len[r];
         }
-        for (int a = 0; a < n1; a++) {   // per node its K nearest customers (insertion sort by distance)
+        int complete = 1;
+        for (int a = 0; a < n1; a++) {   // keep just the K nearest, in stable distance order
+            if (!(a & 31) && sd_expired(s)) { complete = 0; break; }
             int m = 0;
             for (int b = 1; b < n1; b++) {
                 if (b == a) continue;
-                int j = m++;
+                int j = m;
                 for (; j > 0 && D[(size_t)a * n1 + ord[j - 1]] > D[(size_t)a * n1 + b]; j--) ord[j] = ord[j - 1];
                 ord[j] = b;
+                if (m < K) m++;
             }
             memcpy(nn + (size_t)a * K, ord, K * sizeof(int));
         }
         int M = nr + (tot + s->Q - 1) / s->Q + n1, *ost = malloc((M + 1) * sizeof(int));
         int *ocu = malloc((size_t)M * n1 * sizeof(int)), *oam = malloc((size_t)M * n1 * sizeof(int));
         double best;
-        int m = pfa_sdvrp_rr(n1, D, dem, s->Q, K, nn, M, nr, st, cu, am, walk, 0.0, t0,
-                             ruin_max < n ? ruin_max : n, strings, 0, seed, ost, ocu, oam, &best, &its);
+        int m = complete ? pfa_sdvrp_rr(n1, D, dem, s->Q, K, nn, M, nr, st, cu, am, walk, 0.0, t0,
+                                         ruin_max < n ? ruin_max : n, strings, 0, seed, ost, ocu, oam, &best, &its) : 0;
         if (m > 0 && best < c0 - 1e-9) {
             for (int k = 0; k < nr; k++) {
                 int r = rs[k];
@@ -412,6 +423,7 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
                  double *best, long *done) {
     Sd s = {0};
     s.N = N; s.M = M; s.Q = Q; s.K = K; s.D = D; s.dem = dem; s.nn = nn;
+    s.deadline = cpu_end > 0 ? cpu_end : sd_end;
     size_t MN = (size_t)M * N;
     s.len = calloc(M, sizeof(int)); s.load = calloc(M, sizeof(int)); s.dist = calloc(M, sizeof(double));
     s.cu = malloc(MN * sizeof(int)); s.am = malloc(MN * sizeof(int)); s.un = calloc(N, sizeof(int));
@@ -437,8 +449,7 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
     double t0r = t0;
     t0 *= s.cost / (edges ? edges : 1);   // in mean distance of an edge of the start
     double bestc = ok ? s.cost : INFINITY, tf = t0 / 100.0;
-    struct timespec ts; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-    double cpu0 = ts.tv_sec + 1e-9 * ts.tv_nsec, frac = 0.0;
+    double cpu0 = cpu_now(), frac = 0.0;
     int nr = 0;
     #define SD_SAVE() do { nr = 0; out_start[0] = 0; \
         for (int r = 0; r < M; r++) if (s.len[r]) { \
@@ -450,9 +461,8 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
     int *inR = calloc(M, sizeof(int));
     for (; it + rit < iters; it++) {
         if ((it & 15) == 0) {
-            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-            double now = ts.tv_sec + 1e-9 * ts.tv_nsec;
-            if ((cpu_end > 0.0 && now >= cpu_end) || (sd_end > 0.0 && now >= sd_end)) break;
+            double now = cpu_now();
+            if (s.deadline > 0.0 && now >= s.deadline) break;
             frac = cpu_end > 0.0 ? (now - cpu0) / (cpu_end - cpu0) : (double)(it + rit) / iters;
             if (region && ok && rit < it) {
                 int v = 1 + rng_below(&rng, N - 1), wedge = rng_unit(&rng) < SD_WEDGE;
@@ -465,6 +475,7 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
                 if (s.cost < bestc - 1e-9) { bestc = s.cost; SD_SAVE(); }
             }
         }
+        if (N >= 128 && sd_expired(&s)) break;
         double T = t0 * pow(tf / t0, frac), c0 = s.cost;
         s.it++; s.nt = 0;
         int v0 = 1 + rng_below(&rng, N - 1), m = 1 + rng_below(&rng, ruin_max), nu = 0;
