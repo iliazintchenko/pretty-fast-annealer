@@ -392,9 +392,9 @@ def _lp_tree(node, ub, found, rng=None):
     LP's optimum is a solution (handed to found). Pass d visits depth first the nodes reached with at most d
     discrepancies (a choice of rank r counts r); nodes are kept, so a later pass solves no LP twice. With rng, pass
     node.dive_from (else TREE_DIVE_FROM) is not made: random dives from the root follow instead (_lp_dives). A
-    generator: yields after each
-    LP solve; returns once a pass left out no node by its discrepancy, True when no node's LP failed either (the tree
-    searched whole), or once the dives end."""
+    generator: yields after each LP solve, a leaf below ub() handed to found before (_lp_leaf), so a search stopped at
+    the yield keeps it; returns once a pass left out no node by its discrepancy, True when no node's LP failed either
+    (the tree searched whole), or once the dives end."""
     seen, d, failed = {}, -1, False
     while True:
         d += 1
@@ -405,7 +405,7 @@ def _lp_tree(node, ub, found, rng=None):
         while stack:
             path, disc = stack.pop()
             if path not in seen:
-                seen[path] = node(path)
+                seen[path] = _lp_leaf(node(path), ub, found)
                 yield
             r = seen[path]
             if r is None:
@@ -426,6 +426,13 @@ def _lp_tree(node, ub, found, rng=None):
             return not failed
 
 
+def _lp_leaf(r, ub, found):
+    """A node's result r (node(path)) whose leaf is below ub() handed to found at once, before the search yields; r."""
+    if r is not None and r[2] is not None and r[0] < ub():
+        found(*r[2])
+    return r
+
+
 TREE_DRAW = 0.5      # _lp_dives: a choice of rank r drawn with weight TREE_DRAW^r
 TREE_DIVE_FROM = 3   # _lp_tree with rng: its passes before this one, then the random dives
 
@@ -435,11 +442,11 @@ def _lp_dives(node, ub, found, rng):
     starting basis differ, so a degenerate LP may turn to another optimum), its choice of rank r drawn with weight
     TREE_DRAW^r; a dive ends at a pruned node or a leaf. With node.give_way, a node's children are drawn in turn
     without replacement: a pruned child gives way to the next drawn, and the dive ends once all are pruned. Yields
-    after each LP solve; returns once the root is pruned."""
+    after each LP solve (a leaf below ub() found before, _lp_leaf); returns once the root is pruned."""
     while True:
         path = ()
         while True:
-            r = node(path)
+            r = _lp_leaf(node(path), ub, found)
             yield
             if r is None:
                 break

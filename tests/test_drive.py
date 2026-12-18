@@ -167,6 +167,24 @@ def lead(flag):   # routes first (1000 a route): A (the restarts) lowers the len
 ok6 = lb >= 25 and la and nb <= 16   # B holds the run while its routes pay, then A has turns again; no lead: turns
 print(f"6. the lead: B's slices in the 30 from the tenth {lb} (lead), {nb} (none); A has turns once the lead ends: {la}: {'holds' if ok6 else 'FAILS'}")
 
+
+# 7. the LP tree as a move (_tree_move): a slice whose last LP solve reaches a leaf reports it; the root's LP is that
+# leaf (cost 5), each solve one unit of LP work, the slice one unit, then the search is not resumed (the run ended)
+for dives in (None, __import__("numpy").random.default_rng(1)):
+    lp = [0]
+
+    def node(path):
+        lp[0] += 1
+        return (5.0, [], (5.0, "leaf")) if not path else None
+    if dives is not None:
+        node.dive_from = 0   # the random dives from the root (_lp_dives) at once
+    mv = A._tree_move(node, lambda b: b, lambda: lp[0], 1.0, [float("inf")], draw=dives)
+    e, x, w = mv.go(9.0, "start", None, 1)
+    ok7 = lp[0] == 1 and (e, x) == (5.0, "leaf")
+    print(f"7. LP tree, {'dives' if dives is not None else 'passes'}: after one solve the slice reports {(e, x)}: "
+          f"{'holds' if ok7 else 'FAILS'}")
+    assert ok7, "the leaf of the slice's last solve was not reported"
+
 assert ok1 and ok2 and ok3 and ok4 and ok5 and ok6, "a check failed"
 
 
