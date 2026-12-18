@@ -440,7 +440,7 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     k = int(_lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, end, mark, rs, rd))
     forced = np.flatnonzero(mark == 1)
     keep = np.flatnonzero(mark == 2)
-    log = {"spent": 0, "log": [], "lanes": None, "walks": []}
+    log = dict(spent=0, log=[], lanes=None, walks=[]) if books is not None else None
     chosen = forced
     if keep.size:
         N = keep.size
@@ -664,7 +664,7 @@ def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, 
 
     N = keep.size
     base = const + int(Wt[loop].sum())
-    log = {"spent": 0, "log": [], "lanes": None, "walks": []}
+    log = dict(spent=0, log=[], lanes=None, walks=[]) if books is not None else None
     if N:
         idx = np.full(n, -1, dtype=np.int64); idx[keep] = np.arange(N)
         if out is None:
@@ -771,7 +771,7 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     k = int(_lib.pfa_fvs_reduce(n, m, eu, ev, mark, ru, rv))
     forced = np.flatnonzero(mark == 1)
     keep = np.flatnonzero(mark == 2)
-    log = {"spent": 0, "log": [], "lanes": None, "walks": []}
+    log = dict(spent=0, log=[], lanes=None, walks=[]) if books is not None else None
     chosen = forced
     if keep.size:
         N = keep.size

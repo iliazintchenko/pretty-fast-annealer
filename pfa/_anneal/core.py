@@ -65,7 +65,7 @@ FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per v
 TAIL_HEAT_SEEN = [None]   # c at the last doubling that fit in the latest scan, for tests
 
 
-def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
+def _reannealed(anneal, fold, steps_for, energy, x, states, left):
     """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
     steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
     is not a gain); when that lowers x they join the pool, until no anneal improves x, or until an anneal would pass
@@ -77,7 +77,7 @@ def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
         if len(S) == 0 or len(S) == len(x):   # nothing differs, or nothing is shared
             continue
         steps = steps_for(S, x)
-        if left is not None and not _fits(spent + steps, left):
+        if not _fits(spent + steps, left):
             break
         spent += steps
         found = [y for _, y in anneal(S, x, energy, steps)]

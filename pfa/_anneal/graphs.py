@@ -1743,7 +1743,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     top = int(np.minimum(c1, c2).sum())
     a1, h2 = _mcs_adj(n1, E1, "edges"), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
     i1, i2 = np.ascontiguousarray(l1, dtype=np.int32), np.ascontiguousarray(l2, dtype=np.int32)
-    log = {}
+    log = {} if books is not None else None
     f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, h2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
              target=float(n1 - top), books=log)
     u = np.flatnonzero(f >= 0)

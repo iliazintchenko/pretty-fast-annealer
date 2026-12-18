@@ -51,7 +51,8 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
     A = np.asarray(a)
     if A.ndim != 2 or A.shape[0] != A.shape[1] or A.shape[0] < 2:
         raise ValueError("a must be an n x n array with n >= 2")
-    problem, log = _LopOrder(A), {}
+    problem = _LopOrder(A)
+    log = {} if books is not None else None
     order = _run(order=problem.n, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
                  target=None if target is None else problem.total - int(target), books=log)
     if books is not None:
@@ -167,7 +168,8 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     sub_st = np.zeros(n + 1, dtype=np.int64); sub_st[1:] = np.cumsum(deg[rep])
     sub_adj = np.ascontiguousarray(np.concatenate([fx[st[v]:st[v + 1]] for v in rep]) if n else np.zeros(0), dtype=np.int32)
     sub_st = np.ascontiguousarray(sub_st, dtype=np.int32)
-    log, last = {"spent": 0, "log": [], "lanes": None, "walks": None}, np.flatnonzero(deg == 0).tolist()
+    last = np.flatnonzero(deg == 0).tolist()
+    log = dict(spent=0, log=[], lanes=None, walks=None) if books is not None else None
     if n >= 2:
         c = _OcmOrder(n, int(n_fixed), sub_st, sub_adj, w, n_free, st32, adj32, groups, last, inner,
                       fx[st[rep] + (deg[rep] - 1) // 2].astype(np.float64), fx, st, rep, deg)

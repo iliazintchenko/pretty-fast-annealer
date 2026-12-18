@@ -193,8 +193,7 @@ def run(
             raise ValueError("routes takes a routing pricer (cost) of that many customers")
         return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
     if plan is not None:   # the class's plan on the loop (its moves, lanes and clock)
-        if order is not None or any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels,
-                                                            factors, target)):
+        if any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors, target)):
             raise ValueError("plan takes cost alone (books get the call's record)")
         if not isinstance(cost, _Plan) or int(plan) != cost.n:
             raise ValueError("plan takes a class's plan (cost) of that many items")
@@ -511,7 +510,8 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
                                                        _perm_fold(c.pre) if c.fold == "perm" else c.fold,
                                                        take if k == 0 else None, c.renew(k))])
 
-    log, walks = {}, None
+    log = {} if books is not None else None
+    walks = None
     deadline = getattr(_lib, f"pfa_{c.clock}_deadline")
     deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # the walks stop there
     try:
@@ -529,7 +529,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
             if not (c.settle and target is not None and e <= target):
                 e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else _exact(target),
                               books=log, lanes=lane if c.lanes else None, **clocked)
-            if c.keys is not None:
+            if books is not None and not c.drive_books and c.keys is not None:
                 walks = _walk_books(hs, lib("books"), c.keys)
         finally:
             deadline(0.0)

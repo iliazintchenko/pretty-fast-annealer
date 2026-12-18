@@ -1164,12 +1164,12 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     out[np.arange(n), a0] = False   # the start's pairs kept
     pk = np.ascontiguousarray(np.where(out, np.maximum(P, ub), P).T.ravel(), dtype=np.int32)   # pairs left out cost >= the start's makespan
 
-    c, log = _RcmaxOrder(P, pk), {}
+    c = _RcmaxOrder(P, pk)
     _run(order=L, cost=c, start=x0, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
-         target=max(bound, -1 if target is None else int(target)), books=log)
+         target=max(bound, -1 if target is None else int(target)), books=books)
     mk, machines = c.result
     if books is not None:
-        books.update(log, bound=bound, lp=dict(start=ub, out=int(out.sum())))
+        books.update(bound=bound, lp=dict(start=ub, out=int(out.sum())))
     return mk, machines
 
 

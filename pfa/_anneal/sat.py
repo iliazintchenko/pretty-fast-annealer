@@ -236,7 +236,6 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         pairs = pairs[np.r_[True, pairs[1:] != pairs[:-1]]]
         SETCOVER_PAIRS_UNIQUE[0] += 1
     ri, cj = pairs // n, pairs % n
-    folds = np.zeros((0, 3), dtype=np.int64)
     # pairs are ascending and unique; folds are undone in the lift
     work = min(int(num_steps), int(cpu_limit * 1e9)) if cpu_limit > 0 else int(num_steps)
     cap = max(int(SETCOVER_PRESOLVE_LEAST), int(work * SETCOVER_PRESOLVE_SHARE)) if SETCOVER_PRESOLVE_SHARE else 0
