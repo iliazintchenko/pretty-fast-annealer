@@ -10,8 +10,8 @@
 // penalised length minus the longest edge on the tree path between its ends (Helsgaun 2000). The K edges of
 // smallest alpha at each city are its candidates.
 //
-// Costs O(n^2) per ascent iteration, of at most a hundred, and O(n) memory: a distance is computed where it is read,
-// and the tree path maxima are walked from one city at a time. nn_out: n x K candidate cities; pi_out: the penalties;
+// Costs O(n^2) per ascent iteration. The tree path maxima are walked from one city at a time and the distance
+// cache is bounded independently of n. nn_out: n x K candidate cities; pi_out: the penalties;
 // the bound reached is returned.
 // When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
 // from pi = 0 with the penalties returned to the best whenever lambda halves. schedule != 0: steps by a schedule
@@ -194,6 +194,19 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     float *B = malloc(sizeof(float) * n);   // tree path maxima
     AlphaRest rest = alpha_rest_new(n);
     double Wbest = -INFINITY, lambda = 2.0;
+    // Every tree reads each pair once. Reuse the matrix kernel for coordinates up to 8 MiB of distances.
+    double *dist = NULL;
+    if (round_mode != 4 && n <= 1024) {
+        dist = malloc(sizeof(double) * n * n);
+        if (!dist) abort();
+        for (int i = 0; i < n; i++) {
+            if (!(i % 16) && tour_late()) goto done;
+            for (int j = 0; j < i; j++)
+                dist[i * n + j] = dist[j * n + i] = tour_dist(x, y, round_mode, i, j);
+            dist[i * n + i] = 0;
+        }
+        x = dist; y = dist + n; round_mode = 4;
+    }
     // an upper bound for the step sizes: the nearest-neighbour tour from city 0
     double UB = 0.0;
     {
@@ -273,7 +286,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     alpha_candidates(n, x, y, round_mode, K, nn_out, pi_best, parent, key, B);
     memcpy(pi_out, pi_best, sizeof(double) * n);
 done:
-    free(pi); free(pi_best);
+    free(dist); free(pi); free(pi_best);
     free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); alpha_rest_free(&rest);
     return Wbest;
 }
