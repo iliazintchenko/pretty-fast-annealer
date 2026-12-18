@@ -77,7 +77,10 @@ typedef struct {
     double lambda;
     const double *x, *y;   // nc + 1, the depot at 0
     const int *dem, *nn;   // dem: nc + 1; nn: nc x K candidate customers (1-based) per customer, row u - 1
-    const double *Dm;      // the distance matrix (nc + 1)^2, or NULL to compute from the coordinates
+    const double *Dm;      // the distance matrix (dn^2: (nc + 1)^2, with depots its own over the copies too), or NULL to
+                           // compute from the coordinates
+    int dn;                // its row length
+    double *Dmd;           // with depots: that matrix when the kernel built it (ls_open; freed by ls_close), or NULL
     const short *D16;      // the same matrix in 16 bits when its distances are integers below 2^15 (exact), or NULL
     Route *R;
     int *rof, *pof;        // each customer's route and index
@@ -148,7 +151,7 @@ static inline double arc_e(const LS *S, int a, int b);
 #ifdef ROUTE_CC
 static inline double ls_t(const LS *S, int i, int j) {   // the travel time (ls_d, the length, is 0)
     if (S->D16) return S->D16[(long)i * (S->nc + 1) + j];
-    if (S->Dm) return S->Dm[(long)i * (S->nc + 1) + j];
+    if (S->Dm) return S->Dm[(long)i * S->dn + j];
     return tour_dist(S->x, S->y, S->round_mode, i, j);
 }
 #define SG_D ls_t
@@ -160,7 +163,7 @@ static inline __attribute__((always_inline)) double ls_d(const LS *S, int i, int
     (void)S; (void)i; (void)j; return 0.0;   // no length: the cost is the segments' (warp at mu 1)
 #endif
     if (S->D16) return S->D16[(long)i * (S->nc + 1) + j];
-    if (S->Dm) return S->Dm[(long)i * (S->nc + 1) + j];
+    if (S->Dm) return S->Dm[(long)i * S->dn + j];
     return tour_dist(S->x, S->y, S->round_mode, i, j);
 }
 // (a lookup is written from, to: the depot's row may differ from its column, from the start and to the end (prizes);
@@ -986,6 +989,13 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     for (int r = 0; md && r < m; r++) { xs[nc + 1 + r] = x[nc + r]; ys[nc + 1 + r] = y[nc + r]; dem[nc + 1 + r] = 0; }
     for (int i = 0; i < nc * K; i++) cnn[i] = nn[i] + 1;
     S->x = xs; S->y = ys; S->dem = dem; S->nn = cnn;
+    S->dn = nc + 1; S->Dmd = NULL;
+    if (md && (long)ncity * ncity <= (1L << 22)) {   // depots: the distances over the customers and copies, each read once
+        // from the coordinates (the same doubles as tour_dist's on every lookup)
+        S->Dmd = malloc(sizeof(double) * ncity * ncity);
+        for (int i = 0; i < ncity; i++) for (int j = 0; j < ncity; j++) S->Dmd[(long)i * ncity + j] = tour_dist(xs, ys, round_mode, i, j);
+        S->Dm = S->Dmd; S->dn = ncity;
+    }
     S->ang = md || arcs ? NULL : malloc(sizeof(int) * (nc + 1));
     for (int c = 0; S->ang && c <= nc; c++) S->ang[c] = (int)lround(32768.0 / M_PI * atan2(ys[c] - ys[0], xs[c] - xs[0])) & 0xFFFF;
     S->R = malloc(sizeof(Route) * m);
@@ -1033,7 +1043,7 @@ static void ls_close(LS *S) {
     free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->m ? S->R[0].seq : NULL); free(S->m ? S->R[0].e : NULL); free(S->R);
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
-    free(S->vof); free(S->vd); free(S->vst);
+    free(S->vof); free(S->vd); free(S->vst); free(S->Dmd);
     pst_free(S->kpair); free(S->kmark); free(S->kI1); free(S->kI2);
 }
 // The kernel kept across descents (ls_solve's): ls_run's scratch held
@@ -1401,14 +1411,16 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
 // costs it least (its ends' distances to the depot, and with tw its time warp, the depots sharing row 0's window).
 // cdep: per copy its depot (0 .. nd - 1), the copies at their depots' coordinates in x, y (cycle numbering). A route
 // takes a free copy of its depot, else of the cheapest depot with one; with no copy left it joins the route before.
-static double mds_cost(const double *x, const double *y, int round_mode, int dn, int first, int last, double inner, Seg C, const double *tw, double mu) {
-    const double a = tour_dist(x, y, round_mode, dn, first), b = tour_dist(x, y, round_mode, last, dn);
+// DM: the kernel's matrix over the cities shifted by one (city i at row i + 1, rows of w), or NULL (from x, y)
+#define MD_D(i, j) (DM ? DM[(long)((i) + 1) * w + (j) + 1] : tour_dist(x, y, round_mode, i, j))
+static double mds_cost(const double *x, const double *y, int round_mode, const double *DM, int w, int dn, int first, int last, double inner, Seg C, const double *tw, double mu) {
+    const double a = MD_D(dn, first), b = MD_D(last, dn);
     double c = a + inner + b;
     if (tw) c += mu * sg_join(sg_join(sg_city(tw, 0, dn), C, a), sg_city(tw, 0, dn), b).warp;
     return c;
 }
 int pfa_route_split_md(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
-                       const int *order, int *tour_out, const double *tw, double mu, const int *cdep, int nd) {
+                       const int *order, int *tour_out, const double *tw, double mu, const int *cdep, int nd, const double *DM, int w) {
     int *rep = malloc(sizeof(int) * nd), *left = calloc(nd, sizeof(int));
     for (int d = 0; d < nd; d++) rep[d] = -1;
     for (int r = 0; r < m; r++) { if (rep[cdep[r]] < 0) rep[cdep[r]] = nc + r; left[cdep[r]]++; }
@@ -1425,15 +1437,15 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
             const int c = order[j - 1];
             load += demand[c];
             if (load > 2 * Q) break;
-            if (j > i + 1) { const double dc = tour_dist(x, y, round_mode, order[j - 2], c); inner += dc; if (tw) C = sg_join(C, sg_city(tw, c + 1, c), dc); }
+            if (j > i + 1) { const double dc = MD_D(order[j - 2], c); inner += dc; if (tw) C = sg_join(C, sg_city(tw, c + 1, c), dc); }
             else if (tw) C = sg_city(tw, c + 1, c);
             double lo = INFINITY;
             if (hf_cq) {   // vehicle types: each type's capacity, fixed cost and rate
-                for (int d = 0; d < nd; d++) if (rep[d] >= 0) { const int q = hf_cq[rep[d] - nc]; const double v = mds_cost(x, y, round_mode, rep[d], order[i], c, inner, C, tw, mu) * (hf_ca ? hf_ca[rep[d] - nc] : 1.0) + hf_cf[rep[d] - nc] + lambda * (load > q ? load - q : 0); if (v < lo) lo = v; }
+                for (int d = 0; d < nd; d++) if (rep[d] >= 0) { const int q = hf_cq[rep[d] - nc]; const double v = mds_cost(x, y, round_mode, DM, w, rep[d], order[i], c, inner, C, tw, mu) * (hf_ca ? hf_ca[rep[d] - nc] : 1.0) + hf_cf[rep[d] - nc] + lambda * (load > q ? load - q : 0); if (v < lo) lo = v; }
                 if (best[i] + lo < best[j]) { best[j] = best[i] + lo; prev[j] = i; }
                 continue;
             }
-            for (int d = 0; d < nd; d++) if (rep[d] >= 0) { const double v = mds_cost(x, y, round_mode, rep[d], order[i], c, inner, C, tw, mu); if (v < lo) lo = v; }
+            for (int d = 0; d < nd; d++) if (rep[d] >= 0) { const double v = mds_cost(x, y, round_mode, DM, w, rep[d], order[i], c, inner, C, tw, mu); if (v < lo) lo = v; }
             const double cost = best[i] + lo + lambda * (load > Q ? load - Q : 0);
             if (cost < best[j]) { best[j] = cost; prev[j] = i; }
         }
@@ -1447,11 +1459,11 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
     for (int q = 0; q < R; q++) {
         const int from = starts[q], to = q + 1 < R ? starts[q + 1] : nc;
         double inner = 0.0; Seg C = tw ? sg_city(tw, order[from] + 1, order[from]) : (Seg){0};
-        for (int i = from + 1; i < to; i++) { const double dc = tour_dist(x, y, round_mode, order[i - 1], order[i]); inner += dc; if (tw) C = sg_join(C, sg_city(tw, order[i] + 1, order[i]), dc); }
+        for (int i = from + 1; i < to; i++) { const double dc = MD_D(order[i - 1], order[i]); inner += dc; if (tw) C = sg_join(C, sg_city(tw, order[i] + 1, order[i]), dc); }
         int bd = -1; double bc = INFINITY, load = 0;
         for (int i = from; i < to; i++) load += demand[order[i]];
         for (int d = 0; d < nd; d++) if (left[d] > 0) {
-            double v = mds_cost(x, y, round_mode, rep[d], order[from], order[to - 1], inner, C, tw, mu);
+            double v = mds_cost(x, y, round_mode, DM, w, rep[d], order[from], order[to - 1], inner, C, tw, mu);
             if (hf_cq) { const int q = hf_cq[rep[d] - nc]; v = v * (hf_ca ? hf_ca[rep[d] - nc] : 1.0) + hf_cf[rep[d] - nc] + lambda * (load > q ? load - q : 0); }
             if (v < bc) { bc = v; bd = d; }
         }
@@ -1465,6 +1477,7 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
     free(rep); free(left); free(best); free(prev); free(starts); free(used);
     return R;
 }
+#undef MD_D
 
 // A walk over the customers along the candidate edges (K nearest customers per customer): from a random customer, an
 // unvisited candidate that is a neighbour in bn (2 per customer, -1 for none: the best cycle's route edges) with

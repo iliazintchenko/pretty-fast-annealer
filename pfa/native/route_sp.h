@@ -83,6 +83,8 @@
 #define vt_per RS_(vt_per)
 #define vt_s RS_(vt_s)
 #define ls_route_cost RS_(ls_route_cost)
+#define route_gfold_ RS_(route_gfold_)
+#define gf_read_ RS_(gf_read_)
 #define ls_solve RS_(ls_solve)
 #define ls_reset RS_(ls_reset)
 #define ls_keep RS_(ls_keep)
@@ -207,6 +209,8 @@
 #undef vt_per
 #undef vt_s
 #undef ls_route_cost
+#undef route_gfold_
+#undef gf_read_
 #undef ls_solve
 #undef ls_reset
 #undef ls_keep

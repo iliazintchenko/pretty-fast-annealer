@@ -150,7 +150,9 @@ static inline double gf_d(int nc, const double *x, const double *y, int round_mo
 
 // arcs (pfa_route_ls's) or NULL: a route's cost is then its best orientations'. md: depots, a route's ends at its copy
 // (at its depot's coordinates; dist unread)
-static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, const double *arcs, int md) {
+// DM, w (with depots): the kernel's matrix as pfa_route_split_md's, or NULL
+static void gf_read_(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, const double *arcs, int md,
+                     const double *DM, int w) {
     const int n = nc + m;
     G->start = malloc(sizeof(int) * (m + 1)); G->len = malloc(sizeof(int) * (m + 1)); G->cost = malloc(sizeof(double) * (m + 1));
     G->seq = malloc(sizeof(int) * nc); G->rof = malloc(sizeof(int) * nc); G->nb = malloc(sizeof(int) * 2 * nc);
@@ -160,7 +162,8 @@ static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, in
     (void)at;
     while (t[first] < nc) first++;
     cp = t[first];
-#define GF_D(i, j) (md ? tour_dist(x, y, round_mode, (i) < 0 ? cp : (i), (j) < 0 ? cp : (j)) : gf_d(nc, x, y, round_mode, dist, i, j))
+#define GF_D(i, j) (md ? DM ? DM[(long)(((i) < 0 ? cp : (i)) + 1) * w + ((j) < 0 ? cp : (j)) + 1] \
+                          : tour_dist(x, y, round_mode, (i) < 0 ? cp : (i), (j) < 0 ? cp : (j)) : gf_d(nc, x, y, round_mode, dist, i, j))
     for (int q = 1, open = 0, prev = -1; q <= n; q++) {
         int c = t[(first + q) % n];
         if (c >= nc) {   // a depot copy: the route under way ends
@@ -191,6 +194,9 @@ static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, in
     }
 #undef GF_D
 }
+static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, const double *arcs, int md) {
+    gf_read_(G, nc, m, x, y, round_mode, dist, t, arcs, md, NULL, 0);
+}
 static void gf_free(GSet *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->nb); free(G->diff); free(G->cp); }
 
 static void gf_terms(void *ctx, int32_t v, PfaFold *F) {   // a route read once a pass, not from each of its customers
@@ -210,10 +216,17 @@ static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
 // returns its length (each route also costing fixed); *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
 // differ, nothing is shorter, or the child would need more than m routes). pz (route_prize.c) or NULL: per customer a
 // prize; the route holding customer nc - 1 is then the unvisited customers, its cost the sum of their prizes.
+static double route_gfold_(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
+                           int *taken, int *groups, const double *arcs, double fixed, const int *cdep, const double *pz, const double *DM, int w);
 static double route_gfold(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
                        int *taken, int *groups, const double *arcs, double fixed, const int *cdep, const double *pz) {
+    return route_gfold_(nc, m, x, y, round_mode, dist, a, b, child, taken, groups, arcs, fixed, cdep, pz, NULL, 0);
+}
+// (DM, w: with depots the kernel's matrix, as gf_read_'s)
+static double route_gfold_(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
+                           int *taken, int *groups, const double *arcs, double fixed, const int *cdep, const double *pz, const double *DM, int w) {
     GSet A, B;
-    gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs, cdep != NULL); gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs, cdep != NULL);
+    gf_read_(&A, nc, m, x, y, round_mode, dist, a, arcs, cdep != NULL, DM, w); gf_read_(&B, nc, m, x, y, round_mode, dist, b, arcs, cdep != NULL, DM, w);
     if (fixed > 0) { for (int r = 0; r < A.nr; r++) A.cost[r] += fixed; for (int r = 0; r < B.nr; r++) B.cost[r] += fixed; }
     if (cdep && hf_cf)   // vehicle types: each route's length at its rate, plus its fixed cost
         for (GSet *G = &A; G; G = G == &A ? &B : NULL) for (int r = 0; r < G->nr; r++) G->cost[r] = G->cost[r] * (hf_ca ? hf_ca[G->cp[r] - nc] : 1.0) + hf_cf[G->cp[r] - nc];
@@ -545,7 +558,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
 #undef PMEM
 #undef PCOST
-        if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd);
+        if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd, S.Dmd, S.dn);
         else if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
         if (!rx && !el && !md && vt_nv) vt_assign(nc, m, x, y, round_mode, dist, t);   // vehicles: the trips to them
         ls_solve(&S, t, &len, &ex, &mv, j >= 0 && !crossed && !el ? bn : NULL, lam, mu, &wp, arcs);
@@ -576,7 +589,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
                     int tk, gr; const double pl = plen[i];
-                    double c = route_gfold(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0, cdep, NULL);
+                    double c = route_gfold_(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0, cdep, NULL, S.Dmd, S.dn);
                     if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(P, nc, m, pool, plen, child, c, cnt); }
                 }
         }
