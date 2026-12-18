@@ -137,6 +137,10 @@ exact counts before returning. Refinement includes exchanges and up to `LEVEL_FL
   partition. On dense graphs, if the first scan has fewer than `LEVEL_SKIP_UNDER` steps per coarse variable
   and bisection's energy exceeds the scan's energy E by more than `LEVEL_SKIP × |E|`, later cycles skip
   bisection and the coarse share becomes `LEVEL_SKIP_SHARE`.
+- With more than two parts and no fields, the first fresh cycle after the first projects the best partition
+  through its levels. If the coarsest holds more than `LEVEL_LOSS` (5, fitted on seen graphs) times the best's
+  cut, the hierarchy is losing the partition and the rest of the budget goes to recursive bisection, each
+  split solved by these levels.
 
 ### Labels
 

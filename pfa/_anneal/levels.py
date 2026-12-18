@@ -40,6 +40,7 @@ LEVEL_WEAK = 0.75    # a weak pair, and a two-hop link's floor: under this share
 LEVEL_PATH = 0.5     # with _two_hop the augmenting paths take couplings of at least this share of the strongest
 LEVEL_HOP_BYTES = 48   # a two-hop product's bytes per entry at its peak (the product, its COO form, the mask, the sort): the
                        # product's entries are held under half of the machine's memory (_two_hop)
+LEVEL_LOSS = 5.0     # more than two values held: where a fresh cycle's levels hold the best's state (projected) at over this many times its energy at the coarsest, the rest of the run is recursive bisection (_halved); 0: never. 5 is fitted on seen graphs (the projection ratio of the one seen graph where recursive bisection wins against the highest of the rest)
 
 
 def _unlinked(problem):
@@ -342,8 +343,11 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     LEVEL_SKIP above the scan's, the scan's state is refined (_refine) up to LEVEL_SKIP_SHARE of the cycle, and every
     later cycle's coarsest is the scan's alone on that share. With regions, where the couplings in a triangle form
     large parts (_planted), every pairing breaks its weak pairs and pairs by two-hop attraction (_two_hop). Each
-    cycle's state is folded into the best. With regions, on a problem of more than two values held and
-    under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best: the pairing only
+    cycle's state is folded into the best. With regions, at more than two values held and no fields, the first fresh
+    cycle after the first projects the best through its levels (a pair at its first member's value); where the
+    coarsest holds over LEVEL_LOSS times the best's energy, the rest of the budget and time go to recursive bisection
+    (_halved) and the lower of its state and the best is returned. With regions, on a problem of more than two values
+    held and under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best: the pairing only
     within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
     regions, the cycles take all but REGION_SHARE of the budget and the best is then lowered by regions solved on their
     own (_regioned). until > 0, a
@@ -381,6 +385,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     skip, skipped = bool(LEVEL_SKIP) and dense and held > 2, False   # the first cycle may settle that later ones skip the bisection
     planted = bool(LEVEL_PLANT) and top and _planted(problem)
     allow = LEVEL_SCAN * (stop - begun) if until and held > 2 and LEVEL_SCAN else 0.0   # a coarsest scan's CPU at most
+    lossy = bool(LEVEL_LOSS) and top and held > 2 and not problem.fields.any()   # (energy = cut) a later fresh cycle may settle on recursive bisection
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -403,6 +408,14 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 x = np.ascontiguousarray(x[pairs[:, 0]])
             return coarse, (pairs, singles, values)
         levels, maps = _ladder(root, coarsen)
+        if lossy and best is not None and not vee:   # how much of the best's cut the hierarchy keeps
+            lossy = False
+            y = np.concatenate((best, np.repeat(np.arange(problem.q), root.counts - problem.counts))).astype(np.int32)
+            for m in maps:
+                y = y[m[0][:, 0]]
+            if levels[-1].fields_of(y)[1] > LEVEL_LOSS * problem.fields_of(best)[1]:
+                z = _halved(problem, max(0, budget - done * cycle), rng.spawn(1)[0], until)
+                return z if problem.fields_of(z)[1] < problem.fields_of(best)[1] else best
         if capped:
             first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
         if vee:
@@ -464,6 +477,49 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
         best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
     return best
+
+
+def _halved(problem, budget, rng, until=0.0):
+    """run() by recursive bisection: the values held split in two halves (in order of value), the problem at two
+    values (each half one value holding the half's count, a variable's field there the mean of its fields over the
+    half's values) solved by levels (_levels with its unlinked form; _solve where a count is under 2 LEVEL_MIN), then
+    each half's variables as a problem of their own on the half's values (the cut table makes the others' pull the same
+    on each of them). The splits share the budget, and the time to until > 0, in proportion to their variables, a
+    split's share of what is left when it begins. Then cyclic exchanges (_cycled_seq). Returns the state."""
+    from scipy.sparse import csr_matrix
+    A, F, T, q = csr_matrix(problem.A), problem.fields, problem.table, problem.q
+    x = np.empty(problem.n, dtype=np.int32)
+
+    def work(vals):   # the variables the splits below a group of values solve
+        if len(vals) < 2:
+            return 0
+        h = (len(vals) + 1) // 2
+        return int(problem.counts[vals].sum()) + work(vals[:h]) + work(vals[h:])
+    left = [work(np.flatnonzero(problem.counts > 0))]
+
+    def split(S, vals):
+        if len(vals) == 1:
+            x[S] = vals[0]
+            return
+        h = (len(vals) + 1) // 2
+        a, b = vals[0], vals[h]
+        counts = np.zeros(q, dtype=problem.counts.dtype)
+        counts[a], counts[b] = problem.counts[vals[:h]].sum(), problem.counts[vals[h:]].sum()
+        F2 = np.zeros((len(S), q))
+        F2[:, a], F2[:, b] = F[np.ix_(S, vals[:h])].mean(axis=1), F[np.ix_(S, vals[h:])].mean(axis=1)
+        part = _Swap(_sub(A, S, S).tocsr(), T, F2, counts, problem.lam, problem.tabu_tenure)
+        share = len(S) / left[0]
+        left[0] -= len(S)
+        at = (time.process_time() + (until - time.process_time()) * share) if until else 0.0
+        steps = int(budget * share)
+        if counts[counts > 0].min() >= 2 * LEVEL_MIN:
+            y = _levels(part, steps, rng, until=at, alt=_unlinked(part))
+        else:
+            y = _solve(part, steps, rng, end=(lambda: time.process_time() >= at) if at else None)
+        split(S[y == a], vals[:h])
+        split(S[y == b], vals[h:])
+    split(np.arange(problem.n), np.flatnonzero(problem.counts > 0))
+    return _cycled_seq(problem, x, until)
 
 
 def _bisected(problem, rng, until=0.0):

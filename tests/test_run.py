@@ -840,6 +840,29 @@ check("levels mend", {"counts held": np.array_equal(np.bincount(y, minlength=2),
                       "below the fragments' state": problem.fields_of(y)[1] < problem.fields_of(x)[1],
                       "no fragments: unchanged": np.array_equal(anneal._mended(problem, clean), clean)},
       f"energy {problem.fields_of(x)[1]} -> {problem.fields_of(y)[1]} (clean split {problem.fields_of(clean)[1]})")
+# recursive bisection where a fresh cycle's levels lose the best's cut (LEVEL_LOSS): at 0.5 (every hierarchy loses that
+# much) a 4-way split of a 40 x 40 grid goes to _halved once: counts held, below a random state, deterministic; at the
+# shipped threshold the grid's hierarchy keeps the cut and the run is LEVEL_LOSS 0's
+A, c4, T4 = grid_graph(40, 40), np.full(4, 400), 1.0 - np.eye(4)
+saved, halved, calls = anneal.LEVEL_LOSS, anneal._halved, []
+anneal._halved = lambda *a, **k: calls.append(1) or halved(*a, **k)
+try:
+    anneal.LEVEL_LOSS = 0.5
+    x, y = (np.asarray(pfa.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3)) for _ in range(2))
+    fired = len(calls)
+    anneal.LEVEL_LOSS = 0.0
+    off = np.asarray(pfa.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
+    anneal.LEVEL_LOSS = saved
+    calls.clear()
+    on = np.asarray(pfa.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
+finally:
+    anneal._halved, anneal.LEVEL_LOSS = halved, saved
+r = np.random.default_rng(1).permutation(np.repeat(np.arange(4), 400))
+e, er = levels_energy(A, None, T4, x), levels_energy(A, None, T4, r)
+check("levels halved", {"one recursive bisection a run": fired == 2, "counts held": np.array_equal(np.bincount(x, minlength=4), c4),
+                        "deterministic": np.array_equal(x, y), "below a random state": e < er,
+                        "shipped threshold silent on a grid": not calls and np.array_equal(on, off)},
+      f"energy {e} (a random state {er}); LEVEL_LOSS 0 energy {levels_energy(A, None, T4, off)}")
 # signed sparse couplings: the mend leaves the problem's couplings as they were, and a run of several cycles holds its counts
 rng = np.random.default_rng(0)
 A = sp.triu(sp.random(600, 600, density=0.01, random_state=0, data_rvs=lambda k: rng.normal(size=k)), 1)
