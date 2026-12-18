@@ -150,7 +150,7 @@ static int rl_path(ShopRelink *R) {
         if (!fj_eval(R->W)) return 0;
         for (int i = 0; i < N; i++) { R->posB[B[N + i]] = i; d += A[i] != B[i]; }
         for (int k = 0; k < R->m; k++) {
-            const int *s = R->W->seq + (size_t)k * N;
+            const int *s = R->W->seq[k];
             int w = 0;
             for (int p = 0; p < R->W->cnt[k]; p++) if (B[s[p]] == k) v[w++] = R->posB[s[p]];
             d += shop_inversions(v, tmp, 0, w);

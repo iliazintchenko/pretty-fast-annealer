@@ -20,39 +20,61 @@ typedef struct {
     int *jp, *js, *last;         // job neighbours (-1 at the ends); last[j] the last operation of job j
     int *mach, *dur;             // the assignment
     int *nk;                     // per operation the size of its machine set
-    int *seq, *cnt;              // seq[k*N + p]: the operation at position p of machine k; cnt[k] its length
+    int **seq, *cnt;             // seq[k][p]: the operation at position p of machine k; cnt[k] its length
+    size_t slots;                // one slot per eligible (operation, machine) pair
     int *pos, *mp, *ms;          // position on its machine, machine neighbours (-1 at the ends)
     int *r, *q, *topo, *indeg;
     int cmax;
-    uint64_t rng, own, *work;
+    uint64_t own, *work;
 } Fj;
 
 static inline int fj_end(const Fj *F, int o) { return o < 0 ? 0 : F->r[o] + F->dur[o]; }
 static inline int fj_tail(const Fj *F, int o) { return o < 0 ? 0 : F->q[o] + F->dur[o]; }
 
-static Fj *fj_new(int n, int m, const int *jfirst, const int *pd) {
+// Each row can hold all operations eligible for that machine. In either view of an open shop
+// every row holds exactly n operations and the durations are fixed (no alternatives table).
+static Fj *fj_view(int n, int m, int N, const int *pd) {
     Fj *F = calloc(1, sizeof(Fj));
-    const int N = jfirst[n];
-    F->n = n; F->m = m; F->N = N; F->jfirst = jfirst; F->pd = pd; F->work = &F->own;
+    F->n = n; F->m = m; F->N = N; F->pd = pd; F->work = &F->own;
+    F->mach = malloc(sizeof(int) * N); F->pos = malloc(sizeof(int) * N);
+    F->cnt = calloc(m, sizeof(int));
+    if (pd) {
+        F->nk = calloc(N, sizeof(int));
+        for (int o = 0; o < N; o++) for (int k = 0; k < m; k++)
+            if (pd[(size_t)o * m + k]) { F->nk[o]++; F->cnt[k]++; }
+    } else {
+        for (int k = 0; k < m; k++) F->cnt[k] = n;
+    }
+    for (int k = 0; k < m; k++) F->slots += F->cnt[k];
+    F->seq = malloc(sizeof(*F->seq) * m);
+    F->seq[0] = malloc(sizeof(int) * F->slots);
+    for (int k = 1; k < m; k++) F->seq[k] = F->seq[k - 1] + F->cnt[k - 1];
+    return F;
+}
+static void fj_view_free(Fj *F) {
+    free(F->mach); free(F->pos); free(F->nk); free(F->seq[0]); free(F->seq); free(F->cnt); free(F);
+}
+
+static Fj *fj_new(int n, int m, const int *jfirst, const int *pd) {
+    const int N = jfirst ? jfirst[n] : n * m;
+    Fj *F = fj_view(n, m, N, pd);
+    F->jfirst = jfirst;
     F->jp = malloc(sizeof(int) * N); F->js = malloc(sizeof(int) * N); F->last = malloc(sizeof(int) * n);
-    for (int j = 0; j < n; j++) {
+    if (jfirst) for (int j = 0; j < n; j++) {
         for (int o = jfirst[j]; o < jfirst[j + 1]; o++) { F->jp[o] = o > jfirst[j] ? o - 1 : -1; F->js[o] = o + 1 < jfirst[j + 1] ? o + 1 : -1; }
         F->last[j] = jfirst[j + 1] - 1;
     }
-    F->mach = malloc(sizeof(int) * N); F->dur = malloc(sizeof(int) * N); F->nk = calloc(N, sizeof(int));
-    for (int o = 0; o < N; o++) for (int k = 0; k < m; k++) F->nk[o] += pd[o * m + k] > 0;
-    F->seq = malloc(sizeof(int) * (size_t)N * m); F->cnt = calloc(m, sizeof(int));
-    F->pos = malloc(sizeof(int) * N); F->mp = malloc(sizeof(int) * N); F->ms = malloc(sizeof(int) * N);
+    F->dur = malloc(sizeof(int) * N); F->mp = malloc(sizeof(int) * N); F->ms = malloc(sizeof(int) * N);
     F->r = malloc(sizeof(int) * N); F->q = malloc(sizeof(int) * N); F->topo = malloc(sizeof(int) * N); F->indeg = malloc(sizeof(int) * N);
     return F;
 }
 static void fj_free(Fj *F) {
-    free(F->jp); free(F->js); free(F->last); free(F->mach); free(F->dur); free(F->nk); free(F->seq); free(F->cnt);
-    free(F->pos); free(F->mp); free(F->ms); free(F->r); free(F->q); free(F->topo); free(F->indeg); free(F);
+    free(F->jp); free(F->js); free(F->last); free(F->dur); free(F->mp); free(F->ms);
+    free(F->r); free(F->q); free(F->topo); free(F->indeg); fj_view_free(F);
 }
 
 static void fj_reindex(Fj *F, int k) {   // positions and machine neighbours of machine k from its order
-    const int *s = F->seq + (size_t)k * F->N, c = F->cnt[k];
+    const int *s = F->seq[k], c = F->cnt[k];
     *F->work += SHOP_C_REIDX * (uint64_t)(c + 1);
     for (int p = 0; p < c; p++) { int o = s[p]; F->pos[o] = p; F->mp[o] = p ? s[p - 1] : -1; F->ms[o] = p + 1 < c ? s[p + 1] : -1; }
 }
@@ -60,14 +82,14 @@ static void fj_load(Fj *F, const int *state) {
     const int N = F->N, m = F->m;
     memcpy(F->mach, state, sizeof(int) * N);
     memset(F->cnt, 0, sizeof(int) * m);
-    for (int o = 0; o < N; o++) { F->cnt[F->mach[o]]++; F->dur[o] = F->pd[o * m + F->mach[o]]; }
+    for (int o = 0; o < N; o++) { F->cnt[F->mach[o]]++; F->dur[o] = F->pd[(size_t)o * m + F->mach[o]]; }
     const int *s = state + N;
-    for (int k = 0; k < m; k++) { memcpy(F->seq + (size_t)k * N, s, sizeof(int) * F->cnt[k]); s += F->cnt[k]; fj_reindex(F, k); }
+    for (int k = 0; k < m; k++) { memcpy(F->seq[k], s, sizeof(int) * F->cnt[k]); s += F->cnt[k]; fj_reindex(F, k); }
 }
 static void fj_store(const Fj *F, int *state) {
     memcpy(state, F->mach, sizeof(int) * F->N);
     int *s = state + F->N;
-    for (int k = 0; k < F->m; k++) { memcpy(s, F->seq + (size_t)k * F->N, sizeof(int) * F->cnt[k]); s += F->cnt[k]; }
+    for (int k = 0; k < F->m; k++) { memcpy(s, F->seq[k], sizeof(int) * F->cnt[k]); s += F->cnt[k]; }
 }
 
 // Heads, tails and the makespan by one topological pass; 0 when the orders are cyclic.
@@ -126,7 +148,7 @@ static inline ShopN7 fj_n7(const Fj *F) { return (ShopN7){F->r, F->q, F->dur, F-
 static void fj_range(const Fj *F, int x, int k, int *lo_out, int *hi_out) {   // positions lo .. hi on machine k
     // Ends rise and tails fall strictly along a machine's order, so "ends after r-" holds from a on and "tails above
     // q-" up to b: the operations before min(a, b) must precede x, those from max(a, b) on must follow.
-    const int *s = F->seq + (size_t)k * F->N, c = F->cnt[k];
+    const int *s = F->seq[k], c = F->cnt[k];
     const int rm = fj_end(F, F->jp[x]), qm = fj_tail(F, F->js[x]);
     int a0 = 0, a1 = c, b0 = 0, b1 = c, probes = 0;
     while (a0 < a1) { int h = (a0 + a1) >> 1; probes++; if (fj_end(F, s[h]) > rm) a1 = h; else a0 = h + 1; }
@@ -135,7 +157,7 @@ static void fj_range(const Fj *F, int x, int k, int *lo_out, int *hi_out) {   //
     *lo_out = a0 < b0 ? a0 : b0; *hi_out = a0 < b0 ? b0 : a0;
 }
 static int fj_insert_best(const Fj *F, int x, int k, int *p_out) {
-    const int *s = F->seq + (size_t)k * F->N, c = F->cnt[k], px = F->pd[x * F->m + k];
+    const int *s = F->seq[k], c = F->cnt[k], px = F->pd[(size_t)x * F->m + k];
     const int rm = fj_end(F, F->jp[x]), qm = fj_tail(F, F->js[x]);
     int lo, hi;
     fj_range(F, x, k, &lo, &hi);
@@ -149,8 +171,8 @@ static int fj_insert_best(const Fj *F, int x, int k, int *p_out) {
     return best;
 }
 
-// The moves of the critical path: N7 within its blocks, and every operation on it reassigned (reassign: 0 none).
-static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *work, ShopRun *runs, int reassign) {
+// N7 within critical blocks, plus reassignments when operations have machine choices.
+static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *work, ShopRun *runs) {
     int nm = 0, i = 0;
     const ShopN7 V = fj_n7(F);
     while (i < plen) {
@@ -173,11 +195,11 @@ static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *
         }
         i = j + 1;
     }
-    if (reassign)
+    if (F->pd)
         for (int t = 0; t < plen; t++) {
             const int x = path[t];
             for (int k = 0; k < F->m; k++) {
-                if (k == F->mach[x] || !F->pd[x * F->m + k]) continue;
+                if (k == F->mach[x] || !F->pd[(size_t)x * F->m + k]) continue;
                 int p, est = fj_insert_best(F, x, k, &p);
                 if (est >= 0) moves[nm++] = (FjMove){x, k, p, est};
             }
@@ -187,20 +209,22 @@ static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *
 
 // Apply a move; returns the position x held (to undo: the move back to its old machine and that position).
 static int fj_apply(Fj *F, const FjMove *M) {
-    const int x = M->x, k0 = F->mach[x], p0 = F->pos[x], N = F->N;
-    int *s0 = F->seq + (size_t)k0 * N, *s = F->seq + (size_t)M->k * N;
+    const int x = M->x, k0 = F->mach[x], p0 = F->pos[x];
+    int *s0 = F->seq[k0], *s = F->seq[M->k];
     *F->work += 2 * (uint64_t)(F->cnt[k0] + F->cnt[M->k]);
     memmove(s0 + p0, s0 + p0 + 1, sizeof(int) * (F->cnt[k0] - p0 - 1)); F->cnt[k0]--;
     memmove(s + M->p + 1, s + M->p, sizeof(int) * (F->cnt[M->k] - M->p)); s[M->p] = x; F->cnt[M->k]++;
-    F->mach[x] = M->k; F->dur[x] = F->pd[x * F->m + M->k];
     fj_reindex(F, k0);
-    if (M->k != k0) fj_reindex(F, M->k);
+    if (M->k != k0) {
+        F->mach[x] = M->k; F->dur[x] = F->pd[(size_t)x * F->m + M->k];
+        fj_reindex(F, M->k);
+    }
     return p0;
 }
 // The operation that would precede x after the move (-1: none).
 static int fj_new_pred(const Fj *F, const FjMove *M) {
     if (M->p == 0) return -1;
-    const int *s = F->seq + (size_t)M->k * F->N;
+    const int *s = F->seq[M->k];
     if (M->k != F->mach[M->x]) return s[M->p - 1];
     return s[M->p - 1 < F->pos[M->x] ? M->p - 1 : M->p];
 }
@@ -258,7 +282,9 @@ static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint6
     FjSearch *X = calloc(1, sizeof(FjSearch));
     X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed);
     X->path = malloc(sizeof(int) * F->N); X->work = malloc(sizeof(int) * 3 * F->N);
-    X->moves = malloc(sizeof(FjMove) * (size_t)(4 + F->m) * F->N); X->runs = malloc(sizeof(ShopRun) * 5 * (F->N + 2));
+    // At most four block moves per operation and one reassignment per alternative beyond its current machine.
+    X->moves = malloc(sizeof(FjMove) * (3 * (size_t)F->N + F->slots));
+    X->runs = malloc(sizeof(ShopRun) * 5 * (F->N + 2));
     X->best = best_state; X->bestc = F->cmax; fj_store(F, best_state);
     return X;
 }
@@ -272,7 +298,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
     for (; X->since < X->cutoff; X->it++) {
         if (*F->work >= until) return 0;
         int plen = fj_critical(F, X->path);
-        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs, 1);
+        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
         if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
         const long now = *X->itg;
         for (;;) {
@@ -323,13 +349,13 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
         for (int o = F->jfirst[j]; o < F->jfirst[j + 1]; o++) {
             int bk = -1, bv = 0, ties = 0;
             for (int k = 0; k < m; k++) {
-                int p = F->pd[o * m + k];
+                int p = F->pd[(size_t)o * m + k];
                 if (!p) continue;
                 int v = mode == 0 ? load[k] + p : mode == 1 ? p : 0;
                 if (bk < 0 || v < bv) { bk = k; bv = v; ties = 1; }
                 else if (v == bv && rng_below(rng, ++ties) == 0) bk = k;
             }
-            mach[o] = bk; load[bk] += F->pd[o * m + bk];
+            mach[o] = bk; load[bk] += F->pd[(size_t)o * m + bk];
         }
     }
     int *off = malloc(sizeof(int) * m);   // the machines' orders as they fill
@@ -341,7 +367,7 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
         int bc = 0x7fffffff, bk = -1;
         for (int j = 0; j < n; j++) {
             if (next[j] >= F->jfirst[j + 1]) continue;
-            int o = next[j], k = mach[o], st = jfree[j] > mfree[k] ? jfree[j] : mfree[k], c = st + F->pd[o * m + k];
+            int o = next[j], k = mach[o], st = jfree[j] > mfree[k] ? jfree[j] : mfree[k], c = st + F->pd[(size_t)o * m + k];
             if (c < bc) { bc = c; bk = k; }
         }
         int nc = 0, smin = 0x7fffffff;
@@ -353,7 +379,7 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
         if (rule == 1) { int w = 0; for (int c = 0; c < nc; c++) { int j = cand[c], st = jfree[j] > mfree[bk] ? jfree[j] : mfree[bk]; if (st == smin) cand[w++] = j; } nc = w; }
         int j = cand[rng_below(rng, nc)], o = next[j];
         int st = jfree[j] > mfree[bk] ? jfree[j] : mfree[bk];
-        jfree[j] = mfree[bk] = st + F->pd[o * m + bk];
+        jfree[j] = mfree[bk] = st + F->pd[(size_t)o * m + bk];
         s[off[bk] + fill[bk]++] = o;
         next[j]++;
     }
@@ -381,7 +407,7 @@ static int fj_relink_step(Fj *F, const int *machB, const int *posB, uint64_t *rn
     FjMove M;
     if (kind == 1) M = (FjMove){pick, F->mach[pick], F->pos[pick] + 1, 0};
     else {
-        const int k = machB[pick], *s = F->seq + (size_t)k * N, c = F->cnt[k];
+        const int k = machB[pick], *s = F->seq[k], c = F->cnt[k];
         int p = c, lo, hi;
         for (int i = 0; i < c; i++) if (machB[s[i]] == k && posB[s[i]] > posB[pick]) { p = i; break; }
         fj_range(F, pick, k, &lo, &hi);
@@ -395,7 +421,7 @@ static int fj_relink_step(Fj *F, const int *machB, const int *posB, uint64_t *rn
 // The makespan of a state, or -1 when its orders are cyclic or it does not match the machine sets.
 int pfa_fjsp_makespan(int n, int m, const int *jfirst, const int *pd, const int *state) {
     const int N = jfirst[n];
-    for (int o = 0; o < N; o++) if (state[o] < 0 || state[o] >= m || !pd[o * m + state[o]]) return -1;
+    for (int o = 0; o < N; o++) if (state[o] < 0 || state[o] >= m || !pd[(size_t)o * m + state[o]]) return -1;
     int *cnt = calloc(m, sizeof(int)), *seen = calloc(N, sizeof(int)), bad = 0;
     for (int o = 0; o < N; o++) cnt[state[o]]++;
     const int *s = state + N;

@@ -15,50 +15,37 @@
 typedef struct {
     int n, m, N, lb;   // lb: the largest job or machine total
     Fj *F, *T;
-    int *jfirst;
 } Osp;
 
 static Osp *osp_new(int n, int m, const int *p, uint64_t *clock) {
     Osp *O = calloc(1, sizeof(Osp));
     const int N = n * m;
     O->n = n; O->m = m; O->N = N;
-    O->jfirst = malloc(sizeof(int) * (n + 1));
-    for (int j = 0; j <= n; j++) O->jfirst[j] = j * m;
-    int *pd = calloc((size_t)N * m, sizeof(int)), *td = calloc((size_t)N * n, sizeof(int));
-    for (int o = 0; o < N; o++) { pd[o * m + o % m] = p[o]; td[o * n + o / m] = p[o]; }
-    Fj *F = O->F = fj_new(n, m, O->jfirst, pd);
-    F->work = clock;
-    for (int o = 0; o < N; o++) { F->mach[o] = o % m; F->dur[o] = p[o]; }
-    for (int k = 0; k < m; k++) F->cnt[k] = n;
-    Fj *T = O->T = calloc(1, sizeof(Fj));
-    T->n = m; T->m = n; T->N = N; T->pd = td; T->work = clock;
+    Fj *F = O->F = fj_new(n, m, NULL, NULL);
+    Fj *T = O->T = fj_view(m, n, N, NULL);
+    F->work = T->work = clock;
+    for (int o = 0; o < N; o++) { F->mach[o] = o % m; T->mach[o] = o / m; F->dur[o] = p[o]; }
     T->jp = F->mp; T->js = F->ms; T->mp = F->jp; T->ms = F->js;
-    T->r = F->r; T->q = F->q; T->dur = F->dur; T->topo = F->topo; T->indeg = F->indeg;
-    T->mach = malloc(sizeof(int) * N); T->seq = malloc(sizeof(int) * (size_t)N * n); T->cnt = malloc(sizeof(int) * n);
-    T->pos = malloc(sizeof(int) * N);
-    for (int o = 0; o < N; o++) T->mach[o] = o / m;
-    for (int j = 0; j < n; j++) T->cnt[j] = m;
+    T->r = F->r; T->q = F->q; T->dur = F->dur;
     for (int j = 0; j < n; j++) { int s = 0; for (int k = 0; k < m; k++) s += p[j * m + k]; if (s > O->lb) O->lb = s; }
     for (int k = 0; k < m; k++) { int s = 0; for (int j = 0; j < n; j++) s += p[j * m + k]; if (s > O->lb) O->lb = s; }
     return O;
 }
 static void osp_free(Osp *O) {
-    free((void *)O->F->pd); free((void *)O->T->pd);
-    free(O->T->mach); free(O->T->seq); free(O->T->cnt); free(O->T->pos); free(O->T);
-    fj_free(O->F); free(O->jfirst); free(O);
+    fj_view_free(O->T); fj_free(O->F); free(O);
 }
 
-static inline void osp_last(Osp *O, int j) { O->F->last[j] = O->T->seq[(size_t)j * O->N + O->m - 1]; }
+static inline void osp_last(Osp *O, int j) { O->F->last[j] = O->T->seq[j][O->m - 1]; }
 
 static void osp_load(Osp *O, const int *state) {
-    const int n = O->n, m = O->m, N = O->N;
-    for (int k = 0; k < m; k++) { memcpy(O->F->seq + (size_t)k * N, state + k * n, sizeof(int) * n); fj_reindex(O->F, k); }
-    for (int j = 0; j < n; j++) { memcpy(O->T->seq + (size_t)j * N, state + N + j * m, sizeof(int) * m); fj_reindex(O->T, j); osp_last(O, j); }
+    memcpy(O->F->seq[0], state, sizeof(int) * O->N);
+    memcpy(O->T->seq[0], state + O->N, sizeof(int) * O->N);
+    for (int k = 0; k < O->m; k++) { O->F->cnt[k] = O->n; fj_reindex(O->F, k); }
+    for (int j = 0; j < O->n; j++) { O->T->cnt[j] = O->m; fj_reindex(O->T, j); osp_last(O, j); }
 }
 static void osp_store(const Osp *O, int *state) {
-    const int n = O->n, m = O->m, N = O->N;
-    for (int k = 0; k < m; k++) memcpy(state + k * n, O->F->seq + (size_t)k * N, sizeof(int) * n);
-    for (int j = 0; j < n; j++) memcpy(state + N + j * m, O->T->seq + (size_t)j * N, sizeof(int) * m);
+    memcpy(state, O->F->seq[0], sizeof(int) * O->N);
+    memcpy(state + O->N, O->T->seq[0], sizeof(int) * O->N);
 }
 
 // A move of a view (t: 0 machines, 1 jobs); returns the position x held.
@@ -136,14 +123,14 @@ typedef struct OspBB OspBB;
 #define OSP_RNODES 2000    // a region's tree: nodes at most
 #define OSP_RTRIES 20      // regions tried at a stall before the search ends
 #define OSP_RJUMPS 10      // escapes per search (a region of lower makespan resets the count)
-static OspBB *osp_bb_new(const Osp *O, int kmax);
+static OspBB *osp_bb_new(const Osp *O);
 static void osp_bb_free(OspBB *B);
 
 // The tabu search, fjsp.c's rules over both views' moves. The tabu attribute: x leaving its place after a (on its
 // machine or in its job) forbids x to stand right after a again; first place: entry N + k (machine k) or N + m + j.
 typedef struct {
     Osp *O; FjTabu *tab; int L;
-    int *path, *work, *best; FjMove *moves, *two; unsigned char *vw; ShopRun *runs;
+    int *path, *work, *best; FjMove *moves, *two; ShopRun *runs;
     int bestc; long since, it, cutoff, *itg; uint64_t rng;
     OspBB *B; int esc;
 } OspSearch;
@@ -154,13 +141,17 @@ static OspSearch *osp_search_new(Osp *O, FjTabu *tab, long *itg, long cutoff, ui
     const int big = O->n > O->m ? O->n : O->m, small = O->n > O->m ? O->m : O->n;
     X->L = 10 + big / small;
     X->path = malloc(sizeof(int) * O->N); X->work = malloc(sizeof(int) * 3 * O->N);
-    X->moves = malloc(sizeof(FjMove) * (size_t)12 * O->N); X->two = malloc(sizeof(FjMove) * (size_t)12 * O->N); X->vw = malloc((size_t)12 * O->N);
+    // Adjacent path operations share at most one of job and machine, giving at most four block
+    // moves per adjacency across both views. Only the one reinsertion per operation needs a second move.
+    X->moves = malloc(sizeof(FjMove) * 5 * O->N); X->two = malloc(sizeof(FjMove) * O->N);
     X->runs = malloc(sizeof(ShopRun) * 5 * (O->N + 2));
     X->best = best_state; X->bestc = O->F->cmax; osp_store(O, best_state);
-    X->B = osp_bb_new(O, OSP_RK);
     return X;
 }
-static void osp_search_free(OspSearch *X) { osp_bb_free(X->B); free(X->two); free(X->vw); free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
+static void osp_search_free(OspSearch *X) {
+    if (X->B) osp_bb_free(X->B);
+    free(X->two); free(X->path); free(X->work); free(X->moves); free(X->runs); free(X);
+}
 
 static inline uint64_t osp_tab(const OspSearch *X, int t, int x, int a, int k) {   // the attribute, in fjsp.c's FjTabu
     const Osp *O = X->O;
@@ -189,13 +180,13 @@ static int osp_critical(const Fj *F, int *path, uint64_t *rng) {
 // shortest, among those that cannot close a cycle (each new successor ending after each new predecessor's head). With x
 // out, the makespan after the move is exact: the longer of what is left and the path through x. Appends the moves
 // (machine part in moves, job part in two), returns their count; the state is unchanged on return.
-static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove *two, unsigned char *vw, uint64_t *rng) {
+static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove *two, uint64_t *rng) {
     Fj *F = O->F, *T = O->T;
     const int n = O->n, m = O->m, N = O->N;
     int nm = 0;
     for (int c = 0; c < plen; c++) {
         const int x = path[c], k = F->mach[x], j = T->mach[x], pm0 = F->pos[x], pj0 = T->pos[x];
-        int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+        int *sm = F->seq[k], *sj = T->seq[j];
         memmove(sm + pm0, sm + pm0 + 1, sizeof(int) * (n - pm0 - 1)); F->cnt[k]--;
         memmove(sj + pj0, sj + pj0 + 1, sizeof(int) * (m - pj0 - 1)); T->cnt[j]--;
         fj_reindex(F, k); fj_reindex(T, j); F->mp[x] = F->ms[x] = F->jp[x] = F->js[x] = -1;
@@ -218,7 +209,7 @@ static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove
                 }
             }
             *F->work += SHOP_C_OK * (uint64_t)n * m / 4 + (uint64_t)N;
-            if (best >= 0) { vw[nm] = 2; two[nm] = (FjMove){x, j, bj, 0}; moves[nm++] = (FjMove){x, k, bm, best > rest ? best : rest}; }
+            if (best >= 0) { two[nm] = (FjMove){x, j, bj, 0}; moves[nm++] = (FjMove){x, k, bm, best > rest ? best : rest}; }
         }
         memmove(sm + pm0 + 1, sm + pm0, sizeof(int) * (n - 1 - pm0)); sm[pm0] = x; F->cnt[k]++;
         memmove(sj + pj0 + 1, sj + pj0, sizeof(int) * (m - 1 - pj0)); sj[pj0] = x; T->cnt[j]++;
@@ -231,16 +222,16 @@ static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove
 // One operation taken out of both its orders (its links cut), or put back at position a on its machine, b in its job.
 static void osp_take(Osp *O, int x) {
     Fj *F = O->F, *T = O->T;
-    const int N = O->N, k = F->mach[x], j = T->mach[x], pm = F->pos[x], pj = T->pos[x];
-    int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+    const int k = F->mach[x], j = T->mach[x], pm = F->pos[x], pj = T->pos[x];
+    int *sm = F->seq[k], *sj = T->seq[j];
     memmove(sm + pm, sm + pm + 1, sizeof(int) * (F->cnt[k] - pm - 1)); F->cnt[k]--;
     memmove(sj + pj, sj + pj + 1, sizeof(int) * (T->cnt[j] - pj - 1)); T->cnt[j]--;
     fj_reindex(F, k); fj_reindex(T, j); F->mp[x] = F->ms[x] = F->jp[x] = F->js[x] = -1;
 }
 static void osp_put(Osp *O, int x, int a, int b) {
     Fj *F = O->F, *T = O->T;
-    const int N = O->N, k = F->mach[x], j = T->mach[x];
-    int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+    const int k = F->mach[x], j = T->mach[x];
+    int *sm = F->seq[k], *sj = T->seq[j];
     memmove(sm + a + 1, sm + a, sizeof(int) * (F->cnt[k] - a)); sm[a] = x; F->cnt[k]++;
     memmove(sj + b + 1, sj + b, sizeof(int) * (T->cnt[j] - b)); sj[b] = x; T->cnt[j]++;
     fj_reindex(F, k); fj_reindex(T, j);
@@ -253,14 +244,17 @@ static void osp_put(Osp *O, int x, int a, int b) {
 // is longest is branched on, its places in increasing length, those not below the incumbent cut. A leaf equal to the
 // schedule the region was cut from (orig) is not kept.
 struct OspBB {
-    int *rem, nr, *cand, stride, U, found, *best, *orig, *path, *mk, *jb, *tmp;
+    int *rem, nr, *cand, U, found, *best, *orig, *path, *mk, *jb, *tmp;
+    size_t stride;
     long nodes;
 };
 
-static OspBB *osp_bb_new(const Osp *O, int kmax) {
+static OspBB *osp_bb_new(const Osp *O) {
     OspBB *B = calloc(1, sizeof(OspBB));
-    B->stride = 3 * (O->n + 1) * (O->m + 1);
-    B->rem = malloc(sizeof(int) * 2 * kmax); B->cand = malloc(sizeof(int) * (size_t)B->stride * 2 * kmax);
+    // A removed operation leaves at most n machine positions and m job positions to try.
+    const int depth = OSP_RK + OSP_RK / 2;
+    B->stride = 3 * (size_t)O->N;
+    B->rem = malloc(sizeof(int) * depth); B->cand = malloc(sizeof(int) * B->stride * depth);
     B->best = malloc(sizeof(int) * 2 * O->N); B->orig = malloc(sizeof(int) * 2 * O->N); B->path = malloc(sizeof(int) * O->N);
     B->mk = malloc(sizeof(int) * O->N); B->jb = malloc(sizeof(int) * O->N); B->tmp = malloc(sizeof(int) * 2 * O->N);
     return B;
@@ -276,7 +270,7 @@ static void osp_bb_free(OspBB *B) { free(B->rem); free(B->cand); free(B->best); 
 static int osp_places(const Osp *O, OspBB *B, int x, int U, int *c, int *nc) {
     const Fj *F = O->F, *T = O->T;
     const int N = O->N, k = F->mach[x], j = T->mach[x], ck = F->cnt[k], cj = T->cnt[j];
-    const int *sm = F->seq + (size_t)k * N, *sj = T->seq + (size_t)j * N;
+    const int *sm = F->seq[k], *sj = T->seq[j];
     int best = 0x7fffffff, cnt = 0, *mk = B->mk, *jb = B->jb;
     *F->work += SHOP_C_OK * (uint64_t)(ck + 1) * (cj + 1) / 4 + SHOP_C_PASS * (uint64_t)N;
     for (int i = N - 1; i >= 0; i--) {
@@ -322,7 +316,7 @@ static void osp_bb(Osp *O, OspBB *B, int depth) {
         if (v > pv) { pv = v; pick = i; }
     }
     const int x = B->rem[pick];
-    int *c = B->cand + (size_t)B->stride * depth;
+    int *c = B->cand + B->stride * depth;
     osp_places(O, B, x, B->U, c, &nc);
     for (int i = 1; i < nc; i++) {   // increasing length
         int t0 = c[3 * i], t1 = c[3 * i + 1], t2 = c[3 * i + 2], h = i - 1;
@@ -370,8 +364,6 @@ static int osp_region(Osp *O, OspBB *B, uint64_t *rng) {
     B->U = F->cmax + 1; B->found = 0; B->nodes = OSP_RNODES; B->nr = nr;
     for (int i = 0; i < nr; i++) osp_take(O, B->rem[i]);
     osp_bb(O, B, 0);
-    for (int kk = 0; kk < O->m; kk++) F->cnt[kk] = O->n;
-    for (int j = 0; j < O->n; j++) O->T->cnt[j] = O->m;
     osp_load(O, B->found ? B->best : B->orig);
     fj_eval(F);
     return B->found;
@@ -393,6 +385,7 @@ static void osp_undo(Osp *O, const FjMove *M, const FjMove *two, int t, int k0, 
 static int osp_escape(OspSearch *X) {
     Osp *O = X->O;
     if (X->esc >= OSP_RJUMPS || X->bestc <= O->lb) return 0;
+    if (!X->B) X->B = osp_bb_new(O);
     osp_load(O, X->best);
     fj_eval(O->F);
     for (int t = 0; t < OSP_RTRIES; t++)
@@ -411,10 +404,9 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
         if (*F->work >= until) return 0;
 
         int plen = osp_critical(F, X->path, &X->rng);
-        int n1 = fj_moves(F, X->path, plen, X->moves, X->work, X->runs, 0);
-        int nm = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, X->runs, 0), nt = nm;
-        memset(X->vw, 0, n1); memset(X->vw + n1, 1, nt - n1);
-        nm += osp_reinsert(O, X->path, plen, X->moves + nm, X->two + nm, X->vw + nm, &X->rng);
+        int n1 = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
+        int nt = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, X->runs);
+        int nm = nt + osp_reinsert(O, X->path, plen, X->moves + nt, X->two, &X->rng);
         if (nm == 0) return 1;   // no move: the path is one operation, or alternates with no block of two
         const long now = *X->itg;
         for (;;) {
@@ -422,7 +414,7 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
             for (int i = 0; i < nm; i++) {
                 FjMove *M = &X->moves[i];
                 if (M->est == 0x7fffffff) continue;
-                const int t = X->vw[i];
+                const int t = i < n1 ? 0 : i < nt ? 1 : 2;
                 *F->work += SHOP_C_ARCRD;
                 if (fj_tabu_get(X->tab, osp_tab(X, t & 1, M->x, fj_new_pred(t == 1 ? O->T : F, M), M->k)) > now && !(M->est < X->bestc)) continue;
                 admissible++;
@@ -435,16 +427,17 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
                 if (!live) return 1;
             }
             FjMove *M = &X->moves[pick];
-            const int t = X->vw[pick];
+            const int t = pick < n1 ? 0 : pick < nt ? 1 : 2;
+            const FjMove *two = t == 2 ? X->two + (pick - nt) : NULL;
             Fj *V = t == 1 ? O->T : F;
             const int x = M->x, k0 = V->mach[x], a0 = V->mp[x], j0 = O->T->mach[x];
-            int u[2]; osp_do(O, M, X->two + pick, t, u);
+            int u[2]; osp_do(O, M, two, t, u);
             if (fj_eval(F)) {
                 long tenure = X->L + rng_below(&X->rng, X->L / 2 + 1);
                 fj_tabu_set(X->tab, osp_tab(X, t & 1, x, a0, k0), now + tenure, now);
                 break;
             }
-            osp_undo(O, M, X->two + pick, t, k0, j0, u); fj_eval(F);
+            osp_undo(O, M, two, t, k0, j0, u); fj_eval(F);
             M->est = 0x7fffffff;
         }
         (*X->itg)++;
