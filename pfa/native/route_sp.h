@@ -70,6 +70,7 @@
 #define ls_promote RS_(ls_promote)
 #define ls_relocate RS_(ls_relocate)
 #define ls_remove RS_(ls_remove)
+#define ls_room RS_(ls_room)
 #define ls_retrip RS_(ls_retrip)
 #define ls_retype RS_(ls_retype)
 #define ls_rst RS_(ls_rst)
@@ -196,6 +197,7 @@
 #undef ls_promote
 #undef ls_relocate
 #undef ls_remove
+#undef ls_room
 #undef ls_retrip
 #undef ls_retype
 #undef ls_rst

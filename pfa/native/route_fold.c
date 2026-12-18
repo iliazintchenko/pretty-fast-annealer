@@ -625,14 +625,14 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // geometrically with the budget's share spent. ILS_ADAPT entries: the share spent, omega per ruin, their mean
 // distances and uses, the results' mean and count, the least of this window and of the last, the iterations.
 #define ILS_ADAPT 12
-typedef struct { LS S; PairSt *pair; int *mark, *save, *slen, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
+typedef struct { LS S; PairSt *pair; int *mark, *save, *slen, *soff, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, const double *tw, int H, int kmax, int strict, int md) {
     RIls *I = calloc(1, sizeof(RIls));
     ls_open(&I->S, nc, m, x, y, round_mode, demand, Q, 1.0, K, nn, dist, d16, tw, 1.0, NULL, md);
     I->S.prom = calloc(nc + 1, 1);
     I->pair = pst_new(); I->mark = malloc(sizeof(int) * 2 * m);
-    I->save = malloc(sizeof(int) * (size_t)m * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
+    I->save = malloc(sizeof(int) * (nc + 1)); I->slen = malloc(sizeof(int) * m); I->soff = malloc(sizeof(int) * m); I->t = malloc(sizeof(int) * (nc + m));
     I->I1 = malloc(sizeof(Ins3) * (nc + 1)); I->I2 = malloc(sizeof(Ins3) * (nc + 1));
     I->H = H; I->kmax = kmax; I->strict = strict; I->hist = malloc(sizeof(double) * H); I->cur = INFINITY;
     I->rn = malloc(sizeof(int) * (nc + 1)); I->rp = malloc(sizeof(int) * (nc + 1));
@@ -640,7 +640,7 @@ void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int ro
 }
 void pfa_route_ils_close(void *h) {
     RIls *I = h;
-    free(I->S.prom); ls_close(&I->S); pst_free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I->rn); free(I->rp); free(I);
+    free(I->S.prom); ls_close(&I->S); pst_free(I->pair); free(I->mark); free(I->save); free(I->slen); free(I->soff); free(I->t); free(I->I1); free(I->I2); free(I->hist); free(I->rn); free(I->rp); free(I);
 }
 static double ils_cost(const LS *S, double *ex, double *wp) {
     double L = 0.0, X = 0.0, W = 0.0;
@@ -739,7 +739,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         const int *t = pool + (long)pool_best(P, plen) * n;
         int p0 = 0; while (t[p0] < nc) p0++;
         for (int r = 0; r < m; r++) S->R[r].len = 0;
-        for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r = S->md ? c - nc : r + 1; else S->R[r].seq[S->R[r].len++] = c + 1; }
+        for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r = S->md ? c - nc : r + 1; else { ls_room(&S->R[r], S->R[r].len + 1); S->R[r].seq[S->R[r].len++] = c + 1; } }
         for (int r = 0; r < m; r++) ls_update(S, r);
         memset(S->prom, 1, nc + 1);
         S->lambda = st[0]; S->mu = S->tw || S->vof ? st[3] : 0.0;
@@ -761,7 +761,10 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         S->lambda = st[0]; S->mu = S->tw || S->vof ? st[3] : 0.0;
         S->eps = S->tw ? fmax(1e-9, 1e-11 * S->mu * fabs(S->tw[1])) : S->vof ? fmax(1e-9, 1e-11 * S->mu * S->vT) : 1e-9;
         const double cur = ils_cost(S, &(double){0}, &(double){0});   // under this iteration's penalties
-        for (int r = 0; r < m; r++) { memcpy(I->save + (long)r * (nc + 1), S->R[r].seq, sizeof(int) * S->R[r].len); I->slen[r] = S->R[r].len; }
+        for (int r = 0, o = 0; r < m; r++) {   // the routes one after another: nc customers at most
+            if (o + S->R[r].len > nc) abort();   // a customer on two routes: a broken state
+            memcpy(I->save + o, S->R[r].seq, sizeof(int) * S->R[r].len); I->soff[r] = o; I->slen[r] = S->R[r].len; o += S->R[r].len;
+        }
         const int c0 = S->clock;
         int no = 0, type = 0;
         if (A) {   // the adaptive mode's ruin and recreate
@@ -845,7 +848,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
             if (take) for (int r = 0; r < m; r++) if (S->R[r].stamp > c0) ils_ref(I, r);
         } else take = cost < I->hist[hh] || cost < cur;
         if (!take) {   // rejected: the changed routes put back
-            for (int r = 0; r < m; r++) if (S->R[r].stamp > c0) { memcpy(S->R[r].seq, I->save + (long)r * (nc + 1), sizeof(int) * I->slen[r]); S->R[r].len = I->slen[r]; S->R[r].stamp = -1; }
+            for (int r = 0; r < m; r++) if (S->R[r].stamp > c0) { ls_room(&S->R[r], I->slen[r]); memcpy(S->R[r].seq, I->save + I->soff[r], sizeof(int) * I->slen[r]); S->R[r].len = I->slen[r]; S->R[r].stamp = -1; }
             for (int r = 0; r < m; r++) if (S->R[r].stamp == -1) ls_update(S, r);
         }
         I->cur = take ? cost : cur;

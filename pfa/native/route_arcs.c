@@ -84,6 +84,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
             + ls_pen(S, RU->cum[i + 1] + RV->load) + ls_pen(S, tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
             int *b = S->buf, lenT = RU->len - i - 1;
+            ls_room(RU, i + 1 + RV->len); ls_room(RV, lenT);
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
             memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
             memcpy(RV->seq, b, sizeof(int) * lenT); RV->len = lenT;
@@ -93,6 +94,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
             + ls_pen(S, RU->cum[i + 1]) + ls_pen(S, tailU + RV->load) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
             int *b = S->buf, lenT = RU->len - i - 1;
+            ls_room(RV, RV->len + lenT);
             arc_flip(S, RU, i + 1, RU->len - 1);
             for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
             memmove(RV->seq + lenT, RV->seq, sizeof(int) * RV->len); memcpy(RV->seq, b, sizeof(int) * lenT); RV->len += lenT;
@@ -125,6 +127,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         g = arc_e(S, u, Nv) + arc_e(S, v, N) - EU[i + 1] - EV[j + 1] + ls_pen(S, headU + tailV) + ls_pen(S, headV + tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
+            ls_room(RU, i + 1 + lenTV); ls_room(RV, j + 1 + lenTU);
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
             memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;
             memcpy(RV->seq + j + 1, b, sizeof(int) * lenTU); RV->len = j + 1 + lenTU;
@@ -136,6 +139,7 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         if (g < -S->eps) {
             arc_flip(S, RU, i + 1, RU->len - 1); arc_flip(S, RV, 0, j);
             int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;
+            ls_room(RU, i + 1 + lenHV); ls_room(RV, lenTU + RV->len - j - 1);
             for (int q = 0; q < lenTU; q++) b[q] = RU->seq[RU->len - 1 - q];
             for (int q = 0; q < lenHV; q++) b2[q] = RV->seq[j - q];
             memcpy(RU->seq + i + 1, b2, sizeof(int) * lenHV); RU->len = i + 1 + lenHV;

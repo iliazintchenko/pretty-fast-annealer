@@ -120,6 +120,7 @@ static void pz_load(LS *S, const int *t) {
     for (int r = 0; r < S->m; r++) {
         Route *R = &S->R[r];
         R->len = r < nr ? off[r + 1] - off[r] : 0;
+        ls_room(R, R->len);
         for (int i = 0; i < R->len; i++) R->seq[i] = seq[off[r] + i] + 1;
         ls_update(S, r);
     }
@@ -151,6 +152,7 @@ static void pz_undo(LS *S, const int *t, int clock) {
         Route *R = &S->R[r];
         if (R->stamp <= clock) continue;
         R->len = k - start;
+        ls_room(R, R->len);
         for (int i = 0; i < R->len; i++) R->seq[i] = t[start + i] + 1;
         ls_update(S, r);
     }

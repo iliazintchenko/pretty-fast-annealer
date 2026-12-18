@@ -17,6 +17,7 @@
 // added to its change. Without tw nothing of this runs.
 #include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,7 +35,7 @@ typedef struct { double dur, warp, e, l; int a, b, n; } Seg;
 #else
 typedef struct { double dur, warp, e, l; int a, b; } Seg;   // a segment: duration, time warp, earliest, latest start; first and last city
 #endif
-typedef struct { int *seq, *cum, len, load, stamp, dep, sa, sw; double dist, *e, warp, *dc, du; Seg *fw, *bw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums (with vehicles, of e and service); sa, sw: its sector about the depot (start, width); du: with vehicles, its duration
+typedef struct { int *seq, *cum, len, load, stamp, dep, sa, sw, cap; double dist, *e, warp, *dc, du; Seg *fw, *bw; unsigned char kdc, ktw; } Route;   // dep: its depot's city (0 but with depots); dc: with rates, e's prefix sums (with vehicles, of e and service); sa, sw: its sector about the depot (start, width); du: with vehicles, its duration; cap: the customers its arrays hold (ls_room), kdc, ktw: it has dc, fw and bw
 typedef struct { int p[3]; double c[3]; } Ins3;   // a customer's three best insertion points in a route, and their costs
 #ifndef ROUTE_PAIRST   // (once: the same in every copy of the kernel)
 #define ROUTE_PAIRST
@@ -70,7 +71,26 @@ static int *pst_at(PairSt *P, long k) {   // the stamp of pair k, inserted at 0 
     return &P->val[j];
 }
 static int ls_icmp(const void *a, const void *b) { const int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+// p reallocated to `bytes`; a failed allocation aborts with a message
+static void *ls_grow(void *p, size_t bytes) {
+    void *q = realloc(p, bytes);
+    if (!q) { fprintf(stderr, "pfa route kernel: out of memory (a route's arrays at %zu bytes)\n", bytes); abort(); }
+    return q;
+}
 #endif
+
+// Room in route R's arrays for `need` customers (seq; cum, e, dc, fw and bw by as many entries more as ls_update writes):
+// each array grown to at least twice its room when short, so a route holds what it serves, not every customer.
+#define ROUTE_ROOM0 8   // the room a route opens with
+static void ls_room(Route *R, int need) {
+    if (need <= R->cap) return;
+    const int c = need > 2 * R->cap ? need : 2 * R->cap;
+    R->seq = ls_grow(R->seq, sizeof(int) * ((size_t)c + 1)); R->cum = ls_grow(R->cum, sizeof(int) * ((size_t)c + 1));
+    R->e = ls_grow(R->e, sizeof(double) * ((size_t)c + 2));
+    if (R->kdc) R->dc = ls_grow(R->dc, sizeof(double) * ((size_t)c + 3));
+    if (R->ktw) { R->fw = ls_grow(R->fw, sizeof(Seg) * ((size_t)c + 2)); R->bw = ls_grow(R->bw, sizeof(Seg) * ((size_t)c + 2)); }
+    R->cap = c;
+}
 
 typedef struct {
     int nc, m, K, Q, round_mode;
@@ -318,7 +338,7 @@ static void ls_update(LS *S, int r) {
 // Removes the block seq[i .. i + cnt) from R; inserts block (cnt cities) into R before index j (the indices after a
 // removal from the same route are the caller's to shift).
 static void ls_remove(Route *R, int i, int cnt) { memmove(R->seq + i, R->seq + i + cnt, sizeof(int) * (R->len - i - cnt)); R->len -= cnt; }
-static void ls_insert(Route *R, int j, const int *block, int cnt) { memmove(R->seq + j + cnt, R->seq + j, sizeof(int) * (R->len - j)); memcpy(R->seq + j, block, sizeof(int) * cnt); R->len += cnt; }
+static void ls_insert(Route *R, int j, const int *block, int cnt) { ls_room(R, R->len + cnt); memmove(R->seq + j + cnt, R->seq + j, sizeof(int) * (R->len - j)); memcpy(R->seq + j, block, sizeof(int) * cnt); R->len += cnt; }
 
 // Moves the block seq[i .. i + cnt) of route ru to sit after index j of route rv (j = -1: the route's start), the
 // block reversed if asked.
@@ -465,6 +485,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps && (i + 1 < RU->len || RV->len)) {   // u's head takes v's route; v's route becomes u's tail (moving a customer)
             int *b = S->buf, lenT = RU->len - i - 1;
+            ls_room(RU, i + 1 + RV->len); ls_room(RV, lenT);
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
             memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
             memcpy(RV->seq, b, sizeof(int) * lenT); RV->len = lenT;
@@ -487,6 +508,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         } else if (T) g = 0.0;
         if (g < -S->eps && N != RU->dep) {   // (u last: nothing moves)
             int *b = S->buf, lenT = RU->len - i - 1;
+            ls_room(RV, RV->len + lenT);
             for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
             memmove(RV->seq + lenT, RV->seq, sizeof(int) * RV->len); memcpy(RV->seq, b, sizeof(int) * lenT); RV->len += lenT;
             RU->len = i + 1;
@@ -575,6 +597,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps && (i + 1 < RU->len || j + 1 < RV->len)) {   // the tails exchanged (one at least not empty)
             int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
+            ls_room(RU, i + 1 + lenTV); ls_room(RV, j + 1 + lenTU);
             memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
             memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;
             memcpy(RV->seq + j + 1, b, sizeof(int) * lenTU); RV->len = j + 1 + lenTU;
@@ -599,6 +622,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         } else if (T) g = 0.0;
         if (g < -S->eps) {   // u's head joined to v's head reversed; u's tail reversed joined to v's tail
             int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;
+            ls_room(RU, i + 1 + lenHV); ls_room(RV, lenTU + RV->len - j - 1);
             for (int q = 0; q < lenTU; q++) b[q] = RU->seq[RU->len - 1 - q];   // u's tail reversed
             for (int q = 0; q < lenHV; q++) b2[q] = RV->seq[j - q];             // v's head reversed
             memcpy(RU->seq + i + 1, b2, sizeof(int) * lenHV); RU->len = i + 1 + lenHV;
@@ -806,6 +830,7 @@ static int ls_retype(LS *S) {
         if (b < 0) continue;
         Route *B = &S->R[b];
         int *t = S->buf, la = A->len;
+        ls_room(A, B->len); ls_room(B, la);
         memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
         memcpy(B->seq, t, sizeof(int) * la); B->len = la;
         ls_update(S, r1); ls_update(S, b); S->moves++; any = 1;
@@ -833,6 +858,7 @@ static int ls_retrip(LS *S) {
         if (b < 0) continue;
         Route *B = &S->R[b];
         int *t = S->buf, la = A->len;
+        ls_room(A, B->len); ls_room(B, la);
         memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
         memcpy(B->seq, t, sizeof(int) * la); B->len = la;
         ls_update(S, r1); ls_update(S, b); S->moves++; any = 1;
@@ -999,13 +1025,13 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     }
     S->ang = md || arcs ? NULL : malloc(sizeof(int) * (nc + 1));
     for (int c = 0; S->ang && c <= nc; c++) S->ang[c] = (int)lround(32768.0 / M_PI * atan2(ys[c] - ys[0], xs[c] - xs[0])) & 0xFFFF;
-    S->R = malloc(sizeof(Route) * m);
-    int *pool = malloc(sizeof(int) * 2 * m * (nc + 1));
-    double *epool = malloc(sizeof(double) * m * (nc + 2));
-    double *dpool = S->ra || S->vof ? malloc(sizeof(double) * m * (nc + 3)) : NULL;
-    for (int r = 0; r < m; r++) { S->R[r].seq = pool + (long)r * 2 * (nc + 1); S->R[r].cum = S->R[r].seq + nc + 1; S->R[r].e = epool + (long)r * (nc + 2); S->R[r].len = 0; S->R[r].load = 0; S->R[r].dc = dpool ? dpool + (long)r * (nc + 3) : NULL; S->R[r].du = 0.0; }
-    Seg *spool = tw ? malloc(sizeof(Seg) * 2L * m * (nc + 2)) : NULL;
-    for (int r = 0; r < m; r++) { S->R[r].fw = tw ? spool + 2L * r * (nc + 2) : NULL; S->R[r].bw = tw ? S->R[r].fw + nc + 2 : NULL; S->R[r].warp = 0.0; S->R[r].dep = md ? nc + 1 + r : 0; }
+    S->R = calloc(m, sizeof(Route));   // each route's arrays its own, grown with it (ls_room)
+    for (int r = 0; r < m; r++) {
+        Route *R = &S->R[r];
+        R->kdc = S->ra || S->vof; R->ktw = tw != NULL; R->cap = -1;
+        ls_room(R, ROUTE_ROOM0);
+        R->dep = md ? nc + 1 + r : 0;
+    }
     S->sw = malloc(sizeof(double) * 2 * (nc + 1));
     S->rof = malloc(sizeof(int) * (nc + 1)); S->pof = malloc(sizeof(int) * (nc + 1));
     S->tested = calloc(nc + 1, sizeof(int)); S->clock = 0; S->moves = 0;
@@ -1040,8 +1066,9 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->ins = S->ick ? malloc(sizeof(Ins3) * nim) : NULL;
 }
 static void ls_close(LS *S) {
-    free(S->m ? S->R[0].fw : NULL); free(S->ori); free(S->m ? S->R[0].dc : NULL);
-    free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->m ? S->R[0].seq : NULL); free(S->m ? S->R[0].e : NULL); free(S->R);
+    for (int r = 0; r < S->m; r++) { free(S->R[r].seq); free(S->R[r].cum); free(S->R[r].e); free(S->R[r].dc); free(S->R[r].fw); free(S->R[r].bw); }
+    free(S->ori);
+    free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->R);
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
     free(S->vof); free(S->vd); free(S->vst); free(S->Dmd);
@@ -1108,7 +1135,7 @@ static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, lon
     for (int q = 0, r = -1; q < n; q++) {
         int c = tour_io[(p0 + q) % n];
         if (c >= nc) r = md ? c - nc : r + 1;   // with depots a route keeps its copy
-        else S.R[r].seq[S.R[r].len++] = c + 1;
+        else { ls_room(&S.R[r], S.R[r].len + 1); S.R[r].seq[S.R[r].len++] = c + 1; }
     }
     if (arcs) for (int r = 0; r < m; r++) arc_orient(arcs, nc, S.R[r].seq, S.R[r].len, S.ori, aback);
     for (int r = 0; r < m; r++) ls_update(&S, r);
