@@ -1,4 +1,14 @@
-"""Part of pfa.anneal (sat): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Weighted partial Max-SAT and set cover."""
+import ctypes
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .graph_orders import _order
+from .loop import LOOP_YIELD, _check_budget, _check_cpu, _check_seed, _clocked, _entry_t0, _report
+
+
 def _clauses(clauses, weights):
     """Clauses in DIMACS form (nonzero ints, sign the polarity, 1-based variables) to literal ranges with repeated
     variables merged and tautologies dropped; returns (off, lits, weights kept, variables)."""
@@ -23,6 +33,7 @@ def _clauses(clauses, weights):
     return np.array(off, dtype=np.int32), np.array(lits, dtype=np.int32), np.array(kept, dtype=np.int64), n
 
 
+@_clocked
 def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int = 42, variables: int | None = None,
            target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -176,6 +187,7 @@ def _setcover_clauses(km, kn, kri, kcj, kc, ordered=False):
     return off.astype(np.int32), lits.astype(np.int32), w, kn
 
 
+@_clocked
 def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, columns: int | None = None,
              target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -258,6 +270,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
             if len(orow):
                 rmap = np.zeros(km, dtype=np.int64); rmap[orow] = np.arange(len(orow))
                 cmap = np.zeros(kn, dtype=np.int64); cmap[ocol] = np.arange(len(ocol))
+                from .graphs import _dom_walk
                 bx, _ = _dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed, hx, cpu_limit, t0, {},
                                   target=kt // unit - int((done == 1).sum()) if kt > 0 else None)
                 x[cols[ocol[np.asarray(bx).astype(bool)]]] = True

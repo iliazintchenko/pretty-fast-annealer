@@ -1,4 +1,13 @@
-"""Part of pfa.anneal (ordering): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Linear ordering, crossing minimisation and bandwidth."""
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move
+from .loop import _check_budget, _clock, _clocked
+from .run import _Order, _planned, _run
+
 LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
 LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
 LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
@@ -10,6 +19,7 @@ LOP_KIDS = 11           # its children a generation
 LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
 
 
+@_clocked
 def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -48,6 +58,14 @@ def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, t
         books.update(spent=log["spent"], log=[(w, problem.total - c) for w, c in log["log"]], lanes=log.get("lanes"),
                      walks=log["walks"])
     return problem.total - problem.result, order
+
+
+def _lop_gens(h, e, x, left):
+    """lop's fold move with the pool: its generations with the run's best offered first (the slice before one)."""
+    if x is None:
+        _lib.pfa_lop_slice(h, max(1, int(left)))
+    else:
+        _lib.pfa_lop_gens(h, np.ascontiguousarray(x, dtype=np.int32), int(e), max(1, int(left)))
 
 
 class _LopOrder(_Order):
@@ -100,6 +118,7 @@ OCM_RENEW = 8.0         # > 0: a lane but the first starts over once stalled thi
 OCM_UNIT = 3e7          # counted work (neighbour-list entries read) in the loop's nominal second
 
 
+@_clocked
 def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -234,6 +253,7 @@ def _cuthill_mckee(st, adj, deg, root, n):
     return np.array(order, dtype=np.int32)
 
 
+@_clocked
 def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
               target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """

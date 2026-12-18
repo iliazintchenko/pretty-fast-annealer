@@ -1,41 +1,52 @@
-import contextlib
-import copy
-import ctypes
-import functools
-import bisect
-import heapq
-import inspect
-import itertools
-import math
-import os
-import threading
-import time
-import types
-import weakref
+"""Public solvers and their settings. Assign settings here before calling a solver."""
+import sys as _sys
+from types import ModuleType as _ModuleType
 
-import numpy as np
-
-from ._anneal.bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _u64, simd_path
+from ._anneal.bindings import simd_path
 from ._anneal.convert import from_one_hot, to_one_hot
-from .utils import validate
+from ._anneal.drive import _CALL, _loop, _refused
 
 
-def _load(*parts):
-    """Load the solver fragments that share pfa.anneal's mutable settings."""
-    import importlib.machinery
-    for part in parts:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_anneal", part + ".py")
-        exec(importlib.machinery.SourceFileLoader(__name__ + "._" + part, path).get_code(None), globals())
+class _Anneal(_ModuleType):
+    """Keep assignments to re-exported settings and hooks visible at their import sites."""
+
+    @property
+    def LABEL_LOG(self):
+        """(Process CPU, energy) per cycle of this thread's latest label solve."""
+        return _CALL.label_log
+
+    @LABEL_LOG.setter
+    def LABEL_LOG(self, log):
+        _CALL.label_log = log
+
+    def __dir__(self):
+        return [*super().__dir__(), "LABEL_LOG"]
+
+    def __setattr__(self, name, value):
+        for module in _sites.get(name, ()):
+            setattr(module, name, value)
+        super().__setattr__(name, value)
 
 
-_load("run", "core", "loop", "spins", "cats", "labels", "counts", "levels", "tours", "routing",
-      "scheduling", "graphs", "sat", "packing", "ordering", "graph_orders", "partition", "timetabling", "programs",
-      "location")
-del _load
+def _publish(api):
+    from ._anneal import (
+        cats, core, counts, graph_orders, graphs, labels, levels, location, loop, ordering,
+        packing, partition, programs, routing, run, sat, scheduling, spins, timetabling, tours,
+    )
+    sites = {}
+    for module in (cats, core, counts, graph_orders, graphs, labels, levels, location, loop, ordering,
+                   packing, partition, programs, routing, run, sat, scheduling, spins, timetabling, tours):
+        for name, value in vars(module).items():
+            if name.startswith("__"):
+                continue
+            if name in sites and vars(api)[name] is not value:
+                raise ImportError(f"conflicting definitions of {name} in {sites[name][0]} and {module}")
+            sites.setdefault(name, []).append(module)
+            setattr(api, name, value)
+    return sites
 
-# every public entry point with a cpu_limit: given alone, the limit is the run's length (_clocked)
-for _name, _f in list(globals().items()):
-    if not _name.startswith("_") and inspect.isfunction(_f) and _f.__module__ == __name__ \
-            and {"num_steps", "cpu_limit"} <= inspect.signature(_f).parameters.keys():
-        globals()[_name] = _clocked(_f)
-del _name, _f
+
+_api = _sys.modules[__name__]
+_sites = _publish(_api)
+__all__ = [name for name in vars(_api) if not name.startswith("_")] + ["LABEL_LOG"]
+_api.__class__ = _Anneal

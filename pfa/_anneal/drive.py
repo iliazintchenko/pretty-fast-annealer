@@ -50,7 +50,8 @@ class _Calls(threading.local):
     """The Python side of this thread's kernel limits, shared by nested calls."""
 
     def __init__(self):
-        self.stack = []
+        self.current = None   # innermost solver call, restored on return
+        self.label_log = []   # cycles of the last completed label solve on this thread
         self.hidden = 0       # refusals made inside loops that have ended
         self.walk_until = 0.0  # process CPU deadline for spin and categorical slices, zero for none
 

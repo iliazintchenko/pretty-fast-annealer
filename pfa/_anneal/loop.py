@@ -1,28 +1,59 @@
-"""Part of pfa.anneal (loop): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
-from ._anneal.drive import _CALL, _LOOP_SLOTS, _Move, _cap_count, _cap_fits, _drive_loop, _fits, _loop, _refused
+"""Entry budgets, result records and scheduler adapters."""
+import ctypes
+import functools
+import inspect
+import threading
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _CALL, _LOOP_SLOTS, _Move, _drive_loop
 
 LOOP_TABLE = _LOOP_SLOTS   # lanes open while the table has room
 LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this many slices, while another move has made
                         # its evidence (_Move: one by default), is stalled (it gives its time to the others until the best falls); 0: never
 
 
+class _Solve:
+    """One public call. Its internal searches share the clock, stop poll and work record."""
+
+    def __init__(self, stop, keep):
+        self.t0 = time.process_time()
+        self.slots, self.yield_after = LOOP_TABLE, LOOP_YIELD
+        self.callback, self.keep = stop, keep
+        self.stopped = False
+        self.depth = 0
+        self.spent = self.reported = self.per = self.why = None
+        self.label_log = None
+
+    @property
+    def stop(self):
+        return self.poll if self.callback is not None and self.keep else self.callback
+
+    def poll(self):
+        # A poll can consume input. Save the answer without polling again at return.
+        self.stopped = bool(self.callback())
+        return self.stopped
+
+
 def _drive(first, moves, budget, rng, target=None, unit=1.0, patience=0, books=None, giveup=0, end=None, carry=0, lanes=None,
            piece=0):
     """_drive_loop, its work and its end kept for the record of the entry call it runs in (_record) when it is that
     call's own loop (not one run inside another's slice). Returns (energy, state)."""
-    st = _calls()
-    call = st[-1] if st else None
-    if call is not None:
-        call["depth"] += 1
+    call = _CALL.current
+    slots, yield_after = (call.slots, call.yield_after) if call else (LOOP_TABLE, LOOP_YIELD)
+    if call:
+        call.depth += 1
     try:
         e, x, spent, why = _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup, end, carry,
-                                       lanes, piece, LOOP_TABLE, LOOP_YIELD)
+                                       lanes, piece, slots, yield_after)
     finally:
-        if call is not None:
-            call["depth"] -= 1
-    if call is not None and call["keep"] and call["depth"] == 0:
-        call["spent"] = (call["spent"] or 0) + spent
-        call["why"] = why
+        if call:
+            call.depth -= 1
+    if call and call.keep and not call.depth:
+        call.spent = (call.spent or 0) + spent
+        call.why = why
     return e, x
 
 
@@ -128,30 +159,30 @@ def _tsptw_kept(matrix, windows, order):
     return True
 
 
-def _calls():
-    """This thread's entry calls under way, innermost last: each a dict of its stop, its depth of _drive calls, the
-    process CPU at its start (t0), and while books are kept for it the record's makings (_drive's work and end; _report's fields)."""
-    return _CALL.stack
+def _entry_t0():
+    """The process CPU at the start of the innermost entry call (_clocked), else now: a CPU limit counts from it."""
+    call = _CALL.current
+    return call.t0 if call else time.process_time()
 
 
 def _stop_of():
     """The innermost entry call's stop() (a routing entry point's argument, inherited by calls inside it) or None."""
-    st = _calls()
-    return st[-1]["stop"] if st else None
+    call = _CALL.current
+    return call.stop if call else None
 
 
 def _report(spent=None, per=None, loops=True, why=None):
     """For the record of the entry call under way (_record), where its loop (_drive) counts another unit than num_steps:
     the entry point's own count of its work in that unit (spent), or the loop's work per unit (per); loops False: its
     loops are parts of a run of its own. A native search may also supply its own termination reason."""
-    st = _calls()
-    if st and st[-1]["keep"]:
+    call = _CALL.current
+    if call and call.keep:
         if spent is not None:
-            st[-1]["reported"] = int(spent)
+            call.reported = int(spent)
         if per is not None:
-            st[-1]["per"] = per
+            call.per = per
         if not loops or why is not None:
-            st[-1]["why"] = why
+            call.why = why
 
 
 def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
@@ -162,15 +193,17 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
     "stalled" (every move stalled) or "done" (the search ended on its own: searched through, or no move left); cpu,
     the process CPU seconds of the call; cpu_limit; feasible, whether the result meets every hard constraint
     (_FEASIBLE: where one that does not can be returned)."""
-    spent = call.get("reported", books.get("spent") if own else None)
+    spent = call.reported
+    if spent is None and own:
+        spent = books.get("spent")
     if not isinstance(spent, (int, float, np.integer, np.floating)) or isinstance(spent, bool):
-        spent = call["spent"]
-    if spent is not None and call.get("per"):
-        spent = spent / call["per"]
-    why = call["why"]
+        spent = call.spent
+    if spent is not None and call.per:
+        spent = spent / call.per
+    why = call.why
     # Finalization counts toward CPU but cannot change a known reason the search ended.
     if why in (None, "end"):
-        if call["stopped"]:
+        if call.stopped:
             why = "stop"
         elif cpu_limit > 0 and cpu >= cpu_limit:
             why = "cpu_limit"
@@ -210,20 +243,9 @@ def _clocked(f):
             books = a.get("books")
             if books is not None:
                 books.pop("spent", None)   # a solve can end before it writes a work count
-        st = _calls()
-        if stop is None and st:
-            stop = st[-1]["stop"]
-        t = time.process_time()
-        call = dict(stop=stop, depth=0, keep=books is not None, spent=None, why=None, t0=t)
-        stopped = False
-        if stop is not None and books is not None:
-            # A stop callback can consume input. Record its answer at the poll that ends the search.
-            def observed():
-                nonlocal stopped
-                stopped = bool(stop())
-                return stopped
-            call["stop"] = observed
-        st.append(call)
+        outer = _CALL.current
+        call = _Solve(outer.stop if outer and stop is None else stop, books is not None)
+        _CALL.current = call
         try:
             _one_blas_thread(1)
             try:
@@ -231,16 +253,18 @@ def _clocked(f):
             finally:
                 _one_blas_thread(-1)
         finally:
-            st.pop()
+            _CALL.current = outer
+        if call.label_log is not None:
+            _CALL.label_log[:] = call.label_log
         if books is not None:
-            call["stopped"] = stopped
             books["record"] = _record(f.__name__, call, books, own, a, num_steps, a.get("cpu_limit", 0.0),
-                                      time.process_time() - t, out)
+                                      time.process_time() - call.t0, out)
         return out
     extra = ([] if own else [inspect.Parameter("books", inspect.Parameter.KEYWORD_ONLY, default=None)]) + \
         ([inspect.Parameter("stop", inspect.Parameter.KEYWORD_ONLY, default=None)] if routing else [])
     ps = list(sig.parameters.values())
     tail = [q for q in ps if q.kind == inspect.Parameter.VAR_KEYWORD]
+    g.__module__ = __package__.rsplit(".", 1)[0] + ".anneal"
     g.__signature__ = sig.replace(parameters=[q for q in ps if q.kind != inspect.Parameter.VAR_KEYWORD] + extra + tail)
     return g
 
@@ -474,14 +498,6 @@ def _idle(m):
     """A move that does nothing (its slot beside a tree in lanes other than the first), stalled, each slice taken whole at
     once; own() read from m."""
     return _Move(lambda e, x, rng, left: (e, x, max(1, left)), cut=True, stalled=lambda: True, own=m.own)
-
-
-def _lop_gens(h, e, x, left):
-    """lop's fold move with the pool: its generations with the run's best offered first (the slice before one)."""
-    if x is None:
-        _lib.pfa_lop_slice(h, max(1, int(left)))
-    else:
-        _lib.pfa_lop_gens(h, np.ascontiguousarray(x, dtype=np.int32), int(e), max(1, int(left)))
 
 
 def _perm_fold(pre):

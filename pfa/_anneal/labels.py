@@ -1,4 +1,13 @@
-"""Part of pfa.anneal (labels): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Label moves and multilevel cycles."""
+import ctypes
+import functools
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _CALL
+
 LABEL_SWEEPS = 8    # a cycle after the first anneals each level for this many sweeps before its zero-temperature pass
 LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest) up; with ties (_Labels.ties), on all;
 # a cycle that forms no level above the finest anneals the finest
@@ -47,7 +56,6 @@ LABEL_TAIL_STEPS = 2**20  # steps a slice runs without one (num_steps alone): ab
 # 3.3-18M steps a second (kicks 3.3-12.7M; Neoverse V2)
 LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices fell slower
 LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
-LABEL_LOG = []      # per cycle: (process CPU, energy) (a record; it changes no run)
 
 
 class _Labels:
@@ -423,6 +431,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         nonlocal steps
         steps += p.move(y, rng, 0, runs=ordered if p is top else None)
         return y
+    from .levels import _descend, _ladder
     levels, maps = _ladder(top, coarsen)
     x = _descend(levels, maps, x, 0, refine)
     if LABEL_PAIRS and top.chained and not top.late() and top.n < LABEL_BIG:
@@ -451,6 +460,9 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     Returns the best state and its energy."""
     rng = np.random.default_rng(seed)
     clock = time.process_time() if clock is None else clock
+    log = []
+    if _CALL.current:
+        _CALL.current.label_log = log
     top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0, (cpu_limit, num_steps))
     n = top.n
     best, low, spent, last, cast = None, np.inf, 0, 0.0, 0.0
@@ -477,7 +489,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
             return (x, e) if best is None else (best, low)
         if lane is not None and top.ties:
             top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last if top.end > 0 else s)
-        LABEL_LOG.append((time.process_time() - clock, e))
+        log.append((time.process_time() - clock, e))
         if lane is None or e < lane_low - 1e-9 * abs(lane_low):
             lane, lane_low, stall = x, e, 0
         else:

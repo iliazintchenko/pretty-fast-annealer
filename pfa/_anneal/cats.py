@@ -1,4 +1,17 @@
-"""Part of pfa.anneal (cats): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Categorical walks, elimination and coarsening."""
+import ctypes
+import functools
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .core import W, _Slicer, _solve
+from .levels import LEVEL_SHARE, _descend, _kept, _ladder, _random_scale, _refine
+from .run import _array, _ends, _entries, _memory, _spin_form, _use_sparse, _walk_over
+from .spins import _run_spins, _sparse_region
+
+
 def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure, until=0.0):
     """run() for categorical problems, on validated input (couplings as an array or a scipy.sparse CSR matrix).
     Variables with one value never move and are left out, and so are the values that elimination removes. until > 0:

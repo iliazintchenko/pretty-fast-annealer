@@ -1,4 +1,18 @@
-"""Part of pfa.anneal (run): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Public dispatcher and the protocols for native walks and solver plans."""
+import contextlib
+import os
+import time
+
+import numpy as np
+
+from ..utils import validate
+from .bindings import _lib
+from .drive import _CALL
+from .core import K, W
+from .loop import (_check_budget, _check_cpu, _clock, _clocked, _drive, _entry_t0, _exact, _lane, _perm_fold,
+    _walk_books)
+
+
 def run(
     couplings: np.ndarray | None = None,
     fields: np.ndarray | None = None,
@@ -231,6 +245,7 @@ def run(
             raise ValueError("labels must be at least 1")
         if num_steps < n:
             raise ValueError("num_steps must be at least one step per variable")
+        from .labels import _run_labels
         return _run_labels(A, U, min(int(labels), n), num_steps, seed, cpu_limit, t0)[0].astype(np.int64)
     if counts is not None:
         if sizes is not None:
@@ -290,18 +305,22 @@ def run(
             raise ValueError("start must hold +1 or -1 for each spin")
     if counts is not None:
         fields = np.zeros((n, q)) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
+        from .counts import _run_swap
         return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
                          t0 + cpu_limit if cpu_limit else 0.0)
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
     until = t0 + cpu_limit if cpu_limit else 0.0
     with _walks_until(until):
         if sizes is not None:
+            from .cats import _run_categorical
             return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure, until)
+        from .spins import _run_spins
         form = _spin_form(couplings, len(fields))
         return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
 
 
-_run = run   # run() itself, for the entry points that call it: they hold the call's books and record (_clocked)
+_run = run   # Internal calls share the enclosing solver’s budget and record.
+run = _clocked(run)
 
 
 class _Walk:
@@ -395,6 +414,7 @@ class _Order(_Walk):
         W = np.asarray(cost)
         if W.shape != (int(order), int(order)) or W.shape[0] < 2:
             raise ValueError("cost must be a pricer or an order x order array with order >= 2")
+        from .ordering import _LopOrder
         return _LopOrder(W.T)
 
 
@@ -462,12 +482,6 @@ def _planned(first, moves, budget, rng=None, **loop):
     c = _Plan(0, dict(first=first, moves=moves, budget=budget, **loop))
     x = _run(plan=0, cost=c, num_steps=budget, seed=rng)
     return c.energy, x
-
-
-def _entry_t0():
-    """The process CPU at the start of the innermost entry call (_clocked), else now: a CPU limit counts from it."""
-    st = _calls()
-    return st[-1]["t0"] if st else time.process_time()
 
 
 def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):

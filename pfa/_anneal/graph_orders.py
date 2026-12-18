@@ -1,4 +1,13 @@
-"""Part of pfa.anneal (graph_orders): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Graph orders, contractions and feedback sets."""
+import itertools
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
+from .run import _Order, _Subset, _planned, _run
+
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
 TW_BACK = 64            # a kick steps back 1 .. TW_BACK positions before the vertex over the target it drew
 TW_WIN = 0.5            # the share of kicks rebuilding a window (twice the step back) by the greedy; the rest rebuild the suffix
@@ -9,6 +18,7 @@ TW_RMIN = 32            # the region's least size; drawn log-uniform from here t
 TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
 
 
+@_clocked
 def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -111,6 +121,7 @@ def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
     return w
 
 
+@_clocked
 def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -241,6 +252,7 @@ def _td_levels(par):
         up = nxt
 
 
+@_clocked
 def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -379,6 +391,7 @@ def _csr(n, u, v):
     return off, np.ascontiguousarray(v[o], dtype=np.int32)
 
 
+@_clocked
 def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
          books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -555,6 +568,7 @@ def _fas_reduce(n, out, inn, const, m, late):
             work += (a, b)
 
 
+@_clocked
 def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
         target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -717,6 +731,7 @@ FVS_FAIL = 50           # stages without a smaller best, then the walk goes back
 FVS_UNIT = 2e7          # counted work (edges read, parents walked) in the loop's nominal second
 
 
+@_clocked
 def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """

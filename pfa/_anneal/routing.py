@@ -1,4 +1,19 @@
-"""Part of pfa.anneal (routing): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Vehicle routing and team orienteering."""
+import ctypes
+import heapq
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move
+from .location import cflp
+from .loop import (_check_budget, _check_cpu, _clocked, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
+    _within)
+from .packing import _ffd_types
+from .run import _run
+from .tours import WALK_SHARE, tour
+
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_NEAR = 40         # route() without windows or pickups: this many (AILS-II's neighbourhood size, varphi 40; an
                         # import), and its iterated local search in the adaptive mode (pfa_route_ils: AILS-II's ruins,
@@ -49,6 +64,7 @@ ROUTE_MD_ILS = 370      # mdvrp(): up to this many customers that search's turn 
                         # same with an unlimited fleet, with a limited one that search only above this many customers
 
 
+@_clocked
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
           rounding: str | None = None, windows: np.ndarray | None = None, cpu_limit: float = 0.0,
           pickups: np.ndarray | None = None) -> list[list[int]]:
@@ -136,6 +152,7 @@ def _lanes(first, make, adapt):
     return plan
 
 
+@_clocked
 def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, duration: float,
           num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0,
           service: np.ndarray | None = None) -> list[list[list[int]]]:
@@ -188,6 +205,7 @@ MTVRP_SLOTS = 1.3   # mtvrp(): trip slots per vehicle, ceil(this times the trips
                     # trips where more, over the fleet) + 2: the vehicles hold a trip set within the capacity
 
 
+@_clocked
 def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, num_steps: int = 1000,
           seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -226,6 +244,7 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     return routes
 
 
+@_clocked
 def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.ndarray, battery: float,
          consumption: float = 1.0, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -588,6 +607,7 @@ def _charge_candidates(points, nc, stations, k, K):
     return np.ascontiguousarray(nn.reshape(-1))
 
 
+@_clocked
 def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int = 1000, seed: int = 42,
           rounding: str | None = None, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
@@ -1183,6 +1203,7 @@ class _Trips(_Routes):
         return [[r for r in v if r] for v in out]
 
 
+@_clocked
 def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, num_steps: int = 1000, seed: int = 42,
           duration: float | None = None, service: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
@@ -1289,6 +1310,7 @@ class _Depots(_Routes):
         return routes
 
 
+@_clocked
 def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000, seed: int = 42, end=None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """
@@ -1377,6 +1399,7 @@ LRP_CFLP = 20000        # lrp(): cflp()'s budget for a location phase
 LRP_NEAR = 4            # lrp(): half the tried sets drawn from this many near the best of least estimate (opening plus radial cost)
 
 
+@_clocked
 def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, depot_capacities, open_costs,
         vehicle_cost: float = 0.0, rounding: str | None = None, num_steps: int = 1000, seed: int = 42,
         cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
@@ -1590,6 +1613,7 @@ IRP_SHIFT = 0.5     # irp(): the share of those moves whose group is the custome
 IRP_BEST = 0.1      # irp(): the share of moves that give a customer its cheapest option at its cheapest places
 
 
+@_clocked
 def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.ndarray, holding: np.ndarray,
         production: float, capacity: int, vehicles: int, days: int, rounding: str | None = None,
         num_steps: int = 200_000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[list[tuple[int, float]]]]:
@@ -1986,6 +2010,7 @@ PAIR_NEAR = 2           # pdptw(): the LNS's runs open with route minimisation, 
 PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start where the restarts idle and its most share in restarts (each), its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
 
 
+@_clocked
 def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
           num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -2197,6 +2222,7 @@ class _Pairs(_Routes):
         return k, b - k * self.fixed
 
 
+@_clocked
 def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, vehicles: int | None = None,
          num_steps: int = 1000, seed: int = 42, rounding: str | None = None, end=None,
          cpu_limit: float = 0.0) -> list[list[int]]:
@@ -2266,6 +2292,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     return routes
 
 
+@_clocked
 def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int = 1000,
          seed: int = 42, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
@@ -2374,6 +2401,7 @@ class _Arcs(_Routes):
         return out
 
 
+@_clocked
 def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num_steps: int = 1000, seed: int = 42,
         end: int = 0, cpu_limit: float = 0.0, windows: np.ndarray | None = None,
         service: np.ndarray | None = None) -> tuple[float, list[list[int]]]:

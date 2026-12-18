@@ -1,4 +1,16 @@
-"""Part of pfa.anneal (programs): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Set partitioning and integer programming."""
+import ctypes
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move
+from .graphs import CLIQUE_DENSE, cover
+from .loop import _check_budget, _clock, _clocked, _end, _entry_t0, _idle, _tree_move
+from .run import _Subset, _planned, _run
+from .sat import setcover
+
 SETPART_DUALS = 300   # > 0: the rows' starting weights are Lagrangian multipliers from this many subgradient steps (at least 1); 0: SETPART_W0
 SETPART_GRAIN = 64     # the kernel counts costs and weights in 1 / this of a cost unit
 SETPART_DUAL_WORK = 3e7   # the subgradient steps at most this many matrix entries read in all
@@ -25,6 +37,7 @@ SETPART_LP_UNIT = 1.2e10  # the LP's counted work (setpart.c) in a nominal secon
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
 
 
+@_clocked
 def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int = 10**14, seed: int = 42,
                  cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray | None]:
     """
@@ -378,6 +391,7 @@ def _binary_params():
                      BINARY_DEPEND, BINARY_TABU, BINARY_CARRY], dtype=np.float64)
 
 
+@_clocked
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
                    books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """

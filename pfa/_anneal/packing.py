@@ -1,9 +1,21 @@
-"""Part of pfa.anneal (packing): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Packing and cutting stock."""
+import bisect
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move
+from .graphs import _KernelSubset
+from .loop import _check_budget, _clocked, _end, _entry_t0, _idle, _lp_tree, _tree_move
+from .run import _Assign, _Order, _run
+
 BP2_D = 3               # the kick: items taken out and put back at their best of drawn positions
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_UNIT = 3e7          # counted work (free rectangles read, items decoded) in the loop's nominal second
 
 
+@_clocked
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -98,6 +110,40 @@ def _bp2_check(pl, w, h, W, H, rotation):
         if (k > 0 and y1[ids[k - 1]] > y0[i]) or (k < len(lows) and lows[k][0] < y1[i]):
             raise RuntimeError(f"two items overlap in bin {int(b)}")
         lows.insert(k, (int(y0[i]), i)); ids.insert(k, i)
+
+
+BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the items scanned) iterations
+BIN_TRANGE = 20
+BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations between packs of every bin against the trash
+BIN_RISE = 100          # the partial search's item weights: the sizes, raised by BIN_RISE as an item enters the trash
+BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's most used first
+BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
+BIN_LP_CPU = 0.5        # with cpu_limit: the root LP ends by this share of it, and its dive unless the root was solved
+BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
+                        # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
+BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
+BIN_COVER = 0.1         # with cpu_limit: binpack()'s share of it for the root LP's optimum and _bin_cover
+BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
+BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
+BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more, or sizes filling whole bins exactly
+                        # (their sum a multiple of the capacity): dual steepest edge and the smoothed pricing
+BIN_LP_SMOOTH = 0.8     # the pricing's prices: this share those of the best Farley bound, the rest the LP's (Wentges)
+BIN_LP_MORE = 5         # with the smoothing: the most patterns a pricing round adds besides the smoothed one
+BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
+BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
+BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
+BIN_RF = 0.95          # with cpu_limit, first fit decreasing above the bound: the relax-and-fix's share of it
+BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells) in the loop's nominal second
+BIN_RF_CELLS = 7e7     # the relax-and-fix runs while its pricing table (copies x (C + 1) doubles) holds at most this many cells
+RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP (SSBCP's scale)
+RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
+RF_MERGES = 256        # _bin_rf: the most merged sizes in use at once (its tree's depth in merges)
+RF_EVERY = 10          # _bin_rf: a relax-and-fix block at every this many merges made
+RF_PATIENCE = 32       # _bin_rf: its work ends at this many times the root's
+RF_IPM = 20            # _bin_rf: an interior point iteration's work in simplex pivots (0: no re-solve by it)
+RF_CUTS = 20           # _bin_rf: the most subset-row cuts a round adds (0: none)
+RF_ROUNDS = 10         # _bin_rf: the most rounds of cuts at a node
+RF_IDLE = 100          # _bin_rf: a cut is dropped after this many LPs at price 0
 
 
 def _bin_bound(w, C, d=None):
@@ -849,6 +895,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     return best[1], work[0]
 
 
+@_clocked
 def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -969,7 +1016,7 @@ class _BinAssign(_Assign):
 
     def __init__(self, n, wf, C, goal, dive, tree):
         self.n, self.wf, self.C, self.goal, self.dive, self.tree = n, wf, C, goal, dive, tree
-        self.unit = BIN_UNIT   # (BIN_UNIT is defined in a part loaded after this one)
+        self.unit = BIN_UNIT
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the tabu search and the fold
         return _lib.pfa_bin_new(self.n, self.wf, self.C, seed, BIN_TMIN, BIN_TRANGE, k % 2,
@@ -1017,6 +1064,7 @@ CUT_FREE = 2             # on types: the bins released to binpack() hold this ma
 CUT_REPACK = 0.3         # on types: binpack()'s share of the budget left after the dive (the tree's the rest)
 
 
+@_clocked
 def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0,
              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """

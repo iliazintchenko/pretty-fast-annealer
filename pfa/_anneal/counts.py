@@ -1,4 +1,19 @@
-"""Part of pfa.anneal (counts): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Exchanges with prescribed counts."""
+import ctypes
+import functools
+import time
+import types
+import weakref
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move, _cap_count
+from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Slicer, _solve
+from .loop import _drive
+from .run import _array, _count, _entries, _memory
+
+
 def _sparse_swap_is_faster(d, n, q, pairs):
     """Whether a sparse exchange step is faster than an array step. The array kernel streams every pair and does O(n)
     work besides; a sparse step has a fixed part, then refreshes (2d + 2)(q - 1) single moves, as many blocks, and
@@ -95,6 +110,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_step_cost)
     buys fewer steps than num_steps and than RUN_FIT's gate, those steps are the budget, so the scan and restarts are
     sized to the CPU (at least one doubling of the scan)."""
+    from .levels import LEVEL_MIN, RUN_LEVELS, _cut_table, _levels, _unlinked
     n = len(fields)
     end = (lambda: time.process_time() >= until) if until else None
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
@@ -314,6 +330,20 @@ class _Swap:
         return lambda S, x: max(1, L * _pairs(np.bincount(x[S], minlength=self.q)) // self.pairs)
 
 
+def _span(A):
+    """The least and the largest coupling of two different variables in a dense coupling array (an exchange pairs two:
+    the diagonal left out), read in blocks of rows."""
+    n, lo, hi = len(A), np.inf, -np.inf
+    for s in range(0, n, 1024):
+        B = np.array(A[s:s + 1024], dtype=np.float64)
+        k = np.arange(len(B))
+        B[k, s + k] = np.inf
+        lo = min(lo, float(B.min()))
+        B[k, s + k] = -np.inf
+        hi = max(hi, float(B.max()))
+    return np.array([lo, hi])
+
+
 def _swap_layout(A, counts, tabu_tenure):
     """The exchange kernels' layout of n variables, counts[v] of them at value v, on the couplings A (no state: a
     state's positions are _swap_pos's): the values by count, the largest last, each a block of positions, block[v]
@@ -414,29 +444,6 @@ def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, 
                                  ctypes.byref(ctypes.c_double(energy_c.value)), -1)
     else:
         _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args, ws)
-
-
-def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
-    """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
-    steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
-    is not a gain); when that lowers x they join the pool, until no anneal improves x, or until an anneal would pass
-    `left` steps in all (_fits). Returns the energy, x and the steps spent."""
-    pool = [y for _, y in states if y is not x]
-    spent = 0
-    while pool:
-        S = np.flatnonzero(x != pool.pop())
-        if len(S) == 0 or len(S) == len(x):   # nothing differs, or nothing is shared
-            continue
-        steps = steps_for(S, x)
-        if left is not None and not _fits(spent + steps, left):
-            break
-        spent += steps
-        found = [y for _, y in anneal(S, x, energy, steps)]
-        lower = _fold_into(fold, energy, x, found)
-        if lower < energy:
-            pool.extend(found)
-            energy = lower
-    return energy, x, spent
 
 
 def _pairs(counts):

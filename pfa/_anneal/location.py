@@ -1,4 +1,16 @@
-"""Part of pfa.anneal (location): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Facility location and diversity."""
+import ctypes
+import itertools
+import math
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move, _cap_count, _cap_fits
+from .loop import _check_budget, _clock, _clocked, _entry_t0, _walk_books
+from .run import _Assign, _planned, _run
+
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
 UFLP_UNIT = 10                 # the loop's nominal second: UFLP_UNIT x n x m counted work, about ten passes over every city's list
 PMED_TMIN, PMED_TMAX = 5, 15   # the swap tabu's tenure, uniform in [PMED_TMIN, PMED_TMAX] steps
@@ -9,6 +21,7 @@ UFLP_PAIR = 2                  # with the elite full, UFLP_PAIR of every 4 itera
 UFLP_WSTALL = 200              # the kick lane's weighted walk starts over after UFLP_WSTALL x n x m work without a lower least
 
 
+@_clocked
 def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -62,6 +75,7 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     return cost, x
 
 
+@_clocked
 def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -345,6 +359,7 @@ class _Locate:
 PCEN_UNIT = 10   # the loop's nominal second: PCEN_UNIT x n x m counted work
 
 
+@_clocked
 def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
             target: float | None = None, books: dict | None = None):
     """
@@ -427,6 +442,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     return radius.item(), x
 
 
+@_clocked
 def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0, target: float | None = None,
            books: dict | None = None):
     """
@@ -722,6 +738,7 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
     return lb, best, keep
 
 
+@_clocked
 def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int = 10_000_000_000, seed: int = 42,
          cpu_limit: float = 0.0, target: float | None = None, books: dict | None = None):
     """
@@ -1037,4 +1054,3 @@ class _CflpAssign(_Assign):
     def check(self, x, e):
         self.flows(x, e)
         self.result = e
-

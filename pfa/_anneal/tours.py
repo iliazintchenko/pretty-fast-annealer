@@ -1,4 +1,14 @@
-"""Part of pfa.anneal (tours): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Tours, precedence constraints and tournaments."""
+import ctypes
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move
+from .loop import _check_budget, _check_cpu, _clock, _clocked, _end, _kick_lanes, _walk_books, _within
+from .run import _Plan, _run
+
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
 ATSP_OR3 = 200   # atsp()'s second move: kicks per pull of an iterated orientation-preserving 3-opt on the n cities
 ATSP_OR3_K = 8   # that move's candidates: each city's nearest successors and predecessors on the matrix, ties drawn
@@ -27,6 +37,7 @@ TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a spa
 TOUR_QUADRANT = 2   # on the sparse graph, candidates added to the alpha-nearest: the least-alpha edges into quadrants they miss
 
 
+@_clocked
 def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """
@@ -50,6 +61,7 @@ def tour(points: np.ndarray, num_steps: int = 1000, seed: int = 42, rounding: st
     return _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0))
 
 
+@_clocked
 def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length
@@ -240,6 +252,7 @@ SOP_BEAM_CELLS = 1 << 23   # a pass's width at most this / n (its links)
 SOP_BEAM_STATES = 1 << 21  # the beam's store of prefix states at most this many
 
 
+@_clocked
 def sop(matrix: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The sequential ordering problem: the shortest path from city 0 to city n - 1 through all n cities on an asymmetric
@@ -388,6 +401,7 @@ TSPTW_SPAN = 10      # a kick takes out and puts back 2 .. TSPTW_SPAN cities, or
 TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of descents ending without warp
 
 
+@_clocked
 def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The TSP with time windows: the shortest cycle from city 0 (the depot) through all n cities back to it on an
@@ -496,6 +510,7 @@ def _beam_widen(run, left, first=BEAM_FIRST, most=BEAM_MAX):
     return best, spent
 
 
+@_clocked
 def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
     """
     The traveling tournament problem: n teams (n even, dist an n x n distance matrix, team i's venue i) play a double
@@ -637,6 +652,7 @@ GTSP_DENSE = 4 * 10**8  # the clusters' distances and their tour's ascent dense 
                         # each cluster, their nearest as candidates, and tour()'s chains on it
 
 
+@_clocked
 def gtsp(points: np.ndarray, clusters, num_steps: int = 10**9, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """

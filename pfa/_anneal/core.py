@@ -1,4 +1,30 @@
-"""Part of pfa.anneal (core): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Annealing schedules, restarts and folds shared by the three walk kernels."""
+
+import numpy as np
+
+from .drive import _Move, _fits
+from .loop import _drive
+
+
+class _Slicer:
+    """A walk advanced a slice at a time. step(b0, b1) anneals one slice of w steps from beta b0 to b1 and returns
+    its lowest (energy, state); step(b0, b1, flips), where the walk takes it, runs that many flips instead. energy():
+    the walk's current energy. spent(): the flips made plus extra(), the kernel's work beyond its flips, in steps."""
+
+    def __init__(self, step, energy, w, extra=None):
+        self._step, self.energy, self.w, self._extra, self.flips = step, energy, w, extra or (lambda: 0), 0
+
+    def step(self, b0, b1, flips=None):
+        if flips is None:
+            self.flips += self.w
+            return self._step(b0, b1)
+        self.flips += flips
+        return self._step(b0, b1, flips)
+
+    def spent(self):
+        return self.flips + self._extra()
+
+
 def _folded(fold, states):
     """Folds the others of states ((energy, state) pairs) into the lowest with _fold_into; returns (energy, state).
     fold(a, b) takes into a, in place, every cluster of variables b has lower and returns the energy change."""
@@ -37,6 +63,29 @@ SCAN_THIN = 8     # run() on spins, not by levels: a budget under this many doub
                   # a slice beside the cold move (its restarts at the W-sweep scan's length); 0: never
 FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per variable
 TAIL_HEAT_SEEN = [None]   # c at the last doubling that fit in the latest scan, for tests
+
+
+def _reannealed(anneal, fold, steps_for, energy, x, states, left=None):
+    """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
+    steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
+    is not a gain); when that lowers x they join the pool, until no anneal improves x, or until an anneal would pass
+    `left` steps in all (_fits). Returns the energy, x and the steps spent."""
+    pool = [y for _, y in states if y is not x]
+    spent = 0
+    while pool:
+        S = np.flatnonzero(x != pool.pop())
+        if len(S) == 0 or len(S) == len(x):   # nothing differs, or nothing is shared
+            continue
+        steps = steps_for(S, x)
+        if left is not None and not _fits(spent + steps, left):
+            break
+        spent += steps
+        found = [y for _, y in anneal(S, x, energy, steps)]
+        lower = _fold_into(fold, energy, x, found)
+        if lower < energy:
+            pool.extend(found)
+            energy = lower
+    return energy, x, spent
 
 
 def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
@@ -144,6 +193,7 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
     SCAN_THIN, the levels' coarsest, a share of the budget on few spins, passes none). end(), when given, ends the run
     once true, read after each restart (_drive's end, in pieces of a sixteenth of a nominal slice). Returns the best
     state as the kernels hold it."""
+    from .spins import _Spins
     counted = {"counted": True} if isinstance(problem, _Spins) else {}   # spin walks' steps stop at the run's end
     walk_from = lambda x: problem.walk(x, rng, **counted)
     x0 = problem.start(rng)

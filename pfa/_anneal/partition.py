@@ -1,4 +1,14 @@
-"""Part of pfa.anneal (partition): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Hypergraph partitioning and cluster editing."""
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move
+from .labels import _run_labels
+from .loop import _clock, _clocked
+from .run import _planned
+
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
 HP_T = 160              # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
 HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about HP_CMIN vertices)
@@ -20,6 +30,7 @@ HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the 
 HP_POOL = 4             # rounds of KaHyPar's flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
 
 
+@_clocked
 def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None, net_weights=None, num_steps: int = 10**13,
            seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -197,42 +208,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     return cost, part
 
 
-BIN_TMIN = 10           # the tabu tenure: BIN_TMIN + U[0, BIN_TRANGE + the items scanned) iterations
-BIN_TRANGE = 20
-BIN_PACK = 10           # the partial packing (odd lanes): tabu iterations between packs of every bin against the trash
-BIN_RISE = 100          # the partial search's item weights: the sizes, raised by BIN_RISE as an item enters the trash
-BIN_DIVE_TRY = 3        # the dive: patterns tried in turn at a step, the LP's most used first
-BIN_CG = 20000          # the most pricing rounds of the LP's column generation and dive
-BIN_LP_CPU = 0.5        # with cpu_limit: the root LP ends by this share of it, and its dive unless the root was solved
-BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
-                        # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
-BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
-BIN_COVER = 0.1         # with cpu_limit: binpack()'s share of it for the root LP's optimum and _bin_cover
-BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
-BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
-BIN_LP_STEEP = 256      # the LP and its dive with this many sizes or more, or sizes filling whole bins exactly
-                        # (their sum a multiple of the capacity): dual steepest edge and the smoothed pricing
-BIN_LP_SMOOTH = 0.8     # the pricing's prices: this share those of the best Farley bound, the rest the LP's (Wentges)
-BIN_LP_MORE = 5         # with the smoothing: the most patterns a pricing round adds besides the smoothed one
-BIN_LP_CHUNK = 64       # the simplex's pivots between reads of the clock
-BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal second (about a second)
-BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
-BIN_RF = 0.95          # with cpu_limit, first fit decreasing above the bound: the relax-and-fix's share of it
-BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells) in the loop's nominal second
-BIN_RF_CELLS = 7e7     # the relax-and-fix runs while its pricing table (copies x (C + 1) doubles) holds at most this many cells
-RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP (SSBCP's scale)
-RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
-RF_MERGES = 256        # _bin_rf: the most merged sizes in use at once (its tree's depth in merges)
-RF_EVERY = 10          # _bin_rf: a relax-and-fix block at every this many merges made
-RF_PATIENCE = 32       # _bin_rf: its work ends at this many times the root's
-RF_IPM = 20            # _bin_rf: an interior point iteration's work in simplex pivots (0: no re-solve by it)
-RF_CUTS = 20           # _bin_rf: the most subset-row cuts a round adds (0: none)
-RF_ROUNDS = 10         # _bin_rf: the most rounds of cuts at a node
-RF_IDLE = 100          # _bin_rf: a cut is dropped after this many LPs at price 0
-
-
-
-
+@_clocked
 def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Cluster editing: the fewest edges added or deleted that turn the graph (vertices 0 .. n - 1, edges a list of pairs)

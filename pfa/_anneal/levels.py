@@ -1,4 +1,16 @@
-"""Part of pfa.anneal (levels): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Multilevel search and balanced partitioning."""
+import ctypes
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .core import _folded, _solve
+from .counts import _Swap, _sub
+from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_KICK, HP_RATE, HP_ROUNDS,
+    HP_SWEEPS, HP_T, HP_TRIES)
+from .run import _count, _entries, _memory
+
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
 LEVEL_MIN = 32       # coarsening stops before a level would hold under this many variables at some value
 LEVEL_GROW = 0.5     # on dense problems the cycles' coarsest (not the regions') holds LEVEL_MIN (q / 2)^LEVEL_GROW a value at q values
@@ -996,17 +1008,3 @@ def _cycled_seq(problem, x, until=0.0):
         if not made:
             break
     return R.x
-
-
-def _span(A):
-    """The least and the largest coupling of two different variables in a dense coupling array (an exchange pairs two:
-    the diagonal left out), read in blocks of rows."""
-    n, lo, hi = len(A), np.inf, -np.inf
-    for s in range(0, n, 1024):
-        B = np.array(A[s:s + 1024], dtype=np.float64)
-        k = np.arange(len(B))
-        B[k, s + k] = np.inf
-        lo = min(lo, float(B.min()))
-        B[k, s + k] = -np.inf
-        hi = max(hi, float(B.max()))
-    return np.array([lo, hi])

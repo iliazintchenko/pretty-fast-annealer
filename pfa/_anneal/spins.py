@@ -1,21 +1,19 @@
-"""Part of pfa.anneal (spins): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
-class _Slicer:
-    """A walk advanced a slice at a time. step(b0, b1) anneals one slice of w steps from beta b0 to b1 and returns
-    its lowest (energy, state); step(b0, b1, flips), where the walk takes it, runs that many flips instead. energy():
-    the walk's current energy. spent(): the flips made plus extra(), the kernel's work beyond its flips, in steps."""
+"""Binary spin walks and reductions."""
+import copy
+import ctypes
+import functools
+import math
+import time
+import weakref
 
-    def __init__(self, step, energy, w, extra=None):
-        self._step, self.energy, self.w, self._extra, self.flips = step, energy, w, extra or (lambda: 0), 0
+import numpy as np
 
-    def step(self, b0, b1, flips=None):
-        if flips is None:
-            self.flips += self.w
-            return self._step(b0, b1)
-        self.flips += flips
-        return self._step(b0, b1, flips)
-
-    def spent(self):
-        return self.flips + self._extra()
+from .bindings import _lib
+from .drive import _Move, _cap_count, _cap_fits
+from .core import PARTIAL, SCAN_THIN, W, _Slicer, _folded, _solve
+from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
+from .loop import CLOCK_PIECES, _drive, _report
+from .run import _ends, _spin_form, _walk_over
 
 
 def _sums_flips(n, stored):

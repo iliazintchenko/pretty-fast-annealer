@@ -1,6 +1,19 @@
-"""Part of pfa.anneal (graphs): executed in pfa.anneal's namespace by anneal.py, not importable on its own."""
+"""Graph subsets, covers and trees."""
+import ctypes
+import functools
+import time
+
+import numpy as np
+
+from .bindings import _lib
+from .drive import _Move, _fits
+from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
+    _report, _walk_books)
+from .run import _Subset, _deadline, _ends, _planned, _run
+from .sat import _setcover_presolve, _setcover_unfold
 
 
+@_clocked
 def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
            vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -155,6 +168,7 @@ def _edges(edges):
     return np.unique(np.sort(edges[u != v], axis=1), axis=0)
 
 
+@_clocked
 def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
           target: int = 0, books: dict | None = None, weights: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -223,6 +237,7 @@ CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many ed
 CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: SCCWalk's dense rule and the weighted exchange's lead
 
 
+@_clocked
 def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
            vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -307,6 +322,7 @@ KPLEX_STARTS = 32     # greedy k-plexes grown for the reductions' bound, from th
 KPLEX_UNIT = 1.2e9    # counted work (adjacency entries and members read) in the loop's nominal second, about one CPU second
 
 
+@_clocked
 def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
           cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -358,6 +374,7 @@ KDC_STARTS = 32       # greedy sets grown for the reductions' bound, from the ve
 KDC_UNIT = 1.2e9      # counted work (adjacency entries and members read) in the loop's nominal second
 
 
+@_clocked
 def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -374,6 +391,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     return _relaxed_clique("kdc", edges, k, vertices, num_steps, seed, cpu_limit, books)
 
 
+@_clocked
 def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
             cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -465,6 +483,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
 CDS_UNIT = 2e8   # counted work (adjacency entries read) in the loop's nominal second
 
 
+@_clocked
 def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int | None = None, num_steps: int = 10**14,
         seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
     """
@@ -1026,6 +1045,7 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
     return bx, walks
 
 
+@_clocked
 def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1114,6 +1134,7 @@ STEINER_UNION_SPARSE = 16      # the union rounds only where the graph has at mo
 STEINER_UNION_TREE = 1 / 6     # and the bounding walk's tree at most this share of its vertices
 
 
+@_clocked
 def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1435,6 +1456,7 @@ def _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, target)
     return e, out, x, {**info, "spent": spent, "parts": rounds}, walks
 
 
+@_clocked
 def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
           target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
@@ -1682,6 +1704,7 @@ def _mcs_lists(n, E):
     return ptr, np.ascontiguousarray(key % n, dtype=np.int32)
 
 
+@_clocked
 def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int = 10**14, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
