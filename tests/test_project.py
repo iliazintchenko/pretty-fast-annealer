@@ -1,5 +1,6 @@
 """project()'s tests: a permuted instance and one without dummy source and sink; determinism in one process and across
-two threads; the target; the smallest projects; validation. Every schedule is rechecked in the caller's labels.
+two threads; the target; the lanes' populations; the smallest projects;
+validation. Every schedule is rechecked in the caller's labels.
 Usage: PFA_PROJECT_DATA=<folder holding PSPLIB's j120/> PYTHONPATH=. python tests/test_project.py"""
 import os
 import sys
@@ -51,6 +52,23 @@ assert m_hi <= mk + 5
 m_lo, _ = pfa.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=cp - 10)
 assert m_lo == mk, "a caller's bound under the critical path is the critical path's"
 print(f"target: {mk + 5} gives {m_hi}; {cp - 10} (under the critical path {cp}) gives the default's {m_lo}")
+
+# lanes: lane k's GA holds up to PROJECT_GROW^k times the first lane's population, at most PROJECT_MAXPOP and
+# PROJECT_POP per PROJECT_FIT schedules of a sixteenth of those left; at 800,000 schedules every lane holds PROJECT_POP,
+# and with PROJECT_FIT at 1000 (a lane fits 1600 schedules left per member) lanes grow at 200,000
+d4, r4, c4, s4 = psplib.read_sm(os.path.join(D, "j120", "j12036_4.sm"))
+P4 = anneal._Project(d4, r4, c4, s4)
+pp, fit = anneal.PROJECT_POP, anneal.PROJECT_FIT
+for budget, f in ((800_000, fit), (200_000, 1000)):
+    anneal.PROJECT_FIT = f
+    try:
+        pops = [ln["pop"] for ln in P4.run(budget, 1, P4.cp)[2]["lanes"]]
+    finally:
+        anneal.PROJECT_FIT = fit
+    assert len(pops) >= 2 and pops[0] == pp, pops
+    assert all(pp <= q <= min(pp * anneal.PROJECT_GROW ** k, anneal.PROJECT_MAXPOP) for k, q in enumerate(pops)), pops
+    assert (max(pops) == pp) == (f == fit), pops
+    print(f"lanes' populations at {budget:,} schedules, PROJECT_FIT {f}:", pops)
 
 # activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)

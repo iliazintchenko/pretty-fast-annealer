@@ -669,18 +669,40 @@ void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // pr
 void pfa_project_cut(void *h, double share) { ((PjGA *)h)->cut = share; }   // with modes: the share of lists walked by pj_cut
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
 
+// survival's rank: makespan ascending, on a tie the children (index >= pj_np) first, then the index (a stable rank)
+static _Thread_local const int *pj_rmk; static _Thread_local int pj_np;
+static int pj_rank(const void *x, const void *y) {
+    int a = *(const int *)x, b = *(const int *)y;
+    if (pj_rmk[a] != pj_rmk[b]) return pj_rmk[a] < pj_rmk[b] ? -1 : 1;
+    int ca = a >= pj_np, cb = b >= pj_np;
+    if (ca != cb) return cb - ca;
+    return (a > b) - (a < b);
+}
+
+static uint64_t pj_hash(const int *x, int n, uint64_t h) {   // FNV-1a over n ints
+    for (int i = 0; i < n; i++) { h ^= (uint32_t)x[i]; h *= 0x100000001B3ULL; }
+    return h;
+}
+
 static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct schedules of tot kept (a stable rank: children win ties)
     int n = g->p.n, pop = g->pop, np = g->np;
     for (int i = 0; i < tot; i++) g->idx[i] = i;
-    for (int i = 1; i < tot; i++) { int x = g->idx[i], j = i; while (j > 0 && (g->mk[g->idx[j - 1]] > g->mk[x] || (g->mk[g->idx[j - 1]] == g->mk[x] && g->idx[j - 1] < np && x >= np))) { g->idx[j] = g->idx[j - 1]; j--; } g->idx[j] = x; }
-    int keep = 0, *mk2 = malloc(sizeof(int) * pop);
-    for (int i = 0; i < tot && keep < pop; i++) {   // no list kept twice
-        const int *c = g->L + (long)g->idx[i] * n; int dup = 0;
-        const int *cs = g->S + (long)g->idx[i] * n;
-        for (int j = 0; j < keep && !dup; j++) dup = mk2[j] == g->mk[g->idx[i]] && !memcmp(g->S2 + (long)j * n, cs, sizeof(int) * n)
-                                                     && (!g->M || !memcmp(g->tM + (long)j * n, g->M + (long)g->idx[i] * n, sizeof(int) * n));
+    pj_rmk = g->mk; pj_np = np; qsort(g->idx, tot, sizeof(int), pj_rank);
+    int keep = 0, *mk2 = malloc(sizeof(int) * pop), hn = 4; while (hn < 2 * pop) hn *= 2;
+    int *tab = malloc(sizeof(int) * hn); uint64_t *th = malloc(sizeof(uint64_t) * pop);
+    for (int i = 0; i < hn; i++) tab[i] = -1;
+    for (int i = 0; i < tot && keep < pop; i++) {   // no schedule kept twice: a hash of its starts (and modes), checked in full
+        const int *c = g->L + (long)g->idx[i] * n, *cs = g->S + (long)g->idx[i] * n, *cm = g->M ? g->M + (long)g->idx[i] * n : NULL;
+        uint64_t h = pj_hash(cs, n, 0xCBF29CE484222325ULL ^ (uint32_t)g->mk[g->idx[i]]); if (cm) h = pj_hash(cm, n, h);
+        int dup = 0, q = (int)(h >> 7) & (hn - 1);
+        for (; tab[q] >= 0 && !dup; q = (q + 1) & (hn - 1)) {
+            int j = tab[q];
+            dup = th[j] == h && mk2[j] == g->mk[g->idx[i]] && !memcmp(g->S2 + (long)j * n, cs, sizeof(int) * n)
+                  && (!g->M || !memcmp(g->tM + (long)j * n, cm, sizeof(int) * n));
+        }
         if (dup) continue;
-        memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); memcpy(g->S2 + (long)keep * n, g->S + (long)g->idx[i] * n, sizeof(int) * n);
+        tab[q] = keep; th[keep] = h;
+        memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); memcpy(g->S2 + (long)keep * n, cs, sizeof(int) * n);
         if (g->M) {
             long i0 = g->idx[i], K = g->p.K;
             memcpy(g->tM + (long)keep * n, g->M + i0 * n, sizeof(int) * n); memcpy(g->tD + (long)keep * n, g->D + i0 * n, sizeof(int) * n);
@@ -688,6 +710,7 @@ static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct
         }
         mk2[keep++] = g->mk[g->idx[i]];
     }
+    free(tab); free(th);
     memcpy(g->L, g->tmp, sizeof(int) * n * keep); memcpy(g->S, g->S2, sizeof(int) * n * keep);
     if (g->M) {
         memcpy(g->M, g->tM, sizeof(int) * n * keep); memcpy(g->D, g->tD, sizeof(int) * n * keep);

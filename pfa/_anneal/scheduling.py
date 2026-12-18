@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .drive import _Move
+from .drive import _LOOP_SLOTS, _Move
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
     _report, _within)
 from .run import _Order, _Plan, _run
@@ -353,6 +353,8 @@ PROJECT_SLACK = 0.5     # children first decoded relaxed (overload at a steered 
 PROJECT_BIAS = 1.0      # the initial lists by regret-based biased random sampling on the latest finish times, this exponent; 0 uniform
 PROJECT_DROP = 0.02     # a child whose first decode is above the population's worst by this share is dropped before FBI
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
+PROJECT_GROW = 2        # lane k's GA holds up to PROJECT_GROW^k times the first's population (1: all alike), at most
+PROJECT_MAXPOP = 3200   # PROJECT_MAXPOP and PROJECT_POP per PROJECT_FIT schedules of its share (1 / the lane slots) of those left
 PROJECT_CUT = 0.1       # mmproject(): the share of lists whose modes are walked by critical-path cut moves while the
                         # best ends at its modes' path, halved per walked list in a row above the best; 0 none
 
@@ -376,7 +378,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     resource at a penalty steered toward that share of overload-free decodes, and FBI restores a feasible schedule. Below
     PROJECT_FIT schedules the population is fitted to the budget. It runs under the one loop in lanes,
     from the latest-finish-time list: a fresh GA opens when the newest has gone as long without a fall as it took to
-    reach its last one; a new lane does not take the best.
+    reach its last one; a new lane does not take the best. Lane k's population is up to PROJECT_GROW^k times the
+    first's, at most PROJECT_MAXPOP and PROJECT_POP per PROJECT_FIT schedules of a lane's share (1 / the loop's 16 lane
+    slots) of those left (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import): a budget of
+    16 PROJECT_FIT schedules or less runs as before.
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
@@ -445,7 +450,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
         work = sum(w for other, w in load.items() if other & mask == other)
         lb = max(lb, -(-work // mask.bit_count()))
     t = lb if target is None else max(lb, int(target))
-    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, alt=(as_, al), slack=0, t0=t0 if cpu_limit > 0 else None)
+    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, alt=(as_, al), slack=0, grow=1, t0=t0 if cpu_limit > 0 else None)
     starts, workers = problem.starts(start), info["res"][inner].astype(np.int64)
     if not able[np.arange(n), workers].all():
         raise RuntimeError("an activity given a worker without its skill")
@@ -539,7 +544,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
         ef[b] = max([ef[x] for x in problem.pl[problem.ps[b]:problem.ps[b + 1]]] if problem.ps[b + 1] > problem.ps[b] else [0]) + short[b]
     lb = int(ef.max())
     t = lb if target is None else max(lb, int(target))
-    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, modes=(ms, mdur, mreq, mnr, stk, m0), t0=t0 if cpu_limit > 0 else None)
+    mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, modes=(ms, mdur, mreq, mnr, stk, m0), grow=1, t0=t0 if cpu_limit > 0 else None)
     gm = info["modes"][inner]
     modes = np.array([int(keep[a][gm[a] - ms[inner[a]]]) for a in range(n)], dtype=np.int64)
     if Kn and (sum(C[a][modes[a]] for a in range(n)) > stk).any():
@@ -600,7 +605,7 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     lb = int((es + problem.dur).max())
     lag = np.where(np.isfinite(E), E, -(1 << 29)).astype(np.int32)
     t = lb if target is None else max(lb, int(target))
-    mk, start, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, slack=0, lag=lag, t0=t0)
+    mk, start, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, slack=0, lag=lag, grow=1, t0=t0)
     st = problem.starts(start)
     d = dur.astype(np.int64)
     fin = st + d
@@ -684,7 +689,7 @@ class _Project:
             ef[a] = max([ef[p] for p in pl[a]] or [0]) + int(self.dur[a])
         self.cp = max(ef)
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None, t0=None):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None, grow=None, t0=None):
         """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
         process CPU since t0 (None: the call; the search ends early by the first decode's CPU, the best's decode
         after it unless the best is the first list with lags; with lags the first decode reads the limit, RuntimeError
@@ -692,7 +697,11 @@ class _Project:
         modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
         self.dur and self.req hold; the loop's state is then the list followed by the modes.
         lag: the n x n time lags in inner labels (project.c's head); the starts are then checked by the caller.
-        Returns (makespan, starts in inner labels, {schedules, falls, lanes, res, modes}), res each activity's resource."""
+        grow: lane k's GA holds up to grow^k times the first lane's population (None: PROJECT_GROW), at most PROJECT_MAXPOP
+        and PROJECT_POP per PROJECT_FIT schedules of a lane's share (1 / the lane slots) of those left when it opens
+        (under cpu_limit at the run's rate so far).
+        Returns (makespan, starts in inner labels, {schedules, falls, lanes, res, modes}), res each activity's resource, lanes
+        each lane's schedules, own best and population."""
         if num_steps < 1:
             raise ValueError("num_steps must be at least 1, the first state's decode")
         t0 = time.process_time() if t0 is None else t0
@@ -716,18 +725,28 @@ class _Project:
         if modes is not None:
             first = np.concatenate([first, md[5]])
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
+        gr = PROJECT_GROW if grow is None else grow
+        pops = []   # each lane's population
         pop = PROJECT_POP if not PROJECT_FIT or num_steps >= PROJECT_FIT else max(2, round(PROJECT_POP * (num_steps / PROJECT_FIT) ** 0.5))
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
 
-        def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32
-            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), pop, PROJECT_PMUT, PROJECT_PEAK, slack,
+        def rest():   # the schedules left: of num_steps, and under cpu_limit at the run's rate so far
+            n_ = num_steps - 1 - total()
+            if cpu_limit > 0:
+                n_ = min(n_, total() * max(end - time.process_time(), 0.0) / max(time.process_time() - t0, 1e-9))
+            return n_
+
+        def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32, its population grown with k
+            fit = int(PROJECT_POP * rest() / (_LOOP_SLOTS * PROJECT_FIT)) if PROJECT_FIT else PROJECT_MAXPOP
+            p = max(pop, min(pop * gr ** min(k, 32), PROJECT_MAXPOP, fit))
+            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), p, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
             _lib.pfa_project_deadline(h, end)
             if modes is not None:
                 _lib.pfa_project_cut(h, PROJECT_CUT)
-            hs.append(h); owns.append(np.inf)
+            hs.append(h); owns.append(np.inf); pops.append(p)
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
@@ -761,7 +780,8 @@ class _Project:
             e = c.energy
             _report(total() + 1)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
-                        lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o)) for g, o in zip(hs, owns)])
+                        lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o), pop=q)
+                               for g, o, q in zip(hs, owns, pops)])
         finally:
             for g in hs:
                 _lib.pfa_project_free(g)

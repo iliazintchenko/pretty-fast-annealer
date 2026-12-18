@@ -236,7 +236,12 @@ machines as jobs, a single trajectory starts from the best of `SHOP_STARTS` (8) 
 span `SHOP_WIDTH` (25) mean durations times max(1, machines/jobs), sweeping back from the makespan.
 
 `project()` evolves activity lists in lanes, alternating forward and backward generations. The population
-is `PROJECT_POP` (100), scaled by √(budget / `PROJECT_FIT`) below 50,000 schedules, with at least two members.
+is `PROJECT_POP` (100), scaled by √(budget / `PROJECT_FIT`) below 50,000 schedules, with at least two members;
+lane k's population is up to `PROJECT_GROW`^k (2) times the first, at most `PROJECT_MAXPOP` (3200) and
+`PROJECT_POP` per `PROJECT_FIT` schedules of a sixteenth (the lane slots) of those left (under `cpu_limit` at the
+run's rate), so long runs open larger GAs instead of filling the lane table with converged small ones (Auger and
+Hansen's increasing-population restarts, an import); 800,000 schedules or fewer run as before. Survival ranks with a
+sort and finds duplicate schedules by hash.
 `PROJECT_BIAS` controls sampling by latest finish time, `PROJECT_PMUT` the adjacent swap probability and
 `PROJECT_PEAK` the percentage of children from peak resource crossover. Children whose first makespan exceeds
 the population's worst by more than `PROJECT_DROP` (2%) skip forward-backward improvement. Rankings update
