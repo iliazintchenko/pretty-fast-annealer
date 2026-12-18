@@ -36,7 +36,7 @@ def run(
     cost=None,
     target: int | None = None,
     books: dict | None = None,
-) -> np.ndarray:
+):
     """
     Minimizes 0.5 * s @ couplings @ s + fields @ s over spins s = +-1 (or, with sizes or counts, the
     energies below) with PFA, a rejection-free annealer (see the README): every step flips one spin, chosen
@@ -118,14 +118,9 @@ def run(
     docstring); the plan's first state, moves, lanes and end run on the loop as with routes (seed an integer or a
     Generator, the class's setup stream); returns the best tour.
 
-    With plan, run() hosts a class's own loop (not a general form: the moves, lanes and clock are the class's) and
-    cost is its plan (_Plan: shop(), fjsp(), openshop(), the project family through _Project and ttp() make theirs,
-    and through _planned the loops of colour(), hypart(), steiner() and pcstp(), courses(), roster(), treewidth(),
-    twinwidth(), treedepth(), bandwidth(), locate() and pmedian(), pcenter(), maxmin(), binary_program()'s walk and
-    dom()'s: shop.c's N7 tabu search and path relinking, fjsp.c's, openshop.c's relinks and lower bounds,
-    project.c's genetic lanes, ttp.c's anneal, imports named in each docstring); the plan's first state, moves,
-    lanes, budget, target, unit, piece and end run on the loop as with routes (seed an integer, a Generator or
-    None); returns the best state as the loop holds it, the plan's energy its cost.
+    With plan, cost is a class's _Plan. The loop runs its moves and lanes from the given first state under
+    the plan's budget, target and clock. The seed may be an integer, a Generator or None. Returns the best
+    state as the loop holds it and stores its cost in the plan's energy.
 
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
     class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build theirs;
@@ -175,8 +170,8 @@ def run(
         target (int, optional): With order, a cost that ends the run once reached.
         books (dict, optional): With order, the run's books; any form gets the call's record.
     Returns:
-        np.ndarray: The lowest-energy state found: +-1 spins, with sizes or counts the value of each variable, or with
-            order the items in sequence; with routes the pricer's answer.
+        The lowest-energy state found. Spins, categorical values and orders are arrays. A hosted solver
+        returns its pricer's answer, which can be a tuple, a list of routes or None.
     Raises:
         ValueError: If input parameters are invalid.
     """
@@ -478,11 +473,8 @@ class _Plan:
 
 
 def _planned(first, moves, budget, rng=None, **loop):
-    """A class's loop made through run()'s plan form: its first state, moves, budget, Generator (or None) and _drive's
-    keywords as a plan (_Plan) on the loop. Returns (energy, state), as _drive does."""
-    c = _Plan(0, dict(first=first, moves=moves, budget=budget, **loop))
-    x = _run(plan=0, cost=c, num_steps=budget, seed=rng)
-    return c.energy, x
+    """Drive an already prepared loop whose moves can own their random streams."""
+    return _drive(first, moves, budget, rng, **loop)
 
 
 def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
