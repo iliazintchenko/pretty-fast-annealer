@@ -305,8 +305,9 @@ and uses pseudocosts once both branches have `SETPART_SB_REL` samples. Exhaustin
 it uses Local-MIP moves or, for integral data on binary variables outside packing, NuPBO clause weighting.
 `BINARY_UNIT` sets work per nominal second for the Local-MIP search.
 
-- Assignments use exchanges, Lagrangian dives and path relinking with ejection chains. After dives,
-  the chains can take `BINARY_EC` (75%) of the work until a probe takes over 1/40 of the run.
+- Assignments use exchanges, Lagrangian dives and path relinking with ejection chains. From the walk's
+  first point, the chains can take `BINARY_EC` (90%) of the work until a probe takes over 1/10 of the run
+  or their reference set is not full by 1/5 of it; the walk's dives wait for a tenth of its own work.
 - Quadratic packing uses a greedy start and a tabu walk over flips and swaps (`BINARY_TABU`). A single
   knapsack row spanning all variables with nonzero couplings uses iterated hyperplane exploration.
 - For variables outside 0–1, `BINARY_STALL` scales the restart threshold and `BINARY_KICKS` controls

@@ -289,6 +289,23 @@ assert a == b and ka >= 100 and kb == 1 and oa[3] >= 2, (ka, kb, oa[3])
 assert cost == a[0] and info["bound_raw"] == a[1] and x.astype(np.float64).tobytes() == a[2] and info["dives"] == [(int(oa[7 + 3 * k]), int(oa[8 + 3 * k]), int(oa[9 + 3 * k])) for k in range(int(oa[3]))]
 print(f"slices: {ka} native slices of 1e6 counts, one of 2e8 and binary_program()'s own loop give the same best {cost}, point, bound and {int(oa[3])} dives' books")
 
+# chains: on the same handle, a quarter of each 4e6 counts to the walk and the rest to the ejection chains; they
+# start once the walk holds a point, and the walk's dives wait for a tenth of the walk's own work (the chains' left out)
+end = 400_000_000
+h = anneal._lib.pfa_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_params(), *P.quad)
+w, on, out = anneal._lib.pfa_mip01_first(h), [], np.zeros(7 + 3 * 32)
+anneal._lib.pfa_mip01_ec_new(h)
+while w < end and not anneal._lib.pfa_mip01_info(h, None):
+    w = anneal._lib.pfa_mip01_slice(h, w + 1_000_000)
+    on.append((anneal._lib.pfa_mip01_best(h, None) < np.inf, anneal._lib.pfa_mip01_ec_on(h)))
+    if on[-1][1]:
+        w = anneal._lib.pfa_mip01_ec(h, w + 3_000_000)
+anneal._lib.pfa_mip01_info(h, out.ctypes.data)
+anneal._lib.pfa_mip01_free(h)
+first = next(k for k, (found, _) in enumerate(on) if found)
+assert on[first][1] and out[3] >= 1 and out[7] > 0.3 * end, (on[:first + 1], out[3], out[7])
+print(f"chains: on at the walk's first point (slice {first}); its dives at {int(out[7])} of {end} counts, past a tenth of its own")
+
 # state: a run after every run above in this process equal to the same run in a fresh process; the
 # threads above ran dives
 c, rows = models.gap(np.random.default_rng(8), 30, 4, "D")

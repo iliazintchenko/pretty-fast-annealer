@@ -394,8 +394,9 @@ BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
 
 
-BINARY_EC = 0.75       # > 0: on assignment structure of two agents or more, this share of the search's work goes to PREC's path relinking
-                        # with ejection chains (mip01.c's ec_*, an import of method) beside the walk, on its handle and best; 0: off
+BINARY_EC = 0.9        # > 0: on assignment structure of two agents or more, this share of the search's work goes to PREC's path relinking
+                        # with ejection chains (mip01.c's ec_*, an import of method) beside the walk, on its handle and best, from the
+                        # walk's first point (the walk's overrun of its share taken from its next); 0: off
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
                         # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
 
@@ -434,8 +435,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
     agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
     agents or more, PREC's path relinking with ejection chains (Yagiura, Ibaraki and Glover's; an import, mip01.c's ec_*)
-    takes that share of the search's work on the same best (the walk first in each slice; from the dives on, or half the
-    run), until one of its probes takes more than a fortieth of the run (EC_PROBE): the walk then has it all. With BINARY_TARGET
+    takes that share of the search's work on the same best (the walk first in each slice, a step that outruns its share
+    paid from its next shares; from the walk's first point on, else its dives or half the run; its own generator, its
+    prices made once its own probes have seen a point within capacity; the walk's dives at a tenth of its own work),
+    until one of its probes takes more than a tenth of the run (EC_PROBE), or its reference set is not full by a fifth
+    (EC_FILL): the walk then has it all. With BINARY_TARGET
     half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
     a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
     the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
@@ -1241,14 +1245,20 @@ class _Binary:
 
             return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
 
-        def chains():   # one move on lane 0's handle: each call's work 1 - BINARY_EC to the walk, the rest to the chains (all to the walk before its dives and once they retire)
+        def chains():   # one move on lane 0's handle: each call's work 1 - BINARY_EC to the walk, the rest to the chains (all to the walk before its first point and once they retire)
             h = hs[0]
             _lib.pfa_mip01_ec_new(h)
+            over = [0]   # the walk's work past its shares (a step outruns a share), taken from its next shares
 
             def go(e, state, rng, left):
                 w0 = clocks[0]
                 if _lib.pfa_mip01_ec_on(h):   # the walk's share, then the chains' to the slice's end
-                    clocks[0] = int(_lib.pfa_mip01_slice(h, w0 + max(1, int((1 - BINARY_EC) * left))))
+                    share = max(1, int((1 - BINARY_EC) * left))
+                    if share - over[0] >= 1:
+                        clocks[0] = int(_lib.pfa_mip01_slice(h, w0 + share - over[0]))
+                        over[0] = max(0, over[0] + clocks[0] - w0 - share)
+                    else:
+                        over[0] -= share
                     if clocks[0] < w0 + left:
                         clocks[0] = int(_lib.pfa_mip01_ec(h, w0 + left))
                 if clocks[0] < w0 + left:   # the walk alone (before its dives, or the chains retired), as without them
