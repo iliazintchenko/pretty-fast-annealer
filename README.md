@@ -648,8 +648,8 @@ tree and the rounds below the best.
 ### Facility location
 
 `pfa.locate()` solves uncapacitated facility location. The state (`uflp.c`) keeps each city's two nearest open
-facilities and each facility's gain or loss (Whitaker's, Resende and Werneck's) and Resende and Werneck's swap
-term, 8n² bytes a walk for up to `LOOP_TABLE` walks. The move is a flip and swap tabu search, tenure from
+facilities and each facility's gain or loss (Whitaker, Resende and Werneck). A walk needs a row of n swap terms
+only for a facility serving a city, at most min(n, m) rows. The move is a flip and swap tabu search, tenure from
 `UFLP_TMIN` to `UFLP_TMAX`. Walks run in lanes that never close (`UFLP_UNIT` passes over the cities' lists a nominal
 second). The second lane is a kick: `UFLP_KMIN` to `UFLP_KMAX` random moves from the best, then a descent until
 `UFLP_STALL` steps without a new best or `UFLP_CAP` steps. The first lane is the fold move: starts (the first random,
@@ -659,7 +659,7 @@ an elite of `UFLP_ELITE` local optima, each combined with a member by the fold b
 weighting: from the best, one facility fewer, swaps on a cost in which each city's uncovered part (above its cheapest
 cost plus the least opening cost) counts its weight times, the uncovered cities' weights bumped every step, until a
 state is below the best (started over with a random facility closed after `UFLP_WSTALL` x nm work without progress).
-Each walk keeps every city's costs in its sorted list's order (4nm bytes), so its list walks read them in sequence.
+All walks share the cities' sorted costs (4nm bytes) and read them in sequence.
 
 ### p-median
 

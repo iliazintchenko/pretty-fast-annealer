@@ -6,6 +6,7 @@ import itertools
 import os
 import threading
 import time
+from unittest.mock import patch
 
 import numpy as np
 
@@ -39,12 +40,17 @@ def checked(f, c, cost, x):
     return cost
 
 
+with patch.object(L, "pfa_uflp_swapon", return_value=0), np.testing.assert_raises(MemoryError):
+    pfa.locate(np.ones(4, dtype=int), np.zeros((4, 1), dtype=int), num_steps=1)
+print("a failed swap allocation raised MemoryError")
+
+
 # the kernel's exactness: random flips; asymmetric, n != m, many tied costs
 rng = np.random.default_rng(5)
 for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
     f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
     P = anneal._Locate(f, c)
-    h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, 3, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
+    h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, P.cs, 3, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
     op, S = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64)
     refused = 0
     for t in range(flips):
@@ -60,8 +66,8 @@ for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
 for n, m, sets, steps in ((23, 31, 6, 2000), (40, 17, 6, 2000)):
     f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
     P = anneal._Locate(f, c)
-    h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, 4, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
-    L.pfa_uflp_swapon(h)
+    h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, P.cs, 4, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
+    assert L.pfa_uflp_swapon(h)
     pairs = swaps = 0
     for t in range(sets):
         o = (rng.random(n) < 0.5).astype(np.uint8); o[rng.integers(n)] = 1
@@ -162,7 +168,8 @@ print("determinism: the same seed twice equal; two threads equal to their sequen
 r = np.random.default_rng(3); fk, ck = r.integers(50, 400, 90), r.integers(0, 1000, (90, 110))
 P = anneal._Locate(fk, ck)
 for s in range(5):
-    h = L.pfa_uflp_new(P.n, P.m, P.f, P.c, P.ord, s, anneal.UFLP_TMIN, anneal.UFLP_TMAX); L.pfa_uflp_swapon(h)
+    h = L.pfa_uflp_new(P.n, P.m, P.f, P.c, P.ord, P.cs, s, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
+    assert L.pfa_uflp_swapon(h)
     o0 = np.zeros(P.n, np.uint8); S = np.zeros(P.n, np.int64); L.pfa_uflp_state(h, o0, S)
     for kmin, kmax in ((7, 13), (0, 0), (1, 3)):
         L.pfa_uflp_load(h, o0); w0 = L.pfa_uflp_work(h)
@@ -207,8 +214,8 @@ for label, f_, c_, want in (("one facility, one city", [5], [[7]], 12),
 # open swap (many open, so the gate admits it); a default run's cost recounted
 def sparse_step(P, o):
     """one step's cost from o, and the cost of the best move by every flip's and every swap's change"""
-    h = L.pfa_uflp_new(P.n, P.m, P.f, P.c, P.ord, 7, 5, 15)
-    L.pfa_uflp_swapon(h)
+    h = L.pfa_uflp_new(P.n, P.m, P.f, P.c, P.ord, P.cs, 7, 5, 15)
+    assert L.pfa_uflp_swapon(h)
     L.pfa_uflp_load(h, o)
     op, S = np.zeros(P.n, dtype=np.uint8), np.zeros(P.n, dtype=np.int64)
     L.pfa_uflp_state(h, op, S)
@@ -267,7 +274,8 @@ ng, nt = ctypes.c_int(), ctypes.c_int()
 for t in range(200):   # the fold: a takes b's lower groups; exact, so never above a, nor above b
     n, m = int(rng.integers(2, 40)), int(rng.integers(1, 60))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = A._Locate(f, c); h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, t, A.UFLP_TMIN, A.UFLP_TMAX); L.pfa_uflp_swapon(h)
+    P = A._Locate(f, c); h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
+    assert L.pfa_uflp_swapon(h)
     a, g = (rng.random((2, n)) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = g[rng.integers(n)] = 1
     L.pfa_uflp_load(h, a); x = np.zeros(n, dtype=np.uint8)
     d = L.pfa_uflp_fold(h, g.ctypes.data, ctypes.byref(ng), ctypes.byref(nt))
@@ -289,7 +297,8 @@ print(f"runs: locate {a1[0]} with {len(b['lanes'])} lanes, twice equal; pmedian 
 for t in range(100):
     n, m = int(rng.integers(2, 30)), int(rng.integers(1, 50))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = A._Locate(f, c); h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, t, A.UFLP_TMIN, A.UFLP_TMAX); L.pfa_uflp_swapon(h)
+    P = A._Locate(f, c); h = L.pfa_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
+    assert L.pfa_uflp_swapon(h)
     a = (rng.random(n) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = 1; k = int(a.sum())
     v = low = L.pfa_uflp_wstart(h, a.ctypes.data, -1, int(rng.integers(-1, n)))   # target -1: the slices never end early
     x, S = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64)

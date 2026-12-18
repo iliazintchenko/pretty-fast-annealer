@@ -812,11 +812,11 @@ for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i3
           ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
 _bind("tt", ("clock", [_V, _D, _D], None))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
-_lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, seed, tenure
+_lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, cs, seed, tenure
 _lib.pfa_uflp_new.restype = _V
 _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V, _u8n, _i64]), ("flip", [_V, _I], _I),
       ("slice", [_V, _L], _L),
-      ("swapon", [_V]),   # the swap on a locate walk; for the tests, a swap's delta and a load
+      ("swapon", [_V], _I),   # allocate swap terms, returning 0 on allocation failure
       ("sdelta", [_V, _I, _I], _L), ("load", [_V, _u8n]),
       ("kick", [_V, _I, _I], _I),   # locate's kick move: kmin, kmax; L returned
       ("descend", [_V, _I, _I], _L), ("resume", [_V, _I, _I], _L),   # the descent after a kick: stall, cap; a cut one resumed
@@ -827,7 +827,7 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("relink", [_V, _V], _L),   # path relinking toward b
       ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
-_bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
+_bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
       ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
 # the p-center (pcenter.c): setcover_swap.c's exchange at p columns on the decision version, the radius lowered at each cover
 _lib.pfa_pcen_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_uint64]   # n, m, R, ordU, ordF, p, lb, seed

@@ -36,8 +36,8 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     closed, then swaps only on a weighted cost in which each city's uncovered part (its cost above its cheapest plus
     the least opening cost) counts its weight times, every uncovered city's weight up by one after each step; a state
     below the best is the new best and the walk starts over from it; after UFLP_WSTALL x n x m work without a lower
-    unweighted cost it starts over from the best with a random open facility closed. The extra takes 8 n^2 bytes a
-    walk, up to LOOP_TABLE walks.
+    unweighted cost it starts over from the best with a random open facility closed. The extra uses one row of n
+    terms per facility serving a city, at most min(n, m) rows, and a common zero row for the rest.
     Where 2 m n < closed x open^2, the best swap is read from the best opening plus the best closing
     and the pairs the extra names (each city's list up to its second-nearest), as Resende and Werneck's sparse extra.
     It runs under the one loop in lanes: a fresh walk (own seed, random open set) opens when the newest has gone as
@@ -68,9 +68,9 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     The p-median: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the cost of serving user j from facility
     i, every value an integer below 2^31. Exactly p facilities are open (1 <= p < n), each user is served by its
     cheapest open facility, and the serving costs are minimised.
-    The state is locate's plus Resende and Werneck's extra(fi, fr), an n x n array (8 n^2 bytes a walk), so a swap's
-    change of cost (fi in, fr out) is read in O(1). The move is a swap tabu search in the family of Mladenovic, Moreno
-    and Moreno-Vega's, with Resende and Werneck's two tabu lists: each step the best non-tabu closed x open pair, or a
+    The state keeps locate's swap terms for at most min(p + 1, m) facilities serving users, including the incoming
+    facility during a swap. Each swap's change of cost is read in O(1). The swap tabu search follows Mladenovic, Moreno
+    and Moreno-Vega with Resende and Werneck's two tabu lists: each step the best non-tabu closed x open pair, or a
     tabu one that beats the walk's best (the best pair if none is admissible); both facilities tabu for a tenure
     uniform in [PMED_TMIN, PMED_TMAX], from a random p-subset. Lanes, num_steps (pairs evaluated, users visited,
     sorted-list entries walked), cpu_limit, seed and target are as in locate.
@@ -131,8 +131,8 @@ def _offer(elite, size, c, s):
 
 
 class _Locate:
-    """A facility location problem as the kernel takes it: the opening costs f and the costs c (row i facility i,
-    flattened) as int32, and ord, each city's facilities sorted by cost (stable: ties by index), city by city."""
+    """All walks share opening costs f, facility-major costs c and city-major lists of facilities ord and
+    costs cs in increasing cost order, ties by facility index."""
 
     def __init__(self, open_costs, costs):
         f, c = np.asarray(open_costs), np.asarray(costs)
@@ -144,16 +144,19 @@ class _Locate:
             raise ValueError("open_costs and costs must be non-negative and below 2^31")
         self.n, self.m = c.shape
         self.f = np.ascontiguousarray(f, dtype=np.int32)
-        self.c = np.ascontiguousarray(c.ravel(), dtype=np.int32)
-        self.ord = np.ascontiguousarray(np.argsort(c, axis=0, kind="stable").T.ravel(), dtype=np.int32)
-        self.C = c.astype(np.int64)
+        c = np.ascontiguousarray(c, dtype=np.int32)
+        self.c = c.ravel()
+        order = np.ascontiguousarray(np.argsort(c.T, axis=1, kind="stable"), dtype=np.int32)
+        self.ord = order.ravel()
+        self.cs = np.take_along_axis(c.T, order, axis=1).ravel()
 
     def cost(self, x):
         """the cost of the open set x (one 0/1 per facility), recomputed"""
         idx = np.flatnonzero(x)
         if len(idx) == 0:
             raise RuntimeError("no facility open")
-        return int(self.f[idx].astype(np.int64).sum() + self.C[idx].min(axis=0).sum())
+        service = self.c.reshape(self.n, self.m)[idx].min(axis=0)
+        return int(self.f[idx].sum(dtype=np.int64) + service.sum(dtype=np.int64))
 
     def run(self, num_steps, seed, cpu_limit, target, *, p, t0):
         """The tabu search under the one loop in lanes, until num_steps counted work over all lanes, cpu_limit seconds of
@@ -169,10 +172,20 @@ class _Locate:
         special = {} if p else {0: lambda: folder(), 1: lambda: kicker()}   # locate: the fold move, then the kick move
         live = _Live()
 
+        def new_walk(k):
+            args = n, m, self.f, self.c, self.ord, self.cs, int(seed) + (int(k) << 32)
+            h = (_lib.pfa_pmed_new(*args, p, PMED_TMIN, PMED_TMAX) if p else
+                 _lib.pfa_uflp_new(*args, UFLP_TMIN, UFLP_TMAX))
+            if not h:
+                raise MemoryError("cannot allocate a facility location walk")
+            hs.append(h)
+            if not p and not _lib.pfa_uflp_swapon(h):
+                raise MemoryError("cannot allocate facility swap terms")
+            return h
+
         def folder():   # the fold move: new local optima offered to an elite, each combined with a member; pairs of members combined
-            h = _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (7 << 32), UFLP_TMIN, UFLP_TMAX)
-            _lib.pfa_uflp_swapon(h)
-            hs.append(h); owns.append(np.inf)
+            h = new_walk(7)
+            owns.append(np.inf)
             i, elite, rr, opened = len(owns) - 1, [], np.random.default_rng([int(seed), 7]), []
             ng, nt = ctypes.c_int(), ctypes.c_int()
 
@@ -250,10 +263,8 @@ class _Locate:
             return [_Move(go, cut=True, own=lambda: owns[i])]
 
         def kicker():   # the kick move: from the run's best, kicks and descents, alternated by work with the weighted walk
-            h, hw = (_lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (q << 32), UFLP_TMIN, UFLP_TMAX) for q in (3, 5))
-            for g in (h, hw):
-                _lib.pfa_uflp_swapon(g)
-            hs.extend((h, hw)); owns.append(np.inf)
+            h, hw = new_walk(3), new_walk(5)
+            owns.append(np.inf)
             i, ref, S = len(owns) - 1, [np.inf, np.inf, 0], np.zeros(n, dtype=np.int64)   # the walk's best, its least, the work then
             rng_w = np.random.default_rng([int(seed), 5])
 
@@ -297,11 +308,8 @@ class _Locate:
             return [_Move(go, cut=True, own=lambda: owns[i])]
 
         def walk(k):   # a walk of seed + k * 2^32
-            h = (_lib.pfa_pmed_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), p, PMED_TMIN, PMED_TMAX) if p else
-                 _lib.pfa_uflp_new(n, m, self.f, self.c, self.ord, int(seed) + (int(k) << 32), UFLP_TMIN, UFLP_TMAX))
-            if not p:
-                _lib.pfa_uflp_swapon(h)
-            hs.append(h); owns.append(np.inf)
+            h = new_walk(k)
+            owns.append(np.inf)
             i = len(owns) - 1
 
             def go(e, x, rng, left):   # tabu steps for `left` counted work (a step is never cut)

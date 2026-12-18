@@ -5,6 +5,8 @@ Usage: PYTHONPATH=. python tests/test_pmedian.py"""
 import ctypes
 import itertools
 import os
+import resource
+import sys
 import threading
 import time
 
@@ -44,12 +46,27 @@ def optimum(c, p):
     return min(int(c[list(s)].min(axis=0).sum()) for s in itertools.combinations(range(c.shape[0]), p))
 
 
+def test_swap_storage():
+    # With one user the swap row follows its sole serving facility through thousands of tied swaps.
+    n = 3072
+    c = np.zeros((n, 1), np.int32)
+    pfa.pmedian(c, 1, num_steps=1)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    cost, x = pfa.pmedian(c, 1, num_steps=7 * n * n)
+    growth = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) * (1 if sys.platform == "darwin" else 1024)
+    assert checked(c, 1, cost, x) == 0
+    assert growth < 32 << 20, f"one user raised peak resident storage by {growth} bytes"
+    print(f"{n} facilities, one user, peak resident growth {growth} bytes")
+
+
+test_swap_storage()
+
 # the kernel's exactness: random swaps, then walk slices; asymmetric, n != m, many tied costs
 rng = np.random.default_rng(5)
 for n, m, p, swaps in ((23, 31, 6, 1500), (40, 17, 13, 1500)):
     c = rng.integers(0, 9, (n, m))
     P = anneal._Locate(np.zeros(n, dtype=np.int64), c)
-    h = L.pfa_pmed_new(n, m, P.f, P.c, P.ord, 3, p, anneal.PMED_TMIN, anneal.PMED_TMAX)
+    h = L.pfa_pmed_new(n, m, P.f, P.c, P.ord, P.cs, 3, p, anneal.PMED_TMIN, anneal.PMED_TMAX)
     op, S, X, dl = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64), np.zeros(n * n, dtype=np.int64), ctypes.c_long(0)
 
     def same():
