@@ -112,6 +112,7 @@ static void tree_levels(Tree *t) {
 // offset in their class and the class.
 typedef struct { double *w, *mx, *x; int *at, tick; long *set; int *setc; long nset; } Forest;
 #define SS_LV (SUMS_LEVELS + 1)   // the levels of a class at most (a count is an int: below 8^11)
+typedef struct { int size, levels; long start[SS_LV]; } SSShape;
 
 static inline double tree_total(const Tree *t) { return sums_8(t->s.w[t->s.top]); }
 static inline double tree_max(const Tree *t) { return max8(t->mx[t->s.top]); }
@@ -139,8 +140,8 @@ static inline double ss_w(double beta, double x, double x0) {
 
 typedef struct {
     int n, q, lP;                           // variables, values, the largest class size 8^lP
-    long *off, *top; int *lc;               // per class its first leaf, its sum's entry and its level l
-    long *lvo;                              // per value, the start of each level in the block of a class of its count
+    long *off, *top;                        // per class its first leaf and its sum's entry
+    const SSShape **shape;                  // tree layout shared by classes with the same source value
     const int64_t *ptr; const int *idx; const double *val; const int *pid;   // A, and the pair of each entry
     const int *pr, *ps; int np;             // the coupled pairs, r < s
     const double *B; double *kappa;
@@ -184,13 +185,13 @@ static inline long ss_leaf(const SS *S, int w, int b) {
 }
 static inline double ss_Z(const SS *S, int c) { return S->L.w[S->top[c]]; }    // class sum
 static inline double ss_M(const SS *S, int c) { return S->L.mx[S->top[c]]; }   // its largest x
-static inline const long *ss_lv(const SS *S, int c) { return S->lvo + (long)ss_src(S, c) * SS_LV; }
-static inline long ss_size(const SS *S, int c) { return S->count[ss_src(S, c)] > 0 ? S->count[ss_src(S, c)] : 1; }   // leaves
+static inline long ss_size(const SS *S, int c) { return S->shape[c]->size; }
 static long ss_walk(const SS *S, int c, double r) {   // the leaf of class c that r, in [0, its sum), falls in
-    if (S->lc[c] < S->lP && !(r < ss_Z(S, c))) r = 0.0;
-    const long *lv = ss_lv(S, c);
+    const SSShape *shape = S->shape[c];
+    if (shape->levels < S->lP && !(r < ss_Z(S, c))) r = 0.0;
+    const long *lv = shape->start;
     long j = 0;
-    for (int l = S->lc[c]; l > 0; l--) {   // as tree_walk, within the class's block
+    for (int l = shape->levels; l > 0; l--) {   // as tree_walk, within the class's block
         const double *w = S->L.w + S->off[c] + lv[l - 1] + 8 * j;
         int k = 0, last = 0;
         for (; k < 8; k++) {
@@ -221,8 +222,9 @@ static void forest_flush(SS *S) {
         long kept = 0;
         for (long i = 0; i < m; i++) {
             const int c = cl[i];
-            if (S->lc[c] < l) continue;
-            const long *lv = ss_lv(S, c), p = j[i] >> 3, e = S->off[c] + lv[l] + p, b = S->off[c] + lv[l - 1] + 8 * p;
+            const SSShape *shape = S->shape[c];
+            if (shape->levels < l) continue;
+            const long p = j[i] >> 3, e = S->off[c] + shape->start[l] + p, b = S->off[c] + shape->start[l - 1] + 8 * p;
             if (f->at[e] == f->tick) continue;
             f->at[e] = f->tick;
             j[kept] = p; cl[kept++] = c;
@@ -236,9 +238,9 @@ static void forest_flush(SS *S) {
 // All entries above the leaves, after the leaves were set directly; the padding's stay 0 and -inf.
 static void forest_levels(SS *S) {
     for (int c = 0; c < S->q * (S->q - 1); c++) {
-        const long *lv = ss_lv(S, c), o = S->off[c];
+        const long *lv = S->shape[c]->start, o = S->off[c];
         long m = ss_size(S, c);
-        for (int l = 1; l <= S->lc[c]; l++) {
+        for (int l = 1; l <= S->shape[c]->levels; l++) {
             m = (m + 7) >> 3;   // the entries of level l over a leaf
             for (long p = 0; p < m; p++) {
                 const long b = o + lv[l - 1] + 8 * p;
@@ -730,30 +732,30 @@ static void ss_open(SS *Sp, const int64_t *ptr, const int *idx, const double *va
         for (int64_t e = ptr[v]; e < ptr[v + 1]; e++)
             if (S.x[idx[e]] != S.x[v]) S.cut[S.cptr[v] + (e - ptr[v]) / 64] |= 1ULL << ((e - ptr[v]) & 63);
     for (int t = n - 1; t >= 0; t--) S.start[val_pos[t]] = t;
-    int cmax = 0;
-    for (int v = 0; v < q; v++) if (S.count[v] > cmax) cmax = S.count[v];
-    for (long P = 1; P < cmax; P *= 8) S.lP++;
     const int nc = q * (q - 1);
-    S.off = ws_take(w, sizeof(long) * nc, 0); S.lc = ws_take(w, sizeof(int) * nc, 0);
-    for (int c = 0; c < nc; c++) {
-        S.lc[c] = 0;
-        for (long P = 1; P < S.count[ss_src(&S, c)]; P *= 8) S.lc[c]++;
-    }
-    S.lvo = ws_take(w, sizeof(long) * q * SS_LV, 0);   // a class's levels: m leaves, then per level the sums of
-    long *bsize = ws_take(w, sizeof(long) * q, 0);       // the groups of 8 below, whole groups of 8 below the top
+    SSShape *shapes = ws_take(w, sizeof(*shapes) * q, 0);
     for (int a = 0; a < q; a++) {
-        long m = S.count[a] > 0 ? S.count[a] : 1, at = 0; int l = 0;
-        for (long P = 1; P < m; P *= 8) l++;
-        for (int k = 0; k < l; k++) { S.lvo[(long)a * SS_LV + k] = at; at += (m + 7) & ~7L; m = (m + 7) >> 3; }
-        S.lvo[(long)a * SS_LV + l] = at; bsize[a] = at + 1;
+        SSShape *s = shapes + a;
+        s->size = S.count[a] > 0 ? S.count[a] : 1;
+        s->levels = 0; s->start[0] = 0;
+        for (long m = s->size; m > 1; m = (m + 7) >> 3) {
+            int l = s->levels++;
+            s->start[l + 1] = s->start[l] + ((m + 7) & ~7L);
+        }
+        if (s->levels > S.lP) S.lP = s->levels;
     }
+    S.shape = ws_take(w, sizeof(*S.shape) * nc, 0);
+    S.off = ws_take(w, sizeof(long) * nc, 0);
     S.top = ws_take(w, sizeof(long) * nc, 0);
     long nL = 0, nleaf = 1;
-    for (int c = 0; c < nc; c++)
-        if (S.count[ss_src(&S, c)] > 0) {
-            S.off[c] = nL; S.top[c] = nL + S.lvo[(long)ss_src(&S, c) * SS_LV + S.lc[c]];
-            nL += bsize[ss_src(&S, c)]; nleaf += S.count[ss_src(&S, c)];
+    for (int c = 0; c < nc; c++) {
+        int a = ss_src(&S, c);
+        const SSShape *s = S.shape[c] = shapes + a;
+        if (S.count[a] > 0) {
+            S.off[c] = nL; S.top[c] = nL + s->start[s->levels];
+            nL = S.top[c] + 1; nleaf += s->size;
         }
+    }
     for (int c = 0; c < nc; c++)   // the classes of the values of count 0: the last entry, one leaf
         if (S.count[ss_src(&S, c)] == 0) S.off[c] = S.top[c] = nL;
     nL++;
