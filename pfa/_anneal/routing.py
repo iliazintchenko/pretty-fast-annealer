@@ -2293,9 +2293,34 @@ class _Arcs(_Routes):
     """carp()'s problem as route()'s kernel sees it: customers 0 .. nc - 1 the required edges, the distances between
     oriented customers (2c + o, the depot c = 0, the customers from 1; o = 1 the edge's second end first) in D."""
 
-    def __init__(self, edges, demands, capacity, depot=0):
-        from scipy.sparse import coo_matrix
+    @staticmethod
+    def _distances(ends, costs, req, depot):
+        """Only the depot and service endpoints start paths. Other vertices can occur inside a path."""
+        from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import shortest_path
+        nodes, index = np.unique(np.r_[depot, ends.ravel()], return_inverse=True)
+        pairs = index[1:].reshape(-1, 2)
+        # Store each undirected pair once, at the cheapest parallel edge's cost. Zero denotes no link.
+        uv, group = np.unique(np.sort(pairs, axis=1), axis=0, return_inverse=True)
+        w = np.full(len(uv), np.inf)
+        np.minimum.at(w, group.ravel(), costs)
+        present = (w != 0) & (w != np.inf)
+        u, v = uv[present].T
+        graph = csr_matrix((w[present], (u, v)), shape=(len(nodes), len(nodes)))
+        tail = np.r_[index[0], index[0], pairs[req].ravel()]
+        head = tail.reshape(-1, 2)[:, ::-1].ravel()
+        D = np.empty((len(head), len(tail)))
+        sources = np.unique(head)
+        rows = max(1, (1 << 20) // len(nodes))   # bound the temporary paths through transit vertices
+        for i in range(0, len(sources), rows):
+            block = sources[i:i + rows]
+            paths = shortest_path(graph, method="D", directed=False, indices=block)
+            for j, v in enumerate(block):
+                D[head == v] = paths[j, tail]
+            del paths
+        return D
+
+    def __init__(self, edges, demands, capacity, depot=0):
         edges = np.asarray(edges, dtype=np.float64)
         demands = _whole(demands)
         if edges.ndim != 2 or edges.shape[1] != 3 or len(demands) != len(edges) or (edges[:, 2] < 0).any():
@@ -2303,16 +2328,9 @@ class _Arcs(_Routes):
         req = np.flatnonzero(demands > 0)
         if len(req) < 3 or (demands[req] > capacity).any():
             raise ValueError("at least three required edges, each demand at most the capacity")
-        u, v = edges[:, 0].astype(np.int64), edges[:, 1].astype(np.int64)
-        nv = int(max(u.max(), v.max(), depot)) + 1
-        w = np.full((nv, nv), np.inf)
-        np.minimum.at(w, (u, v), edges[:, 2]); np.minimum.at(w, (v, u), edges[:, 2])
-        w[np.isinf(w)] = 0
-        self.SP = SP = shortest_path(coo_matrix(w).tocsr(), method="D", directed=False)
+        ends = edges[:, :2].astype(np.int64)
         nc = len(req)
-        self.req, self.ends = req, np.stack([u[req], v[req]], 1)
-        tail = np.concatenate([[depot, depot], np.stack([u[req], v[req]], 1).reshape(-1)])   # by oriented customer 2c + o
-        head = np.concatenate([[depot, depot], np.stack([v[req], u[req]], 1).reshape(-1)])
+        self.ends = ends[req]
         self.service = float(edges[req, 2].sum())
         self.nc, self.Q, self.round_mode = nc, int(capacity), 0
         self.m = m = max(int(np.ceil(ROUTE_FLEET * demands[req].sum() / capacity)) + 3,
@@ -2320,7 +2338,7 @@ class _Arcs(_Routes):
         self.tw = self.itw = None
         self.x = np.zeros(nc + m); self.y = np.zeros(nc + m)
         self.demand = np.ascontiguousarray(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]).astype(np.int32))
-        self.D = np.ascontiguousarray(SP[head[:, None], tail[None, :]])
+        self.D = self._distances(ends, edges[:, 2], req, depot)
         self.D16 = None
         self.K = K = min(ROUTE_CANDIDATES, nc - 1)
         prox = self.D[2:, 2:].reshape(nc, 2, nc, 2).min(axis=(1, 3))   # the shortest path between any ends

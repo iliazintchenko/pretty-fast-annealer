@@ -3,8 +3,10 @@ from scratch is the kernel's, and it is the optimum found by enumeration (every 
 routes and oriented exactly); a seed gives the same routes. No data. Usage: PYTHONPATH=. python tests/test_carp.py"""
 import itertools
 import os
+from unittest.mock import patch
 
 import numpy as np
+from scipy.sparse import csgraph
 
 import pfa
 from pfa import anneal
@@ -68,6 +70,26 @@ def recount(routes, E, dem, cap, W):
         assert load <= cap, (r, load, cap)
     assert len(served) == len(req) and set(served) == set(req)
     return cost
+
+
+def check_transit():
+    # A unit path with a longer parallel edge. The depot lies between two services.
+    i = np.arange(1280)
+    E = np.vstack([np.column_stack([i + 1, i, np.ones(len(i))]), [42, 43, 7]])
+    dem = np.zeros(len(E), dtype=int)
+    dem[::3] = 1
+    depot = 77
+    with patch.object(csgraph, "shortest_path", wraps=csgraph.shortest_path) as paths:
+        p = anneal._Arcs(E, dem, 20, depot)
+    starts = np.r_[depot, depot, E[dem > 0, :2].ravel()]
+    ends = np.r_[depot, depot, E[dem > 0, 1::-1].ravel()]
+    assert np.array_equal(p.D, np.abs(ends[:, None] - starts))
+    sources = [v for call in paths.call_args_list for v in call.kwargs.get("indices", ())]
+    assert sorted(sources) == sorted(set(ends)), "each service endpoint and the depot must start just one path search"
+
+
+check_transit()
+print("oriented distances through transit vertices match the unit path with one search per terminal")
 
 
 cases = 0
