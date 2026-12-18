@@ -175,50 +175,6 @@ static int osp_critical(const Fj *F, int *path, uint64_t *rng) {
     return len;
 }
 
-// fjsp.c's reassignment carried to both orders: a critical operation x taken out of its machine's and its job's order,
-// the heads and tails of what is left by one pass, then the pair of places (one in each order) whose path through x is
-// shortest, among those that cannot close a cycle (each new successor ending after each new predecessor's head). With x
-// out, the makespan after the move is exact: the longer of what is left and the path through x. Appends the moves
-// (machine part in moves, job part in two), returns their count; the state is unchanged on return.
-static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove *two, uint64_t *rng) {
-    Fj *F = O->F, *T = O->T;
-    const int n = O->n, m = O->m, N = O->N;
-    int nm = 0;
-    for (int c = 0; c < plen; c++) {
-        const int x = path[c], k = F->mach[x], j = T->mach[x], pm0 = F->pos[x], pj0 = T->pos[x];
-        int *sm = F->seq[k], *sj = T->seq[j];
-        memmove(sm + pm0, sm + pm0 + 1, sizeof(int) * (n - pm0 - 1)); F->cnt[k]--;
-        memmove(sj + pj0, sj + pj0 + 1, sizeof(int) * (m - pj0 - 1)); T->cnt[j]--;
-        fj_reindex(F, k); fj_reindex(T, j); F->mp[x] = F->ms[x] = F->jp[x] = F->js[x] = -1;
-        F->last[j] = sj[m - 2];
-        if (fj_eval(F)) {
-            int rest = 0;
-            for (int o = 0; o < N; o++) if (o != x) { int e = F->r[o] + F->dur[o] + F->q[o]; if (e > rest) rest = e; }
-            int best = -1, bm = 0, bj = 0, ties = 0;
-            for (int a = 0; a < n; a++) {
-                const int am = a ? sm[a - 1] : -1, bmo = a < n - 1 ? sm[a] : -1;
-                for (int b = 0; b < m; b++) {
-                    if (a == pm0 && b == pj0) continue;
-                    const int aj = b ? sj[b - 1] : -1, bjo = b < m - 1 ? sj[b] : -1;
-                    if (am >= 0 && bjo >= 0 && !(fj_end(F, bjo) > F->r[am])) continue;
-                    if (aj >= 0 && bmo >= 0 && !(fj_end(F, bmo) > F->r[aj])) continue;
-                    int h1 = fj_end(F, am), h2 = fj_end(F, aj), q1 = fj_tail(F, bmo), q2 = fj_tail(F, bjo);
-                    int len = (h1 > h2 ? h1 : h2) + F->dur[x] + (q1 > q2 ? q1 : q2);
-                    if (best < 0 || len < best) { best = len; bm = a; bj = b; ties = 1; }
-                    else if (len == best && rng_below(rng, ++ties) == 0) { bm = a; bj = b; }
-                }
-            }
-            *F->work += SHOP_C_OK * (uint64_t)n * m / 4 + (uint64_t)N;
-            if (best >= 0) { two[nm] = (FjMove){x, j, bj, 0}; moves[nm++] = (FjMove){x, k, bm, best > rest ? best : rest}; }
-        }
-        memmove(sm + pm0 + 1, sm + pm0, sizeof(int) * (n - 1 - pm0)); sm[pm0] = x; F->cnt[k]++;
-        memmove(sj + pj0 + 1, sj + pj0, sizeof(int) * (m - 1 - pj0)); sj[pj0] = x; T->cnt[j]++;
-        fj_reindex(F, k); fj_reindex(T, j); osp_last(O, j);
-    }
-    fj_eval(F);
-    return nm;
-}
-
 // One operation taken out of both its orders (its links cut), or put back at position a on its machine, b in its job.
 static void osp_take(Osp *O, int x) {
     Fj *F = O->F, *T = O->T;
@@ -235,6 +191,44 @@ static void osp_put(Osp *O, int x, int a, int b) {
     memmove(sm + a + 1, sm + a, sizeof(int) * (F->cnt[k] - a)); sm[a] = x; F->cnt[k]++;
     memmove(sj + b + 1, sj + b, sizeof(int) * (T->cnt[j] - b)); sj[b] = x; T->cnt[j]++;
     fj_reindex(F, k); fj_reindex(T, j);
+}
+
+// fjsp.c's reassignment carried to both orders: a critical operation x taken out of its machine's and its job's order,
+// the heads and tails of what is left by one pass, then the pair of places (one in each order) whose path through x is
+// shortest, among those that cannot close a cycle (each new successor ending after each new predecessor's head). With x
+// out, the makespan after the move is exact: the longer of what is left and the path through x. Appends the moves
+// (machine part in moves, job part in two), returns their count; the state is unchanged on return.
+static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove *two, uint64_t *rng) {
+    Fj *F = O->F, *T = O->T;
+    const int n = O->n, m = O->m, N = O->N;
+    int nm = 0;
+    for (int c = 0; c < plen; c++) {
+        const int x = path[c], k = F->mach[x], j = T->mach[x], pm0 = F->pos[x], pj0 = T->pos[x];
+        int *sm = F->seq[k], *sj = T->seq[j];
+        osp_take(O, x);
+        if (fj_eval(F)) {
+            int best = -1, bm = 0, bj = 0, ties = 0;
+            for (int a = 0; a < n; a++) {
+                const int am = a ? sm[a - 1] : -1, bmo = a < n - 1 ? sm[a] : -1;
+                for (int b = 0; b < m; b++) {
+                    if (a == pm0 && b == pj0) continue;
+                    const int aj = b ? sj[b - 1] : -1, bjo = b < m - 1 ? sj[b] : -1;
+                    if (am >= 0 && bjo >= 0 && !(fj_end(F, bjo) > F->r[am])) continue;
+                    if (aj >= 0 && bmo >= 0 && !(fj_end(F, bmo) > F->r[aj])) continue;
+                    int h1 = fj_end(F, am), h2 = fj_end(F, aj), q1 = fj_tail(F, bmo), q2 = fj_tail(F, bjo);
+                    int len = (h1 > h2 ? h1 : h2) + F->dur[x] + (q1 > q2 ? q1 : q2);
+                    if (best < 0 || len < best) { best = len; bm = a; bj = b; ties = 1; }
+                    else if (len == best && rng_below(rng, ++ties) == 0) { bm = a; bj = b; }
+                }
+            }
+            *F->work += SHOP_C_OK * (uint64_t)n * m / 4 + (uint64_t)N;
+            // The isolated x contributes only its duration to cmax, already included in every insertion.
+            if (best >= 0) { two[nm] = (FjMove){x, j, bj, 0}; moves[nm++] = (FjMove){x, k, bm, best > F->cmax ? best : F->cmax}; }
+        }
+        osp_put(O, x, pm0, pj0);
+    }
+    fj_eval(F);
+    return nm;
 }
 
 // The region move: k operations taken out of both their orders and put back by a depth-first branch and bound over
