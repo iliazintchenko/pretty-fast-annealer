@@ -833,10 +833,11 @@ _lib.pfa_rf_price.restype = _I   # relax-and-fix pricing: m, sizes, prices, copi
                                  # work; the CPU end (0: none; -1 returned once reached)
 _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
 # course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
-for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32])):
+for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32, _f64])):
     _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
           ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
 _bind("tt", ("clock", [_V, _D, _D], None))
+_bind("ex", ("clock", [_V, _D, _D], None), ("kwork", [_V, _D], None))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, cs, seed, tenure
 _lib.pfa_uflp_new.restype = _V

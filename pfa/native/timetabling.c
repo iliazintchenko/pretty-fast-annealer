@@ -2,7 +2,9 @@
 // constraints): the walk's state, its annealing in cycles (T0 -> T1 geometrically over a cycle's work, the cycle's
 // length doubling; T1 at most TC_END of the light rise (the lower tenth of the rises moves offer, never below the
 // smallest), so a cycle ends as a descent on the lightest term; a later cycle starts from the walk's best at TR, or
-// from its fold with another state; a timed walk instead runs one cycle, T0 -> T1 over a span of process CPU), its
+// from its fold with another state; a timed walk instead runs one cycle, T0 -> T1 over a span of process CPU, faster
+// while more than a set share of the priced moves are accepted and started over from its best when stalled, where a
+// class sets these), its
 // books, best, slice and fold; and, for the classes whose items take a (period, room), the unassigned items, the move's
 // log and its undo, and the Kempe chain between two periods and its swap. A class's state begins with a Tc and sets its
 // hooks.
@@ -31,6 +33,12 @@ struct Tc {
     double low, light;                   // the smallest rise a move has offered; the rises' TC_Q quantile
     long cyc_len, cyc_at;                // this cycle's length and the work into it
     double clk0, clk1;                   // a timed walk's one cycle: its span in process CPU (clk1 0: cycles by work)
+    double mixw; long wm[2], nm[2];      // move2's share of the counted work (0: mix is its share of the draws), the
+                                         // work and count of each kind
+    double ratio, f, ft; long priced, pri0, acc0;   // a timed walk's cooling sped up where more than ratio of the
+                                         // priced moves are accepted (0: none): its share f of the cycle at CPU ft
+    double reheat, bt;                   // a timed walk starts over from its best at this temperature (in the unit)
+                                         // once stalled (0: never); the CPU of its last new best
     uint64_t rng;
     long work, moves, accepted, folds, fold_falls, cycles;
     // the run's end (common.c's cap): the count a slice may reach (LONG_MAX outside one) and whether a unit was refused
@@ -111,11 +119,13 @@ static void tc_undo(Tc *W) {
 // the state is the walk's best when ok and its energy e is below it
 static void tc_keep(Tc *W, int ok, long e) {
     if (!ok || e >= W->beste) return;
+    if (W->reheat > 0) W->bt = cpu_now();
     W->beste = e; memcpy(W->bp, W->ps, sizeof(int) * W->n);
     if (W->rs) memcpy(W->br, W->rs, sizeof(int) * W->n);
 }
 
 static inline int tc_accept(Tc *W, double d) {
+    W->priced++;
     if (d <= 0) return 1;
     if (d < W->low) W->low = d;
     if (W->light == 0) W->light = d;
@@ -180,21 +190,45 @@ static void tc_step(Tc *W) {
         if (W->nun) W->eject(W, 50L * W->n);
     }
     if ((W->moves & 255) == 0) {
-        double T0 = (W->cycles ? W->TR : W->T0) * W->scale, T1 = fmin(W->T1 * W->scale, TC_END * fmax(W->low, W->light));
+        double T0 = (W->cycles ? (W->clk1 > 0 && W->reheat > 0 ? W->reheat : W->TR) : W->T0) * W->scale, T1 = fmin(W->T1 * W->scale, TC_END * fmax(W->low, W->light));
         double f = W->clk1 > 0 ? fmin(1.0, fmax(0.0, (cpu_now() - W->clk0) / (W->clk1 - W->clk0)))
                                : (double)W->cyc_at / W->cyc_len;
+        if (W->clk1 > 0 && W->reheat > 0 && W->temp < W->reheat * W->scale && W->bt > W->clk0) {   // below it, a walk with a
+            double t = cpu_now();   // new best in this cycle but none since for as long as the cycle took to it, and a
+            if (t - W->bt > fmax(W->bt - W->clk0, 0.05 * (W->clk1 - W->clk0)) && t < W->clk1) {   // twentieth of the span, starts over
+                if (!tc_fits(W, W->most_restore)) return;
+                W->restore(W); W->cycles++;
+                W->clk0 = W->ft = W->bt = t; W->f = 0;   // (bt = clk0: no new best yet in the new cycle)
+                T0 = W->reheat * W->scale; f = 0;
+            }
+        }
+        if (W->clk1 > 0 && W->ratio > 0) {   // the rest of the cycle spread over the CPU left, b times faster while a
+            double t = cpu_now(), b = 1.0;   // share a > ratio of the moves priced since accepted (b = a / ratio)
+            long dp = W->priced - W->pri0, da = W->accepted - W->acc0;
+            if (dp > 0 && da > W->ratio * dp) b = da / (W->ratio * dp);
+            if (t > W->ft) W->f = W->ft >= W->clk1 ? 1.0 : fmin(1.0, W->f + fmin(1.0, b * (t - W->ft) / (W->clk1 - W->ft)) * (1 - W->f));
+            W->ft = t; W->pri0 = W->priced; W->acc0 = W->accepted;
+            f = W->f;
+        }
         W->temp = T0 * pow(T1 / T0, f);
     }
     if (!tc_fits(W, 1 + W->most_move + (W->nun && ((W->moves + 1) & 63) == 0 ? W->most_round : 0))) return;
     long w0 = W->work;
     W->moves++; W->work++;
     if (W->nun && (W->moves & 63) == 0) W->eject(W, 1);
-    if (rng_unit(&W->rng) < W->mix) W->move2(W); else W->move(W);
+    int two = rng_unit(&W->rng) < W->mix;
+    long w1 = W->work;
+    if (two) W->move2(W); else W->move(W);
+    W->wm[two] += W->work - w1; W->nm[two]++;
+    if (W->mixw > 0 && (W->moves & 255) == 0 && W->nm[0] && W->nm[1]) {   // draws that give move2 mixw of the work
+        double a0 = (double)W->wm[0] / W->nm[0], a1 = (double)W->wm[1] / W->nm[1];
+        W->mix = W->mixw * a0 / (W->mixw * a0 + (1 - W->mixw) * a1);
+    }
     W->cyc_at += W->work - w0;
 }
 
 // a timed walk: one cycle cooling T0 -> T1 as the process CPU goes from t0 to t1
-static void tc_clock(Tc *W, double t0, double t1) { W->clk0 = t0; W->clk1 = t1; W->cyc_len = LONG_MAX; }
+static void tc_clock(Tc *W, double t0, double t1) { W->clk0 = W->ft = W->bt = t0; W->clk1 = t1; W->cyc_len = LONG_MAX; }
 
 // the walk for `left` work or to a best of zero, no step past the run's end (common.c's cap)
 static long tc_slice(Tc *W, long left) {

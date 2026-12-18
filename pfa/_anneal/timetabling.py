@@ -40,12 +40,17 @@ class _TtAssign(_Assign):
         self.pre, self.unit, self.n, self.data, self.params, self.unplaced, self.co = pre, unit, n, data, params, unplaced, co
         self.best, self.fold = _tt_best(pre, n), _tt_fold(pre)
 
+    held = None   # a walk made before the run (lane 0's first)
+
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the annealing and the fold
+        if k == 0 and self.held is not None:
+            h, self.held = self.held, None
+            return h
         t0, t1, tr, kempe, cycle = self.params
         if self.timed:
             h = getattr(_lib, f"pfa_{self.pre}_new")(*self.data, seed, *self.timed, tr, kempe, 1)
             start = _entry_t0()
-            _lib.pfa_tt_clock(h, start, start + cpu_limit)
+            getattr(_lib, f"pfa_{self.pre}_clock")(h, start, start + cpu_limit)
             return h
         horizon = min(int(num_steps), int(cpu_limit * self.unit)) if cpu_limit > 0 else int(num_steps)
         return getattr(_lib, f"pfa_{self.pre}_new")(*self.data, seed, t0, t1, tr, kempe, max(1, int(cycle * horizon)))
@@ -437,8 +442,28 @@ EX_T1 = 0.001           # of refused moves from the start; cold enough that the 
                         # penalties) settle under the heavy ones (two in a row) that set the unit
 EX_TR = 0.1             # a later cycle's start, from the walk's best; each cycle twice as long as the one before
 EX_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_steps, or cpu_limit in nominal seconds when less)
-EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
+EX_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods (EX_TKEMPE in the timed walk)
 EX_UNIT = 1e8           # counted work in the loop's nominal second
+EX_TT0 = 1.0            # under cpu_limit, where the budget allows at most EX_MANY moves an exam: one walk (no lanes, no
+EX_TT1 = 0.002          # fold), one cycle cooling from EX_TT0 to EX_TT1 (units of the mean rise) as the process CPU goes
+                        # from the call's start to the limit, its moves as below
+EX_TKEMPE = 0.05        # the timed walk's share of Kempe draws over its first slice;
+EX_KWORK = 0.3          # after its first slice the timed walk's Kempe draws are set, from the work each kind of move has
+                        # counted, to give Kempe chains this share of its counted work (a chain costs 1.6 exams on a sparse
+                        # instance and 18 on a dense one: a share of draws would starve one or the other)
+EX_SWAP = 0.5           # of its moves that are not Kempe chains, the share that exchange two exams' (period, room),
+EX_SHAKE = 0.1          # that exchange all the exams of two periods
+EX_ROOMS = 0.1          # and that move an exam to another room of its period (or exchange rooms with one there)
+EX_MANY = 4e6           # moves an exam the budget allows (the timed walk's rate over its first EX_PROBE work, times the
+                        # CPU limit, over the exams) beyond which the walks are the cycles and lanes. A FITTED threshold,
+                        # not derived: between the largest value where the timed walk led the lanes and the smallest where
+                        # the lanes led it on the benchmark instances; one-room instances whose only term is the period
+                        # spread can lose with the timed walk below it
+EX_PROBE = 2e7          # the timed walk's first slice, in counted work, that measures its rate
+EX_RATIO = 0.2          # where a share a > EX_RATIO of the priced moves is accepted, the timed walk cools a / EX_RATIO times
+                        # faster (EasyLocal's neighbors_accepted_ratio, CETT's 0.2, in CPU-timed form: an import)
+EX_REHEAT = 0.3         # below this temperature (in the unit), a timed walk stalled (no new best for as long as its cycle
+                        # took to its last one, and 1/20 of the span) starts over from its best at it, cooling to the limit
 
 
 @_clocked
@@ -458,12 +483,21 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     the n largest in the last k periods; the periods' and rooms' penalties of each exam. A walk starts greedily (groups of
     coinciding exams by falling degree, each at its period of least cost) and keeps every hard constraint; an exam that
     cannot be placed stays unassigned at a large weight and insert-and-eject places it. It anneals over a group to a
-    drawn period, an exam to a drawn room of its period and, with share EX_KEMPE, the Kempe chain between two periods (the
-    exams linked by a shared student or an exclusion change periods); temperatures in units of the mean rise of a
-    sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE). num_steps is the budget in
-    counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run
-    ends once the penalty reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict
-    when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
+    drawn period, an exam to a drawn room of its period and, with share EX_KEMPE, the Kempe chain between two
+    periods (the exams linked by a shared student or an exclusion change periods); temperatures in units of the mean
+    rise of a sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE). Under cpu_limit a timed walk
+    is made first and run for EX_PROBE work: where its rate times cpu_limit allows at most EX_MANY moves an exam it
+    is the run, one walk (no lanes, no fold) cooling once from EX_TT0 to EX_TT1 as the process CPU runs to the
+    limit, faster while many moves are accepted (EX_RATIO), starting over from its best at EX_REHEAT when it stalls,
+    whose moves add, with share EX_SWAP of the non-Kempe draws, two drawn exams exchanging their (period, room),
+    with share EX_SHAKE two drawn periods exchanging all their exams and with share EX_ROOMS an exam moving to a
+    drawn other room of its period, exchanging rooms with an exam there when it is full (CETT's swap, shake and room
+    swap, Van Bulck, Goossens, Schaerf, J Sched 2025: imports), Kempe chains EX_KWORK of its work; with more moves
+    an exam to spend, the cycles and lanes are the run (independent lanes then sample more basins than one longer
+    anneal). books also gets "many" under cpu_limit. num_steps is the budget in counted work over all lanes;
+    cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
+    reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict when given, gets
+    "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
     E = len(students)
     dur = np.ascontiguousarray(durations, dtype=np.int32)
@@ -536,7 +570,27 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     data = (E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, cap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
             g_of, g_off, g_mem, excl, large, w)
     goal = 0 if target is None else int(target)
-    c = _TtAssign("ex", EX_UNIT, E, data, (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), 1000000, co)
+    c = None
+    if cpu_limit > 0:   # the timed walk, kept when its first slice's rate says the budget is not many moves an exam
+        mv = np.array([EX_SWAP, EX_SHAKE, EX_ROOMS, EX_RATIO, EX_REHEAT], dtype=np.float64)
+        c = _TtAssign("ex", EX_UNIT, E, data + (mv,), (EX_T0, EX_T1, EX_TR, EX_TKEMPE, EX_CYCLE), 1000000, co)
+        c.timed, c.lanes, c.fold = (EX_TT0, EX_TT1), False, None
+        h = c.new(0, seed, num_steps, cpu_limit)
+        t1 = time.process_time()
+        _lib.pfa_ex_slice(h, int(EX_PROBE))
+        bk = np.zeros(7, dtype=np.int64)
+        _lib.pfa_ex_books(h, bk)
+        many = bk[0] / max(time.process_time() - t1, 1e-6) * cpu_limit / E
+        if books is not None:
+            books["many"] = many
+        if many <= EX_MANY:   # from here its Kempe draws follow their work (the probe's rate was at EX_TKEMPE)
+            _lib.pfa_ex_kwork(h, EX_KWORK)
+            c.held = h
+        else:
+            _lib.pfa_ex_free(h)
+            c = None
+    if c is None:   # cycles, lanes and the fold of group, room and Kempe moves
+        c = _TtAssign("ex", EX_UNIT, E, data + (np.zeros(5),), (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), 1000000, co)
     bp, br = _run(assign=E, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
     return c.result, bp.astype(np.int64), br.astype(np.int64)
 

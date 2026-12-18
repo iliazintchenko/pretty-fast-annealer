@@ -447,7 +447,9 @@ These solvers default to 10¹³ units of work and raise `RuntimeError` if no fea
   once over its CPU budget.
 - `pfa.exams(students, durations, period_days, period_durations, room_capacities, *, ..., target=None)`
   returns the ITC2007 exam penalty, period and room per exam. Use `after`, `exclusion`, `coincidence` and
-  `room_exclusive` for hard restrictions. Coincident exams move together.
+  `room_exclusive` for hard restrictions. Coincident exams move together. A timed run that allows few moves per
+  exam (measured by its first slice, against a fitted threshold) cools once over its CPU budget with CETT's
+  exchanges of exams, periods and rooms (imports); otherwise it runs the untimed lanes.
 - `pfa.courses(nr_days, nr_weeks, weights, times, rooms, travel, unavailable, distributions, courses_, parent,
   limit, enrolment)` returns ITC2019 cost, time and room option indices per class (−1 for no room) and each
   student's classes. Times are (week bits, day bits, start, length, penalty), rooms (room, penalty).
