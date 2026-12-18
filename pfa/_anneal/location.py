@@ -957,7 +957,6 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             return be, bx, int(work() - w0)
         return [_Move(go, cut=True, own=lambda: own[0])]
 
-    special = {1: kicker}
     if ss:   # the kick, the fold, the dives and the relaxation's open sets in lanes 1 to 4 (the relaxation's at
              # CFLP_RELAX_LANE; with tight capacities a second kick there)
         moves = [kicker, folder, diver]

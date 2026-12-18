@@ -1111,7 +1111,6 @@ class _Binary:
             return own
         size = np.diff(self.rb)
         first = self.rb[:-1]
-        a0 = self.rv[first]
         par = {}   # child -> {parent: row}
         two = np.flatnonzero((size == 2) & (self.sense != 2) & (self.rhs == 0))
         for r in two:
