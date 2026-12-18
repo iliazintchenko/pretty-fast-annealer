@@ -1,0 +1,1 @@
+Correction: linear ordering: signed-minimum inputs (int32/int64) are rejected before native entry (HEAD accepted them and they reached the walk); two int32 tables replace two int64 n x n copies; final scoring streams ordered pairs with the native cost routine. Pricer and identity check on 3,000 items 0.085 to 0.032 CPU s.
