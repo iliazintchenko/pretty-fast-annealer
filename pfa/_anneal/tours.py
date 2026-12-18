@@ -84,7 +84,8 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     from i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each
     city an entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less
     the least entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n)
-    M joins each entry to its exit. A symmetric matrix (of more than ATSP_SCHEDULE_K cities) needs no transform: its
+    M joins each entry to its exit. The order follows the entries, even if the budget ends before every pair joins.
+    A symmetric matrix (of more than ATSP_SCHEDULE_K cities) needs no transform: its
     n cities are toured as they are, the chains' reversals free. tour()'s candidates (up to ATSP_SCHEDULE cities
     ATSP_SCHEDULE_K of them, their Held-Karp ascent by a step schedule: steps by the bound's gap overshoot on many
     equal lengths; above, CANDIDATES by the same schedule, on the transform over the twin pairs, at most ATSP_ASCENT
@@ -679,13 +680,12 @@ def _least(big, r, K):
 
 
 def _atsp_order(t, n):
-    """The cities' order from a tour of atsp()'s 2n cities: from entry 0 towards its exit, the entries"""
+    """Read each entry once, from entry 0 towards its exit along the shorter arc. The walk may stop
+    before all entry-exit pairs are adjacent, but the entries alone always form a tour."""
     t = np.roll(t, -int(np.flatnonzero(t == 0)[0]))
-    if t[1] != n:   # the direction from entry 0 to its exit
+    if np.flatnonzero(t == n)[0] > n:
         t = np.roll(t[::-1], 1)
-    if not (t[1::2] == t[::2] + n).all():
-        raise RuntimeError("an entry is not followed by its exit")
-    return np.ascontiguousarray(t[::2], dtype=np.int32)
+    return t[t < n]
 
 
 GTSP_KICK = 0.1        # the ILS's kick on a stall: this share of the clusters (at least 2) taken out and put back

@@ -46,6 +46,10 @@ for i in range(12):
 o = pfa.atsp(C, num_steps=2000, seed=1)
 assert length(C, o) == 12, f"the ring 0 -> 1 -> ... read as {o}"
 print("ring: length 12 in the matrix's direction")
+# A single chain can leave entries separated from their exits in the symmetric transform.
+for seed in range(1, 5):
+    order = pfa.atsp(np.triu(np.ones((64, 64))), num_steps=1, seed=seed)
+    assert np.array_equal(np.sort(order), np.arange(64))
 # a run is a function of the seed and num_steps: the same order under process clocks of uneven ticks
 real = pfa.anneal.time
 
