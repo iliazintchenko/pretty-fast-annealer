@@ -11,7 +11,6 @@ from .graphs import _KernelSubset
 from .loop import _check_budget, _clocked, _end, _entry_t0, _idle, _lp_tree, _tree_move
 from .run import _Assign, _Order, _run
 
-BP2_D = 3               # the kick: items taken out and put back at their best of drawn positions
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_UNIT = 3e7          # counted work (free rectangles read, items decoded) in the loop's nominal second
 
@@ -24,8 +23,8 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees.
     Bin packing's partial form on an order: K bins, the items placed in the order each at the lowest, then leftmost,
     corner of a free rectangle of the first bin that holds it (the bin's maximal free rectangles), the ones that fit
-    nowhere left out at their weight times their area, a weight rising by one after each kick that leaves its item out. perm.c's insertion kernel carries
-    the order (descent at drawn positions, kicks of BP2_D items, fresh walks as lanes); an order that leaves
+    nowhere left out at their weight times their area. Each kick takes out one item and tries drawn positions
+    for it. Every eighth kick raises the weights of the items left out by one. An order that leaves
     nothing out is a packing, kept, and K drops by one. A lane whose packing takes more bins than the
     run's best takes the run's count (K one below it, its weights reset) and goes on from its own order. The first packing decodes the items by decreasing height in as
     many bins as needed. The run ends at the area bound ceil(sum of areas / (W H)), num_steps of counted work over all
@@ -62,7 +61,7 @@ class _Bp2Order(_Order):
         self.fold = _bp2_join
 
     def new(self, k, seed, num_steps, cpu_limit):   # lanes after the first from a random order
-        hd = _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_D, BP2_TP, int(k > 0))
+        hd = _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_TP, int(k > 0))
         self.h0 = hd if k == 0 else self.h0
         return hd
 

@@ -2,9 +2,8 @@
 // partial form on an order. The state is an order of the items; a decode places them one by one, each at the lowest
 // (then leftmost) position of the first of K bins that holds it (on the bin's maximal free rectangles; both
 // orientations with rotation), and an item that fits nowhere is left out. The cost is the
-// weight times the area of the items left out; an item's weight rises by one after each kick that leaves it out (bin
-// packing's weighted ejection). perm.c's insertion kernel carries the order (its best position of an item read at a few
-// drawn positions, the acceptance, the fold with its descent); the walk's move reinserts one item, half the time one
+// weight times the area of the items left out; every eighth unsuccessful kick raises omitted items' weights by one (bin
+// packing's weighted ejection). perm.c carries the order and accepts moves. The walk reinserts one item, half the time one
 // left out. When an order leaves nothing out, its K bins are a packing: it is kept and K drops by one, down to the area
 // bound. A walk whose packing takes more bins than the run's best joins the run's count (pfa_bp2_join). pfa_bp2_*().
 #include <stdlib.h>
@@ -20,9 +19,9 @@ typedef struct {
     int W, H, rot, K, kbest, lb;
     const int *iw, *ih;
     long *area, *wt, abin;
-    long *used;
+    long *used, *miss;
     int *seq2, *sol;               // a scratch order; the best packing's order (kbest bins)
-    int *pl, *outq, nout;          // a decode's placement; the kick's items left out
+    int *pl;                       // a decode's placement, with the failed fit's work for an omitted item
     Bp2Rect **fr;                  // maximal free rectangles per bin
     int *fcp, *nf;                 // fcp[b] of room, nf[b] held
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
@@ -98,12 +97,14 @@ static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
 
 // the decode of seq[0 .. k) into B->K bins; the cost of the items left out; with out, per item (bin or -1, x, y, turned)
 static long bp2_decode(Bp2 *B, const int *seq, int k, int *out) {
-    int K = B->K;
+    int K = B->K, first = 0;
     long c = 0;
     for (int b = 0; b < K; b++) { B->used[b] = 0; *bp2_room(B, b, 1) = (Bp2Rect){0, 0, B->W, B->H}; B->nf[b] = 1; }
     for (int q = 0; q < k; q++) {
         int i = seq[q], w = B->iw[i], h = B->ih[i], placed = 0;
-        for (int b = 0; b < K && !placed; b++) {
+        long before = B->P.work;
+        while (first < K && B->used[first] == B->abin) first++;
+        for (int b = first; b < K && !placed; b++) {
             if (B->used[b] + B->area[i] > B->abin) continue;
             int x, y, r = bp2_mr_fit(B, b, w, h, &x, &y);
             if (r < 0) continue;
@@ -111,17 +112,17 @@ static long bp2_decode(Bp2 *B, const int *seq, int k, int *out) {
             B->used[b] += B->area[i]; placed = 1;
             if (out) { out[4 * i] = b; out[4 * i + 1] = x; out[4 * i + 2] = y; out[4 * i + 3] = r; }
         }
-        if (!placed) { c += B->wt[i] * B->area[i]; if (out) out[4 * i] = -1; }
+        if (!placed) {
+            c += B->wt[i] * B->area[i];
+            if (out) { out[4 * i] = -1; B->miss[i] = B->P.work - before + 1; }
+        }
         B->P.work += 1;
     }
     return c;
 }
 
-static long bp2_cost(Perm *P, const int *seq, int k) { return bp2_decode((Bp2 *)P, seq, k, NULL); }
-
-static int bp2_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
+static int bp2_pos(Perm *P, const int *seq, int k, int x, long *val) {
     Bp2 *B = (Bp2 *)P;
-    (void)base;
     int bp = 0;
     long bc = -1;
     for (int t = 0; t < BP2_DRAW && t <= k; t++) {
@@ -134,29 +135,6 @@ static int bp2_pos(Perm *P, const int *seq, int k, int x, long base, long *val) 
     return bp;
 }
 
-static long bp2_out(Perm *P, const int *seq, int k, int at, long base) {
-    Bp2 *B = (Bp2 *)P;
-    (void)base;
-    memcpy(B->seq2, seq, sizeof(int) * at); memcpy(B->seq2 + at, seq + at + 1, sizeof(int) * (k - 1 - at));
-    return bp2_decode(B, B->seq2, k - 1, NULL);
-}
-
-// the kick's next item: with probability 1/2 one the order leaves out (read when the kick starts), else any
-static int bp2_pick(Perm *P, const int *seq, int k) {
-    Bp2 *B = (Bp2 *)P;
-    if (k == P->n) {
-        bp2_decode(B, seq, k, B->pl);
-        B->nout = 0;
-        for (int q = 0; q < k; q++) if (B->pl[4 * seq[q]] < 0) B->outq[B->nout++] = seq[q];
-    }
-    while (B->nout && (rng_next(&P->rng) & 1)) {
-        int r = rng_below(&P->rng, B->nout), x = B->outq[r];
-        B->outq[r] = B->outq[--B->nout];
-        for (int q = 0; q < k; q++) if (seq[q] == x) return q;
-    }
-    return rng_below(&P->rng, k);
-}
-
 static void bp2_restart(Bp2 *B) {   // the weights back to 1, the costs re-read at the new K
     Perm *P = &B->P;
     for (int i = 0; i < P->n; i++) B->wt[i] = 1;
@@ -165,16 +143,15 @@ static void bp2_restart(Bp2 *B) {   // the weights back to 1, the costs re-read 
 }
 
 // a walk: the items by decreasing height (then width), a packing in as many bins as the decode opens, then K one less.
-// lb: the area bound; d: the kick's items; Tp: the acceptance's temperature in units of the mean item area.
-void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int lb, uint64_t seed, int d, double Tp, int shuffle) {
+// lb: the area bound; Tp: the acceptance's temperature in units of the mean item area.
+void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int lb, uint64_t seed, double Tp, int shuffle) {
     Bp2 *B = calloc(1, sizeof(Bp2));
     Perm *P = &B->P;
-    perm_init(P, n, d, seed);
-    P->pos = bp2_pos; P->out = bp2_out; P->cost = bp2_cost; P->pick = bp2_pick;
+    perm_init(P, n, 1, seed);
     B->W = W; B->H = H; B->rot = rot; B->iw = w; B->ih = h; B->lb = lb; B->abin = (long)W * H;
     B->used = malloc(sizeof(long) * n);
     B->area = malloc(sizeof(long) * n); B->wt = malloc(sizeof(long) * n); B->seq2 = malloc(sizeof(int) * n); B->sol = malloc(sizeof(int) * n);
-    B->pl = malloc(sizeof(int) * 4 * n); B->outq = malloc(sizeof(int) * n);
+    B->pl = malloc(sizeof(int) * 4 * n); B->miss = malloc(sizeof(long) * n);
     B->nf = malloc(sizeof(int) * n); B->fr = calloc(n, sizeof(Bp2Rect *)); B->fcp = calloc(n, sizeof(int));
     double mean = 0;
     for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; P->ord[i] = i; }
@@ -202,7 +179,7 @@ void pfa_bp2_free(void *h) {
     Bp2 *B = h;
     for (int b = 0; b < B->P.n; b++) free(B->fr[b]);
     perm_release(&B->P);
-    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->pl0); free(B->outq); free(B->nf);
+    free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->sol); free(B->pl); free(B->pl0); free(B->miss); free(B->nf);
     free(B->fr); free(B->fcp);
     free(B);
 }
@@ -245,18 +222,26 @@ long pfa_bp2_slice(void *h, long left) {
     while (P->work < until && B->kbest > B->lb && perm_fits(P, B->mv)) {
         long w1 = P->work;
         memcpy(P->tmp, P->cur, sizeof(int) * n);
-        int at = bp2_pick(P, P->tmp, n), x = P->tmp[at];
-        long base = bp2_out(P, P->tmp, n, at, 0), c;
+        bp2_decode(B, P->cur, n, B->pl);
+        int leftout = 0;
+        for (int q = 0; q < n; q++) if (B->pl[4 * P->cur[q]] < 0) P->rem[leftout++] = q;
+        int at = leftout && (rng_next(&P->rng) & 1) ? P->rem[rng_below(&P->rng, leftout)] : rng_below(&P->rng, n);
+        int x = P->tmp[at];
+        long c;
         memmove(P->tmp + at, P->tmp + at + 1, sizeof(int) * (n - 1 - at));
-        int pos = bp2_pos(P, P->tmp, n - 1, x, base, &c);
+        // Removing an omitted item preserves every placement and saves exactly its failed fit in the work model.
+        if (B->pl[4 * x] < 0) P->work += P->work - w1 - B->miss[x];
+        else bp2_decode(B, P->tmp, n - 1, NULL);
+        int pos = bp2_pos(P, P->tmp, n - 1, x, &c);
         perm_put(P->tmp, n - 1, pos, x);
         P->kicks++;
         perm_accept(P, c);
         if (P->bc == 0) bp2_kept(B);
         else if (P->kicks % BP2_EVERY == 0) {
-            bp2_decode(B, P->cur, n, B->pl);
-            for (int i = 0; i < n; i++) if (B->pl[4 * i] < 0) B->wt[i]++;
-            P->cc = bp2_decode(B, P->cur, n, NULL);
+            long before = P->work;
+            P->cc = bp2_decode(B, P->cur, n, B->pl);
+            for (int i = 0; i < n; i++) if (B->pl[4 * i] < 0) { B->wt[i]++; P->cc += B->area[i]; }
+            P->work += P->work - before;   // repricing the same placements has the same decode price
             P->bc = bp2_decode(B, P->best, n, NULL);
             if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * n); }
         }
