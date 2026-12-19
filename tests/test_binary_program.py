@@ -431,6 +431,13 @@ try:
 except ValueError:
     pass
 print("no unit of work for the LP tree: the pipeline skipped at num_steps 1-12 (257 binaries), lptree() refuses it")
+
+# An absolute deadline in the past cannot admit presolve, a root solve or a restricted child.
+P = anneal._Binary([-4, -3] + [0] * 255, [([0, 1], [1, 1], "=", 1)])
+for rens in (False, True):
+    cost, x, info, work, root, _ = P.lptree(10**12, 0, 1e-9, 0, 0, rens=rens)
+    assert cost is x is root is None and work == info["nodes"] == info["pivots"] == 0 and not info["exhausted"], info
+print("expired LP and RENS do no work")
 # cpu_limit read by the parity path: 1000 parity rows in echelon form over 1016 0-1 variables (2^16 points, about a
 # second of elimination and enumeration) at 0.05 s: its best point so far, or the search without one
 g = np.random.default_rng(77); m_ = 1000
