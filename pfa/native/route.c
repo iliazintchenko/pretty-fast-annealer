@@ -145,8 +145,9 @@ typedef struct {
     int nv;
     double *vd, vT;        // vd per vehicle its trips' durations (kept by ls_update), over vT priced
     const double *vs;      // at mu per unit (as time warp) beside the length; vs per city its service
-    int *vst, vlast;       // per vehicle the clock when vd last changed, and the latest such: a route's tests are made
-                           // again after its vehicle's sum changed (the overtime prices them)
+    int *vst, vlast, vre;  // per vehicle the clock when a trip move between vehicles (ls_retrip, vre set) last changed vd,
+                           // and the latest such: a route's tests are made again after its vehicle's trips changed;
+                           // a customer move stamps its two routes alone (the multi-trip memetic algorithm's touchVehicle)
     int nd;                // with depot capacities: the depots (dl's length)
     uint64_t *ntr;         // the calling thread's route_tries (a thread-local read once per call, not once per test)
     PairSt *kpair;         // a kernel kept across descents (ls_solve): ls_run's pair stamps and scratch, or NULL
@@ -320,7 +321,7 @@ static void ls_update(LS *S, int r) {
         const int v = S->vof[r];
         double s = 0.0;
         for (int q = S->vbeg[v]; q < S->vbeg[v + 1]; q++) s += S->R[q].du;
-        if (s != S->vd[v]) S->vst[v] = S->vlast = S->clock + 1;   // (the route's own stamp, below)
+        if (s != S->vd[v] && S->vre) S->vst[v] = S->vlast = S->clock + 1;   // (the route's own stamp, below)
         S->vd[v] = s;
     }
     R->load = load; R->dist = dist; R->stamp = ++S->clock;
@@ -870,7 +871,7 @@ static int ls_retrip(LS *S) {
         ls_room(A, B->len); ls_room(B, la);
         memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
         memcpy(B->seq, t, sizeof(int) * la); B->len = la;
-        ls_update(S, r1); ls_update(S, b); S->moves++; any = 1;
+        S->vre = 1; ls_update(S, r1); ls_update(S, b); S->vre = 0; S->moves++; any = 1;
     }
     return any;
 }

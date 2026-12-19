@@ -166,13 +166,15 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     machinery without windows with its routes the trips (_Trips): each vehicle's trip slots grow as needed,
     every move of the descent and of SWAP* priced with the vehicles' overtime (their trips' durations over
     the duration, from per-vehicle sums and per-trip prefix sums in O(1)) as time warp under the loop's second
-    penalty (read only where the move's change less the vehicles' overtime could still gain), a vehicle's changed sum
-    making its trips' tests again; when SWAP* stalls a trip moves whole to another vehicle or two vehicles' trips are
+    penalty (read only where the move's change less the vehicles' overtime could still gain), a customer move making
+    the tests of its two trips again and a trip move between vehicles those of every trip of the two vehicles; when
+    SWAP* stalls a trip moves whole to another vehicle or two vehicles' trips are
     exchanged; Split's trips go to the vehicles longest first to the least busy
     (LPT); the group fold keeps the slots and takes no child over the duration (the multi-trip memetic algorithm's
     assignment, trip moves, vehicle stamps and duration penalty: imports); route()'s iterated local search in
     AILS-II's adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its
-    own), opened from the infeasible pool's best while no answer is found; ROUTE_CANDIDATES candidates per customer,
+    own), a pull of it about MTVRP_SPLIT restart pulls' descent tests (_Routes.split), opened from the infeasible
+    pool's best while no answer is found; ROUTE_CANDIDATES candidates per customer,
     not route()'s ROUTE_NEAR (HGS-CVRP's granular neighbourhood; an import). num_steps is the budget in restarts;
     cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
@@ -205,6 +207,7 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 
 MTVRP_SLOTS = 1.3   # mtvrp(): initial slots per vehicle, ceil(this times the trips the total demand needs, or _fleet_floor's
                     # trips where more, over the fleet) + 2: the vehicles hold a trip set within the capacity
+MTVRP_SPLIT = 2     # mtvrp(): the iterated local search's pull about this many restart pulls' descent tests (_Routes.split)
 
 
 @_clocked
@@ -839,8 +842,10 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                 problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
                 if priced:
                     book[0] += r; book[1] += _lib.pfa_route_tries() - t0
+                made[0] += r; made[1] += _lib.pfa_route_tries() - t0
                 return out(energy, state, r)
             return _Move(go, rest=True)
+        made, per_it = [0, 0], [0.0]   # split: the restarts made and their tests; the search's tests an iteration
         moves = [restart()]
         if tw and not cum and not fixed and not md:
             moves.append(restart(elim=True))
@@ -866,9 +871,13 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     per[0] = max(w, 1e-9) / iters
                     return out(energy, state, max(1, int(round(w))))
                 iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS_NEAR if near else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
+                if problem.split > 0 and made[0] and per_it[0] > 0:   # about split restart pulls' tests
+                    iters = int(min(4 * ROUTE_CILS, max(1, problem.split * restarts * made[1] / made[0] / per_it[0])))
                 if problem.adapt is not None:
                     problem.adapt[0] = problem.share(left)
+                t0 = _lib.pfa_route_tries()
                 problem.ils(iters, rng)
+                per_it[0] = (_lib.pfa_route_tries() - t0) / iters
                 return out(energy, state, max(1, int(round(iters * ROUTE_CILS_WORK))))
             moves.append(_Move(ils, take=lambda energy, state, rng: (True, 0), rest=True))   # the hand-over: ils() reopens itself
         if region and ROUTE_REGION and big and not md and problem.region_move:
@@ -978,6 +987,8 @@ class _Routes:
     slots = full = ca = None   # expandable copies per group, groups using the last copy, optional per-copy rates
     adapt = None   # the iterated local search's adaptive mode (pfa_route_adapt): its state, its first entry the budget's
     # share spent (share(left)); None: the plain mode
+    split = 0.0   # > 0: beside the restarts the search's pull makes about this many restart pulls' descent tests (at its
+    # last pull's tests an iteration, the restarts' tests a restart so far; at most 4 ROUTE_CILS), not ROUTE_CILS iterations
     flags = {}   # run()'s routes form: _route_moves' keywords (region, fixed)
     carry = 0   # and the loop's carry
     halt = None   # and an end of the caller's, read with the CPU limit's
@@ -1283,7 +1294,7 @@ class _Trips(_Routes):
     (pfa_route_vehicles); their overtime priced as route()'s time warp, its penalty (st[3], from one unit of length a
     unit) steered by the loop as with windows, the infeasible pool keeping each member's overtime (itw);
     ROUTE_CANDIDATES candidates per customer."""
-    region_move, opens = False, True
+    region_move, opens, split = False, True, MTVRP_SPLIT
     one = None   # while no answer: the infeasible member the search opened from, its first answer, and its counts
 
     def __init__(self, points, demands, capacity, vehicles, per, duration, service, restarts, like=None):
