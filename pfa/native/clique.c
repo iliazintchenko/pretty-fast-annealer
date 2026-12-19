@@ -32,8 +32,8 @@ static int clq_by_key(const void *a, const void *b) {
 // 0/1 per vertex out (the kernel); best: the best clique's vertices out, its size in *size. Returns its weight.
 int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const int64_t *w, uint64_t seed, int64_t work,
                           int32_t *keep, int32_t *best, int32_t *size) {
-    int64_t *ub = malloc(sizeof(int64_t) * V);
-    int *order = malloc(sizeof(int) * V), *cand = malloc(sizeof(int) * V), *next = malloc(sizeof(int) * V);
+    int64_t *ub = malloc(sizeof(int64_t) * V), *active = calloc(V, sizeof(int64_t));
+    int *order = malloc(sizeof(int) * V), *cand = malloc(sizeof(int) * V);
     int *clq = malloc(sizeof(int) * V), *queue = malloc(sizeof(int) * V);
     uint32_t *mark = calloc(V, sizeof(uint32_t)), stamp = 0;
     uint8_t *alive = malloc(V), *queued = calloc(V, 1);
@@ -59,21 +59,20 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
             int nc = 0, m = 1;
             int64_t cw = w[v], room = 0;
             clq[0] = v;
+            // Weights outside the common neighbourhood are zero, so scoring a draw is a plain sum.
             for (int64_t k = off[v]; k < off[v + 1]; k++) {
                 int u = adj[k];
-                if (alive[u]) { cand[nc++] = u; room += w[u]; }
+                if (alive[u]) { cand[nc++] = u; active[u] = w[u]; room += w[u]; }
             }
             spent += off[v + 1] - off[v];
             while (nc > 0 && cw + room > L) {
                 int pick = -1;
                 int64_t pv = -1;
                 int draws = nc < CLQ_DRAW ? nc : CLQ_DRAW;
-                stamp++;
-                for (int j = 0; j < nc; j++) mark[cand[j]] = stamp;
                 for (int d = 0; d < draws; d++) {
                     int u = nc <= CLQ_DRAW ? cand[d] : cand[split_next(&seed) % (uint64_t)nc];
                     int64_t s = w[u];
-                    for (int64_t k = off[u]; k < off[u + 1]; k++) if (mark[adj[k]] == stamp) s += w[adj[k]];
+                    for (int64_t k = off[u]; k < off[u + 1]; k++) s += active[adj[k]];
                     spent += off[u + 1] - off[u];
                     if (s > pv) { pv = s; pick = u; }
                 }
@@ -83,10 +82,14 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
                 for (int64_t k = off[pick]; k < off[pick + 1]; k++) mark[adj[k]] = stamp;
                 int nn = 0;
                 room = 0;
-                for (int j = 0; j < nc; j++) if (mark[cand[j]] == stamp) { next[nn++] = cand[j]; room += w[cand[j]]; }
-                memcpy(cand, next, sizeof(int) * nn);
+                for (int j = 0; j < nc; j++) {
+                    int u = cand[j];
+                    if (mark[u] == stamp) { cand[nn++] = u; room += active[u]; }
+                    else active[u] = 0;
+                }
                 nc = nn;
             }
+            for (int j = 0; j < nc; j++) active[cand[j]] = 0;
             if (nc == 0 && cw > L) {
                 L = cw;
                 nb = m;
@@ -111,7 +114,7 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
     }
     for (int v = 0; v < V; v++) keep[v] = alive[v];
     *size = nb;
-    free(ub); free(order); free(cand); free(next); free(clq); free(queue); free(mark); free(alive); free(queued);
+    free(ub); free(active); free(order); free(cand); free(clq); free(queue); free(mark); free(alive); free(queued);
     return L;
 }
 
