@@ -3,6 +3,7 @@ packings, determinism for a seed and a budget, the target, the relax-and-fix wit
 returned packing is checked here.
 Usage: PYTHONPATH=. python tests/test_binpack.py"""
 import time
+import tracemalloc
 
 import numpy as np
 
@@ -29,6 +30,26 @@ def check(w, C, k, x):
     assert x.shape == (len(w),) and x.min() == 0 and x.max() == k - 1, "bins not numbered 0 .. k - 1"
     loads = np.bincount(x, weights=w, minlength=k)
     assert (loads <= C).all() and (loads > 0).all(), "a bin overflows or is empty"
+
+
+# One distinct size per bin. A dense pattern per bin would ask for 32 MiB here.
+w = np.arange(2049, 4097)
+d = np.ones(len(w), dtype=np.int64)
+tracemalloc.start()
+groups = pfa.anneal._ffd_types(w, d, 4096)
+peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+assert len(groups) == len(w) and peak < 8 << 20, peak
+print(f"{len(groups)} singleton patterns, {peak} bytes peak")
+
+# Both the first fit of distinct sizes and that of repeated copies must avoid scanning full bins.
+for w, C in ((np.arange(36001, 72001), 72000), (np.ones(100000, dtype=int), 1)):
+    t = time.process_time()
+    k, x = pfa.binpack(w, C, num_steps=1)
+    elapsed = time.process_time() - t
+    check(w, C, k, x)
+    assert k == len(w) and elapsed < 1.0, (k, elapsed)
+    print(f"{k} singleton bins in {elapsed:.6f} CPU s")
 
 
 rng = np.random.default_rng(7)

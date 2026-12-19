@@ -427,6 +427,36 @@ static void bin_pstep(Bin *B) {
     if (!B->stop && (B->partial ? B->F <= 2L * C : B->F == 0)) bin_found(B);
 }
 
+// Complete a partial packing (bin -1 for each item left) by first fit in ord order. Each subtree
+// holds the most free space in its bins, so descending left whenever possible finds the first fit.
+int pfa_bin_fill(int n, const int *w, int C, const int *ord, int *bin, int *load) {
+    size_t base = 1;
+    while (base < n) base *= 2;
+    int *room = calloc(2 * base, sizeof(int));
+    if (!room) abort();
+    int k = 0;
+    memset(load, 0, sizeof(int) * n);
+    for (int i = 0; i < n; i++) if (bin[i] >= 0) {
+        load[bin[i]] += w[i];
+        if (bin[i] >= k) k = bin[i] + 1;
+    }
+    for (int b = 0; b < k; b++) room[base + b] = C - load[b];
+    for (size_t p = base - 1; p; p--) room[p] = room[2*p] > room[2*p+1] ? room[2*p] : room[2*p+1];
+    for (int x = 0; x < n; x++) {
+        int i = ord[x];
+        if (bin[i] >= 0) continue;
+        size_t p = 1;
+        if (room[1] < w[i]) p = base + k++;
+        else while (p < base) p = 2*p + (room[2*p] < w[i]);
+        int b = bin[i] = p - base;
+        load[b] += w[i];
+        room[p] = C - load[b];
+        while ((p /= 2)) room[p] = room[2*p] > room[2*p+1] ? room[2*p] : room[2*p+1];
+    }
+    free(room);
+    return k;
+}
+
 // first fit decreasing, then drops while the overflow is zero
 void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trange, int partial, int goal, int pack, int rise) {
     Bin *B = calloc(1, sizeof(Bin));
@@ -447,19 +477,13 @@ void *pfa_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trang
     B->n = n; B->w = w; B->C = C; B->tmin = tmin; B->trange = trange > 0 ? trange : 1;
     B->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&B->rng);
-    B->bin = malloc(sizeof(int) * n); B->load = calloc(n, sizeof(int)); B->best = malloc(sizeof(int) * n);
+    B->bin = malloc(sizeof(int) * n); B->load = malloc(sizeof(int) * n); B->best = malloc(sizeof(int) * n);
     B->keep = malloc(sizeof(int) * n); B->tabu = calloc(n, sizeof(long));
     B->tmp = malloc(sizeof(int) * n); B->used = malloc(sizeof(int) * n); B->ord = malloc(sizeof(int) * n);
-    for (int i = 0; i < n; i++) B->ord[i] = i;
+    for (int i = 0; i < n; i++) { B->ord[i] = i; B->bin[i] = -1; }
     rng_shuffle(&B->rng, B->ord, n);
     bin_sort_desc(B, B->ord, n);
-    B->k = 0;
-    for (int x = 0; x < n; x++) {
-        int i = B->ord[x], b = 0;
-        while (b < B->k && B->load[b] + w[i] > C) b++;
-        if (b == B->k) B->k++;
-        B->bin[i] = b; B->load[b] += w[i];
-    }
+    B->k = pfa_bin_fill(n, w, C, B->ord, B->bin, B->load);
     B->kb = B->k + 1;
     B->F = 0;
     bin_found(B);   // partial: kb = k, then bins emptied into the trash

@@ -1,5 +1,6 @@
 """Packing and cutting stock."""
 import bisect
+import heapq
 import time
 
 import numpy as np
@@ -168,34 +169,50 @@ def _bin_bound(w, C, d=None):
 
 
 def _ffd_types(sz, dem, C):
-    """First fit decreasing on item types (sz ascending, dem their counts), bins of equal content kept as one group:
-    [(pattern, count)] in the order of first fit's bins, the same bins as item by item."""
-    g = []   # [load, pattern, count]
+    """First fit decreasing on item types (sz ascending, dem their counts). Each group of equal bins is
+    indexed by its first bin. As sizes decrease, groups move from the heap of free space to the heap of
+    eligible bin numbers. Splitting a group shares its pattern (type, copies, previous pattern)."""
+    groups, waiting, ready = {}, [], []
+    end = 0
+
+    def put(b, space, pattern, count):
+        groups[b] = space, pattern, count
+        heapq.heappush(waiting, (-space, b))
+
     for j in range(len(sz) - 1, -1, -1):
         q, s = int(dem[j]), int(sz[j])
-        i = 0
-        while q > 0 and i < len(g):
-            load, a, c = g[i]
-            t = (C - load) // s
-            if t == 0: i += 1; continue
-            k = min(c, q // t)   # bins of the group taking t more
-            parts = []
-            if k: b = a.copy(); b[j] += t; parts.append([load + t * s, b, k])
-            r = q - k * t
-            if k < c and r:   # one bin takes the rest
-                b = a.copy(); b[j] += r; parts.append([load + r * s, b, 1]); r = 0
-            q = r
-            left = c - sum(p[2] for p in parts)
-            if left: parts.append([load, a, left])
-            g[i:i + 1] = parts
-            i += len(parts)
-        if q > 0:
-            t = C // s
-            if q // t:
-                b = np.zeros(len(sz), dtype=np.int64); b[j] = t; g.append([t * s, b, q // t])
-            if q % t:
-                b = np.zeros(len(sz), dtype=np.int64); b[j] = q % t; g.append([(q % t) * s, b, 1])
-    return [(a, c) for _, a, c in g]
+        while waiting and -waiting[0][0] >= s:
+            heapq.heappush(ready, heapq.heappop(waiting)[1])
+        while q > 0:
+            if ready:
+                b = heapq.heappop(ready)
+                space, p, c = groups[b]
+            else:
+                b, space, p = end, C, None
+                c = 1 + (q - 1) // (C // s)
+                end += c
+            t = space // s
+            k = min(c, q // t)
+            if k:
+                put(b, space - t * s, (j, t, p), k)
+                b += k; c -= k; q -= k * t
+            if c and q:   # one bin takes the rest
+                put(b, space - q * s, (j, q, p), 1)
+                b += 1; c -= 1; q = 0
+            if c: put(b, space, p, c)
+    return [groups[b][1:] for b in sorted(groups)]
+
+
+def _dense_types(groups, m):
+    """Expand first fit's patterns only for the LPs and cutting stock's pattern output."""
+    out = []
+    for p, c in groups:
+        a = np.zeros(m, dtype=np.int64)
+        while p:
+            j, a_j, p = p
+            a[j] = a_j
+        out.append((a, c))
+    return out
 
 
 def _take(p, c, rest, put):
@@ -309,7 +326,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     cold = [steep]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
 
     def ffd(dem):   # first fit decreasing's bins of the demands, a row each (once: each distinct pattern once)
-        g = _ffd_types(sz, dem, C)
+        g = _dense_types(_ffd_types(sz, dem, C), m)
         if once: return list({a.tobytes(): a for a, _ in g}.values())
         return [a for a, c in g for _ in range(c)]
 
@@ -410,7 +427,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
         bound = nb(fixed) + int(np.ceil(more - 1e-6))
         g = _ffd_types(sz, res, C)
         if nb(fixed) + nb(g) <= bound:   # first fit decreasing packs the rest at the bound
-            return bound, None, out(fixed + g)
+            return bound, None, out(fixed + _dense_types(g, m))
         x = used()
         on = np.flatnonzero(x > 1e-6)
         if (np.abs(x[on] - np.round(x[on])) < 1e-6).all():   # an integral optimum: a packing
@@ -568,8 +585,8 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     interior point iteration as RF_IPM pivots, plus the pricing's cells and steps) passes budget or RF_PATIENCE times
     the root's, a packing reaches bound (a lower bound) or, with end, until that process time (each LP solved within the
     time left, each pricing and rounding stopped there: one stopped, or no time left before an LP, ends the search with
-    its best packing so far; without end, at least one LP, and an LP not solved raises). start: a packing
-    [(pattern, count)], the first incumbent. Returns (the packing of the fewest bins found as [(pattern, count)], the
+    its best packing so far; without end, at least one LP, and an LP not solved raises). start: the groups from
+    _ffd_types, the first incumbent. Returns (the packing of the fewest bins found as [(pattern, count)], the
     work)."""
     from scipy.optimize._highspy._core import _Highs
     m0, tot = len(sz), int(sz @ d)
@@ -589,7 +606,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     one = lambda i: (np.array([i], dtype=np.int32), np.ones(1))
     for i in range(M):   # the cover's stand-in: a unit of size i at 2 bins
         h.addCol(2 * RF_MF, 0.0, inf, 1, *one(i))
-    best = [sum(c for _, c in start), [(a.copy(), c) for a, c in start]]
+    best = [sum(c for _, c in start), _dense_types(start, m0)]
     mult = best[0] / L0
     for i in range(m0):   # the dual inequalities' columns
         h.addCol(RF_MF * float(np.ceil(mult * sz[i] * 1e9) / C / 1e9), 0.0, inf, 1, *one(i))
@@ -940,6 +957,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
     its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
+    A bound of one bin or one per item settles the packing without an LP when it meets the target.
     When first fit decreasing's bins are above the bound (and the pricing's table holds at most BIN_RF_CELLS cells),
     first SSBCP's root, relax-and-fix, branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
     it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
@@ -978,32 +996,32 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     bound = _bin_bound(wf, C)
     goal = float(bound if target is None else int(target))
 
-    sz, inv, d = np.unique(wf.astype(np.int64), return_inverse=True, return_counts=True)
-    order = np.argsort(-wf, kind="stable")
+    sz, d = np.unique(wf.astype(np.int64), return_counts=True)
+    order = np.argsort(-wf, kind="stable").astype(np.int32)
 
     def pack(fixed):   # the bins (pattern, count) as items' bins, the rest by first fit decreasing: (bins, bin of each item)
-        bin_of = -np.ones(n, dtype=np.int64)
-        pool = [list(np.flatnonzero(inv == j)) for j in range(len(sz))]
-        fixed = [a for a, c in fixed for _ in range(c)]
-        for b, a in enumerate(fixed):
+        bin_of = np.full(n, -1, dtype=np.int32)
+        end = np.cumsum(d[::-1])[::-1]   # each size takes its last remaining item first
+        k = 0
+        for a, c in fixed:
+            bins = np.arange(k + c - 1, k - 1, -1, dtype=np.int32)
             for j in np.flatnonzero(a):
-                for _ in range(a[j]): bin_of[pool[j].pop()] = b
-        on = bin_of >= 0
-        loads = [int(v) for v in np.bincount(bin_of[on], weights=wf[on], minlength=len(fixed))]
-        for i in order:
-            if bin_of[i] >= 0: continue
-            for b in range(len(loads)):
-                if loads[b] + wf[i] <= C: loads[b] += int(wf[i]); bin_of[i] = b; break
-            else: loads.append(int(wf[i])); bin_of[i] = len(loads) - 1
-        return int(bin_of.max()) + 1, bin_of
+                hi = end[j]
+                end[j] -= c * a[j]
+                bin_of[order[end[j]:hi]] = np.repeat(bins, a[j])
+            k += c
+        if (bin_of < 0).any():
+            k = _lib.pfa_bin_fill(n, wf, C, order, bin_of, np.empty(n, dtype=np.int32))
+        return k, bin_of.astype(np.int64)
 
     rf = None   # first fit decreasing above the bound: SSBCP's relax-and-fix first
-    start = _ffd_types(sz, d, C)
-    if sum(c for _, c in start) > bound and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS:
-        rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
-                        t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
-        rf = (sum(c for _, c in rf), pack(rf)[1])
-    if rf is not None and rf[0] <= bound:   # at the size bound: no LP needed
+    if bound not in (1, n) and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS:
+        start = _ffd_types(sz, d, C)
+        if sum(c for _, c in start) > bound:
+            rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
+                            t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
+            rf = (sum(c for _, c in rf), pack(rf)[1])
+    if (bound in (1, n) and bound <= goal) or (rf is not None and rf[0] <= bound):
         lp, dive, node, lpwork = float(bound), rf, None, None
     else:
         lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed),
@@ -1127,7 +1145,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
 
     def out(fixed):   # the bins (pattern, count), the rest by first fit decreasing on types
         rest = d - sum(c * a for a, c in fixed) if fixed else d
-        g = list(fixed) + _ffd_types(sz, rest, C)
+        g = list(fixed) + _dense_types(_ffd_types(sz, rest, C), m)
         return sum(c for _, c in g), g
 
     lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), out,
