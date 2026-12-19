@@ -18,13 +18,36 @@ BP2_SKY_N = 2000        # the skyline decode up to this many items (its decode c
 BP2_SHOT = 2            # the skyline decode: the bound tried first (GDA's goal) where the first packing is this near
 
 
+def _bp2_grid(w, h, W, H, lb):
+    """A grid or a single strip attaining the area bound, with rotations allowed."""
+    short, long = np.minimum(w, h), np.maximum(w, h)
+    a, b = int(short.max()), int(long.max())
+    for dx, dy in ((a, b), (b, a)):
+        cols = W // dx
+        cells = cols * (H // dy)
+        if cells * lb >= len(w):
+            bins, pos = np.divmod(np.arange(len(w)), cells)
+            turn = w > h if dx <= dy else w < h
+            return np.column_stack((bins, pos % cols * dx, pos // cols * dy, turn))
+    if lb == 1:
+        # A strip need not have equal cells. Minimize each item's extent along the strip
+        # subject to fitting across it. For two rectangles these two axes exhaust the possibilities.
+        for axis, length, breadth, side in ((1, W, H, w), (2, H, W, h)):
+            span = np.where(long <= breadth, short, long)
+            if span.sum() <= length:
+                pl = np.zeros((len(w), 4), dtype=np.int64)
+                pl[:, axis] = np.cumsum(span) - span
+                pl[:, 3] = span != side
+                return pl
+
+
 @_clocked
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
     no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees. A grid
-    with every long side parallel that attains the area bound settles a rotatable packing immediately.
+    or a single strip attaining the area bound settles a rotatable packing immediately.
     Bin packing's partial form on an order: K bins, the items left out costing their weight times their area. Each
     kick takes out one item (half the time one left out) and tries drawn positions for it. Every eighth kick raises
     the weights of the items left out by one. Oriented, up to BP2_SKY_N items: the order decoded by GDA's
@@ -57,20 +80,13 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
     if rotation:
         _check_budget(num_steps, seed, cpu_limit)
-        short, long = int(np.minimum(wi, hi).max()), int(np.maximum(wi, hi).max())
-        for dx, dy in ((short, long), (long, short)):
-            cols = int(W) // dx
-            cells = cols * (int(H) // dy)
-            if cells * lb >= n:
-                # The cell dimensions dominate both sides after aligning each item to the grid.
-                b, p = np.divmod(np.arange(n), cells)
-                turn = wi > hi if dx <= dy else wi < hi
-                pl = np.column_stack((b, p % cols * dx, p // cols * dy, turn))
-                _bp2_check(pl, wi, hi, W, H, True)
-                if books is not None:
-                    books.update(spent=0, log=[], walks=[], lanes=None)
-                _report(0, why="target")
-                return lb, pl
+        pl = _bp2_grid(wi, hi, int(W), int(H), lb)
+        if pl is not None:
+            _bp2_check(pl, wi, hi, W, H, True)
+            if books is not None:
+                books.update(spent=0, log=[], walks=[], lanes=None)
+            _report(0, why="target")
+            return lb, pl
     ffr = -1.0 if rotation or n > BP2_SKY_N else BP2_FF
     if ffr >= 0:   # the items over half the bin in both sides, a bin each
         lb = max(lb, int(((2 * w > int(W)) & (2 * h > int(H))).sum()))

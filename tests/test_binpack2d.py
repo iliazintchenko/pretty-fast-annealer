@@ -57,6 +57,9 @@ b2, p2 = pfa.binpack2d(w2, h2, 6, 12, rotation=True, num_steps=2_000_000, seed=1
 assert b2 == 1 and p2[0, 3] == 1 and p2[1, 3] == 0, (b2, p2)
 print("rotation: two bins oriented, one turned; an item that fits only turned is turned")
 for seed in range(1, 5):
+    for w, h, W, H, axis in (([6, 6], [5, 4], 9, 6, 1), ([5, 4], [6, 6], 6, 9, 2)):
+        k, pl = pfa.binpack2d(w, h, W, H, rotation=True, num_steps=100_000, seed=seed)
+        assert k == 1 and pl[:, 3].all() and pl[:, axis].tolist() == [0, 5], (k, pl)
     k, pl = pfa.binpack2d([6, 6], [4, 4], 8, 6, rotation=True, num_steps=100_000, seed=seed)
     assert k == 1 and pl[:, 3].all() and sorted(pl[:, 1]) == [0, 4], (k, pl)
     k, pl = pfa.binpack2d([4, 6, 4, 5], [6, 4, 6, 4], 6, 8, rotation=True, num_steps=1, seed=seed)
