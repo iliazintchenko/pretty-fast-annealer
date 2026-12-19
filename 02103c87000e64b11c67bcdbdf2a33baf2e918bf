@@ -1,0 +1,1 @@
+Correction: the proof's suite was 123 of 124, not 124 of 124; test_budget_audit failed in its IRP case (irp()'s tables outlasting the smallest limit under box load; the known defect Mend m23 is fixing, off kplex()'s path). The k-plex change itself passed every test.
