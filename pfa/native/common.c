@@ -28,6 +28,10 @@ static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x
 #define MEM_LINE 16ULL
 static double wall_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // seconds
 static inline double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // process CPU seconds
+// The enclosing solve's absolute process CPU limit, inherited by nested searches on this thread.
+static _Thread_local double cpu_deadline;
+void pfa_cpu_deadline(double end) { cpu_deadline = end; }
+static inline int cpu_expired(void) { return cpu_deadline > 0 && cpu_now() >= cpu_deadline; }
 // A nominal slice can take longer than the time left. Check the clock at work boundaries inside it.
 typedef struct { double end; uint64_t tick; } WorkClock;
 static inline int work_late(WorkClock *clock, uint64_t work) {

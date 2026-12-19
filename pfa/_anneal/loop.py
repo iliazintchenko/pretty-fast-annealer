@@ -15,11 +15,15 @@ LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this
                         # its evidence (_Move: one by default), is stalled (it gives its time to the others until the best falls); 0: never
 
 
+_lib.pfa_cpu_deadline.argtypes = [ctypes.c_double]
+_lib.pfa_cpu_deadline.restype = None
+
+
 class _Solve:
     """One public call. Its internal searches share the clock, stop poll and work record."""
 
-    def __init__(self, stop, keep):
-        self.t0 = time.process_time()
+    def __init__(self, stop, keep, t0, deadline):
+        self.t0, self.deadline = t0, deadline
         self.slots, self.yield_after = LOOP_TABLE, LOOP_YIELD
         self.callback, self.keep = stop, keep
         self.stopped = False
@@ -29,11 +33,11 @@ class _Solve:
 
     @property
     def stop(self):
-        return self.poll if self.callback is not None and self.keep else self.callback
+        return self.poll if self.callback is not None else None
 
     def poll(self):
         # A poll can consume input. Save the answer without polling again at return.
-        self.stopped = bool(self.callback())
+        self.stopped = self.stopped or bool(self.callback())
         return self.stopped
 
 
@@ -165,6 +169,12 @@ def _entry_t0():
     return call.t0 if call else time.process_time()
 
 
+def _cpu_end():
+    """Absolute process CPU deadline of the current call, or zero without a limit."""
+    call = _CALL.current
+    return call.deadline if call else 0.0
+
+
 def _stop_of():
     """The innermost entry call's stop() (a routing entry point's argument, inherited by calls inside it) or None."""
     call = _CALL.current
@@ -231,12 +241,14 @@ def _clocked(f):
 
     @functools.wraps(f)
     def g(*args, **kwargs):
+        t0 = time.process_time()
         books = None if own else kwargs.pop("books", None)
         stop = kwargs.pop("stop", None) if routing else None
-        a = sig.bind(*args, **kwargs).arguments
+        bound = sig.bind(*args, **kwargs)
+        a = bound.arguments
         if "num_steps" not in a and a.get("cpu_limit", 0) > 0:
-            kwargs["num_steps"] = UNBOUNDED
-        num_steps = kwargs.get("num_steps", a.get("num_steps", sig.parameters["num_steps"].default))
+            a["num_steps"] = UNBOUNDED
+        num_steps = a.get("num_steps", sig.parameters["num_steps"].default)
         if not num_steps >= 1:
             raise ValueError("num_steps must be at least 1")
         if own:
@@ -244,16 +256,28 @@ def _clocked(f):
             if books is not None:
                 books.pop("spent", None)   # a solve can end before it writes a work count
         outer = _CALL.current
-        call = _Solve(outer.stop if outer and stop is None else stop, books is not None)
+        parent = _cpu_end()
+        limit = a.get("cpu_limit", 0.0)
+        deadline = t0 + limit if limit > 0 else 0.0
+        if parent and (not deadline or parent < deadline):
+            deadline = parent
+            if 0 <= limit < np.inf:
+                # Zero means unlimited. A positive duration rounding to the entry instant means expired.
+                a["cpu_limit"] = max(parent - t0, np.finfo(float).tiny)
+        call = _Solve(outer.stop if outer and stop is None else stop, books is not None, t0, deadline)
         _CALL.current = call
         try:
+            if deadline != parent:
+                _lib.pfa_cpu_deadline(deadline)
             _one_blas_thread(1)
             try:
-                out = f(*args, **kwargs)
+                out = f(*bound.args, **bound.kwargs)
             finally:
                 _one_blas_thread(-1)
         finally:
             _CALL.current = outer
+            if deadline != parent:
+                _lib.pfa_cpu_deadline(parent)
         if call.label_log is not None:
             _CALL.label_log[:] = call.label_log
         if books is not None:
@@ -273,9 +297,12 @@ def _end(cpu_limit, t0):
     """_drive's end: with cpu_limit > 0, process CPU since t0 at or past it; or, inside a routing entry call given
     stop (_clocked), once stop() is true."""
     stop = _stop_of()
+    deadline = _cpu_end()
+    if cpu_limit > 0 and (not deadline or t0 + cpu_limit < deadline):
+        deadline = t0 + cpu_limit
     if stop is None:
-        return lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
-    return lambda: bool(stop()) or cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
+        return lambda: deadline > 0 and time.process_time() >= deadline
+    return lambda: bool(stop()) or deadline > 0 and time.process_time() >= deadline
 
 
 CLOCK_PIECES = 128   # under a cpu_limit of L seconds, _drive's end is read at least every L / CLOCK_PIECES nominal seconds

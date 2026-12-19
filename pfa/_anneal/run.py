@@ -177,7 +177,7 @@ def run(
         ValueError: If input parameters are invalid.
     """
 
-    t0 = time.process_time()
+    t0 = _entry_t0()
     if not 0 <= cpu_limit < np.inf:
         raise ValueError("cpu_limit must be finite and >= 0")
     if sum(f is not None for f in (order, routes, subset, assign, plan)) > 1:
