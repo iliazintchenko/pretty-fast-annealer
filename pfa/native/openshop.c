@@ -15,12 +15,14 @@
 typedef struct {
     int n, m, N, lb;   // lb: the largest job or machine total
     Fj *F, *T;
+    WorkClock cpu;
 } Osp;
 
 static Osp *osp_new(int n, int m, const int *p, uint64_t *clock) {
     Osp *O = calloc(1, sizeof(Osp));
     const int N = n * m;
     O->n = n; O->m = m; O->N = N;
+    O->cpu.end = cpu_deadline;
     Fj *F = O->F = fj_new(n, m, NULL, NULL);
     Fj *T = O->T = fj_view(m, n, N, NULL);
     F->work = T->work = clock;
@@ -34,6 +36,8 @@ static Osp *osp_new(int n, int m, const int *p, uint64_t *clock) {
 static void osp_free(Osp *O) {
     fj_view_free(O->T); fj_free(O->F); free(O);
 }
+
+static inline int osp_late(Osp *O) { return work_late(&O->cpu, *O->F->work); }
 
 static inline void osp_last(Osp *O, int j) { O->F->last[j] = O->T->seq[j][O->m - 1]; }
 
@@ -64,7 +68,16 @@ static void osp_construct(Osp *O, const int *p, uint64_t *rng, int rule, int *st
     int *jfree = calloc(n, sizeof(int)), *mfree = calloc(m, sizeof(int)), *jleft = calloc(n, sizeof(int)), *mleft = calloc(m, sizeof(int));
     int *done = calloc(N, sizeof(int)), *jfill = calloc(n, sizeof(int)), *mfill = calloc(m, sizeof(int));
     for (int o = 0; o < N; o++) { jleft[o / m] += p[o]; mleft[o % m] += p[o]; }
-    for (int step = 0; step < N; step++) {
+    int step = 0;
+    for (; step < N; step++) {
+        if (!(step & 7) && cpu_expired()) {
+            // A common order of the remaining operations completes both sets of lists without cycles.
+            for (int o = 0; o < N; o++) if (!done[o]) {
+                int j = o / m, k = o % m;
+                state[k * n + mfill[k]++] = o; state[N + j * m + jfill[j]++] = o;
+            }
+            break;
+        }
         int bs = 0x7fffffff, pick = -1, bv = -1, ties = 0;
         for (int o = 0; o < N; o++) {
             if (done[o]) continue;
@@ -76,8 +89,19 @@ static void osp_construct(Osp *O, const int *p, uint64_t *rng, int rule, int *st
         done[pick] = 1; jfree[j] = mfree[k] = bs + p[pick]; jleft[j] -= p[pick]; mleft[k] -= p[pick];
         state[k * n + mfill[k]++] = pick; state[N + j * m + jfill[j]++] = pick;
     }
-    *O->F->work += SHOP_C_STEP * (uint64_t)N * N / 2;
+    *O->F->work += SHOP_C_STEP * (uint64_t)N * step / 2;
     free(jfree); free(mfree); free(jleft); free(mleft); free(done); free(jfill); free(mfill);
+}
+
+// Both the decision search and the first tabu search start from the best dense draw that fits.
+static int osp_first(Osp *O, const int *p, uint64_t *rng, int *t, int *state) {
+    int bc = INT_MAX;
+    for (int d = 0; d < SHOP_STARTS; d++) {
+        osp_construct(O, p, rng, 1, t); osp_load(O, t); fj_eval(O->F);
+        if (O->F->cmax < bc) { bc = O->F->cmax; memcpy(state, t, sizeof(int) * 2 * O->N); }
+        if (cpu_expired()) break;
+    }
+    return bc;
 }
 
 // Rank B once for the relink steps and count inversions from A in each order.
@@ -201,6 +225,7 @@ static int osp_reinsert(Osp *O, const int *path, int plen, FjMove *moves, FjMove
     const int n = O->n, m = O->m, N = O->N;
     int nm = 0;
     for (int c = 0; c < plen; c++) {
+        if (osp_late(O)) return -1;
         const int x = path[c], k = F->mach[x], j = T->mach[x], pm0 = F->pos[x], pj0 = T->pos[x];
         int *sm = F->seq[k], *sj = T->seq[j];
         osp_take(O, x);
@@ -303,6 +328,7 @@ static void osp_bb(Osp *O, OspBB *B, int depth) {
     }
     int pick = -1, pv = -1, nc;
     for (int i = 0; i < B->nr; i++) {
+        if (osp_late(O)) { B->nodes = 0; return; }
         const int v = osp_places(O, B, B->rem[i], B->U, NULL, &nc);
         if (v == 0x7fffffff) return;
         if (v > pv) { pv = v; pick = i; }
@@ -380,7 +406,7 @@ static int osp_escape(OspSearch *X) {
     if (!X->B) X->B = osp_bb_new(O);
     osp_load(O, X->best);
     fj_eval(O->F);
-    for (int t = 0; t < OSP_RTRIES; t++)
+    for (int t = 0; t < OSP_RTRIES && !osp_late(O); t++)
         if (osp_region(O, X->B, &X->rng)) {
             X->esc++; X->since = 0;
             if (O->F->cmax < X->bestc) { X->bestc = O->F->cmax; osp_store(O, X->best); X->esc = 0; }
@@ -392,13 +418,16 @@ static int osp_escape(OspSearch *X) {
 static int osp_search_run(OspSearch *X, uint64_t until) {
     Osp *O = X->O; Fj *F = O->F;
     for (;; X->it++) {
+        if (osp_late(O)) return 0;
         if (X->since >= X->cutoff && !osp_escape(X)) break;
         if (*F->work >= until) return 0;
 
         int plen = osp_critical(F, X->path, &X->rng);
         int n1 = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
         int nt = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, X->runs);
-        int nm = nt + osp_reinsert(O, X->path, plen, X->moves + nt, X->two, &X->rng);
+        int nr = osp_reinsert(O, X->path, plen, X->moves + nt, X->two, &X->rng);
+        if (nr < 0) return 0;
+        int nm = nt + nr;
         if (nm == 0) return 1;   // no move: the path is one operation, or alternates with no block of two
         const long now = *X->itg;
         for (;;) {
@@ -494,19 +523,14 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
     const int P = R->P, S2 = R->S2, N = R->F->N, n = R->F->n, m = R->F->m;
     long ended = 0;
     while (ended < restarts) {
-        if (R->clock >= until) return ended;
+        if (R->clock >= until || (R->clock && osp_late(R->F))) return ended;
         switch (R->phase) {
         case RL_START: {
             int filled = 0;
             for (int i = 0; i < P; i++) filled += R->pcost[i] < 0x7fffffff;
             if (filled < P || filled < 2) {   // the pool fills first: the first member the best of SHOP_STARTS rule-1 draws, the rest drawn by either rule
-                if (filled == 0) {
-                    int bc = 0x7fffffff;
-                    for (int d = 0; d < SHOP_STARTS; d++) {
-                        osp_construct(R->F, R->p, &R->rng, 1, R->best); osp_load(R->F, R->best); fj_eval(R->F->F);
-                        if (R->F->F->cmax < bc) { bc = R->F->F->cmax; memcpy(R->path, R->best, sizeof(int) * S2); }
-                    }
-                } else osp_construct(R->F, R->p, &R->rng, rng_below(&R->rng, 2), R->path);
+                if (!filled) osp_first(R->F, R->p, &R->rng, R->best, R->path);
+                else osp_construct(R->F, R->p, &R->rng, rng_below(&R->rng, 2), R->path);
                 osp_search_from(R, R->path, R->cutoff); R->phase = RL_LONG;
                 break;
             }
@@ -760,14 +784,27 @@ static uint32_t osp_lcg_theory(CD *S, void *ctx) {
     return CD_NONE;
 }
 
+void pfa_openshop_lcg_free(OspLcg *G);
+
+// A partial variable set cannot represent all orders. On expiry discard it and keep the dense start.
 OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
+    if (cpu_expired()) return NULL;
     OspLcg *G = calloc(1, sizeof(OspLcg));
     const int N = n * m, D = n + m - 2, np = N * D / 2;
+    G->S = cd_new(np, cpu_deadline);
+    if (G->S->n < np) { pfa_openshop_lcg_free(G); return NULL; }
     G->n = n; G->m = m; G->N = N; G->D = D; G->np = np; G->p = p; G->TT = INT64_MAX;
     G->pa = malloc(sizeof(int) * np); G->pb = malloc(sizeof(int) * np); G->adj = malloc(sizeof(int) * N * D);
     int *fill = calloc(N, sizeof(int)), v = 0;
-    for (int a = 0; a < N; a++) for (int b = a + 1; b < N; b++) if (a / m == b / m || a % m == b % m) {
-        G->pa[v] = a; G->pb[v] = b; G->adj[a * D + fill[a]++] = v; G->adj[b * D + fill[b]++] = v; v++;
+    for (int a = 0; a < N; a++) {
+        if (!(a & 15) && cpu_expired()) { free(fill); pfa_openshop_lcg_free(G); return NULL; }
+        // Later operations in the job, then on the machine, in increasing operation order.
+        for (int view = 0; view < 2; view++) {
+            const int step = view ? m : 1, end = view ? N : (a / m + 1) * m;
+            for (int b = a + step; b < end; b += step) {
+                G->pa[v] = a; G->pb[v] = b; G->adj[a * D + fill[a]++] = v; G->adj[b * D + fill[b]++] = v; v++;
+            }
+        }
     }
     free(fill);
     G->head = calloc(N, sizeof(int64_t)); G->tail = calloc(N, sizeof(int64_t)); G->pe = malloc(sizeof(int64_t) * N);
@@ -785,7 +822,6 @@ OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
     G->vmark = calloc(N, sizeof(uint32_t)); G->vpos = malloc(sizeof(int) * N);
     G->ulim = malloc(sizeof(int) * (np + 1)); G->mine = malloc(sizeof(int32_t) * (np + 1)); G->arc = malloc(sizeof(int32_t) * np);
     for (int u = 0; u < np; u++) G->arc[u] = -1;
-    G->S = pfa_cd_new(np);
     pfa_cd_theory(G->S, osp_lcg_theory, G);
     return G;
 }
@@ -801,20 +837,22 @@ uint64_t pfa_openshop_lcg_work(const OspLcg *G) { return OSP_LCG_UNIT * G->S->wo
 // ran out first.
 int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int *out) {
     const int n = G->n, m = G->m, N = G->N;
-    int *pos = G->queue;
+    int *pos = G->queue, *posJ = G->touched;
     for (int k = 0; k < m; k++) for (int i = 0; i < n; i++) pos[state[k * n + i]] = i;
-    for (int v = 0; v < G->np; v++) if (G->pa[v] % m == G->pb[v] % m) G->ph[v] = pos[G->pa[v]] < pos[G->pb[v]];
-    for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) pos[state[N + j * m + i]] = i;
-    for (int v = 0; v < G->np; v++) if (G->pa[v] / m == G->pb[v] / m) G->ph[v] = pos[G->pa[v]] < pos[G->pb[v]];
+    for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) posJ[state[N + j * m + i]] = i;
+    for (int v = 0; v < G->np; v++) {
+        if (!(v & 4095) && cpu_expired()) return -1;
+        int a = G->pa[v], b = G->pb[v];
+        G->ph[v] = a / m == b / m ? posJ[a] < posJ[b] : pos[a] < pos[b];
+    }
     pfa_cd_rephase(G->S, G->ph, G->np);
     const int64_t bound = (int64_t)T * G->K + (G->K - 1);
     if (bound > G->TT) abort();   // learned clauses are valid only at equal or tighter bounds
     G->TT = bound; G->recheck = 1;
-    const int r = pfa_cd_solve(G->S, NULL, 0, -1, G->S->work + work / OSP_LCG_UNIT + 1, 0);
+    const int r = pfa_cd_solve(G->S, NULL, 0, -1, G->S->work + work / OSP_LCG_UNIT + 1, cpu_deadline);
     if (r != 1) return r ? -1 : -2;
     pfa_cd_model(G->S, G->ph);
     memset(pos, 0, sizeof(int) * N);   // an acyclic tournament is an order: a place is the count of those before
-    int *posJ = G->touched;
     memset(posJ, 0, sizeof(int) * N);
     for (int v = 0; v < G->np; v++) {
         const int later = G->ph[v] ? G->pb[v] : G->pa[v];
@@ -833,11 +871,8 @@ int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int 
 int pfa_openshop_start(int n, int m, const int *p, uint64_t seed, int *state) {
     uint64_t clock = 0, rng = shop_seed(seed);
     Osp *O = osp_new(n, m, p, &clock);
-    int *t = malloc(sizeof(int) * 2 * O->N), bc = 0x7fffffff;
-    for (int d = 0; d < SHOP_STARTS; d++) {
-        osp_construct(O, p, &rng, 1, t); osp_load(O, t); fj_eval(O->F);
-        if (O->F->cmax < bc) { bc = O->F->cmax; memcpy(state, t, sizeof(int) * 2 * O->N); }
-    }
+    int *t = malloc(sizeof(int) * 2 * O->N);
+    int bc = osp_first(O, p, &rng, t, state);
     free(t); osp_free(O);
     return bc;
 }

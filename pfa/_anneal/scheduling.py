@@ -78,7 +78,12 @@ class _Relink:
                 self._f("seed")(self.R, int(rng.integers(1, 2**63)))   # a pull begins
                 self.seeded = self.restarts
             k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
-            self.restarts += self._f("run")(self.R, k, until)
+            finished = self._f("run")(self.R, k, until)
+            if finished < 0:
+                raise RuntimeError("cyclic schedule in path relinking")
+            self.restarts += finished
+            if finished < k:   # the work or CPU limit cut this pull
+                break
         c = int(self.cost.min())
         return (float(c) if c < 0x7fffffff else np.inf), state, int(work(self.R) - w0)
 
@@ -239,7 +244,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     Returns (makespan, start): start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts",
     "iterations", "steps", "lanes", "proven".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()
     p = np.asarray(p)
     if p.ndim != 2 or p.shape[0] < 2 or p.shape[1] < 2:
         raise ValueError("p must be n x m with at least two jobs and two machines")
@@ -271,7 +276,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
 
     def descend(st, T, until, w):   # the decision form from st at T, down while it finds, until the slice's work reaches until
         w0, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, None   # low: the lowest found (None: none)
-        while mk >= 0 and w < until:
+        while mk >= 0 and w < until and not cpu():
             mk = _lib.pfa_openshop_lcg_run(lcg, T, st, until - w, found)
             w += int(_lib.pfa_openshop_lcg_work(lcg) - w0); w0 = _lib.pfa_openshop_lcg_work(lcg)
             if mk >= 0:
@@ -289,6 +294,8 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         rls.append(rl)
 
         def go(e, x, rng, left):
+            if initial is not None and cpu():
+                return e, x, 0
             if lcg is not None and led[0] < OSP_LCG_LEAD * SHOP_UNIT:   # the run's lead: the decision form first
                 b, st = best()
                 T = b - 1 if led[0] else b
@@ -296,7 +303,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
                 if low is not None:   # its lowest joins the pool, once a slice
                     _lib.pfa_openshop_relink_offer(rl.R, found, low)
                 c = float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
-                if not proven[0]:
+                if not proven[0] and not cpu():
                     c, _, wr = rl.relink_go(e, x, rng, left - w)
                     w += wr
                 led[0] += w
@@ -304,7 +311,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
             b0 = best()[0] if lcg is not None else 0
             c, _, w = rl.relink_go(e, x, rng, left if lcg is None else int(left * (1 - sh[0])))
             wt = w
-            if lcg is not None and w < left:
+            if lcg is not None and w < left and not cpu():
                 b, st = best()
                 if b < 0x7fffffff:
                     w, low, mk = descend(st, b - 1, left, w)

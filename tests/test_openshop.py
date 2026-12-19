@@ -4,6 +4,7 @@ for a seed and a budget, the lower bound reached on a larger instance, validatio
 is checked here (no overlap on a machine or in a job).
 Usage: PYTHONPATH=. python tests/test_openshop.py"""
 import itertools
+import time
 from unittest.mock import patch
 
 import numpy as np
@@ -132,4 +133,14 @@ with patch.object(L, "pfa_openshop_lcg_run", observe), patch.object(pfa.anneal, 
     mk, start = pfa.openshop(p, seed=2)
 check(p, mk, start)
 assert len(seen) == 2 and seen[1] <= seen[0] and mk <= seen[0], (seen, mk)
+
+# Above the decision limit, even drawing the initial schedules can exhaust the budget.
+p = np.random.default_rng(1).integers(1, 100, (80, 80), dtype=np.int32)
+limit = 0.1
+t = time.process_time()
+mk, start = pfa.openshop(p, seed=1, cpu_limit=limit)
+elapsed = time.process_time() - t
+check(p, mk, start)
+print("open shop construction CPU", elapsed)
+assert 0.95 * limit <= elapsed <= 1.01 * limit, elapsed
 print("ok")
