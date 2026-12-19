@@ -155,8 +155,8 @@ typedef struct {
     double *lo, *up; unsigned char *cont; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
     int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
     size_t ndep, nodep, *odep, norow, *orow, m1, *db, *dv, *cdl, ncl, *cy, ny; unsigned char *dep, *hasdep; double *cdd, *cyd; uint32_t *cdm, *cym, cdtok;   // the dependent variables (par[8])
-    int quad; size_t *qb, *qc; double *qv, *c0, *gg;   // a quadratic objective: the couplings' CSR, the linear costs, mp_gkick's own field
-    double cpu_end, cpu_start, now; unsigned tick; int late, held;   // the caller's CPU deadline (process CPU seconds; 0: none), the clock when it was set and at the last read; read every 16 calls; past it; held: it binds only once a point is found
+    int quad; const int *qb, *qc; const double *qv; double *c0, *gg;   // borrowed couplings, linear costs, mp_gkick's field
+    double cpu_end, cpu_start, now; unsigned tick; int late;   // process CPU deadline (0: none), start and last sample
     size_t *tb; unsigned char *tbx; uint64_t until;   // pg_tabu: each variable's tabu end, the walk's best; the slice's end
     double *gs, gsv;   // the ratio greedy's point and its cost (pfa_mip01_first), the answer while the walk's best is above it
     size_t *fb, *fl; int best_carry;   // the carry (par[10]): literal 2 v + value's forced literals fl[fb[L]..fb[L+1]); the best move carries them
@@ -171,13 +171,13 @@ static int mp_late(MpS *s, unsigned every) {
     if (s->cpu_end == 0 || s->late) return s->late;
     if (++s->tick % every) return 0;
     s->now = cpu_now();
-    s->late = s->now >= s->cpu_end && (!s->held || s->found);
+    s->late = s->now >= s->cpu_end;
     return s->late;
 }
 // the deadline read in a long move, mp_late's sampling (tick, now) left as it is: the run before the deadline unchanged
 static int mp_past(MpS *s) {
     if (s->cpu_end == 0 || s->late) return s->late;
-    return s->late = cpu_now() >= s->cpu_end && (!s->held || s->found);
+    return s->late = cpu_now() >= s->cpu_end;
 }
 // the run's end in counted work: end, or under a CPU deadline, when less, the work so far at the clock's rate up to it
 static uint64_t mp_end(const MpS *s) {
@@ -1098,12 +1098,11 @@ static int pg_tabu(MpS *s, unsigned char *xb, double *act, double lam) {
     if (found) { memcpy(xb, s->tbx, n); pg_acts(s, xb, act); }
     return over;
 }
-static void pg_build(MpS *s) {
+static void pg_build(MpS *s, double sc) {
     size_t PI = s->par[1] > 0 ? (size_t)s->par[1] : 1;
     if (s->par[9] > 0) { s->tb = malloc(s->nv * sizeof *s->tb); s->tbx = malloc(s->nv); }
     s->gx = malloc(s->nv); s->gact = calloc(s->nc, sizeof(double)); s->gp = malloc(PI * s->nv); s->ipv = malloc(PI * sizeof(double)); s->ipn = 0;
-    double sc = 0, sw = 0; for (size_t v = 0; v < s->nv; v++) sc += fabs(s->cost[v]);
-    if (s->quad) for (size_t q = 0; q < s->qb[s->nv]; q++) sc += fabs(s->qv[q]) / 4;   // a coupling at half its weight, half the variables at 1
+    double sw = 0;
     for (size_t q = s->cb[1]; q < s->cb[s->nc]; q++) sw += s->cc[q];
     sc /= (double)s->nv; sw /= (double)(s->cb[s->nc] - s->cb[1]);
     s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
@@ -1426,6 +1425,7 @@ static void hx_descent(MpS *s, HxS *a) {
         } else {
             hx_shuffle(s, H->l1, H->n1);
             for (size_t p = 0; p < H->n0 && !moved; p++) { size_t i = H->l0[p], j = SIZE_MAX;
+                if (!(p & 31) && mp_past(s)) return;
                 if (H->ban[i] > H->it) continue;
                 for (size_t q = s->qb[i]; q < s->qb[i + 1]; q++) H->buf[s->qc[q]] = s->qv[q];
                 for (size_t r = 0; r < H->n1; r++) { size_t u = H->l1[r];
@@ -1451,11 +1451,15 @@ static void hx_tabu(MpS *s, HxS *a, HxS *bk) {
     for (size_t v = 0; v < n; v++) { if (!a->x[v]) H->l0[H->n0++] = v; else if (!H->fix[v]) H->l1[H->n1++] = v; }
     if (H->n1 > H->cap1) { H->cap1 = H->n1; H->row = realloc(H->row, H->n1 * n * sizeof(double)); }
     memset(H->row, 0, H->n1 * n * sizeof(double)); s->work += n + H->n1 * n;
-    for (size_t r = 0; r < H->n1; r++) hx_row(s, r, H->l1[r], 1.0);
+    for (size_t r = 0; r < H->n1; r++) {
+        if (!(r & 31) && mp_past(s)) return;
+        hx_row(s, r, H->l1[r], 1.0);
+    }
     H->nrl = 0; H->ntp = 0;
     while (!mp_late(s, 16)) {
         double vmin = HUGE_VAL, fb = HUGE_VAL; size_t bi = SIZE_MAX, bj = SIZE_MAX;
         for (size_t r = 0; r < H->n1; r++) {
+            if (!(r & 31) && mp_past(s)) { s->work += r * H->n0; return; }
             size_t j = H->l1[r]; const double *rj = H->row + r * n; double base = a->f - a->g[j], wb = a->W - H->wt[j] - H->cap;
             for (size_t p = 0; p < H->n0; p++) {
                 size_t i = H->l0[p]; double fr = base + a->g[i] - rj[i];
@@ -1623,12 +1627,6 @@ static inline void ec_move(MpEc *e, int j, int to) {
     ec_addload(e, fr, -e->A[EC_S(e, j, fr)]); e->cost -= e->C[EC_S(e, j, fr)];
     e->s[j] = to; ec_addload(e, to, e->A[EC_S(e, j, to)]); e->cost += e->C[EC_S(e, j, to)];
 }
-// the deadline read on a clock read now, the walk's own sample (s->now, every 16th of its steps) left as it is: the
-// walk's projections of the run's end (mp_end: its dives) read the clock as they would without the chains
-static int ec_late(MpS *s) {
-    if (s->cpu_end == 0 || s->late) return s->late;
-    return s->late = cpu_now() >= s->cpu_end && (!s->held || s->found);
-}
 static uint64_t ec_end(const MpS *s) {   // mp_end on a clock read now
     double now = s->cpu_end != 0 ? cpu_now() : 0;
     if (s->cpu_end == 0 || now <= s->cpu_start) return s->end;
@@ -1641,7 +1639,7 @@ static int ec_stop(MpS *s) {
     MpEc *e = s->ec;
     if (e->inp && e->own + (s->work - e->win) - e->pw0 > ec_end(s) / EC_PROBE) e->retired = 1;
     if (e->Rn < e->rho && e->own + (s->work - e->win) > ec_end(s) / EC_FILL) e->retired = 1;
-    return e->retired || s->done || s->work >= s->until || ec_late(s);
+    return e->retired || s->done || s->work >= s->until || mp_past(s);
 }
 static void ec_build(MpEc *e, const int *x) {   // the probe's point from an assignment
     memcpy(e->s, x, e->n * sizeof(int)); e->cost = 0; e->nover = 0;
@@ -1858,7 +1856,7 @@ static void ec_alpha0(MpEc *e, MpS *s) {   // TSEC's least-squares start of the 
     }
     EC_W(s, (uint64_t)n * m * m + (uint64_t)m * m * m);
     for (int i = 0; i < m; i++) al[i] = 0;
-    for (int it = 0; it < EC_SWEEPS && !ec_late(s); it++) {
+    for (int it = 0; it < EC_SWEEPS && !mp_past(s); it++) {
         double ch = 0, top = 0;
         for (int p = 0; p < m; p++) { if (G[(size_t)p * m + p] <= 0) continue;
             double t = -h[p]; for (int q = 0; q < m; q++) if (q != p) t -= G[(size_t)p * m + q] * al[q];
@@ -1929,7 +1927,7 @@ static void ec_relink(MpEc *e, MpS *s) {   // S from two members of the referenc
         EC_W(s, 2 * (uint64_t)n);
         ec_move(e, bj, B[bj]); e->path[k - 1] = bj; pk += bd;
         if (k >= 2) { e->pv[np] = pk; e->pc[np++] = -k; }
-        if (!(k & 15) && ec_late(s)) return;
+        if (!(k & 15) && mp_past(s)) return;
     }
     int g = np < e->gam ? np : e->gam;
     for (int t = 0; t < g; t++) {   // the g lowest priced, each into S
@@ -2044,6 +2042,33 @@ static int mp_iterate(MpS *s) {
     return 1;
 }
 
+// The return type depends on the original coefficients: fractional terms can sum to integral couplings.
+int pfa_mip01_whole(int64_t nz, const double *q) {
+    int whole = 1;
+    for (int64_t k = 0; k < nz; k++) {
+        if (!isfinite(q[k])) return -1;
+        whole &= q[k] == floor(q[k]);
+    }
+    return whole;
+}
+
+// Shared by all lanes: exact activity arithmetic, nonpositive couplings, and the magnitude used by both penalties.
+void pfa_mip01_stats(int n, const double *cost, int nz, const double *qv, double *stats) {
+    double sum = 0;
+    for (int i = 0; i < n; i++) sum += fabs(cost[i]);
+    double mag = sum;
+    int whole = 1, nonpos = 1;
+    for (int k = 0; k < nz; k++) {
+        sum += fabs(qv[k]);
+        mag += fabs(qv[k]) / 4;   // half the weight at each end, half the variables at 1
+        whole &= qv[k] == floor(qv[k]);
+        nonpos &= qv[k] <= 0;
+    }
+    stats[0] = whole && sum <= 9007199254740991.0;
+    stats[1] = nonpos;
+    stats[2] = mag;
+}
+
 // The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
 // row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
@@ -2055,7 +2080,7 @@ static int mp_iterate(MpS *s) {
 // bound is proven).
 void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
                     const double *cost, const double *lo, const double *up, const unsigned char *cont, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par,
-                    int quad, const int *qb, const int *qc, const double *qv) {
+                    int quad, const int *qb, const int *qc, const double *qv, const double *stats) {
     MpS *s = calloc(1, sizeof(MpS));
     for (int i = 0; i < 11; i++) s->par[i] = par[i];
 #define MP_INOBJ(v) (cost[v] != 0 || (quad && qb[(v) + 1] > qb[v]))   // a variable of row 0: a cost, or a coupling
@@ -2087,12 +2112,9 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->exact = 1;   // can_use_exact_double_activity: integral coefficients, every row's bound under 2^53
     for (c = 0; c < nc && s->exact; c++) { double sb = 0; for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) { double co = s->cc[q]; if (co != floor(co) || fabs(co) >= 9007199254740992.0) { s->exact = 0; break; } sb += fabs(co); } if (sb > 9007199254740991.0) s->exact = 0; }
     if (quad) {   // the couplings; row 0's terms are the field, at the zero start the costs
-        s->quad = 1; s->qb = malloc((n + 1) * sizeof(size_t)); s->qc = malloc(((size_t)qb[n] + 1) * sizeof(size_t)); s->qv = malloc(((size_t)qb[n] + 1) * sizeof(double));
+        s->quad = 1; s->qb = qb; s->qc = qc; s->qv = qv;
         s->c0 = malloc(n * sizeof(double)); s->gg = malloc(n * sizeof(double)); memcpy(s->c0, s->cost, n * sizeof(double));
-        double sb = 0; for (int v = 0; v < n; v++) sb += fabs(cost[v]);
-        for (int v = 0; v <= n; v++) s->qb[v] = (size_t)qb[v];
-        for (int q = 0; q < qb[n]; q++) { s->qc[q] = (size_t)qc[q]; s->qv[q] = qv[q]; sb += fabs(qv[q]); if (qv[q] != floor(qv[q])) s->exact = 0; }
-        if (sb > 9007199254740991.0) s->exact = 0;
+        s->exact &= stats[0] != 0;
     }
     s->eqrel = calloc(nc, 1); s->eqrow_of = calloc(n, sizeof(size_t));
     for (c = 1; c < nc; c++) if (s->eqcopy[c]) { s->eqrel[c] = 1; s->eqrel[s->eqcopy[c]] = 1; }
@@ -2108,13 +2130,16 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->scope = scope; s->end = end; s->stop_at = stop_at; s->lbest = -INFINITY;
     if (scope) mp_sk_build(s);
     if (scope && s->par[0] > 0) pk_build(s);
+    double mag = quad ? stats[2] : 0;
+    if (!scope && !quad) for (size_t q = 0; q < nobj; q++) mag += fabs(s->cc[q]);
+    if (!scope && nobj) s->omag = mag / (double)nobj;
     if (!scope && s->par[0] > 0) {   // packing structure: every row <=, every coefficient at least 0, every cost at most 0
         s->pack = !s->gen; for (int r = 0; r < m; r++) s->pack &= sense[r] == 0;
         for (int q = 0; q < rb[m]; q++) s->pack &= rv[q] >= 0;
         for (int v = 0; v < n; v++) s->pack &= cost[v] <= 0;
-        if (quad) for (int q = 0; q < qb[n]; q++) s->pack &= qv[q] <= 0;
-        if (s->pack) pg_build(s);
+        if (quad) s->pack &= stats[1] != 0;
         if (s->pack && quad && qb[n] > 0 && m == 1 && rb[1] - rb[0] == n) hx_build(s);   // one row holding every variable, a coupling
+        else if (s->pack) pg_build(s, mag);
     }
     s->unsat = malloc(nc * sizeof(size_t)); s->upos = malloc(nc * sizeof(size_t)); s->sat = malloc(nc * sizeof(size_t)); s->spos = malloc(nc * sizeof(size_t));
     s->ainc = calloc(n, sizeof(size_t)); s->adec = calloc(n, sizeof(size_t)); s->linc = calloc(n, sizeof(size_t)); s->ldec = calloc(n, sizeof(size_t));
@@ -2134,9 +2159,6 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->bms = malloc(big * sizeof(size_t)); s->rmv = malloc(big * sizeof(size_t)); s->rms = calloc(big, sizeof(size_t));
     s->nf_list = malloc(n * sizeof(size_t)); for (int v = 0; v < n; v++) s->nf_list[s->nnf++] = v;
     s->touch = calloc(n, 1); s->touched = malloc(n * sizeof(size_t));
-    if (!scope && nobj) { double t = 0; for (size_t q = 0; q < nobj; q++) t += fabs(s->cc[q]);
-        if (quad) for (int q = 0; q < qb[n]; q++) t += fabs(qv[q]) / 4;   // a coupling at half its weight, half the variables at 1
-        s->omag = t / (double)nobj; }
     if (!scope && !s->gen) {   // 0-1 programs: each row's mean |coefficient|, rounded, at least 1 (the violation's unit in the score)
         s->rmag = malloc(nc * sizeof(double)); s->rmag[0] = 1;
         for (c = 1; c < nc; c++) { double t = 0; for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) t += fabs(s->cc[q]);
@@ -2236,10 +2258,10 @@ uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     return s->work;
 }
 // the caller's CPU deadline, in process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none.
-// held: the deadline ends nothing until the search holds a feasible point
-void pfa_mip01_deadline(void *h, double cpu_end, int held) {
+void pfa_mip01_deadline(void *h, double cpu_end) {
     MpS *s = h;
-    s->cpu_end = cpu_end; s->late = 0; s->held = held; s->cpu_start = s->now = cpu_now();
+    s->cpu_end = cpu_end; s->cpu_start = s->now = cpu_now();
+    s->late = cpu_end > 0 && s->now >= cpu_end;
 }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered); the ratio greedy's point when below both, and
@@ -2276,7 +2298,7 @@ void pfa_mip01_free(void *h) {
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
                  s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont,
-                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->qb, s->qc, s->qv, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
+                 s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
                  s->ltn, s->lts, s->lta, s->ltd, s->ltl, s->bxv, s->bxo};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     hx_free(s); ec_free(s);
@@ -2322,7 +2344,7 @@ uint64_t pfa_mip01_ec(void *h, uint64_t until) {
     MpS *s = h; MpEc *e = s->ec; s->until = until; e->win = s->work;
     if (!pfa_mip01_ec_on(h)) return s->work;
     if (!e->ready) { ec_init(e, s); if (s->work - e->win > ec_end(s) / EC_PROBE) e->retired = 1; }   // a start dearer than a probe may be: retired
-    while (!e->retired && !s->done && s->work < until && !ec_late(s)) { s->work++; ec_iterate(s); }
+    while (!e->retired && !s->done && s->work < until && !mp_past(s)) { s->work++; ec_iterate(s); }
     if (e->retired) e->inp = 0;
     e->own += s->work - e->win;
     return s->work;

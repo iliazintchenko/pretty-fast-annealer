@@ -1,5 +1,6 @@
 """Set partitioning and integer programming."""
 import ctypes
+import functools
 import time
 
 import numpy as np
@@ -7,7 +8,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _Move
 from .graphs import CLIQUE_DENSE, cover
-from .loop import _check_budget, _clock, _clocked, _end, _entry_t0, _idle, _tree_move
+from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _tree_move
 from .run import _Subset, _planned, _run
 from .sat import setcover
 
@@ -341,8 +342,6 @@ def _sp_duals(coff, crow, roff, rcol, c, iters, end):
     return ub
 
 
-BINARY_GRACE = 17_587_500   # counted work run past cpu_limit when the setup alone outlasts it (a sixteenth of BINARY_UNIT; once
-                            # it holds a point, at most cpu_limit more CPU)
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
 BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
@@ -533,18 +532,28 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
-    "lanes" (searches opened), and "late_setup" True only when cpu_limit passed before the search began (the first lane then
-    runs BINARY_GRACE counted work past it, at most cpu_limit more CPU once it holds a point, so its first descent, as far
-    as that goes, is returned, and no loop); "steps", "over" and "dives" are the best lane's.
+    "lanes" (searches opened), and "late_setup" True when setup leaves no time for the search. The best point
+    already available is returned. "steps", "over" and "dives" are the best lane's.
     """
-    t0 = time.process_time()   # cpu_limit counts the whole call
+    _check_budget(num_steps, seed, cpu_limit)
+    t0, end = _entry_t0(), _cpu_end()
+    expired = _end(cpu_limit, t0)
     problem = _Binary(c, rows, bounds, continuous, Q)
+
+    def late_setup():
+        if books is not None:
+            books.update(path="assignment" if problem.scope else "general", late_setup=True, work=0, steps=0, lanes=0)
+        return None, None, None
+
+    if expired():
+        return late_setup()
     agg = _aggregate(problem.cost, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
     if agg is not None:   # the search on the program without its defined integers, its point carried back
         c2, rows2, bounds2, cont2, off, post = agg
+        if expired():
+            return late_setup()
         cost, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=None if target is None else int(np.ceil(target - off - 1e-9)),
-                                        books=books, bounds=bounds2, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0,
-                                        continuous=cont2)
+                                        books=books, bounds=bounds2, cpu_limit=cpu_limit, continuous=cont2)
         if x is None:
             return None, None, None
         x = post(x)
@@ -552,7 +561,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         cost = float(problem.cost @ x)
         whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
         return (int(round(cost)) if whole else cost), x, None if bound is None else bound + (int(round(off)) if whole else off)
-    par = _parity_solve(problem, lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit) if BINARY_PARITY else None
+    par = _parity_solve(problem, expired) if BINARY_PARITY else None
     if par is not None:
         if books is not None:
             books.update(path="parity")
@@ -561,11 +570,16 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         problem.check(par)
         cost = problem.cost @ par
         return (int(cost) if np.all(problem.cost == np.floor(problem.cost)) else float(cost)), par, None
+    if expired():
+        return late_setup()
     scale = problem.partition()
     if scale:
         b = {}
-        cost, x = setpartition([problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)], np.rint(problem.cost * scale).astype(np.int64),
-                               columns=problem.n, num_steps=int(num_steps), seed=seed, cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
+        parts = [problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)]
+        if expired():
+            return late_setup()
+        cost, x = setpartition(parts, np.rint(problem.cost * scale).astype(np.int64), columns=problem.n,
+                               num_steps=int(num_steps), seed=seed, cpu_limit=cpu_limit, books=b)
         if books is not None:
             books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
         if x is None:
@@ -582,8 +596,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if rows:
             free = np.flatnonzero((x == 0) & (problem.lo < problem.up))   # every unfixed variable of positive cost
             at = np.full(problem.n, -1); at[free] = np.arange(len(free))
-            c, y = setcover([at[r] for r in rows], problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed, columns=len(free),
-                            cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0)
+            parts = [at[r] for r in rows]
+            if expired():
+                return late_setup()
+            c, y = setcover(parts, problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed,
+                            columns=len(free), cpu_limit=cpu_limit)
             if c < 0:
                 return None, None, None
             x[free] = y
@@ -597,8 +614,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         x[on] = 1
         b = {}
         if len(e):
+            if expired():
+                return late_setup()
             _, y = cover(e, num_steps=max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT)), seed=seed, vertices=len(on),
-                         cpu_limit=max(cpu_limit - (time.process_time() - t0), 1e-9) if cpu_limit > 0 else 0.0, books=b)
+                         cpu_limit=cpu_limit, books=b)
             x[on] = 1 - np.asarray(y)
         if books is not None:
             books.update(path="independent", work=int(b.get("spent", 0)))   # cover()'s counted work; none when its reductions settle it
@@ -933,18 +952,16 @@ class _Binary:
         if len(rc) + n >= 2**31:
             raise ValueError("more than 2^31 terms")
         self.n, self.m, self.cost = n, m, cost
-        self.lin, self.Q, self.quad = cost, None, (0, np.zeros(n + 1, dtype=np.int32), np.zeros(1, dtype=np.int32), np.zeros(1))
-        if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs, Q + Q' off it the couplings (CSR, symmetric)
+        self.lin, self.Q, self.qwhole = cost, None, True
+        if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs
             from scipy.sparse import csr_matrix
             q = csr_matrix(Q, dtype=np.float64)
-            if q.shape != (n, n) or not np.isfinite(q.data).all():
+            self.qwhole = _lib.pfa_mip01_whole(q.nnz, np.ascontiguousarray(q.data))
+            if q.shape != (n, n) or self.qwhole < 0:
                 raise ValueError("Q must be an n x n matrix of finite numbers")
             if not self.binary:
                 raise ValueError("Q needs every variable 0-1 (no bounds, no continuous variables)")
-            p = (q + q.T).tocoo(); off = p.row != p.col
-            p = csr_matrix((p.data[off], (p.row[off], p.col[off])), shape=(n, n)); p.eliminate_zeros(); p.sort_indices()
             self.lin, self.Q = cost + q.diagonal(), q
-            self.quad = (1, p.indptr.astype(np.int32), p.indices.astype(np.int32), p.data.astype(np.float64))
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
         self.agents = 0   # the agents on assignment structure
@@ -958,6 +975,21 @@ class _Binary:
                            np.where(neg, -self.rhs, self.rhs), cost)
         kv, ks = self.kernel[:2]   # packing: every row <= with nonnegative coefficients, every cost at most 0
         self.packing = bool(self.binary and self.Q is None and self.m and np.all(ks == 0) and np.all(kv > 0) and np.all(cost <= 0))
+
+    @functools.cached_property
+    def quad(self):
+        """Symmetric off-diagonal couplings and their statistics, shared read-only by all lanes of a run."""
+        if self.Q is None:
+            return 0, np.empty(0, np.int32), np.empty(0, np.int32), np.empty(0), np.empty(0)
+        p = self.Q + self.Q.T
+        p.setdiag(0)
+        p.eliminate_zeros()
+        p.sort_indices()
+        if p.nnz >= 2**31:
+            raise ValueError("more than 2^31 - 1 couplings")
+        stats = np.empty(3)
+        _lib.pfa_mip01_stats(self.n, self.lin, p.nnz, p.data, stats)
+        return 1, np.ascontiguousarray(p.indptr, np.int32), np.ascontiguousarray(p.indices, np.int32), p.data, stats
 
     def parity(self):
         """parity rows: no Q, no continuous variable, every row "=" over integer coefficients and right-hand side, one term of
@@ -1217,13 +1249,15 @@ class _Binary:
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
         soft > 0: also ends past soft seconds of CPU once a point is known; probe (value, work, second): also ends past
         that counted work (or CPU second, from t0) while no point is below value (books "probed")"""
-        if num_steps < 1:
-            raise ValueError("num_steps must be at least 1")
-        if not 0 <= int(seed) < 2**32:
-            raise ValueError("seed must be in 0 .. 2^32 - 1")
-        if not 0 <= cpu_limit < np.inf:
-            raise ValueError("cpu_limit must be finite and >= 0")
+        _check_budget(num_steps, seed, cpu_limit)
         t0 = time.process_time() if t0 is None else t0
+        quad = self.quad
+        if cpu_limit > 0:
+            if self.Q is not None:
+                # Reserve the original CSR product for verification and the release of both matrices.
+                cpu_limit -= 1.5e-9 * self.Q.nnz + 3e-10 * len(quad[3])
+            if time.process_time() >= t0 + cpu_limit:
+                return None, None, None, dict(late_setup=True, steps=0, lanes=0, work=0)
         kv, ks, kr, kc = self.kernel
         stop, sw = -np.inf if target is None else float(int(target)), _binary_params()
         hs, clocks = [], []   # the lanes' searches and their clocks
@@ -1232,9 +1266,9 @@ class _Binary:
         def lane(k):   # lane k: a fresh search of seed + k 0x9E3779B1 (mod 2^32), from the zero start
             sd = (int(seed) + k * 0x9E3779B1) % 2**32
             hs.append(_lib.pfa_mip01_new(self.n, self.m, self.rb, self.rc, kv, ks, kr, kc, self.lo, self.up, self.cont, sd,
-                                         int(self.scope), num_steps, stop, sw, *self.quad))
+                                         int(self.scope), num_steps, stop, sw, *quad))
             if cpu_limit > 0:   # the kernel reads the limit inside its slices and long moves
-                _lib.pfa_mip01_deadline(hs[-1], t0 + cpu_limit, 0)
+                _lib.pfa_mip01_deadline(hs[-1], t0 + cpu_limit)
             clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
             i, h = len(hs) - 1, hs[-1]
 
@@ -1278,14 +1312,12 @@ class _Binary:
         try:
             first = lane(0)
             books, lanes = {}, not self.scope
-            moves = [chains()] if self.scope and BINARY_EC > 0 and self.agents > 1 else [first]
             clk = _clock(BINARY_UNIT, cpu_limit, t0); cpu = clk.pop("end")
-            late = bool(cpu_limit > 0 and cpu())   # the limit passed in the setup: one short slice past it, no loop
-            if late:   # at most cpu_limit more CPU once it holds a point
-                _lib.pfa_mip01_deadline(hs[0], time.process_time() + cpu_limit, 1)
-                clocks[0] = int(_lib.pfa_mip01_slice(hs[0], clocks[0] + min(int(num_steps), BINARY_GRACE)))
+            late = cpu()
+            if late:
                 books["log"], j = [], 0
             else:
+                moves = [chains()] if self.scope and BINARY_EC > 0 and self.agents > 1 else [first]
                 _, j = _planned((np.inf, 0, clocks[0]), moves, num_steps, None, books=books, **clk,
                               end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs)
                               or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs))
@@ -1315,7 +1347,7 @@ class _Binary:
             raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
         if self.cont.any():
             return best, np.where(self.cont, x, np.rint(x)), bound, info
-        whole = np.all(self.cost == np.floor(self.cost)) and (self.Q is None or np.all(self.Q.data == np.floor(self.Q.data)))
+        whole = self.qwhole and np.all(self.cost == np.floor(self.cost))
         return (int(best) if whole else best), np.rint(x).astype(np.int64), bound, info
 
     def check(self, x):

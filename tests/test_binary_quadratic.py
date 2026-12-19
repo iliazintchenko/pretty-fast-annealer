@@ -1,5 +1,7 @@
 """binary_program(Q=...): a quadratic objective under linear rows, against brute-force optima on small programs."""
 import itertools
+import time
+from unittest.mock import patch
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -61,19 +63,30 @@ for label, kw in (("shape", dict(Q=Q[:5, :5])), ("bounds", dict(Q=Q, bounds=(np.
     except ValueError:
         pass
 print("refusals: Q of the wrong shape, Q with integer bounds")
-rng = np.random.default_rng(12)   # cpu_limit spent by the setup: the first descent is returned, flagged
+Q = csr_matrix([[-1., -0.25], [-0.75, -1.]])
+cost, x, _ = pfa.binary_program([0, 0], [([0, 1], [1, 1], "<=", 2)], Q=Q, num_steps=1000)
+assert isinstance(cost, float) and cost == -3 and x.sum() == 2
+print("fractional input with integral couplings retains the original objective type")
+
+rng = np.random.default_rng(12)
 n = 400
 P = np.triu(rng.integers(1, 101, (n, n)) * (rng.random((n, n)) < 0.5))
 w = rng.integers(1, 51, n)
 rows = [(np.arange(n), w, "<=", int(w.sum() // 3))]
-b = {}
-cost, x, _ = pfa.binary_program(np.zeros(n), rows, Q=-P, cpu_limit=1e-9, books=b)
-assert b["late_setup"] and cost is not None and cost < 0 and int(w @ x) <= rows[0][3], (b.get("late_setup"), cost)
-b2 = {}
-pfa.binary_program(np.zeros(n), rows, Q=-P, cpu_limit=5.0, num_steps=2_000_000, books=b2)
-assert "late_setup" not in b2
-c = -rng.integers(1, 50, 30).astype(float)   # a linear program whose zero start is infeasible: a cover row
-cost, x, _ = pfa.binary_program(c, [(np.arange(30), np.ones(30), ">=", 5), (np.arange(30), rng.integers(1, 9, 30), "<=", 60)], cpu_limit=1e-9, books=b)
-assert b["late_setup"] and cost is not None and x.sum() >= 5, cost
-print("cpu_limit spent in the setup: the first descent returned, feasible, flagged late_setup; a normal limit not flagged")
+c, Q, b = np.zeros(n), -P, {}
+lib = pfa.anneal._lib
+with patch.object(lib, "pfa_mip01_deadline", wraps=lib.pfa_mip01_deadline) as deadline:
+    t0 = time.process_time()
+    cost, x, _ = pfa.binary_program(c, rows, Q=Q, cpu_limit=5.0, num_steps=2_000_000, books=b)
+assert "late_setup" not in b and cost == int(x @ Q @ x) and w @ x <= rows[0][3]
+assert deadline.call_args_list and all(call.args[1] < t0 + 5.0 for call in deadline.call_args_list)
+print("the native deadline leaves CPU for the independent objective check and cleanup")
+
+linear = [(np.arange(30), np.ones(30), ">=", 5), (np.arange(30), rng.integers(1, 9, 30), "<=", 60)]
+for c, rows, Q in [(c, rows, Q), (-rng.integers(1, 50, 30), linear, None)]:
+    b = {}
+    cost, x, _ = pfa.binary_program(c, rows, Q=Q, cpu_limit=1e-9, books=b)
+    assert b["late_setup"] and b["work"] == b["steps"] == b["lanes"] == 0, b
+    assert cost is None and x is None
+print("setup expiry opens no lane, even when the zero start is infeasible")
 print("ok: every test passed")

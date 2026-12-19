@@ -897,8 +897,12 @@ _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None
       ("deadline", [_V, _D], None), ("capon", [_V, _I], None))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
+_lib.pfa_mip01_whole.argtypes = [ctypes.c_int64, _f64]
+_lib.pfa_mip01_whole.restype = ctypes.c_int
+_lib.pfa_mip01_stats.argtypes = [_I, _f64, _I, _f64, _f64]
+_lib.pfa_mip01_stats.restype = None
 _lib.pfa_mip01_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _u8, ctypes.c_uint64, ctypes.c_int,
-                               ctypes.c_uint64, ctypes.c_double, _f64, ctypes.c_int, _i32, _i32, _f64]   # variables, rows, the rows' CSR, senses, right-hand sides, costs, bounds, continuous, seed, scope, end, stop, switches, the couplings' CSR (quad)
+                               ctypes.c_uint64, ctypes.c_double, _f64, ctypes.c_int, _i32, _i32, _f64, _f64]   # ... quad, coupling CSR, statistics
 _lib.pfa_mip01_new.restype = ctypes.c_void_p
 _lib.pfa_tree01.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _f64, _f64, _f64, ctypes.c_double, ctypes.c_uint64,
                             ctypes.c_double, ctypes.c_void_p, _f64, ctypes.c_void_p]   # small 0-1 programs: the search with propagation (tree01.c)
@@ -910,7 +914,7 @@ _lib.pfa_mipt.restype = ctypes.c_int
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
 _lib.pfa_mip01_slice.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-_lib.pfa_mip01_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_int]
+_lib.pfa_mip01_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double]
 _lib.pfa_mip01_deadline.restype = None
 _lib.pfa_mip01_slice.restype = ctypes.c_uint64
 _lib.pfa_mip01_ec_new.argtypes = [ctypes.c_void_p]
