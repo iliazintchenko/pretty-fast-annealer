@@ -43,6 +43,12 @@ w2, h2 = np.array([12, 3]), np.array([3, 12])   # only turned: 12 x 3 in a 6 x 1
 b2, p2 = pfa.binpack2d(w2, h2, 6, 12, rotation=True, num_steps=2_000_000, seed=1)
 assert b2 == 1 and p2[0, 3] == 1 and p2[1, 3] == 0, (b2, p2)
 print("rotation: two bins oriented, one turned; an item that fits only turned is turned")
+for seed in range(1, 5):
+    k, pl = pfa.binpack2d([6, 6], [4, 4], 8, 6, rotation=True, num_steps=100_000, seed=seed)
+    assert k == 1 and pl[:, 3].all() and sorted(pl[:, 1]) == [0, 4], (k, pl)
+    k, pl = pfa.binpack2d([4, 6, 4, 5], [6, 4, 6, 4], 6, 8, rotation=True, num_steps=1, seed=seed)
+    assert k == 2 and pl[:, 3].tolist() == [1, 0, 1, 0], (k, pl)
+print("rotations reach the area bound even when the first item fits either way")
 w, h = planted(np.random.default_rng(9), 3, 30, 20, 8)
 a = pfa.binpack2d(w, h, 30, 20, num_steps=5_000_000, seed=4)
 b = pfa.binpack2d(w, h, 30, 20, num_steps=5_000_000, seed=4)

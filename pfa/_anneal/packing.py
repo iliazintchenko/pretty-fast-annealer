@@ -8,7 +8,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _Move
 from .graphs import _KernelSubset
-from .loop import _check_budget, _clocked, _end, _entry_t0, _idle, _lp_tree, _tree_move
+from .loop import _check_budget, _clocked, _end, _entry_t0, _idle, _lp_tree, _report, _tree_move
 from .run import _Assign, _Order, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
@@ -20,7 +20,8 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
-    no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees.
+    no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees. A grid
+    with every long side parallel that attains the area bound settles a rotatable packing immediately.
     Bin packing's partial form on an order: K bins, the items placed in the order each at the lowest, then leftmost,
     corner of a free rectangle of the first bin that holds it (the bin's maximal free rectangles), the ones that fit
     nowhere left out at their weight times their area. Each kick takes out one item and tries drawn positions
@@ -42,6 +43,22 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     n = len(w)
     wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
+    if rotation:
+        _check_budget(num_steps, seed, cpu_limit)
+        short, long = int(np.minimum(wi, hi).max()), int(np.maximum(wi, hi).max())
+        for dx, dy in ((short, long), (long, short)):
+            cols = int(W) // dx
+            cells = cols * (int(H) // dy)
+            if cells * lb >= n:
+                # The cell dimensions dominate both sides after aligning each item to the grid.
+                b, p = np.divmod(np.arange(n), cells)
+                turn = wi > hi if dx <= dy else wi < hi
+                pl = np.column_stack((b, p % cols * dx, p // cols * dy, turn))
+                _bp2_check(pl, wi, hi, W, H, True)
+                if books is not None:
+                    books.update(spent=0, log=[], walks=[], lanes=None)
+                _report(0, why="target")
+                return lb, pl
     c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb)
     _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
     bins, pl = c.result
