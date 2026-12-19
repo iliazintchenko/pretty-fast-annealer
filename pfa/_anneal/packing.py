@@ -1041,7 +1041,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
     w = np.asarray(sizes)
-    C = int(capacity)
+    # A bin can never hold more than the total allowed size. Keep its capacity representable by C int.
+    C = min(int(capacity), 2**31 - 1)
     if w.ndim != 1 or w.size < 1 or w.dtype.kind not in "iu":
         raise ValueError("sizes must be a non-empty 1-d array of integers")
     if C < 1 or (w < 1).any() or (w > C).any() or int(w.sum()) >= 2**31:

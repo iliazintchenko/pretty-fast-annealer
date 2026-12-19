@@ -43,6 +43,11 @@ tracemalloc.stop()
 assert len(groups) == len(w) and peak < 8 << 20, peak
 print(f"{len(groups)} singleton patterns, {peak} bytes peak")
 
+for capacity in (2**32 + 1, 2**31, 2**65):
+    k, x = pfa.binpack([1, 1], capacity, num_steps=1)
+    assert k == 1 and x.tolist() == [0, 0], (capacity, k, x)
+print("large capacities hold all items in one bin")
+
 # Both the first fit of distinct sizes and that of repeated copies must avoid scanning full bins.
 for w, C in ((np.arange(36001, 72001), 72000), (np.ones(100000, dtype=int), 1)):
     t = time.process_time()
