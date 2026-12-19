@@ -610,44 +610,18 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
     return 1;
 }
 
-// Does any exchange have a nonzero acceptance probability? The block maximum can pair two
-// coupled variables whose joint gain belongs to C instead. Prune whole blocks and rows by their
-// maxima before testing the remaining partners. This check consumes no random numbers.
-static int ss_possible(const SS *S, double db, double X) {
-    if (exp(db * (tree_max(&S->C) - X)) > 0) return 1;
-    unsigned work = 0;
-    for (int k = 0; k < S->K.s.n; k++) {
-        if (!(k & 8191) && ss_late()) return -1;
-        int a = S->ba[k], b = S->bb[k];
-        if (!S->count[a] || !S->count[b]) continue;
-        int ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
-        double top = ss_M(S, ba);
-        if (exp(db * (ss_M(S, ab) + top - X)) == 0) continue;
-        for (int i = 0; i < S->count[a]; i++) {
-            double x = S->L.x[S->off[ab] + i];
-            if (exp(db * (x + top - X)) == 0) continue;
-            int r = S->pos[S->start[a] + i];
-            for (int j = 0; j < S->count[b]; j++) {
-                if (!(++work & 4095) && ss_late()) return -1;
-                if (exp(db * (x + S->L.x[S->off[ba] + j] - X)) > 0 &&
-                    ss_Ars(S, r, S->pos[S->start[b] + j]) == 0) return 1;
-            }
-        }
-    }
-    return 0;
-}
-
-// A pair drawn with probability proportional to exp(beta x), or zero on deadline expiry.
+// An unattainable block maximum can make acceptance arbitrarily small. After a bounded batch,
+// rebuild at the requested beta: the proposal then has the target distribution and needs no rejection.
+#define SS_BATCH 8192
 static int ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
     S->rblk = -1;   // the state changed since the last draw
-    int checked = 0;
-    for (long tries = 0; ; tries++) {
+    for (int tries = 0; ; tries++) {
         if ((tries & 255) == 255 && ss_late()) return 0;
-        double WK = tree_total(&S->K), WC = tree_total(&S->C), W = WK + WC;
-        if (S->rejected * S->levels >= S->leaves) {
+        if (tries == SS_BATCH || S->rejected * S->levels >= S->leaves) {
             if (!ss_rebuild(S, beta)) return 0;
-            WK = tree_total(&S->K); WC = tree_total(&S->C); W = WK + WC;
+            tries = 0;
         }
+        double WK = tree_total(&S->K), WC = tree_total(&S->C), W = WK + WC;
         if (!(W >= SS_LO && W <= SS_HI)) {   // the total out of range: a new X0
             ss_refer(S);
             WK = tree_total(&S->K); WC = tree_total(&S->C); W = WK + WC;
@@ -669,10 +643,6 @@ static int ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
             return 1;
         }
         S->rejected++;
-        if (tries >= 63 && !checked && accept == 0) {
-            checked = ss_possible(S, beta - S->beta0, X);
-            if (checked < 0 || (!checked && !ss_rebuild(S, beta))) return 0;
-        }
     }
 }
 
