@@ -1767,7 +1767,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
 IRP_PHASE = 20000   # irp(): the outer search's moves between two route polishes of its best
 IRP_DAY = 20        # irp(): route()'s restarts per day in a polish
 IRP_WORK = 100      # irp(): a restart's work in outer moves
-IRP_LP = 100        # irp(): moves between two clock reads, and reads of a state over the capacity by the linear program
+IRP_LP = 100        # irp(): moves between reads of a state over the capacity by the linear program
 IRP_TEMPS = (0.05, 0.2, 0.5)   # irp(): the walk's first temperature in turn by phase, times the mean distance
                                # from the supplier
 IRP_GROUP = 0.02    # irp(): the share of moves that open a day to a customer and its nearest, IRP_GROUP_SIZE in all
@@ -1803,7 +1803,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     tables outlast it raises as one that finds no plan). Returns per day its routes, each a list of (customer,
     quantity) in visiting order.
     """
-    t0 = time.process_time()
+    t0, deadline = _entry_t0(), _cpu_end()
     _check_budget(num_steps, seed, cpu_limit)
     from scipy.optimize import linprog
     from scipy.sparse import csr_matrix
@@ -1828,7 +1828,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
 
     # per customer its options: a set of days (the low H bits) and per visit (bits above, in visiting order) whether
     # it fills the customer to its maximum, else delivers its need until the next visit: (quantities, holding change)
-    late = _end(cpu_limit, t0)   # the tables are read against the CPU limit (or stop()): past it no walk would begin
+    late = lambda: deadline > 0 and time.process_time() >= deadline   # the tables are read against the CPU limit
     none = "no plan within the capacity and the supply was found in num_steps moves"
     sets, by_mask, near, arr = [None], [None], [None], [None]
     full = (1 << H) - 1
@@ -1911,6 +1911,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         while better:
             better = False
             for a in range(len(s) - 3):
+                if deadline and time.process_time() >= deadline:
+                    return s[1:-1]
                 for b in range(a + 2, len(s) - 1):
                     if d[s[a]][s[b]] + d[s[a + 1]][s[b + 1]] < d[s[a]][s[a + 1]] + d[s[b]][s[b + 1]] - 1e-9:
                         s[a + 1:b + 1] = s[a + 1:b + 1][::-1]
@@ -1930,6 +1932,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     def polish(mask, R):   # each day's visits routed by route()'s machinery with the fixed fleet; kept when shorter
         R = [[two_opt(rt) for rt in Rt] for Rt in R]   # or when a route of the day was over the capacity
         for t in range(H):
+            if out_of_time():
+                break
             cs = [i for rt in R[t] for i in rt]
             if len(cs) < 3:
                 continue
@@ -1937,7 +1941,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if q.sum() > K * Q or (q != np.round(q)).any() or (q > Q).any():
                 continue
             p = _Routes(pts[[0] + cs], q.astype(np.int64), int(Q), rm, None, restarts=IRP_DAY, copies=K, ils=True)
-            p.plan = lambda steps, limit, start, r, p=p: dict(moves=_route_moves(p, min(10, IRP_DAY)))   # no deadline, no end
+            p.cpu_end = deadline
+            p.plan = lambda steps, limit, start, r, p=p: dict(moves=_route_moves(p, min(10, IRP_DAY)), end=out_of_time)
             day = _run(routes=p.nc, cost=p, num_steps=IRP_DAY, seed=rng)   # the walk's own stream
             if day is not None:
                 new = [[cs[c - 1] for c in rt] for rt in day]
@@ -1947,6 +1952,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         return R
 
     def lp_plan(R):   # the quantities of R's visits by a linear program: (cost, plan) or None when none fits
+        if out_of_time():
+            return None
         vis = [(i, t) for t in range(H) for rt in R[t] for i in rt]
         col = {v: j for j, v in enumerate(vis)}
         c = np.array([wt[t] * (h[i] - h[0]) for i, t in vis])
@@ -1966,9 +1973,17 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     row([col[i, t] for i in rt], 1.0, Q)
             row([j for (i, s), j in col.items() if s <= t], 1.0, supply[t])
         A = csr_matrix((vals, (rows, cols)), shape=(len(b), len(vis)))
-        lp = linprog(c, A_ub=A, b_ub=np.array(b), bounds=(0, None), method="highs")
-        if lp.status != 0:
+        options = {}
+        if deadline:
+            remaining = deadline - time.process_time()
+            if remaining <= 0:
+                return None
+            options["time_limit"] = remaining
+        lp = linprog(c, A_ub=A, b_ub=np.array(b), bounds=(0, None), method="highs", options=options)
+        if lp.status == 2 or (deadline and lp.status == 1):
             return None
+        if not lp.success:
+            raise RuntimeError(lp.message)
         out = [[[(i, float(lp.x[col[i, t]])) for i in rt if lp.x[col[i, t]] > 1e-9] for rt in R[t]] for t in range(H)]
         out = [[rt for rt in o if rt] for o in out]
         return sum(length([i for i, _ in rt]) for o in out for rt in o) + float(c @ lp.x) + const, out
@@ -2002,7 +2017,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         T1 = T0 * IRP_TEMPS[phase % len(IRP_TEMPS)]
         phase += 1
         a = alpha[0]
-        feas_n = s = 0
+        feas_n = 0
         cand = [np.inf, None, None]
 
         def cheapest(i, old, only=None):   # the option of least holding plus cheapest insertions (with day `only`)
@@ -2081,6 +2096,9 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             mask[i] = new
 
         for s in range(steps):
+            if not s % 8 and out_of_time():
+                steps = s
+                break
             T = T1 * (0.01 ** (s / steps))
             i = int(rng.integers(1, n))
             old = mask[i]
@@ -2089,7 +2107,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                 t = int(rng.integers(H))   # day) not visited then, each at its cheapest option with that day
                 on = [s for s in range(H) if s != t and old >> s & 1]
                 if on and u < IRP_GROUP * IRP_SHIFT:
-                    s = on[int(rng.integers(len(on)))]
+                    s = on[int(rng.integers(len(on)))]   # a route shift samples the LP on source day zero
                     group = [j for j in R[s][where[i][s]] if not mask[j] >> t & 1 and any(o >> t & 1 for o in sets[j])]
                 else:
                     group = [j for j in near_c[i] if not mask[j] >> t & 1
@@ -2138,28 +2156,33 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if s % 500 == 499:   # the penalty steered towards half the states feasible
                 a = a * 1.2 if feas_n < 250 else a / 1.2
                 feas_n = 0
-            if s % IRP_LP == 0 and out_of_time():   # the clock read
-                break
         alpha[0] = a
-        spent[0] += s + 1
+        spent[0] += steps
         if cand[1] is not None and left():   # the phase's cheapest state over the capacity, its days within the
             Rc = polish(cand[1], cand[2])     # fleet's, re-routed: kept when then within the capacity and better
             c, ov, _ = total(cand[1], Rc)
             if ov < 1e-9 and c < best[0] - 1e-9:
                 best[:] = [c, cand[1], Rc]
             spent[0] += IRP_WORK * IRP_DAY * H
+        if not left():
+            break
         if best[1] is None:
             mask, R = fresh() if rng.random() < 0.5 else (mask, R)
             continue
-        if not left():
-            break
         R = polish(best[1], best[2])
         mask = list(best[1])
         c = total(mask, R)[0]
         if c < best[0] - 1e-9:
             best[:] = [c, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
         spent[0] += IRP_WORK * IRP_DAY * H
-    plans = [p for p in (lp_plan(best[2]) if best[1] is not None else None, best_lp[1]) if p is not None]
+    plan = None
+    if best[1] is not None:
+        plan = lp_plan(best[2])
+        if plan is None:   # The walk already found feasible quantities. Polishing them is optional.
+            cost, mask, R = best
+            plan = cost, [[[(i, float(sets[i][mask[i]][0][t])) for i in rt] for rt in day if rt]
+                          for t, day in enumerate(R)]
+    plans = [p for p in (plan, best_lp[1]) if p is not None]
     if not plans:
         raise RuntimeError("no plan within the capacity and the supply was found in num_steps moves")
     _report(spent[0], loops=False)
