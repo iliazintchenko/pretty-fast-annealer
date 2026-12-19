@@ -4,6 +4,7 @@ returned packing is checked here.
 Usage: PYTHONPATH=. python tests/test_binpack.py"""
 import time
 import tracemalloc
+from unittest.mock import patch
 
 import numpy as np
 
@@ -50,6 +51,16 @@ for w, C in ((np.arange(36001, 72001), 72000), (np.ones(100000, dtype=int), 1)):
     check(w, C, k, x)
     assert k == len(w) and elapsed < 1.0, (k, elapsed)
     print(f"{k} singleton bins in {elapsed:.6f} CPU s")
+
+# First fit meets L2 even though some items share bins. The last case exceeds the relax-and-fix pricing cap.
+with patch.object(pfa.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
+    for w, C, expected in ((np.r_[np.full(100000, 2000), np.arange(1001, 2000), 1], 2000, 100999),
+                           (np.r_[np.full(35000, 2200), np.arange(1101, 2200), 1], 2200, 36099),
+                           (np.r_[np.full(60000, 10000), np.arange(9001, 10000), np.ones(8000, dtype=int)], 10000, 60999)):
+        k, x = pfa.binpack(w, C, num_steps=1)
+        check(w, C, k, x)
+        assert k == expected
+        print(f"{k} bins at the bound without an LP")
 
 
 rng = np.random.default_rng(7)

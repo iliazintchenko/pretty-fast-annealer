@@ -124,6 +124,7 @@ BIN_LP_CPU = 0.5        # with cpu_limit: the root LP ends by this share of it, 
 BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
                         # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
+BIN_LP_CELLS = 5e7      # cell budget for pricing and for an optional LP after a packing proof
 BIN_COVER = 0.1         # with cpu_limit: binpack()'s share of it for the root LP's optimum and _bin_cover
 BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
 BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
@@ -266,7 +267,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     the last three when the knapsack table would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
-    if (C + 1) * m > 5e7: return float(sz @ d) / C, None, None, None
+    if (C + 1) * m > BIN_LP_CELLS: return float(sz @ d) / C, None, None, None
     rng = np.random.default_rng(seed)
     st = {}   # buf (row 0 the objective; row r: its basic variable = T[r, 0] + T[r, 1:] . the nonbasic ones), R rows,
               # row_of / col_of (a price's row when basic, its column when not),
@@ -957,7 +958,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
     its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
-    A bound of one bin or one per item settles the packing without an LP when it meets the target.
+    At the lower bound, skip an oversized LP dictionary when first fit decreasing meets the target.
     When first fit decreasing's bins are above the bound (and the pricing's table holds at most BIN_RF_CELLS cells),
     first SSBCP's root, relax-and-fix, branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
     it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
@@ -1015,13 +1016,19 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         return k, bin_of.astype(np.int64)
 
     rf = None   # first fit decreasing above the bound: SSBCP's relax-and-fix first
-    if bound not in (1, n) and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS:
+    settled = bound in (1, n)
+    # The dictionary and the root copy each hold a row per bin and one per size, even for repeated patterns.
+    oversized = 2 * (1 + len(sz) + bound) * (1 + len(sz)) > BIN_LP_CELLS
+    can_fix = not settled and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS
+    if not settled and (can_fix or (oversized and bound <= goal and len(sz) * (C + 1) <= BIN_LP_CELLS)):
         start = _ffd_types(sz, d, C)
-        if sum(c for _, c in start) > bound:
+        count = sum(c for _, c in start)
+        settled = oversized and count == bound
+        if can_fix and count > bound:
             rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
                             t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
             rf = (sum(c for _, c in rf), pack(rf)[1])
-    if (bound in (1, n) and bound <= goal) or (rf is not None and rf[0] <= bound):
+    if (settled and bound <= goal) or (rf is not None and rf[0] <= bound):
         lp, dive, node, lpwork = float(bound), rf, None, None
     else:
         lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed),
