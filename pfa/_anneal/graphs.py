@@ -339,7 +339,9 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     Nukplex's walk (kplex.c, an import: a vertex addable when it misses at most k - 1 members and meets every member
     already missing k - 1, swappable when one member out makes it so; adds and swaps under configuration checking, swaps
     by momentum, else a drawn drop; frequency-guided restarts; each new best peeling the walk's graph to the
-    (best + 1 - k)-core; on a kernel of half density or more each vertex's misses kept over the complement) runs under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
+    (best + 1 - k)-core; on a kernel of half density or more each vertex's misses kept over the complement, the add
+    taking the allowed vertex last to enter the add list and Nukplex's perturbation after k x best adds and swaps with
+    no drop and no new best) runs under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
     seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
