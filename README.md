@@ -666,8 +666,10 @@ The budget defaults to 10¹³ work units for one-dimensional packing and cutting
   and also stop at the count of items over half the bin in both sides.
 
 For the one-dimensional problems the default goal is the larger of the Martello–Toth L2 bound and
-the rounded-up LP bound. When first fit decreasing exceeds L2 and the pricing table fits, `binpack`
-runs relax-and-fix with branch-and-price and cuts through SciPy's private `scipy.optimize._highspy`
+the rounded-up LP bound. The LP groups equal first-fit patterns when one row per bin would exceed
+`BIN_LP_CELLS` across the dictionary and its saved root. When first fit decreasing exceeds L2 and
+pricing and rounding each fit `BIN_RF_CELLS`, `binpack` runs relax-and-fix with branch-and-price
+and cuts through SciPy's private `scipy.optimize._highspy`
 (tested with SciPy 1.18.1). `BIN_RF` (0.95) scales this phase's budget. This work is additional to
 the walks' `num_steps`. With a CPU limit, each of the phase's LPs gets the time left and a time stop ends
 the phase at its best packing; `BIN_COVER` (0.1) sets the share available to finish the root LP and

@@ -160,7 +160,7 @@ BIN_LP_CPU = 0.5        # with cpu_limit: the root LP ends by this share of it, 
 BIN_LP_UNIT = 2e10      # the LP's counted work (dictionary entries pivoted, knapsack cells) in a nominal second: about
                         # ten CPU seconds (2e9 a second), so the tree's slices run ten times their nominal length
 BIN_LP_CALL = 30000     # the work counted for each pivot or knapsack call besides its entries
-BIN_LP_CELLS = 5e7      # cell budget for pricing and for an optional LP after a packing proof
+BIN_LP_CELLS = 5e7      # cell budget for pricing and for the dictionary with its saved root
 BIN_COVER = 0.1         # with cpu_limit: binpack()'s share of it for the root LP's optimum and _bin_cover
 BIN_ENUM = 20000        # _bin_cover: the most patterns enumerated
 BIN_ENUM_NODES = 10**5  # _bin_cover: the most steps of each of its searches
@@ -173,7 +173,7 @@ BIN_UNIT = 5e8          # counted work (move evaluations) in the loop's nominal 
 BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal second, run before the loop
 BIN_RF = 0.95          # with cpu_limit, first fit decreasing above the bound: the relax-and-fix's share of it
 BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells) in the loop's nominal second
-BIN_RF_CELLS = 7e7     # the relax-and-fix runs while its pricing table (copies x (C + 1) doubles) holds at most this many cells
+BIN_RF_CELLS = 7e7     # cell budget for relax-and-fix pricing and for its rounding by bin
 RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP (SSBCP's scale)
 RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
 RF_MERGES = 256        # _bin_rf: the most merged sizes in use at once (its tree's depth in merges)
@@ -262,6 +262,11 @@ def _take(p, c, rest, put):
     return rest
 
 
+def _bin_rows(m):
+    """Dictionary rows that fit alongside the saved root, including their right-hand sides."""
+    return int(BIN_LP_CELLS // (2 * (m + 1)))
+
+
 def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     """Gilmore and Gomory's LP by column generation: rows the sizes sz (ascending, demands d), columns the patterns
     (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised)
@@ -295,14 +300,16 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     dive (a pivot runs over the whole dictionary, most of whose rows and columns the rest no longer needs). At most
     `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP solved by then until end instead). Bins are kept as (pattern, count); out(bins)
     -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's
-    distinct patterns enter the dictionary once each (else one row a bin). end: the process time at which a tree node's
+    distinct patterns enter the dictionary once each (also when one row per bin would exceed the dictionary budget).
+    end: the process time at which a tree node's
     solve stops (None: none). like: (steep, redive) given instead of read from the sizes. node.prices(until): the root
     LP solved on toward its optimum (on a copy of its dictionary as it stood before the dive) until that process time,
     its prices divided by the most a pattern is worth at them (Farley's: no pattern prices above 1), or None when its
     simplex gave up. Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for
-    the last three when the knapsack table would be too large)."""
+    the last three when the knapsack table or the initial dictionary would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
     m = len(sz)
+    rows = _bin_rows(m)
     if (C + 1) * m > BIN_LP_CELLS: return float(sz @ d) / C, None, None, None
     rng = np.random.default_rng(seed)
     st = {}   # buf (row 0 the objective; row r: its basic variable = T[r, 0] + T[r, 1:] . the nonbasic ones), R rows,
@@ -316,7 +323,10 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     def add(a):   # the row 1 - a . price >= 0 in the nonbasic variables
         buf, R = st["buf"], st["R"]
         if R == len(buf):
-            buf = st["buf"] = np.concatenate((buf, np.zeros_like(buf)))
+            if R == rows: return False
+            new = np.empty((min(2 * R, rows), m + 1))
+            new[:R] = buf
+            buf = st["buf"] = new
             st["lab_b"] = np.concatenate((st["lab_b"], st["lab_b"]))
         r = np.zeros(m + 1)
         for j in np.flatnonzero(a):
@@ -324,6 +334,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
             else: r[st["col_of"][j]] -= a[j]
         r[0] += 1.0 + 1e-7 * rng.random()
         buf[R] = r; st["R"] = R + 1; st["lab_b"][R] = m + len(st["pats"]); st["pats"].append(a)
+        return True
 
     def objective(dem):   # row 0 for the demands (perturbed)
         dem = dem * (1 + 1e-7 * rng.random(m))
@@ -362,18 +373,24 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
     shrink = like is not None or m >= BIN_LP_STEEP
     cold = [steep]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
 
-    def ffd(dem):   # first fit decreasing's bins of the demands, a row each (once: each distinct pattern once)
-        g = _dense_types(_ffd_types(sz, dem, C), m)
-        if once: return list({a.tobytes(): a for a, _ in g}.values())
-        return [a for a, c in g for _ in range(c)]
-
-    def build(dem, seeds):   # a fresh dictionary for the demands; False when its simplex gave up
-        st.update(buf=np.zeros((2 * m + 64, m + 1)), R=1, row_of=-np.ones(m, dtype=np.int64),
+    def build(dem, seeds):   # one objective row, singletons, first fit's bins and the seed patterns
+        groups = _ffd_types(sz, dem, C)
+        # Equal bins impose the same inequality. Keep their independent perturbations where they fit.
+        count = len(groups) if once else sum(c for _, c in groups)
+        tight = 1 + m + count + len(seeds) > rows
+        # First fit already bounds the price of every size in demand. Leave room to price new patterns.
+        singles = np.flatnonzero(dem == 0) if tight else range(m)
+        need = 1 + len(singles) + (len(groups) if tight else count) + len(seeds)
+        if need > rows: return False
+        size = min(rows, max(2 * m + 64, need))
+        st.update(buf=np.zeros((size, m + 1)), R=1, row_of=-np.ones(m, dtype=np.int64),
                   col_of=np.arange(1, m + 1, dtype=np.int64),
-                  lab_b=-np.ones(2 * m + 64, dtype=np.int64), lab_n=np.arange(m, dtype=np.int64), pats=[])
-        for j in range(m):
+                  lab_b=-np.ones(size, dtype=np.int64), lab_n=np.arange(m, dtype=np.int64), pats=[])
+        for j in singles:
             a = np.zeros(m, dtype=np.int64); a[j] = 1; add(a)
-        for a in ffd(dem) + seeds: add(a)
+        for a, c in _dense_types(groups, m):
+            for _ in range(1 if once or tight else c): add(a)
+        for a in seeds: add(a)
         objective(dem.astype(float))
         return primal()
 
@@ -399,7 +416,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
                 al = al / 2 if al > 0.05 else 0
                 continue
             al = BIN_LP_SMOOTH if cold[0] else 0.0
-            add(a)
+            if not add(a): return lb, False
             # Smoothed pricing also tries the LP's own prices, then the sizes unused so far.
             for t in range(BIN_LP_MORE if q is not p else 0):
                 if not fits(cost): return lb, False
@@ -408,7 +425,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
                 work[0] += cost
                 if t == 0 and float(dem @ p) / max(K, 1.0) > lb: lb, pc = float(dem @ p) / max(K, 1.0), p
                 if K <= 1.0 + 1e-6 or (b == a).all(): break
-                add(b)
+                if not add(b): return lb, False
                 p = np.where((a > 0) | (b > 0), 0.0, p)
             if not dual(): return lb, False
         return lb, True
@@ -487,6 +504,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
 
     node.limit, node.refused = None, False
     ok = build(d, [])
+    if not st: return float(sz @ d) / C, None, None, None
     lb, ok = solve(d) if ok else (0.0, False)
     root = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in st.items()}
     aim = int(np.ceil(lb - 1e-6))
@@ -498,6 +516,7 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
             on = np.flatnonzero(res)
             _, sub, _, w = _bin_lp(sz[on], res[on], C, left[0], lim[0], int(rng.integers(2**62)), lambda f: f, once,
                                    lim[0], (steep, redive))
+            if sub is None: break
             work[0] += w()
             for a, c in sub:
                 b = np.zeros(m, dtype=np.int64); b[on] = a
@@ -995,7 +1014,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     At the lower bound, skip an oversized LP dictionary when first fit decreasing meets the target.
-    When first fit decreasing's bins are above the bound (and the pricing's table holds at most BIN_RF_CELLS cells),
+    When first fit decreasing's bins are above the bound (and pricing and rounding each fit BIN_RF_CELLS cells),
     first SSBCP's root, relax-and-fix, branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
     it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
     run's first best and no LP follows; else its best packing is the first best when better than the dive below.
@@ -1053,14 +1072,14 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
 
     rf = None   # first fit decreasing above the bound: SSBCP's relax-and-fix first
     settled = bound in (1, n)
-    # The dictionary and the root copy each hold a row per bin and one per size, even for repeated patterns.
-    oversized = 2 * (1 + len(sz) + bound) * (1 + len(sz)) > BIN_LP_CELLS
+    oversized = 1 + len(sz) + bound > _bin_rows(len(sz))
     can_fix = not settled and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS
     if not settled and (can_fix or (oversized and bound <= goal and len(sz) * (C + 1) <= BIN_LP_CELLS)):
         start = _ffd_types(sz, d, C)
         count = sum(c for _, c in start)
         settled = oversized and count == bound
-        if can_fix and count > bound:
+        # Rounding expands the bins into pattern rows, then stacks a copy to undo the merges.
+        if can_fix and count > bound and 2 * count * (len(sz) + RF_MERGES) <= BIN_RF_CELLS:
             rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
                             t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
             rf = (sum(c for _, c in rf), pack(rf)[1])

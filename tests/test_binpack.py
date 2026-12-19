@@ -62,6 +62,20 @@ with patch.object(pfa.anneal, "_bin_lp", side_effect=AssertionError("LP after op
         assert k == expected
         print(f"{k} bins at the bound without an LP")
 
+# Five small items need three bins above the large ones, one more than L2 allows. Keep the repeated
+# full bins compressed. In the second case a mixed pattern must fit alongside two first-fit patterns.
+for w, C, cells, expected in ((np.r_[np.full(5000, 20), np.arange(16, 20), np.full(5, 8)], 20, 10000, 5007),
+                              (np.repeat([4, 3], [8, 12]), 10, 30, 7)):
+    A = pfa.anneal
+    with patch.object(A, "BIN_LP_CELLS", cells), patch.object(A, "BIN_RF_CELLS", cells), \
+            patch.object(A._lib, "pfa_lp_primal", wraps=A._lib.pfa_lp_primal) as primal:
+        k, x = pfa.binpack(w, C, num_steps=1)
+        check(w, C, k, x)
+        assert k == expected, (k, expected)
+        peak = max(2 * args[0].size for args, _ in primal.call_args_list)
+        assert peak <= cells, (peak, cells)
+        print(f"{k} bins, dictionary and root at most {peak} of {cells} cells")
+
 
 rng = np.random.default_rng(7)
 hits = runs = 0
