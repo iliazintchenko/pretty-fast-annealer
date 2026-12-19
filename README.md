@@ -661,7 +661,9 @@ The budget defaults to 10¹³ work units for one-dimensional packing and cutting
   by size and can repack pieces from the rolls with the most waste.
 - `pfa.binpack2d(widths, heights, W, H, *, rotation=False)` returns the count of W × H bins and one
   `(bin, x, y, turned)` per rectangle, with lower-left coordinates. Set `rotation=True` to allow 90°
-  turns. The run stops at the area bound.
+  turns. The run stops at the area bound. Oriented runs of up to `BP2_SKY_N` (2,000) items decode on
+  skylines with GDA's SequencePack and repack bins with GDA's ForcePack (Wei, Oon, Zhu, Lim 2013; imported),
+  and also stop at the count of items over half the bin in both sides.
 
 For the one-dimensional problems the default goal is the larger of the Martello–Toth L2 bound and
 the rounded-up LP bound. When first fit decreasing exceeds L2 and the pricing table fits, `binpack`

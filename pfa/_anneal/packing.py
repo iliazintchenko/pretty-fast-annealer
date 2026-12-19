@@ -13,6 +13,9 @@ from .run import _Assign, _Order, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_UNIT = 3e7          # counted work (free rectangles read, items decoded) in the loop's nominal second
+BP2_FF = 0.0            # oriented: the skyline decode (GDA's), the order's first BP2_FF x n items placed in turn
+BP2_SKY_N = 2000        # the skyline decode up to this many items (its decode costs about n^2 times the positions)
+BP2_SHOT = 2            # the skyline decode: the bound tried first (GDA's goal) where the first packing is this near
 
 
 @_clocked
@@ -22,15 +25,24 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
     no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees. A grid
     with every long side parallel that attains the area bound settles a rotatable packing immediately.
-    Bin packing's partial form on an order: K bins, the items placed in the order each at the lowest, then leftmost,
-    corner of a free rectangle of the first bin that holds it (the bin's maximal free rectangles), the ones that fit
-    nowhere left out at their weight times their area. Each kick takes out one item and tries drawn positions
-    for it. Every eighth kick raises the weights of the items left out by one. An order that leaves
-    nothing out is a packing, kept, and K drops by one. A lane whose packing takes more bins than the
-    run's best takes the run's count (K one below it, its weights reset) and goes on from its own order. The first packing decodes the items by decreasing height in as
-    many bins as needed. The run ends at the area bound ceil(sum of areas / (W H)), num_steps of counted work over all
-    lanes, or cpu_limit seconds of process CPU. Returns (bins, placement): placement one row per item (bin, x, y,
-    turned), (x, y) its lower left corner, checked for overlap and bounds. books gets "spent", "log", "lanes", "walks".
+    Bin packing's partial form on an order: K bins, the items left out costing their weight times their area. Each
+    kick takes out one item (half the time one left out) and tries drawn positions for it. Every eighth kick raises
+    the weights of the items left out by one. Oriented, up to BP2_SKY_N items: the order decoded by GDA's
+    SequencePack (Wei, Oon, Zhu, Lim 2013; imported): on the bins' skylines, the first BP2_FF x n items in turn at
+    their best positions, then repeatedly the best pair of a remaining item and a position (by the position holding
+    no other item, the waste left, the sides touching); the first packing the fewest bins from the bound whose
+    decode of the items by decreasing area leaves nothing out; GDA's ForcePack (imported) on the walk's best order
+    decoded with GDA's three shares in turn (BP2_FF 0, 1/2, 1), at each K and then as often as the moves' work
+    allows: every bin and pair of bins with every item left out repacked into those bins by TabuPack, taken when
+    less is left out; K first the bound (GDA's goal) where the first packing is at most BP2_SHOT bins above it.
+    Else: the items placed in the order each at the lowest, then leftmost, corner of a free rectangle of the first
+    bin that holds it (the bin's maximal free rectangles), the first packing by decreasing height in as many bins as
+    needed. A packing found is kept and K drops by one. A lane whose packing takes more bins than the run's best
+    takes the run's count (K one below it, its weights reset) and goes on from its own order. The run ends at the
+    bound (the area bound ceil(sum of areas / (W H)); for the skyline decode also the count of items over half the
+    bin in both sides), num_steps of counted work over all lanes, or cpu_limit seconds of process CPU. Returns
+    (bins, placement): placement one row per item (bin, x, y, turned), (x, y) its lower left corner, checked for
+    overlap and bounds. books gets "spent", "log", "lanes", "walks".
     """
     w, h = np.asarray(widths), np.asarray(heights)
     if w.ndim != 1 or w.shape != h.shape or len(w) < 1 or w.dtype.kind not in "iu" or h.dtype.kind not in "iu":
@@ -59,7 +71,10 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
                     books.update(spent=0, log=[], walks=[], lanes=None)
                 _report(0, why="target")
                 return lb, pl
-    c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb)
+    ffr = -1.0 if rotation or n > BP2_SKY_N else BP2_FF
+    if ffr >= 0:   # the items over half the bin in both sides, a bin each
+        lb = max(lb, int(((2 * w > int(W)) & (2 * h > int(H))).sum()))
+    c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb, ffr)
     _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
     bins, pl = c.result
     _bp2_check(pl, w.astype(np.int64), h.astype(np.int64), int(W), int(H), bool(rotation))
@@ -68,26 +83,31 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
 
 class _Bp2Order(_Order):
     """binpack2d()'s pricer (run()'s order form): binpack2d.c's walk, an order decoded into K bins; the cost
-    K, falling at each order that leaves nothing out. Its second move the join (_bp2_join), no take; the best
-    decoded on lane 0's walk (h0)."""
-    pre, take, deadline = "bp2", None, False
+    K, falling at each packing found. Its state the best packing's order, then its placement (4 n: bin, x, y, turned
+    per item). Its second move the join (_bp2_join), no take; with the skyline decode the walks read the CPU limit."""
+    pre, take = "bp2", None
 
-    def __init__(self, wi, hi, W, H, rot, lb):
+    def __init__(self, wi, hi, W, H, rot, lb, ffr):
         self.unit = BP2_UNIT
-        self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, self.h0 = len(wi), wi, hi, W, H, rot, lb, None
+        self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb = len(wi), wi, hi, W, H, rot, lb
+        self.ffr, self.deadline = ffr, ffr >= 0
         self.fold = _bp2_join
 
     def new(self, k, seed, num_steps, cpu_limit):   # lanes after the first from a random order
-        hd = _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_TP, int(k > 0))
-        self.h0 = hd if k == 0 else self.h0
-        return hd
+        return _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_TP, int(k > 0),
+                                self.ffr, BP2_SHOT)
 
-    def check(self, x, e):   # the order decoded into its e bins on the first walk, nothing left out
-        out = np.empty(4 * self.n, dtype=np.int32)
-        left = _lib.pfa_bp2_place(self.h0, np.ascontiguousarray(x, dtype=np.int32), int(e), out)
-        pl = out.reshape(self.n, 4).astype(np.int64)
-        if left or pl[:, 0].max() + 1 != int(e):
-            raise RuntimeError("the best order does not decode into its bins")
+    def best(self, h):
+        bx = np.empty(5 * self.n, dtype=np.int32)
+        return _lib.pfa_bp2_best(h, bx), bx
+
+    def valid(self, x):
+        return len(x) == 5 * self.n and sorted(x[:self.n].tolist()) == list(range(self.n))
+
+    def check(self, x, e):   # the placement fills its e bins, nothing left out
+        pl = np.asarray(x[self.n:]).reshape(self.n, 4).astype(np.int64)
+        if pl[:, 0].min() < 0 or len(np.unique(pl[:, 0])) != int(e) or pl[:, 0].max() + 1 != int(e):
+            raise RuntimeError("the best placement does not fill its bins")
         self.result = int(e), pl
 
 

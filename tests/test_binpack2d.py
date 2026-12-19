@@ -35,6 +35,19 @@ for t in range(12):
     hit += bins == k
 assert hit >= 10, hit
 print(f"planted packings (1-3 bins, 4-20 items): checked placements, {hit} of 12 at the optimum")
+# tighter planted packings (3-6 bins of 7-12 cuts) at a small fixed budget: GDA's skyline decode and its squeezes of
+# bins with the items left out (with the bound as the first goal) reach the optimum on 13 of 16 (the maximal-rectangles
+# walk alone on 7)
+rng = np.random.default_rng(5)
+hit = 0
+for t in range(16):
+    k = int(rng.integers(3, 7))
+    w, h = planted(rng, k, 20, 15, int(rng.integers(6, 12)))
+    bins, pl = pfa.binpack2d(w, h, 20, 15, num_steps=3_000_000, seed=t)
+    assert bins >= k and pl[:, 0].max() + 1 == bins
+    hit += bins == k
+assert hit >= 12, hit
+print(f"tight planted packings (3-6 bins) at 3e6 steps: {hit} of 16 at the optimum")
 w, h = np.array([10, 10, 3]), np.array([3, 3, 10])   # two bins oriented; one with the 3 x 10 turned (three 10 x 3 stacked)
 b0, p0 = pfa.binpack2d(w, h, 10, 10, num_steps=2_000_000, seed=1)
 b1, p1 = pfa.binpack2d(w, h, 10, 10, rotation=True, num_steps=2_000_000, seed=1)
