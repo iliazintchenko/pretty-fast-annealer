@@ -9,7 +9,7 @@ from scipy.spatial import cKDTree as _cKDTree
 from .bindings import _lib
 from .drive import _Move
 from .location import _NoAssignment, cflp
-from .loop import (_check_budget, _check_cpu, _clocked, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
+from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
     _within)
 from .packing import _ffd_types
 from .run import _run
@@ -1436,7 +1436,7 @@ class _Depots(_Routes):
         t = self.pool[int(np.argmin(self.plen)) * n:][:n]
         first = int(np.flatnonzero(t >= self.nc)[0])
         routes, cur, dep = [], [], -1
-        for c in list(np.roll(t, -first)) + [self.nc]:
+        for c in np.roll(t, -first).tolist() + [self.nc]:
             if c >= self.nc:
                 if cur: routes.append((dep, cur))
                 cur, dep = [], int(self.cdep[c - self.nc])

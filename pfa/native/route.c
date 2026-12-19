@@ -883,6 +883,7 @@ static int ls_swapstar(LS *S, PairSt *pair_tested, Ins3 *I1, Ins3 *I2, int *mark
     int any = 0, tag = 0;
     for (int r = 0; r < S->m; r++) mark[r] = 0;
     for (int r1 = 0; r1 < S->m; r1++) {
+        if (!(r1 & 7) && cpu_expired()) break;
         if (S->R[r1].len == 0) continue;
         long marked = -1;   // the move count when r1's near routes were listed
         int nn = 0, at = 0, last = r1;   // last: the route last read
@@ -954,6 +955,7 @@ static long ls_run_(LS *S, PairSt *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
             if (route_late()) return S->moves - moves0;
             improved = 0;
             for (int u = 1; u <= nc; u++) {
+                if (!(u & 31) && cpu_expired()) return S->moves - moves0;
                 if (S->pz && S->rof[u] < 0) continue;   // unvisited
                 if (S->prom && !S->prom[u]) continue;
                 int moved = 0, last = S->tested[u], ran;

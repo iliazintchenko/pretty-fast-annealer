@@ -17,7 +17,7 @@ void pfa_route_deadline(double t) { route_cpu_end = t; }
 void pfa_route_tries_end(uint64_t t) { route_tries_end = t; }
 static int route_late(void) {   // read before each restart, each iteration of the local search and each descent pass
     if (route_tries_end && route_tries >= route_tries_end) return 1;
-    if (route_cpu_end <= 0.0) return 0;
+    if (route_cpu_end <= 0.0 || (cpu_deadline && cpu_deadline < route_cpu_end)) return cpu_expired();
     return cpu_now() >= route_cpu_end;
 }
 // The iterated local search's adaptive mode (pfa_route_ils), set for the next calls: its state (kept
