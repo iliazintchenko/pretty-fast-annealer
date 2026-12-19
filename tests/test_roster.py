@@ -3,10 +3,12 @@ returned roster checked against the hard constraints and its penalty recomputed 
 budget, a roster of independent parts, an instance with no roster meeting the minimum cover, validation.
 Usage: PYTHONPATH=. python tests/test_roster.py"""
 import itertools
+from unittest.mock import patch
 
 import numpy as np
 
 import pfa
+from pfa._anneal.bindings import _lib
 
 WT = (30, 30, 30, 15, 10, 30, 20, 30)
 
@@ -129,11 +131,25 @@ d["cover_min"] = (rng.random((14, 2, 2)) < 0.3).astype(int)
 d["forbidden"][:] = False
 pen, x = pfa.roster(**d, num_steps=10**6, seed=3)
 assert penalty(d, x) == pen
-# the parts under a CPU limit the setup has already spent: each part a token limit (not a negative one, refused, nor
-# 0, read as none), the joined roster still checked
+# The whole roster supplies untouched parts if their share expires during setup.
 for lim in (1e-6, 1e-4, 1e-3):
     pen, x = pfa.roster(**d, num_steps=10**13, seed=3, cpu_limit=lim)
     assert penalty(d, x) == pen, lim
+
+# An expired parent cannot start a new walk or a master for each independent part.
+with patch.object(_lib, "pfa_ro_new", wraps=_lib.pfa_ro_new) as lanes, \
+     patch.object(_lib, "pfa_ro_cg", wraps=_lib.pfa_ro_cg) as masters:
+    pen, x = pfa.roster(**d, num_steps=10**13, seed=3, cpu_limit=1e-9)
+    assert penalty(d, x) == pen
+    assert lanes.call_count == 1 and not masters.called, (lanes.call_count, masters.call_count)
+    print("expired roster, one initial state and no child masters")
+
+# A partial penalty can be negative before the remaining rows and coverage are scored.
+signed = draw(np.random.default_rng(91), 8, 3, 1, D=14)
+signed["cover_min"][:] = 0
+signed["cover_opt"][:] = 1
+pen, x = pfa.roster(**signed, weights=tuple(-w for w in WT), num_steps=1)
+assert pen == -penalty(signed, x) < 0, pen
 
 # no roster meets the cover: two nurses needed, one nurse
 bad = draw(rng, 1, 1, 1)

@@ -709,10 +709,29 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
 def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
             max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests,
             hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends, *, weights,
-            end_min, num_steps, seed, cpu_limit, target, books, plan=None):
+            end_min, num_steps, seed, cpu_limit, target, books, plan=None, t0=None):
     """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's), and a third,
     the most tries (0: the run is a try)."""
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    if t0 is None:
+        t0 = _entry_t0()
+    dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
+
+    def expired():
+        return dl > 0 and time.process_time() >= dl
+
+    def child(share, *args, **kwargs):
+        if not dl:
+            return _roster(*args, **kwargs, cpu_limit=0.0)
+        start = time.process_time()
+        end = min(dl, start + share * (dl - start))
+        if end <= start:
+            return None
+        _lib.pfa_cpu_deadline(end)
+        try:
+            return _roster(*args, **kwargs, cpu_limit=end - start, t0=start)
+        finally:
+            _lib.pfa_cpu_deadline(dl)
+
     a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
     smin, smax = a(shift_min_consec), a(shift_max_consec)
     Sn = smin.size
@@ -745,7 +764,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     data = (N, D, Sn, K, rq.size // 3, smin, smax, forb.ravel(), nsk.ravel(), con, a(cmin), a(copt), rq, hist, w)
     goal = 0 if target is None else int(target)
     horizon = min(int(num_steps), int(cpu_limit * RO_UNIT)) if cpu_limit > 0 else int(num_steps)
-    parts = [] if plan else _ro_parts(nsk)
+    parts = [] if plan or expired() else _ro_parts(nsk)
     hs, owns = [], []
     NONE = 1 << 60
 
@@ -783,30 +802,34 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
         C, part = (plan or next(((c, f) for c, f in ((D, RO_CG), (D, RO_CGW), (RO_CGC, RO_CG))
                                  if RO_CG > 0 and _lib.pfa_ro_cgwork(hs[0], c) <= f * horizon), (0, 0)))[:2]
         tries = min(plan[2], int(horizon // (RO_PT * max(1, _lib.pfa_ro_cgwork(hs[0], D))))) if plan and len(plan) > 2 else 1
-        if tries > 1:   # a small part: the best of several runs, fresh seeds, the budget split evenly
+        if tries > 1 and not expired():   # a small part: fresh seeds, the budget split evenly
             best, spent, walks = None, 0, []
             for i in range(tries):
                 bq = {}
-                r = _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
+                r = child(1 / (tries - i), shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
                             max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt,
                             requests, hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total,
                             hist_weekends, weights=weights, end_min=end_min, num_steps=max(1, (int(num_steps) - spent) // (tries - i)),
                             seed=(int(seed) + i * 0x9E3779B1) % 2 ** 32,
-                            cpu_limit=max((cpu_limit - (time.process_time() - t0)) / (tries - i), 1e-9) if cpu_limit > 0 else 0.0,
                             target=target, books=bq, plan=plan[:2] + (0,))
+                if r is None:
+                    break
                 spent += int(bq["spent"])
                 walks += bq["walks"]
                 if best is None or r[0] < best[0]:
                     best = r
                 if bq["proven"]:   # an optimum: the tries end
                     break
-            if books is not None:
-                books.update(spent=spent, log=[], lanes=None, walks=walks, proven=False)
-            return best
-        if parts and (C < D or part == RO_CG or sum(nu.size ** 2 for nu, _ in parts) <= RO_CGS * N * N):
+            if best is not None:
+                if books is not None:
+                    books.update(spent=spent, log=[], lanes=None, walks=walks, proven=False)
+                return best
+        if parts and not expired() and (C < D or part == RO_CG or sum(nu.size ** 2 for nu, _ in parts) <= RO_CGS * N * N):
             # each part alone, its share by its nurses where the whole's master fits in RO_CG, else by their square (as
             # the master's work grows)
             x = np.full((N, D), -1, dtype=np.int32)
+            if dl and _lib.pfa_ro_best(hs[0], x.ravel()) >= NONE:
+                x.fill(-1)   # no whole roster to supply the nurses of an unfinished part
             ex = 1 if C == D and part == RO_CG else 2
             walks, spent, sq = [], 0, sum(nu.size ** ex for nu, _ in parts)
             for nu, sk in parts:
@@ -815,27 +838,28 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                 rp = rq.reshape(-1, 3)[np.isin(rq[0::3], nu)]
                 rp[:, 0] = np.searchsorted(nu, rp[:, 0])
                 bp = {}
-                _, xp = _roster(smin, smax, forb, nsk[nu][:, sk], *con.reshape(N, 8)[nu].T, cmin[:, :, sk], copt[:, :, sk], rp,
+                result = child(sh, smin, smax, forb, nsk[nu][:, sk], *con.reshape(N, 8)[nu].T, cmin[:, :, sk], copt[:, :, sk], rp,
                                 *hist.reshape(N, 6)[nu].T, weights=weights, end_min=end_min,
                                 num_steps=max(1, int(sh * (num_steps - spent))), seed=seed,
-                                # (the limit spent: a token one, never 0, which would read as none)
-                                cpu_limit=max(sh * (cpu_limit - (time.process_time() - t0)), 1e-9) if cpu_limit > 0 else 0.0,
                                 target=None, books=bp, plan=(C, part) if sq == 0 else (D, RO_CGW, RO_PTN))
+                if result is None:
+                    break
+                _, xp = result
                 spent += int(bp["spent"])
                 walks += bp["walks"]
                 x[nu] = np.where(xp >= 0, xp // sk.size * K + sk[xp % sk.size], -1)
             x = x.ravel()
-            e, log = float(_lib.pfa_ro_check(*data, x)), {"spent": spent}
+            e, log = None, {"spent": spent}   # score the assembled roster once, below
         else:
-            if C:
+            if C and not expired():
                 _lib.pfa_ro_slice(hs[0], max(1, int((RO_CGAT if C == D else RO_CGCAT) * horizon)))
-                dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
                 dl2 = t0 + RO_CGT * cpu_limit if cpu_limit > 0 else 0.0
                 # best first from a dual simplex root, but in a try (plan's third 0), whose depth-first descent from its
                 # walk's state keeps the tries apart (the root's column dives are alike whatever the seed)
                 bp = 1 if plan and len(plan) > 2 and plan[2] == 0 else 2
-                if not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, bp, dl, dl2):   # the whole horizon's root left no room
-                    _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, 0.0, 0.0)
+                if not expired() and not _lib.pfa_ro_cg(hs[0], max(1, int(part * horizon)), C, bp, dl, dl2):
+                    if not expired():
+                        _lib.pfa_ro_cg(hs[0], max(1, int(RO_CG * horizon)), RO_CGC, 0, dl, dl2)
                 elif C == D > 7:   # the days after each week, then before the last, re-solved in its share, not past the walks' stop
                     left = part * horizon
                     if cpu_limit > 0:
@@ -849,7 +873,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
             bx = np.empty(N * D, dtype=np.int32)
             b = _lib.pfa_ro_best(hs[0], bx)
             e, x = (np.inf, None) if b >= NONE else (float(b), bx)
-            if e > goal:
+            if e > goal and not expired():
                 share = RO_LNS if C else 1.0
                 stop = int(num_steps if cpu_limit > 0 else share * num_steps)
                 e, x = _planned((e, x, int(_lib.pfa_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
@@ -876,7 +900,9 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     if x is None:
         raise RuntimeError("no roster meeting every minimum cover found")
     pen = int(_lib.pfa_ro_check(*data, x))
-    if pen != int(e):
+    if pen == NONE:
+        raise RuntimeError("no roster meeting every minimum cover found")
+    if e is not None and pen != int(e):
         raise RuntimeError(f"the best roster checks as {pen}, the search's best {e}")
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)

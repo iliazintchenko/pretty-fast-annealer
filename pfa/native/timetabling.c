@@ -234,7 +234,11 @@ static void tc_clock(Tc *W, double t0, double t1) { W->clk0 = W->ft = W->bt = t0
 static long tc_slice(Tc *W, long left) {
     long until = W->work + (left > 0 ? left : 1), w0 = W->work;
     W->end = cap_open(W->work); W->capped = 0;
-    while (W->work < until && W->beste > 0 && !W->capped) tc_step(W);
+    WorkClock timer = {cpu_deadline, W->work};
+    while (W->work < until && W->beste > 0 && !W->capped) {
+        if (work_late(&timer, W->work)) { W->capped = 1; break; }
+        tc_step(W);
+    }
     if (W->work < until && !W->capped) W->work = until < W->end ? until : W->end;
     cap_close(W->work - w0);
     W->end = LONG_MAX;

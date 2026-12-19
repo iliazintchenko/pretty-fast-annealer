@@ -72,10 +72,11 @@ static void ip_col(Ip *P, double c, double u, int nz, const int *rows, const dou
 }
 
 // the dense Cholesky of M (column-major, lower), in place; work in flops
-static void ip_chol(Ip *P) {
+static int ip_chol(Ip *P) {
     int m = P->m;
     double *M = P->M;
     for (int j = 0; j < m; j++) {
+        if (!(j & 15) && cpu_expired()) return 0;
         double *cj = M + (size_t)j * m, d0 = cj[j];
         for (int k = 0; k < j; k++) {
             double l = M[(size_t)k * m + j];
@@ -89,6 +90,7 @@ static void ip_chol(Ip *P) {
         cj[j] = s;
         for (int i = j + 1; i < m; i++) cj[i] /= s;
     }
+    return 1;
 }
 
 static void ip_back(const Ip *P, double *r) {   // r = M^-1 r by the factor
@@ -141,11 +143,12 @@ static void ip_steps(const Ip *P, double *ap, double *ad) {
     *ap = a; *ad = b;
 }
 
-// iterates until the relative gap and residuals are below eps or it iterations; returns the iterations taken
+// Iterations taken before convergence, the iteration limit or the enclosing solve's deadline.
 static int ip_solve(Ip *P, double eps, int itmax) {
     int m = P->m, n = P->n, it = 0;
     P->sn = -1;
     for (;; it++) {
+        if (cpu_expired()) return it;
         double nb = 0, nc = 0, pb = 0, pc = 0, pobj = 0, dobj = 0, xz = 0;
         int cnt = 0;
         for (int i = 0; i < m; i++) { P->rb[i] = P->b[i]; nb = fmax(nb, fabs(P->b[i])); dobj += P->b[i] * P->y[i]; }
@@ -178,7 +181,7 @@ static int ip_solve(Ip *P, double eps, int itmax) {
             }
             P->work += (int64_t)(P->cb[j + 1] - P->cb[j]) * (P->cb[j + 1] - P->cb[j]);
         }
-        ip_chol(P);
+        if (!ip_chol(P)) return it;
         for (int j = 0; j < n; j++) { P->rx[j] = -P->x[j] * P->z[j]; P->rw[j] = -P->w[j] * P->v[j]; }   // the predictor
         ip_dir(P);
         double ap, ad, ma = 0;
