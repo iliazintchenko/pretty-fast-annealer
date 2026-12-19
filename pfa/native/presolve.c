@@ -19,6 +19,9 @@
 #include <string.h>
 #include "common.c"
 
+// In one R3 scan only columns leave. Cache each affected row's two-hop marking charge and last deletion.
+typedef struct { uint64_t work; int last; } PreTouch;
+
 // R4 set folding, as in setcoveringsolver (Fontan), after the vertex folding of vertex-cover kernels (Akiba and
 // Iwata, TCS 2016). A live column s whose live rows meet exactly two other live columns a and b, c_s = c_a = c_b, every live
 // row of s on a or b, neither a nor b on every live row of s, and each of a, b on a live row not of s: some optimum takes s
@@ -39,6 +42,7 @@ typedef struct {
     int *rcw, *cbw, *cew, *crw; long cap, used;   // R4's own writable rows (rcol copy), column ranges and arena
     int *flog; long folds;        // R4's log: (s, a, b) per fold
     uint64_t *rsig;               // R2: per row, one hashed bit per column it has held (a superset of its live columns)
+    PreTouch *touch;              // indexed by row during R3 only
 } Pre;
 
 static inline uint64_t pre_bit(int k) { return 1ULL << (((uint64_t)(uint32_t)k * 0x9E3779B97F4A7C15ULL) >> 58); }
@@ -73,6 +77,15 @@ static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows'
     for (int t = P->cb[j]; t < P->ce[j] && !pre_over(P); t++) {
         int r = P->crow[t];
         if (!P->rlive[r]) continue;
+        PreTouch *a = P->touch ? P->touch + r : NULL;
+        if (a && a->last) {
+            // The first scan marked every surviving neighbour. Only the departing column's charge leaves.
+            if (P->wcap) a->work -= (uint64_t)(P->ce[j] - P->cb[j]) * MEM_SEQ;
+            P->work += a->work;
+            a->last = j + 1;
+            continue;
+        }
+        uint64_t before = P->work;
         P->rd[r] = 1;                                         // R2: r's live columns and degree change
         for (int v = P->roff[r]; v < P->roff[r + 1]; v++) {
             int q = P->rcol[v];
@@ -81,6 +94,7 @@ static void pre_col_gone(Pre *P, int j) {   // column j leaves (before its rows'
             for (int u = P->cb[q]; u < P->ce[q]; u++) { int s = P->crow[u]; if (P->rlive[s]) P->rd[s] = 1; }   // R2: r as a candidate of the rows sharing q
             if (P->wcap) P->work += (uint64_t)(P->ce[q] - P->cb[q]) * MEM_SEQ;
         }
+        if (a) { a->work = P->work - before; a->last = j + 1; }
     }
 }
 
@@ -95,6 +109,10 @@ static void pre_remove_row(Pre *P, int i) {
 }
 
 static void pre_remove_col(Pre *P, int j) {
+    if (!P->touch) {
+        P->touch = calloc(P->m, sizeof(PreTouch));
+        if (!P->touch) abort();
+    }
     pre_col_gone(P, j);
     P->cst[j] = 0;
     for (int t = P->cb[j]; t < P->ce[j]; t++) {
@@ -193,6 +211,16 @@ static int pre_r3(Pre *P, int cand_cap) {
             P->work += (uint64_t)(P->ce[k] - P->cb[k]) * (MEM_SEQ + 2 * MEM_LINE);
             if (cnt == P->cdeg[j]) { pre_remove_col(P, j); P->r3++; ch = 1; break; }
         }
+    }
+    if (P->touch) {
+        // A column tested before the last deletion on its row needs another test on the next pass.
+        for (int r = 0; r < P->m && !pre_stop(P); r++) if (P->touch[r].last) {
+            for (int t = P->roff[r]; t < P->roff[r + 1]; t++) {
+                int q = P->rcol[t];
+                if (q + 1 < P->touch[r].last) P->cd[q] = 1;
+            }
+        }
+        free(P->touch); P->touch = NULL;
     }
     return ch;
 }
