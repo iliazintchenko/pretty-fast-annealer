@@ -78,6 +78,7 @@ typedef struct {
                                                         // the last whole replay (twn_retarget), with cpu_end
     double ctw, csum; long ccn; int ctime;   // with cpu_end: the twins' contractions' CPU; an uncut pass's contractions
                                             // timed (ctime: the next one), their CPU and count
+    long grows;                              // the arena's reallocations and packs
     uint64_t rng;
     long work, kicks, accepted, improved, aborted;
     long ew0, ewf, eb; int ew, sit;   // the current start's work at its start and at its last fall, its build's work,
@@ -143,7 +144,7 @@ static int twn_live(Twn *T, int x) {   // x's list without dead entries; its len
 static int twn_room(Twn *T, long a) {
     int *r = realloc(T->ar, sizeof(int) * a);
     if (!r) return 0;
-    T->ar = r; T->acap = a;
+    T->ar = r; T->acap = a; T->grows++;
     return 1;
 }
 
@@ -168,7 +169,7 @@ static int twn_pack(Twn *T) {
         memcpy(r + o, TWN_NB(T, x), sizeof(int) * l);
         T->nbo[x] = (int)o; T->cap[x] = l; o += l;
     }
-    free(T->ar); T->ar = r; T->acap = a; T->atop = o;
+    free(T->ar); T->ar = r; T->acap = a; T->atop = o; T->grows++;
     return 1;
 }
 
@@ -445,7 +446,12 @@ static int twn_greedy(Twn *T) {
     }
     if (bu < 0) return T->np > 0;
     if (T->dg[bv] > T->dg[bu]) { int t = bu; bu = bv; bv = t; }
-    if (T->ctime) { double t = cpu_now(); twn_contract(T, bu, bv); T->csum += cpu_now() - t; T->ccn++; }
+    if (T->ctime) {   // not counted when it grew the arena: a one-off (the arena doubles) costing thousands of steps
+        long g = T->grows;
+        double t = cpu_now();
+        twn_contract(T, bu, bv);
+        if (T->grows == g) { T->csum += cpu_now() - t; T->ccn++; }
+    }
     else twn_contract(T, bu, bv);
     return !T->capped;
 }
@@ -650,8 +656,9 @@ static void twn_snap(Twn *T) {
 // through the merges made, the greedy to the end, the isolated merged; returns 0 when cut by the deadline (read every
 // TWIN_TICK steps; cut: whether it may be; if not, the last greedy's draws per step are sized every TWIN_PACE steps or
 // TWIN_PACE_CPU seconds, at most S, to end it by TWIN_PASS, a step's CPU read as F + D x draws from the windows at S
-// and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0; every TWIN_TICK-th contraction timed, for
-// twn_replay and TWIN_RUSH), 2 once its cost passes cap; 0 also when capped (the pass dropped)
+// and at fewer draws, averaged over TWIN_SMOOTH; with none at fewer, F 0; every TWIN_TICK-th contraction timed, but
+// one that grew the arena, for twn_replay and TWIN_RUSH), 2 once its cost passes cap; 0 also when capped (the pass
+// dropped)
 static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, long cap) {
     int b = -1;
     for (int i = 0; i < T->nsn; i++)   // sn[0], the input, holds for any src; the rest for cur

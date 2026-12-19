@@ -1,11 +1,13 @@
 """twinwidth()'s tests: optima by enumeration on small random graphs, named graphs of known twin-width (cographs,
 paths, cycles), twins contracted first, determinism for a seed and a budget, twinwidth_of(), validation, a wide
-sequence replayed in bounded memory. Every returned sequence is replayed here by a plain trigraph.
+sequence replayed in bounded memory, a CPU limit used whole when the first pass grows its arena on a timed contraction.
+Every returned sequence is replayed here by a plain trigraph (the large one by twinwidth_of).
 Usage: PYTHONPATH=. python tests/test_twinwidth.py"""
 import itertools
 import resource
 import subprocess
 import sys
+import time
 
 import numpy as np
 
@@ -156,5 +158,17 @@ r = subprocess.run([sys.executable, "-c", CHAIN + "import pfa; print(pfa.twinwid
 assert r.returncode == 0 and r.stdout.split() == ["30000"], ("wide replay", r.returncode, r.stdout[-200:],
                                                             r.stderr[-500:])
 print("a wide sequence (width 30000, 2.68e9 arena entries churned) replayed in a 3 GB process")
+
+# the first pass times every 16th contraction to see whether the rest fits the limit. Here its arena (the neighbour
+# lists) grows once early, at step 544 of seed 41, on a timed contraction: the growth (~8 ms, hundreds of contractions)
+# counted as that one contraction read the pass as many times slower than it is, so its cheap end game (the rush) began
+# at once and the run ended after 2.0 s of 6 s, judging that no replay fits. A growth is not counted
+n = 50_000
+E = np.random.default_rng(7).integers(0, n, (2_000_000, 2))
+t = time.process_time()
+w, seq = pfa.twinwidth(n, E, seed=41, cpu_limit=6.0)
+used = time.process_time() - t
+assert used > 0.8 * 6.0 and pfa.twinwidth_of(n, E, seq) == w, (used, w)
+print(f"an arena growth on a timed first-pass contraction: the run used {used:.2f} s of 6 s (width {w})")
 
 print("ok: every test passed")

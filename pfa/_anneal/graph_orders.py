@@ -155,7 +155,8 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     (where draws are not most of a step's CPU, as on hub graphs, the first walk's keeps TWIN_S; a lane's, opened late,
     may not), and one past half way from that end to the limit, a step drawing on (to TWIN_S; in a lane not past half
     way) while its best contraction would raise the width; a first pass that ends within two replays of the limit
-    (their CPU estimated from the twins' contractions and every 16th of the pass's, timed) ends the run, its sequence
+    (their CPU estimated from the twins' contractions and every 16th of the pass's, timed, but one that grows the
+    neighbour lists' store, a one-off costing thousands of contractions) ends the run, its sequence
     not replayed for the search; once three timed contractions a vertex left reach the limit, the first pass's steps
     take, of 4 drawn vertices with two partners each, the first pair leaving no red degree above the width (priced
     with a cut at it), else the least largest red degree, and go unpriced (the least degree sum) once 1.5 do (before
