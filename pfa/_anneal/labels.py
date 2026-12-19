@@ -503,7 +503,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     no cycle starts past LABEL_COMMIT seconds of it: lanes first, then the tail on the best state alone (KaPoCE's
     schedule, an import: restarts for its first 10 s, then evolutionary steps on its best). With the kicks, a run
     ended by cpu_limit or LABEL_COMMIT spends the rest of it on kicks (with one factor, _Labels.tail) of the best
-    state.
+    state. With several factors the remaining CPU goes to interruptible sweeps on that state.
     Report all label steps, including the splits that build the levels, plateau walks and the final tail.
     Once a first state is held, a cycle (its levels' splits included) and a lane's plateau walk run within the steps
     num_steps leaves (_label_cycle's most): their last anneal or queue cut there; no cycle's chains, kicks or tail
@@ -560,6 +560,16 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         spent += (top.tail if top.u is not None else top.kicks)(
             best, rng, lambda s: used() + s >= num_steps or time.process_time() - clock > cpu_limit - top.read,
             num_steps - used())
+        low = top.energy(best)
+    elif cpu_limit and not top.chained and used() < num_steps and not top.late(2 * top.read):
+        # A full cycle no longer fits. The finest-level anneal keeps its lowest state, including its start.
+        best = best.copy()
+        top.end -= top.read
+        while used() < num_steps and not top.late(top.read):
+            steps = top.move(best, rng, LABEL_SWEEPS, LABEL_FROM, LABEL_TO, cap=num_steps - used())
+            if not steps:
+                break
+            spent += steps
         low = top.energy(best)
     _report(spent + top.split_steps)
     return best, low

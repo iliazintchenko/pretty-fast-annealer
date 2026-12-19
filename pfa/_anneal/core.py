@@ -65,14 +65,14 @@ FIT_UNDER = 16    # RUN_FIT's gate: a budget under FIT_UNDER * K * W steps per v
 TAIL_HEAT_SEEN = [None]   # c at the last doubling that fit in the latest scan, for tests
 
 
-def _reannealed(anneal, fold, steps_for, energy, x, states, left):
+def _reannealed(anneal, fold, steps_for, energy, x, states, left, end=None):
     """For each state, the variables S on which x differs from it annealed again from beta = 0 for steps_for(S, x)
     steps, the others fixed. The anneal's states fold into x (by the fold's rule, so a state reported a rounding lower
     is not a gain); when that lowers x they join the pool, until no anneal improves x, or until an anneal would pass
     `left` steps in all (_fits). Returns the energy, x and the steps spent."""
     pool = [y for _, y in states if y is not x]
     spent = 0
-    while pool:
+    while pool and not (end and end()):
         S = np.flatnonzero(x != pool.pop())
         if len(S) == 0 or len(S) == len(x):   # nothing differs, or nothing is shared
             continue
@@ -88,7 +88,7 @@ def _reannealed(anneal, fold, steps_for, energy, x, states, left):
     return energy, x, spent
 
 
-def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
+def _profile(walk_from, x0, scale, weight, budget, spent, tail=False, end=None):
     """The scan: from beta = scale / 10, K slices per doubling, recording at each doubling the weight mobility (the
     share of the weight on variables where consecutive slices' states differ), until STILL doublings with under a
     tenth moving or the budget (spent[0], the run's work so far, updated). A generator, so the scan can be cut: it
@@ -114,6 +114,8 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
                 e, st = cold.step(b * grow ** i, b * grow ** (i + 1))
                 if e < lowest:
                     lowest, x_low = e, st
+                if end and end():
+                    break
             dw = cold.spent() - w0
             used += dw
             spent[0] += dw
@@ -129,6 +131,8 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False):
             last = st.copy()
             if low is None or e < low[0]:
                 low = (e, st)
+            if end and end():
+                break
         dw = walk.spent() - w0
         used += dw
         spent[0] += dw
@@ -162,20 +166,23 @@ def _schedule(betas, mob, slices):
     return grid
 
 
-def _restart(walk_from, x, grid, edge=None):
+def _restart(walk_from, x, grid, edge=None, end=None):
     """One anneal from x: a melt slice from beta = 0, then the grid; with edge, only grid[edge:]. Returns the lowest
     (energy, state) of each half of its slices, and the steps used."""
     walk = walk_from(x)
-    if edge is None:
-        lows = [walk.step(0.0, grid[0][0])] + [walk.step(b0, b1) for b0, b1 in grid]
-    else:
-        lows = [walk.step(b0, b1) for b0, b1 in grid[edge:]]
+    lows = [walk.step(0.0, grid[0][0])] if edge is None else []
+    for b0, b1 in grid[edge:]:
+        if lows and end and end():
+            break
+        lows.append(walk.step(b0, b1))
     k = len(lows)
+    if k == 1:
+        return lows, walk.spent()
     states = [min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])]
     return [(e, st.copy()) for e, st in states], walk.spent()
 
 
-def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, thin_under=0):
+def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, thin_under=0, forecast=None):
     """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
     state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
     best state and annealed on the scan's schedule, its lowest states folded into the best and the variables that
@@ -201,16 +208,21 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
     if start is not None:
         x0 = start
     spent = [0]   # the run's work so far (scan and restarts), against which a restart's fit is read
-    fit = bool(RUN_FIT) and more is None and budget < FIT_UNDER * K * W * problem.n
+    # A CPU forecast sizes the scan and its restarts. Only the actual clocks can end the run.
+    plan = budget if forecast is None else min(budget, forecast)
+    fit = bool(RUN_FIT) and more is None and plan < FIT_UNDER * K * W * problem.n
     thin = fit or more is not None and budget < thin_under * K * W * problem.n
     scan_from = (lambda x: problem.walk(x, rng, FIT_W, **counted)) if thin else walk_from
-    scan = _profile(scan_from, x0, scale, problem.weight, budget, spent, tail=bool(RUN_TAIL) and more is None and not fit)   # no tail beside a cold move
+    scan = _profile(scan_from, x0, scale, problem.weight, plan, spent,
+                    tail=bool(RUN_TAIL) and more is None and not fit, end=end)
     after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
 
     def restart(energy, x_best, rng, depth=None, grid=None):
         grid = after["grid"] if grid is None else grid
-        states, steps = _restart(walk_from, x_best, grid, None if depth is None else depth[0] * len(grid) // depth[1])
+        states, steps = _restart(walk_from, x_best, grid, None if depth is None else depth[0] * len(grid) // depth[1], end)
         states.append((energy, x_best))
+        if end and end():
+            return (*min(states, key=lambda p: p[0]), steps)
         energy, x_best = _folded(problem.fold, states)
         steps_for = after["steps_for"]
         left = budget - spent[0] - steps   # the re-anneals end within the budget
@@ -218,12 +230,12 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
             if left < W * problem.n:
                 return energy, x_best, steps
             steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
-        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states, left)
+        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states, left, end)
         return energy, x_best, steps + re_steps
 
     def go(energy, x, rng, left, depth=None):
         done = 0
-        while done == 0 or done < left:
+        while (done == 0 or done < left) and not (end and end()):
             if not after:   # the scan: one doubling more, or its end
                 try:   # the scan's lowest so far is reported as it goes, so the loop sees its gain
                     w, e, xb = next(scan)
@@ -231,8 +243,8 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
                     if e < energy:
                         energy, x = e, xb.copy()
                     continue
-                except StopIteration as end:
-                    betas, mob, (e, xb), L = end.value
+                except StopIteration as finished:
+                    betas, mob, (e, xb), L = finished.value
                 if not mob:   # the budget ended before one doubling: no schedule, no restarts
                     after.update(empty=True)
                     if e < energy:
@@ -251,6 +263,8 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
                 break
             if fit:   # the restarts share what is left
                 left = budget - spent[0]
+                if plan - spent[0] >= 2 * W * problem.n:
+                    left = plan - spent[0]
                 if left < 2 * W * problem.n:
                     break
                 length = left // max(1, left // after["L"])

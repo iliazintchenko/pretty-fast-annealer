@@ -383,11 +383,11 @@ def traced(kw, seed, partial):
         tables.append((len(moves), k.get("carry", 0)))
         return d0(first, moves, budget, rng_, **k)
 
-    def r(walk_from, x, grid, edge=None):
+    def r(walk_from, x, grid, edge=None, end=None):
         grids.add(len(grid))
         if edge is not None:
             edges.add(edge)
-        return r0(walk_from, x, grid, edge)
+        return r0(walk_from, x, grid, edge, end)
     anneal._drive, anneal._restart, anneal.PARTIAL = d, r, partial
     try:
         x = np.asarray(pfa.run(seed=seed, **kw))

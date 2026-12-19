@@ -238,7 +238,7 @@ def _cold_move(problem, rng, restart=0):
                 own[0], low_at[0] = e, age[0]
             if e < energy:
                 energy, state = e, s.copy()
-            if _lib.pfa_cap_refused() > r0:
+            if _lib.pfa_cap_refused() > r0 or _walk_over():
                 break
             if restart and age[0] - low_at[0] >= restart and _cap_fits(problem.n):   # a fresh random start
                 walk[0] = opened(problem.start(rng))

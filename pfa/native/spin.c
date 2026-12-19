@@ -37,6 +37,7 @@ static inline void tail_pass(const double *Ji, double *phi, const float *s, cons
     }
 }
 
+#include "common.c"
 #include SPIN_PASS   // flip_pass()
 
 // pen[j]: the shift c_j currently applied to phi[j] (0 when j is not tabu); last[j]: step of j's last flip;
@@ -58,7 +59,9 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
     const int c = tenure < 0 ? -tenure : 0, R = c + 11;
     int at_best = 0;         // the current state is the best one of this half and sbest does not hold it yet
     double low = E < asp ? E : asp;   // aspiration (drawn tenure only): the lowest energy a tabu flip must go below
-    for (long t = 0; t < nflips; t++) {
+    long t = 0;
+    for (; t < nflips; t++) {
+        if (cpu_deadline && !(t & 31) && cpu_expired()) break;
         if (t == 3 * nflips / 4) marks[1] = best;   // the half's lowest at three quarters
         if (t == nflips / 2) {   // the second half starts: its lowest state so far is the current one
             marks[0] = E;   // the energy at the half
@@ -108,6 +111,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
         }
     }
     if (at_best) __builtin_memcpy(sbest, s, sizeof(float) * n);
+    if (t <= nflips / 2) { *best_io = best; __builtin_memcpy(slate, sbest, sizeof(float) * n); }
     for (int j = 0; j < n; j++) phi[j] += (double)s[j] * pen[j];   // leave the true local fields
     *E_io = E; *late_io = best;
 }

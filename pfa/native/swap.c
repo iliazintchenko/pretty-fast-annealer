@@ -66,8 +66,15 @@ static void *ws_take(Ws *w, size_t bytes, int zero) {
     WsChunk *c = w->cur, *last = NULL;
     while (c && c->used + bytes > c->cap) { last = c; c = c->next; }
     if (!c) {   // a new chunk at the end
-        const size_t cap = bytes > ((size_t)1 << 20) ? bytes : (size_t)1 << 20;
-        c = aligned_alloc(64, WS_HEAD + cap);
+        size_t cap = bytes > ((size_t)1 << 20) ? bytes : (size_t)1 << 20;
+#if defined(PFA_HUGE) && !defined(PFA_NO_HUGE)
+        // Whole huge pages reduce page-table work when the solve releases a large arena.
+        if (cap >= PFA_HUGE) {
+            cap = ((WS_HEAD + cap + PFA_HUGE - 1) & ~(PFA_HUGE - 1)) - WS_HEAD;
+            c = pfa_huge(aligned_alloc(PFA_HUGE, WS_HEAD + cap), WS_HEAD + cap);
+        } else
+#endif
+            c = aligned_alloc(64, WS_HEAD + cap);
         if (!c) abort();
         c->next = NULL; c->cap = cap; c->used = 0;
         if (last) last->next = c;
@@ -265,8 +272,7 @@ static void swap_tabu(Swap *S, Tabu *tb, long *out, int t, int u, long step, dou
         if (tabu_push(tb, left[i], from[i], step)) swap_pen(S, left[i], from[i], (float)(lambda / beta));
 }
 
-static _Thread_local double ss_cpu_end;   // the process CPU time past which an exchange walk stops, read every 256 steps and
-                                          // after every 2^22 pairs scored or entries read (0: none)
+static _Thread_local double ss_cpu_end;   // process CPU deadline for the current walk or level (0: none)
 
 void pfa_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
 
@@ -281,7 +287,7 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
     long step = 0;
     uint64_t read = 0;   // pairs scored since the deadline was last read
     for (; step < nsteps; step++) {
-        if (ss_cpu_end > 0 && (step % 256 == 255 || read >= 1ULL << 22)) { read = 0; if (cpu_now() >= ss_cpu_end) break; }
+        if (ss_cpu_end > 0 && (!(step & 63) || read >= 1ULL << 17)) { read = 0; if (cpu_now() >= ss_cpu_end) break; }
         read += P;
         if (step == 3 * nsteps / 4) marks[1] = best;   // the half's lowest at three quarters
         if (step == nsteps / 2) {   // the second half starts: its lowest state so far is the current one
@@ -438,7 +444,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     long step = 0, now = *clock;   // now: the walk's step
     long read = 0, since = 0;      // zero temperature: the entries read in the call; work of any step since the deadline was read
     for (; step < nsteps && nb > 0; step++, now++) {
-        if (ss_cpu_end > 0 && (step % 256 == 255 || since >= 1L << 22)) { since = 0; if (cpu_now() >= ss_cpu_end) break; }
+        if (ss_cpu_end > 0 && (!(step & 63) || since >= 1L << 17)) { since = 0; if (cpu_now() >= ss_cpu_end) break; }
         if (step == 3 * nsteps / 4) marks[1] = best;
         if (step == nsteps / 2) {
             marks[0] = E;

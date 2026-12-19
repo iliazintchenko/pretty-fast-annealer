@@ -81,8 +81,8 @@ def _swap_kernels(count, n, q, held, pairs):
 def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
     """run() with counts, on validated input: the value of each variable. until > 0: the process CPU time at which the
     run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_kernels)
-    buys fewer steps than num_steps and than RUN_FIT's gate, those steps are the budget, so the scan and restarts are
-    sized to the CPU (at least one doubling of the scan)."""
+    buys fewer steps than num_steps and than RUN_FIT's gate, size the scan and restarts to that forecast
+    (at least one doubling of the scan)."""
     from .levels import LEVEL_MIN, RUN_LEVELS, _cut_table, _levels, _unlinked
     n = len(fields)
     end = (lambda: time.process_time() >= until) if until else None
@@ -107,12 +107,17 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
                           piece=W * n / 16 if end else 0)[1].astype(np.int64)
         if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
             return _levels(problem, num_steps, rng, until=until, alt=_unlinked(problem)).astype(np.int64)
-        if until:   # where the time left buys fewer steps than a full scan's (RUN_FIT), they are the budget
-            step = _swap_kernels(_count(A), n, problem.q, int(np.count_nonzero(counts)), problem.pairs)[2]
+        forecast = None
+        if until:
+            _, sparse, step = _swap_kernels(_count(A), n, problem.q, int(np.count_nonzero(counts)), problem.pairs)
+            if sparse:
+                # Leave one nanosecond per field for releasing the workspace, at most 3% of the time left.
+                until -= min(1e-9 * n * problem.q, .03 * max(0., until - time.process_time()))
+                _lib.pfa_swap_deadline(until)
             fits = int((until - time.process_time()) / step)
             if fits < min(num_steps, FIT_UNDER * K * W * n):
-                num_steps = max(fits, K * W * n)
-        return _solve(problem, num_steps, rng, start=start, end=end).astype(np.int64)
+                forecast = max(fits, K * W * n)
+        return _solve(problem, num_steps, rng, start=start, end=end, forecast=forecast).astype(np.int64)
     finally:
         _lib.pfa_swap_deadline(0.0)
 
@@ -125,7 +130,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
     slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel (problem.pairs +
     7 n entries each) from the entries the walk reads. The first walk starts at `start` when given; after SWAP_WALK n
     steps a walk restarts from a random state. end(), when given, is read after each call of at most 2^25 entries (by
-    the last call's entries a step; the kernel itself stops at the CPU limit, read after at most 2^22 entries and a
+    the last call's entries a step; the kernel itself stops at the CPU limit, read after at most 2^17 entries and a
     step) and ends the slice once true (a slice is sized in the scan's steps: seconds of the walk on large problems).
     The kernel makes no step whose entries would take the charged work past the run's end (pfa_cap): a step refused
     ends the slice and the run."""
@@ -179,10 +184,10 @@ def _swap_cold_move(problem, rng, end=None, start=None):
                 state[p] = val
             if _lib.pfa_cap_refused() > refused:   # a step refused at the run's end
                 break
-            if w["it"][0] >= SWAP_WALK * n:   # the walk's end: a restart from a random state
-                reset(problem.start(rng))
             if end is not None and end():
                 break
+            if w["it"][0] >= SWAP_WALK * n:   # the walk's end: a restart from a random state
+                reset(problem.start(rng))
         return energy, state, done
 
     return _Move(go, cut=True)

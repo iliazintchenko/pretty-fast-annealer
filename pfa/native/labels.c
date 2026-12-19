@@ -30,7 +30,7 @@ static inline double lab_dot(const double *a, const double *b, int f) {
     return s;
 }
 
-#define LAB_CLOCK (1L << 18)
+#define LAB_CLOCK (1L << 13)
 #define LAB_EDGES 16   // couplings of a variable ahead whose data is prefetched
 
 // a value's coupling sum to the variable of step seen and, with one factor, its factor sum: two records a cache line
