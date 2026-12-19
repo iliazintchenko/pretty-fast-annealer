@@ -1,6 +1,7 @@
 """roster()'s tests: optima by enumeration on small random instances (every assignment of every nurse and day), every
 returned roster checked against the hard constraints and its penalty recomputed here, determinism for a seed and a
-budget, a roster of independent parts, an instance with no roster meeting the minimum cover, validation.
+budget, a roster of independent parts, a part's first run proving its roster by its tree's bound, an instance with
+no roster meeting the minimum cover, validation.
 Usage: PYTHONPATH=. python tests/test_roster.py"""
 import itertools
 from unittest.mock import patch
@@ -135,6 +136,29 @@ assert penalty(d, x) == pen
 for lim in (1e-6, 1e-4, 1e-3):
     pen, x = pfa.roster(**d, num_steps=10**13, seed=3, cpu_limit=lim)
     assert penalty(d, x) == pen, lim
+
+# a part's first run under a clock (the rest / work tree from its dual simplex root): its open nodes' bound proves the
+# roster optimal where the root bound alone does not (the roster's penalty above the root bound's grain), and no long
+# run finds a better one
+from pfa._anneal.timetabling import _roster
+KEYS = ("shift_min_consec", "shift_max_consec", "forbidden", "nurse_skills", "min_total", "max_total", "min_consec_work",
+        "max_consec_work", "min_consec_off", "max_consec_off", "max_weekends", "complete_weekends", "cover_min", "cover_opt",
+        "requests", "hist_last_shift", "hist_consec_shift", "hist_consec_work", "hist_consec_off", "hist_total", "hist_weekends")
+proven = 0
+for s in (1015, 1026, 1034):
+    r = np.random.default_rng(s)
+    N = int(r.integers(4, 9))
+    d = draw(r, N, 2, 1, D=14)
+    d["cover_min"] = (r.random((14, 2, 1)) < 0.25).astype(int)
+    d["forbidden"][:] = False
+    d["forbidden"][1, 0] = True
+    b = {}
+    pen, x = _roster(*[d[k] for k in KEYS], weights=WT, end_min=False, num_steps=10**13, seed=1, cpu_limit=1.0, target=None,
+                     books=b, plan=(14, 1.0, -1))
+    assert penalty(d, x) == pen
+    assert min(pfa.roster(**d, num_steps=10**9, seed=q)[0] for q in range(2)) >= pen, s
+    proven += b["proven"]
+assert proven >= 2, f"the rest / work tree proved {proven} of 3"
 
 # An expired parent cannot start a new walk or a master for each independent part.
 with patch.object(_lib, "pfa_ro_new", wraps=_lib.pfa_ro_new) as lanes, \

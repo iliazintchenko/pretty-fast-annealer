@@ -242,7 +242,12 @@ static long ro_book(void *h) { return ((RO *)h)->miss; }
 // columns) rest / work as two open nodes and dives: each node priced to convergence fixes every free nurse's whole
 // column and, of the fractional, the largest first while their (1 - value) sum below 1, each of another nurse and
 // sharing no (day, shift) worked with those taken, then drops the columns born in the dive that are nonbasic and closed
-// or of reduced cost above RO_IPP. The whole horizon's root bound is kept (pfa_ro_bound).
+// or of reduced cost above RO_IPP. Only where the caller asks (bp 3) and the tree starts best first at its root is that
+// branching rest / work, the node's columns held to each side's restriction: its open nodes then cover what is left, and
+// their least bound (with the bound of a dive start not yet branched, of such a node ended as a leaf, and the cutoff)
+// is the whole horizon's, kept, and ends the tree once it rounds up to the best at the weights' greatest common divisor;
+// elsewhere a fractional rest leaves the rest side empty and the work side the node again. The whole horizon's root
+// bound, or that tree's, is kept (pfa_ro_bound).
 #define RO_CGM 100
 #define RO_CGA 0.8
 #define RO_CGR 3
@@ -299,6 +304,7 @@ typedef struct {
     double *pr, *y, *ys, *val; int *col, *top;   // prices, duals, the stability centre; the dive's largest columns
     int bfp;                       // best first on: the LP changed in place
     int bfr;                       // best first from a dual simplex root allowed (pfa_ro_cg's bp 2)
+    int rw;                        // that tree the rest / work tree with its bound (bp 3)
     int *lj, *jl;                  // each pool column's LP column (-1 none: closed or not yet in), each LP column's
                                    // pool column
 } RoCG;
@@ -958,7 +964,14 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     int full = bp && !fr && e - a == D && G->dl2 > 0, bf = 0, nop = 0, cop = 0, jmp = 0;
     double tl1 = 0, tlast = 0;   // best first after the first leaf: the CPU seconds that leaf took, the last better leaf's
     RoOpen *ob = full ? calloc(nstk, sizeof(RoOpen)) : NULL, *op = NULL, jo;
-    int dstart = 0, js = 0, cvn = 0;   // best first: a dive's first node, the pool's size there; the columns by value
+    int dstart = 0, js = 0, cvn = 0, cmpl = 0;   // best first: a dive's first node, the pool's size there; the columns by
+                                                 // value; the rest / work tree from the root (its open nodes cover the rest)
+    // there: the bound of the dive start not yet branched (until its sides are open nodes, or it ends by its bound or as
+    // a leaf), and the least bound of such a node ended as a leaf or left unbranched
+    double pend = -HUGE_VAL, ldone = HUGE_VAL;
+    double gr = 0;   // the objective's grain: the weights' greatest common divisor (the slacks' costs are multiples)
+    for (int i = 0; i < 8; i++) { long u = S->w[i], v = (long)gr; while (v) { long t = u % v; u = v; v = t; } gr = u; }
+    if (gr < 1) gr = 1;
     double *cvs = NULL;
     double Lb = -HUGE_VAL, Ln = -HUGE_VAL, cut = HUGE_VAL;
 #define RO_CG_USED (G->ops + (G->T ? G->T->L->work : 0))
@@ -1048,7 +1061,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
         }
         if (root && bp && !fr && e - a == D && G->dl <= 0 && RO_CG_USED + pfa_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
         if (root && bp && !fr && a == 0 && e == D && Lb > S->lb) S->lb = Lb;
-        if (root && full && !G->ipm && G->bfr) { bf = 1; dstart = 1; G->bfp = 1; }   // best first from the dual simplex's root
+        if (root && full && !G->ipm && G->bfr) { bf = 1; dstart = 1; G->bfp = 1; cmpl = G->rw; }   // best first from the dual simplex's root
         Mt *L = G->T->L;
         root = 0;
         // each free nurse's largest column; the whole ones fixed and, of the rest, the one closest to whole (the
@@ -1078,6 +1091,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             double now = (double)clock() / CLOCKS_PER_SEC;
             if (bf && found) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
             int prune = Ln >= cut || RO_CG_USED >= limw;
+            if (cmpl && dstart && (Ln >= cut || (!prune && integ))) { if (Ln < cut) ldone = fmin(ldone, Ln); pend = HUGE_VAL; }
             if (!prune && integ) {
                 if (zl < cut) { for (int n = 0; n < N; n++) bfix[n] = G->fix[n] >= 0 ? G->fix[n] : top[n]; cut = zl - RO_BPD; found = 1; limw = lim0; tlast = now; }
                 // the first leaf, with room for RO_BPT more of its time: the open sides on the stack become open nodes,
@@ -1121,7 +1135,9 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                         double sc = fmin(u, 1 - u) + RO_CDW * (d % 7 >= 5) + (nmax > 0 ? RO_CDB * ((1 + cost[n]) / (1 + cmax)) * (ncol[n] / nmax) / 2 : 0);
                         if (sc > rs) { rs = sc; rn = n; rd = d; }
                     }
-                    uint64_t m1 = 0, m2 = 0;
+                    // (in a tree that is not the rest / work tree, a fractional rest leaves m1 0: its rest side empty, its
+                    // work side the node again)
+                    uint64_t m1 = rn >= 0 && cmpl, m2 = 0;
                     if (rn < 0)   // no fractional rest: the (nurse, day, class) of largest fractional value against the others
                         for (int n = 0; n < N; n++) if (G->fix[n] < 0) for (int i = 0; i < Lw * P; i++) {
                             double u = cv[(long)n * Lw * P + i];
@@ -1135,6 +1151,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                             RoOpen *u = ro_open_new(G, &op, &nop, &cop, rn, rd, k ? m2 : m1);
                             u->z = zl; u->lb = Ln; ro_open_basis(G, u, L);
                         }
+                        pend = HUGE_VAL;
                     }
                     G->ops += (int64_t)G->nc * Lw;
                     dstart = 0; js = G->nc;
@@ -1238,20 +1255,26 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                     if (nch > 0 || !bf) { if (nch == 0) break; continue; }
                 }
                 int k = 0, bo = -1;   // the open node of least LP value below the cutoff
+                double mlb = HUGE_VAL;
                 for (int i = 0; i < nop; i++) {
                     if (op[i].lb >= cut) { ro_open_free(op + i); continue; }
                     op[k] = op[i];
                     if (bo < 0 || op[k].z <= op[bo].z) bo = k;
+                    if (op[k].lb < mlb) mlb = op[k].lb;
                     k++;
                 }
                 nop = k;
+                // a tree best first from its root covers what is left by its open nodes: the best is optimal once their
+                // least bound rounds up to it at the objective's grain
+                if (cmpl && found && ceil(fmin(fmin(mlb, pend), ldone) / gr - 1e-6) * gr >= cut + RO_BPD - 1e-6) break;
                 if (bo < 0 || (tl1 > 0 && (double)clock() / CLOCKS_PER_SEC - tlast > tl1) || RO_CG_USED >= limw) break;
                 if (jmp) ro_open_free(&jo);
-                jo = op[bo]; jmp = 1;
+                jo = op[bo]; jmp = 1; ldone = fmin(ldone, pend); pend = jo.lb;   // a dive start never branched kept
                 op[bo] = op[--nop];
                 for (int n = 0; n < N; n++)   // a column for each free nurse whose restrictions or fix changed
                     if (jo.fix[n] < 0 && (jo.fix[n] != G->fix[n] || memcmp(jo.rest + (long)n * D, G->rest + (long)n * D, sizeof(uint64_t) * D))) chl[nch++] = n;
                 memcpy(G->rest, jo.rest, sizeof(uint64_t) * N * D); memcpy(G->fix, jo.fix, sizeof(int) * N);
+                if (cmpl) G->nrest++;   // the pool's columns kept to the node's restrictions (ro_cg_open)
                 sp = 0; cf = 1; dstart = 1;
             }
             free(xv);
@@ -1274,6 +1297,11 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     }
 finish:
     if (IP) ip_free(IP);
+    if (cmpl && a == 0 && e == D) {   // the whole horizon's bound from what is left: its open nodes, the cutoff
+        double g = fmin(fmin(cut, pend), ldone);
+        for (int i = 0; i < nop; i++) g = fmin(g, op[i].lb);
+        if (g > S->lb) S->lb = g;
+    }
     for (int i = 0; i < sp; i++) if (stk[i][1] < 0) G->fix[stk[i][0]] = -1;   // the dive's column fixes undone
     if (bf) for (int n = 0; n < N; n++) G->fix[n] = -1;
     for (int i = 0; ob && i < sp; i++) ro_open_free(ob + i);
@@ -1292,7 +1320,7 @@ finish:
 // `left` of the walk's work (each window an equal share of what is left); the walk's state becomes its roster; 0 when the whole
 // horizon's root left no room for its dive (nothing kept); secs > 0: the process CPU second the whole horizon's
 // branch-and-price with no leaf at its cap goes on until; secs2 > 0: the one it may go on until after its first leaf;
-// bp 2: its tree best first from a dual simplex root
+// bp 2: its tree best first from a dual simplex root; bp 3: that tree the rest / work tree, its bound kept
 int pfa_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
     if (cpu_expired()) return 1;
     RO *S = h;
@@ -1303,6 +1331,7 @@ int pfa_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
     G->dl = C == D ? secs : 0;
     G->dl2 = C == D ? secs2 : 0;
     G->bfr = bp > 1;
+    G->rw = bp > 2;
     G->t0 = (double)clock() / CLOCKS_PER_SEC;
     int *X = malloc(sizeof(int) * (long)N * D), kept = 1;
     memcpy(X, S->x, sizeof(int) * (long)N * D);
