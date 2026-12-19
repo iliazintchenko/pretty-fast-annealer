@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 import numpy as np
 
@@ -438,6 +439,33 @@ for rens in (False, True):
     cost, x, info, work, root, _ = P.lptree(10**12, 0, 1e-9, 0, 0, rens=rens)
     assert cost is x is root is None and work == info["nodes"] == info["pivots"] == 0 and not info["exhausted"], info
 print("expired LP and RENS do no work")
+
+# The fixing LP consumes the patience. Its integral coordinates leave one variable that presolve fixes.
+P = anneal._Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 2.4)])
+cost, x, info, _, root, _ = P.lptree(10**9, 0, time.process_time() + 1, 1e-9, 1, rens=True)
+assert np.allclose(root, [1, .2, 0]) and cost == 3 and x.tolist() == [1, 1, 0], (cost, info, root)
+assert not info["exhausted"]
+print("RENS found a point in the first restriction after the fixing LP used its patience")
+
+# Work runs out after the fixing or cut LP. Rounding 1/2 up satisfies the row before any child runs.
+P = anneal._Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 3)])
+for cuts, limit in ((0, 176), (1, 175)):
+    cost, x, info, work, root, _ = P.lptree(limit, 0, 0, 0, 1, rens=True, cuts=cuts)
+    assert info["nodes"] == 0 and not info["exhausted"]
+    assert cost == 3 and x.tolist() == [1, 1, 0], (cost, x)
+print("RENS kept the feasible point from the fixing and cut LPs without a child")
+
+# The short probe has a point, the main LP and the walk stop without one.
+c = [-4, -3] + [0] * 255
+rows = [([0, 1], [1, 1], "=", 1)]
+point = np.r_[1, np.zeros(256, dtype=int)]
+probe = (-4, point, dict(exhausted=False, nodes=1), 1, point.astype(float), np.zeros(257))
+stopped = (None, None, dict(exhausted=False, nodes=0), 0, None, None)
+with patch.object(anneal._Binary, "lptree", side_effect=[probe, stopped]), \
+        patch.object(anneal._Binary, "pbw", return_value=(None, None, {})):
+    cost, x, bound = pfa.binary_program(c, rows, num_steps=1000, seed=1)
+    assert cost == -4 and feasible(c, rows, x) == cost and bound is None, cost
+print("the probe's feasible point survives an interrupted main LP and walk")
 # cpu_limit read by the parity path: 1000 parity rows in echelon form over 1016 0-1 variables (2^16 points, about a
 # second of elimination and enumeration) at 0.05 s: its best point so far, or the search without one
 g = np.random.default_rng(77); m_ = 1000

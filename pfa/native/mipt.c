@@ -939,10 +939,10 @@ static int mt_lp(Mtree *T, clock_t end, double *z) {
 
 static double mt_val(const Mt *L, int k) { return L->pos[k] >= 0 ? L->xb[L->pos[k]] : mt_nb(L, k); }
 
-// the point of the LP now, integers rounded, checked on the rows unscaled within 1e-6: kept when below the best
-static int mt_point(Mtree *T, int m0, const int *orb, const int *orc, const double *orv, const double *olo, const double *oup) {
+// LP point with integers rounded, checked on the unscaled rows within 1e-6. Infinity unless it improves the cutoff.
+static double mt_round(Mtree *T, int m0, const int *orb, const int *orc, const double *orv, const double *olo, const double *oup, double *x) {
     Mt *L = T->L; int n = T->n;
-    double *x = L->wa, v = 0;
+    double v = 0;
     for (int j = 0; j < n; j++) {
         x[j] = mt_val(L, j);
         if (T->isint[j]) x[j] = floor(x[j] + 0.5);
@@ -956,10 +956,16 @@ static int mt_point(Mtree *T, int m0, const int *orb, const int *orc, const doub
         for (int a = orb[r]; a < orb[r + 1]; a++) s += orv[a] * x[orc[a]];
         ok = s >= olo[r] - 1e-6 && s <= oup[r] + 1e-6;
     }
-    L->work += orb[m0];
-    if (ok) { memcpy(T->inc, x, sizeof(double) * n); T->best = v; mt_cut(T); mh_best(T); }
-    memset(x, 0, sizeof(double) * n);
-    return ok;
+    return ok ? v : INFINITY;
+}
+
+static int mt_point(Mtree *T, int m, const int *rb, const int *rc, const double *rv, const double *lo, const double *up) {
+    double *x = T->L->wa;
+    double v = mt_round(T, m, rb, rc, rv, lo, up, x);
+    T->L->work += rb[m];
+    if (isfinite(v)) { memcpy(T->inc, x, sizeof(double) * T->n); T->best = v; mt_cut(T); mh_best(T); }
+    memset(x, 0, sizeof(double) * T->n);
+    return isfinite(v);
 }
 
 // the LP and the tree over the rows rlo <= a x <= rup (CSR rb, rc, rv) at the basis of the logicals
@@ -2077,7 +2083,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                   double *out, int *fix, int *nfix, int flips) {
     clock_t c0 = clock(), cpt = c0;
     if (end && c0 >= end) { out[0] = best; return 0; }
-    int64_t wpt = 0;   // the clock and the work at the last point
+    int64_t wpt = 0, first_work = 0;   // work at the tree's last point and at the first point saved before branching
     double *glo = malloc(sizeof(double) * n), *gup = malloc(sizeof(double) * n), pe = 0;   // the root's bounds; pe: mt_rcf's
     memcpy(glo, lo, sizeof(double) * n); memcpy(gup, up, sizeof(double) * n);
     for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) pe = isinf(rlo[r]) && rv[q] >= 0 ? pe : INFINITY;
@@ -2090,13 +2096,18 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     MtRows W = {0};
     W.b = calloc(1, sizeof(int));
     for (int r = 0; r < m; r++) mr_add(&W, rb[r + 1] - rb[r], rc + rb[r], rv + rb[r], rlo[r], rup[r]);
-    double z0 = -INFINITY, zr = -INFINITY;
+    double z0 = -INFINITY, zr = -INFINITY, first = INFINITY;
     clock_t cend = end ? c0 + (clock_t)(MT_CUTTIME * (end - c0)) : 0;
     int64_t wend = (int64_t)(MT_CUTTIME * wlim);   // below one unit: no cuts
     int *map = NULL, flat = 0;
     for (int round = 0; ok && rounds && (!cend || clock() < cend); round++) {
         double z;
         if (mt_lp(T, cend, &z) || L->loose || z - T->margin - L->residual >= T->best - T->delta) break;
+        // A cut can replace the entire tree. Save the first feasible point outside it before continuing.
+        if (isinf(best) && isinf(first)) {
+            first = mt_round(T, m, rb, rc, rv, rlo, rup, x);
+            first_work = L->work;
+        }
         if (round == 0) z0 = z;
         else flat = z > zr + 1e-6 * (1 + fabs(zr)) ? 0 : flat + 1;
         int more = round < rounds && flat < MT_STALL && (!cend || clock() < cend) && L->work < wend;
@@ -2166,7 +2177,16 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                 rzc -= L->residual;
                 mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0);
             }
-            if (fix) { *nfix = st == 0 && !L->loose ? mt_rens(T, fix, end) : 0; break; }
+            if (fix) {
+                if (st == 0 && !L->loose) {
+                    if (isinf(best) && isinf(first)) {
+                        first = mt_round(T, m, rb, rc, rv, rlo, rup, x);
+                        first_work = L->work;
+                    }
+                    *nfix = mt_rens(T, fix, end);
+                }
+                break;
+            }
         }
         if (st == 1) break;
         T->nodes++;
@@ -2225,7 +2245,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         bdist = 0;
     }
     out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;
-    if (!isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
+    if (first < T->best) { out[0] = first; out[5] = (double)first_work; found = 1; done = 0; }
+    else if (!isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
     free(path); mt_del(T);
     free(glo); free(gup); free(rdj); free(rnb);
     free(cj); free(cx); free(cs); free(S.head); free(S.pos); free(S.st); free(S.xb); free(S.dj); free(S.dse);
@@ -2267,17 +2288,20 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                                rounds, seed, x2, xl2, out, NULL, NULL, flips);
         else {
             int *fix = malloc(sizeof(int) * 2 * n2), nf = 0;
+            // Keep the fixing LP's point in x (n2 <= n), separate from the children's cutoff and guide.
             mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, 0, end, 0, rounds, seed,
-                   x2, xl2, out, fix, &nf, flips);
+                   x, xl2, out, fix, &nf, flips);
+            double saved = out[0], when = out[5];
+            out[0] = b2; out[5] = 0; st = 0;
             double *bl = malloc(sizeof(double) * n2), *bu = malloc(sizeof(double) * n2), o[7];
-            st = 0;
             for (int k = nf;; k /= 2) {
                 int64_t used = (int64_t)out[4];
                 if ((end && clock() >= end) || (wl && used >= wl)) break;
                 memcpy(bl, P->lo, sizeof(double) * n2); memcpy(bu, P->up, sizeof(double) * n2);
                 for (int t = 0; t < k; t++) bl[fix[2 * t]] = bu[fix[2 * t]] = fix[2 * t + 1];
-                double el = (double)(clock() - c0) / CLOCKS_PER_SEC;   // RENS's time so far counts against the patience (twice:
-                                                                      // a tree holding no point stops at half of it)
+                // With no point, time the first restricted search from its start. The fixing LP already
+                // counts against end. Later searches share the patience (halved while still infeasible).
+                double el = k && k == nf && isinf(out[0]) ? 0 : (double)(clock() - c0) / CLOCKS_PER_SEC;
                 if (spat > 0 && 2 * el >= spat) break;
                 int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl - used,
                                   wpat ? (wpat > 2 * used ? wpat - 2 * used : 1) : 0, end,
@@ -2286,7 +2310,8 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                 if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
                 if (s3 != 2 || k == 0) break;
             }
-            if (st) memcpy(x2, x02, sizeof(double) * n2);
+            if (saved < out[0]) { out[0] = saved; out[5] = when; st = 1; memcpy(x2, x, sizeof(double) * n2); }
+            else if (st) memcpy(x2, x02, sizeof(double) * n2);
             free(fix); free(bl); free(bu);
         }
         out[3] += P->off;

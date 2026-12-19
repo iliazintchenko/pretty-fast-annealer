@@ -731,8 +731,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 wide, frac = frac, (frac + narrow) / 2 if frac < narrow <= 1 else min(1.0, frac / BINARY_RINS_FREE)
         if books is not None:
             books.update(rins=rounds)
-    if tree is not None and (cost is None or tree[0] < cost):
-        cost, x = tree
+    for point in (tree, pr):
+        if point is not None and point[0] is not None and (cost is None or point[0] < cost):
+            cost, x = point[:2]
     return cost, x, bound
 
 
