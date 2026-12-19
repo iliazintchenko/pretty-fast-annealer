@@ -2377,6 +2377,7 @@ long pfa_hp_slice(void *h, long left) {
     int *x = malloc(sizeof(int) * H->g0.n);
     H->capped = 0;
     while (H->work - w0 < left && !hp_quit(H)) {
+        long before = H->work;
         H->end = cap_bare && H->bc == LONG_MAX ? LONG_MAX : end;
         int two = H->k == 2 && !H->tn[0] != !H->tn[1] && H->lcom && H->g0.m >= LOUVAIN_DEG * H->g0.n
                   && (!H->cpu_end || cpu_now() + H->tf <= H->cpu_end);
@@ -2385,6 +2386,7 @@ long pfa_hp_slice(void *h, long left) {
             H->fell = keep(H, x, cycle(H, NULL, NULL, x));
             H->tf = cpu_now() - t;
         } else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
+        if (H->work == before) break;   // let the loop detect a stall when no nets charge work
     }
     free(x);
     H->end = LONG_MAX; H->capped = 0;
