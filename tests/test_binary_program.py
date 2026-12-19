@@ -61,6 +61,22 @@ cost, x, bound = pfa.binary_program([1.0000005, 1.0], [([0, 1], [1, 1], ">=", 1)
 assert bound is not None and bound <= 1.0 <= cost, (cost, x, bound)
 print(f"the tree's bound on fractional costs: {bound} at or below the optimum 1 (cost {cost})")
 
+# The LP tree must distinguish costs a unit apart even when its initial tie breaking reverses them.
+for seed in range(5):
+    books = {}
+    c = [-10_000_001, -10_000_000] + [0] * 255
+    cost, x, bound = pfa.binary_program(c, [([0, 1], [1, 1], "=", 1)], num_steps=2_000_000, seed=seed, books=books)
+    assert books["lproot"]["exhausted"] and cost == bound == c[0] and x[0] == 1, (seed, cost, bound)
+print("LP tree proves the cheaper choice on all five seeds")
+
+# A reduced cost of -1 / 15,000,000 on each real variable can still buy a whole unit.
+books = {}
+cost, x, bound = pfa.binary_program([-1, 0, 0], [([0, 1, 2], [15_000_000, -1, -1], "=", 0)],
+                                    bounds=([0, 0, 0], [1, 7_500_000, 7_500_000]), continuous=[False, True, True],
+                                    num_steps=2_000_000, seed=0, books=books)
+assert books["lptree"]["exhausted"] and cost == bound == -1 and x[0] == 1, (cost, x, bound)
+print("LP tree prices small reduced costs over the full range")
+
 # the scope test: a GAP accepted; each change that leaves the assignment structure refused and run on the general path, with no bound
 c, rows = models.gap(np.random.default_rng(2), 12, 3, "D")
 n, m = 12, 3

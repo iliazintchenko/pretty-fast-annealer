@@ -6,11 +6,13 @@
 // MT_COLW of the entries, by columns (the same values and choices), Harris's ratio test (with flips, pfa_mipt's last
 // argument: the bound-flipping ratio test, HiGHS's, an import: the breakpoints sorted, each group within Harris's bound
 // passed, its variables to their other bounds, while the leaving row stays infeasible). Every nonbasic variable sits
-// at the bound its reduced cost prefers (beyond 1e-7; an infinite bound boxed at MT_BIG), so any basis is dual
+// at the bound its reduced cost prefers within tolerance (an infinite bound boxed at MT_BIG), so any basis is dual
 // feasible whatever the bounds: a plunge's child starts from the basis its parent left; a node taken from the heap, in
 // a tree given a point, from its parent's basis when the store (mt_keep) still holds it, else (and in a tree given
 // none, whose points come from the plunges' LPs) from the last node's. The rows are scaled by their largest
-// |coefficient|; each cost is perturbed by 1e-6 (1 + |c|) to twice that.
+// |coefficient|. Perturbations break ties. The tree subtracts their maximum variation over the box from
+// the original cost of an LP point to bound the node. When that variation could hide an improvement even
+// at an integral point, the first feasible basis is repriced and optimized under the original objective.
 // A node: its branchings from the root applied to the root's bounds, the rows and the cutoff row (the costs below the
 // best less delta) propagated (a row's activity range tightens each variable's bounds, integers rounded; its terms on
 // the free members of an exactly-one or at-most-one row of binaries bounded as one group, as in the presolve), the LP
@@ -48,6 +50,8 @@ typedef struct {
     int32_t *rinv, *ord, *rcnt, *pat;
     SparseBasis basis;
     int fresh, loose;           // loose: a variable at an MT_BIG box at the last optimum
+    int reprice;                // 1: restore original costs at primal feasibility, -1: restored
+    double residual;            // worst improvement from reduced costs inside the sign tolerance
     int64_t piv, work, wlim;   // wlim > 0: the solves stop (out of time) past this much work
     int64_t plim, nfac;         // plim > 0: the dual simplex stops (out of time) at this many pivots; nfac: LUs made
     double *sc;                 // the rows' scales: 1 / largest |coefficient|
@@ -72,6 +76,7 @@ static void mt_scatter(const Mt *L, int k, double *x) {   // column k into x (ro
 // y, the reduced costs (each nonbasic variable moved to the bound its reduced cost prefers), then x_B
 static void mt_duals(Mt *L) {
     int m = L->m, n = L->n;
+    L->residual = 0;
     for (int r = 0; r < m; r++) L->tau[r] = L->head[r] < n ? L->c[L->head[r]] : 0;
     L->work += basis_btran(&L->basis, m, L->tau, L->y);
     double *a = L->wa;
@@ -81,8 +86,15 @@ static void mt_duals(Mt *L) {
         if (k < n) { d = L->c[k]; for (int q = L->cb[k]; q < L->cb[k + 1]; q++) d -= L->cv[q] * L->y[L->ci[q]]; }
         else d = L->y[k - n];
         L->dj[k] = d;
-        if (L->lb[k] < L->ub[k]) { if (!L->keep) { if (d < -1e-7) L->st[k] = 1; else if (d > 1e-7) L->st[k] = 0; } }
-        else L->st[k] = 0;
+        if (L->lb[k] >= L->ub[k]) L->st[k] = 0;
+        else if (!L->keep) {
+            // Even a tiny price can move the objective appreciably over a wide range.
+            double width = L->ub[k] - L->lb[k];
+            double tol = L->reprice < 0 ? 1e-7 / fmax(1, width) : 1e-7;
+            if (d < -tol) L->st[k] = 1;
+            else if (d > tol) L->st[k] = 0;
+            else if (L->st[k] ? d > 0 : d < 0) L->residual += fabs(d) * width;
+        }
         double v = mt_nb(L, k);
         if (v == 0) continue;
         if (k < n) for (int q = L->cb[k]; q < L->cb[k + 1]; q++) a[L->ci[q]] -= L->cv[q] * v;
@@ -418,7 +430,10 @@ static int mt_dual(Mt *L, clock_t end) {
         }
         L->work += m;
         if (r < 0) {
-            if (L->fresh) return 0;
+            if (L->reprice > 0) {
+                memcpy(L->c, L->cost, sizeof(double) * L->n);
+                L->reprice = -1;
+            } else if (L->fresh) return 0;
             mt_duals(L);
             continue;
         }
@@ -761,7 +776,7 @@ typedef struct {
     // members when every one has pid p (else -1); per row scanned: gq[a] entry a's group, the groups' least and greatest
     // free term, free and all entries, a member at 1
     int *pid, *plen, *gq, *gst, *gct, *gall, *gl, gs; uint8_t *pkd, *g1; double *gmn, *gmx;
-    double cutoff, delta;
+    double margin, delta;       // maximum perturbation variation, required improvement
     double *pcs, *pcn;         // pseudocosts: sums and counts, down (2j) and up (2j + 1)
     int64_t lpiv, sbw;         // the node LPs' pivots; strong branching's counted work
     MtNode *heap; int hn, hcap, dfs;
@@ -976,7 +991,13 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     for (int q = 0; q < nz && L->unit; q++) L->unit = L->cv[q] == 1;
     L->cost = malloc(sizeof(double) * n); L->c = malloc(sizeof(double) * n);
     uint64_t s = seed;
-    for (int j = 0; j < n; j++) { L->cost[j] = cost[j]; L->c[j] = cost[j] + 1e-6 * (1 + fabs(cost[j])) * (1 + (double)(split_next(&s) >> 11) / 9007199254740992.0); }
+    for (int j = 0; j < n; j++) {
+        L->cost[j] = cost[j];
+        L->c[j] = cost[j] + 1e-6 * (1 + fabs(cost[j])) * (1 + (double)(split_next(&s) >> 11) / 9007199254740992.0);
+        T->margin += (L->c[j] - cost[j]) * (up[j] - lo[j]);
+    }
+    // A column generation master has no improvement threshold and uses its own working prices.
+    if (delta > 0 && !(T->margin < delta)) { L->reprice = 1; T->margin = 0; }
     L->prs = s;
     L->lb = malloc(sizeof(double) * N); L->ub = malloc(sizeof(double) * N);
     L->blo = malloc(sizeof(double) * n); L->bup = malloc(sizeof(double) * n);
@@ -1654,12 +1675,15 @@ static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, cl
         int st = mt_dual(L, end);
         L->plim = 0;
         double v = 0; int loose = 0;
-        if (st == 0 || st == 1) for (int k = 0; k < n; k++) { double xk = mt_val(L, k); loose |= L->pos[k] < 0 && fabs(xk) >= MT_BIG; v += L->cost[k] * xk; }
+        if (st == 0) for (int k = 0; k < n; k++) { double xk = mt_val(L, k); loose |= L->pos[k] < 0 && fabs(xk) >= MT_BIG; v += L->cost[k] * xk; }
+        double lower = v - T->margin - L->residual;
         L->work += n;
         L->lb[j] = lb; L->ub[j] = ub;
         ms_back(L, S);
         if (st == 1 && ((end && clock() > end) || (L->wlim && L->work > L->wlim))) return 1;
-        g[d] = st == 2 || (!loose && v >= T->best - T->delta) ? INFINITY : st < 0 || loose ? -1 : fmax(v - z, 0);
+        if (st == 2) g[d] = INFINITY;
+        else if (st || loose || !isfinite(v)) g[d] = -1;
+        else g[d] = lower >= T->best - T->delta ? INFINITY : fmax(v - z, 0);
         if (g[d] >= 0 && !isinf(g[d])) { T->pcs[2 * j + d] += g[d] / (d ? ceil(x) - x : x - floor(x)); T->pcn[2 * j + d]++; }
     }
     return 0;
@@ -2071,7 +2095,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     int *map = NULL, flat = 0;
     for (int round = 0; ok && rounds; round++) {   // each round: the cuts slack at the LP's point dropped, new cuts added
         double z;
-        if (mt_lp(T, cend, &z) || L->loose || z >= T->best - T->delta) break;
+        if (mt_lp(T, cend, &z) || L->loose || z - T->margin - L->residual >= T->best - T->delta) break;
         if (round == 0) z0 = z;
         else flat = z > zr + 1e-6 * (1 + fabs(zr)) ? 0 : flat + 1;
         int more = round < rounds && flat < MT_STALL && (!cend || clock() < cend) && L->work < wend;
@@ -2138,6 +2162,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             if (st == 0 && !L->loose && !isinf(pe) && !fix) {
                 rdj = malloc(sizeof(double) * n); rnb = malloc(sizeof(double) * n);
                 for (int j = 0; j < n; j++) { rdj[j] = L->dj[j]; rnb[j] = mt_nb(L, j); rzc += L->c[j] * mt_val(L, j); }
+                rzc -= L->residual;
                 mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0);
             }
             if (fix) { *nfix = st == 0 && !L->loose ? mt_rens(T, fix, end) : 0; break; }
@@ -2146,7 +2171,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         T->nodes++;
         if (st == 0 && bj >= 0 && bdist > 0) { T->pcs[2 * bj + bside] += (z - pz) / bdist; T->pcn[2 * bj + bside]++; }
         int branch = -1, force = -1; double bx = 0;
-        if (st == 0 && (L->loose || z < T->best - T->delta)) {
+        double lower = L->loose ? -INFINITY : z - T->margin - L->residual;
+        if (st == 0 && lower < T->best - T->delta) {
             double ps[2] = {0, 0}, pn[2] = {0, 0};
             for (int j = 0; j < n; j++) for (int d = 0; d < 2; d++) if (T->pcn[2 * j + d] > 0) { ps[d] += T->pcs[2 * j + d] / T->pcn[2 * j + d]; pn[d]++; }
             double avg[2] = {pn[0] ? ps[0] / pn[0] : 1, pn[1] ? ps[1] / pn[1] : 1};
@@ -2160,10 +2186,10 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             }
             L->work += 4 * (int64_t)n;
             if (!L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = clock(); wpt = L->work; if (rdj) mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0); }
-            if (!L->loose && !isinf(pe)) { double zc = 0; for (int j = 0; j < n; j++) zc += L->c[j] * mt_val(L, j); mt_rcf(T, L->dj, NULL, zc, pe, L->blo, L->bup, 1); }
-            lost |= L->loose && !nc;   // an integral point at a box: not a proof
+            if (!L->loose && !isinf(pe)) { double zc = 0; for (int j = 0; j < n; j++) zc += L->c[j] * mt_val(L, j); mt_rcf(T, L->dj, NULL, zc - L->residual, pe, L->blo, L->bup, 1); }
+            lost |= !nc && lower < T->best - T->delta;   // the rounded point must close the gap
             int k = -2;
-            if (nc && !L->loose && z < T->best - T->delta && !isinf(T->best) && !x0) k = mt_rel(T, &S, nc, cj, cx, cs, z, end, &force);
+            if (nc && !L->loose && lower < T->best - T->delta && !isinf(T->best) && !x0) k = mt_rel(T, &S, nc, cj, cx, cs, z, end, &force);
             if (nc && k == -2) { k = 0; for (int a = 1; a < nc; a++) if (cs[a] > cs[k]) k = a; force = -1; }
             if (k >= 0) { branch = cj[k]; bx = cx[k]; }
         }
@@ -2172,7 +2198,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             int up1 = force >= 0 ? force : !isinf(T->best) ? T->inc[branch] > fl + 0.5 : bx - fl >= 0.5;
             if (np + 1 > pcap) { pcap = 2 * pcap + 16; path = realloc(path, sizeof(int) * 3 * pcap); }
             if (force < 0) {
-                MtNode o = {z, np + 1, malloc(sizeof(int) * 3 * (np + 1)), T->nodes};
+                MtNode o = {lower, np + 1, malloc(sizeof(int) * 3 * (np + 1)), T->nodes};
                 if (x0) mt_keep(T, T->nodes);
                 memcpy(o.path, path, sizeof(int) * 3 * np);
                 o.path[3 * np] = branch; o.path[3 * np + 1] = up1; o.path[3 * np + 2] = (int)(up1 ? fl : fl + 1);
