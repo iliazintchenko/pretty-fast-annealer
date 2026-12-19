@@ -107,4 +107,18 @@ for bad in (dict(days=0), dict(vehicles=0), dict(capacity=-1)):
         pass
     else:
         raise AssertionError(bad)
+# cpu_limit read while the options are tabled: 12 days (4095 day sets a customer) at 0.2 s; tables that outlast the
+# limit leave no walk, so the run raises as one that finds no plan, at once
+import time
+pts, r, I0, U, h, prod = instance(9, 12, 12)
+t = time.process_time()
+try:
+    pfa.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=0.2)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("12 days at 0.2 s: a plan")
+spent = time.process_time() - t
+assert spent < 0.2 + 0.3, spent
+print(f"cpu_limit 0.2 on 12 days: no plan, {spent:.2f} s")
 print("ok: every test passed")

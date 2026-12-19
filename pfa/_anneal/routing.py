@@ -1734,7 +1734,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     so is the phase's cheapest state over the capacity whose days fit the fleet, kept when then within it and better.
     The quantities of the best's visits, and of states over the capacity read every IRP_LP moves, are set by a linear
     program over their routes (a visit left empty is dropped). num_steps is the budget in moves; cpu_limit > 0: the
-    run also ends after that many seconds of process CPU. Returns per day its routes, each a list of (customer,
+    run also ends after that many seconds of process CPU (read also while the options are tabled: a run whose
+    tables outlast it raises as one that finds no plan). Returns per day its routes, each a list of (customer,
     quantity) in visiting order.
     """
     t0 = time.process_time()
@@ -1762,11 +1763,15 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
 
     # per customer its options: a set of days (the low H bits) and per visit (bits above, in visiting order) whether
     # it fills the customer to its maximum, else delivers its need until the next visit: (quantities, holding change)
+    late = _end(cpu_limit, t0)   # the tables are read against the CPU limit (or stop()): past it no walk would begin
+    none = "no plan within the capacity and the supply was found in num_steps moves"
     sets, by_mask, near, arr = [None], [None], [None], [None]
     full = (1 << H) - 1
     for i in range(1, n):
         tab, seen, bm = {}, set(), {}
         for m in range(1, 1 << H):
+            if late():
+                raise RuntimeError(none)
             v = bin(m).count("1")
             dflt = (1 << v) - 1 if h[i] < h[0] else 0
             flags = range(1 << v) if v <= 3 else {0, (1 << v) - 1, dflt} | {dflt ^ (1 << j) for j in range(v)}
@@ -1796,7 +1801,11 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             raise ValueError(f"customer {i} runs short whatever its visit days (its maximum below its need)")
         sets.append(tab)
         by_mask.append(bm)
-        near.append({m: [x for x in bm if bin(m ^ x).count("1") <= 2] for m in bm})
+        near.append({})
+        for m in bm:
+            if late():
+                raise RuntimeError(none)
+            near[-1][m] = [x for x in bm if bin(m ^ x).count("1") <= 2]
         ids = list(tab)   # the options as arrays: ids, quantities, visit days, holding
         arr.append((ids, np.array([tab[o][0] for o in ids]),
                     np.array([[o >> t & 1 for t in range(H)] for o in ids], bool),
