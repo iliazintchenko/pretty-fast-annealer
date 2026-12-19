@@ -32,6 +32,11 @@ ATSP_SCHEDULE_K = 8
 ATSP_ASCENT = 0.2     # above ATSP_SCHEDULE cities the same schedule on trees over the twin pairs, CANDIDATES a city, its CPU
                       # at most this share of cpu_limit
 ATSP_OR3_WORK = 150   # that move's work (pairs tried plus cities moved) charged as one chain of the 2n kernel: about the CPU a chain takes
+ATSP_RESTARTS = 3     # above ATSP_SCHEDULE cities where the runs are not split, restarts a pull of the restart move, in
+                      # the region's sub-solves too (else one)
+ATSP_KICKS = 100      # there too, a fourth move: this many kicks a pull of iterated Lin-Kernighan on
+ATSP_KICK_SPAN = 50   # the best (pfa_tour_kicks), each a double bridge within this many cities descended from its six
+                      # cities, kept when not longer (Johnson and McGeoch's ILK, an import)
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
 TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a sparse graph (0: never)
@@ -95,32 +100,40 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on the matrix, never reversed), its
     counted work charged as chains at ATSP_OR3_WORK a chain, and a region move (ATSP_REGION): the cities nearest a
     random one and the tour's stretches between them as a small instance, its candidates read off the run's penalties
-    (ATSP_SUBPI_STEPS warm steps). The three run in the loop's lanes: a new lane, opened when the newest stalls, works
-    from a best of its own (its first restart an unbiased walk), and each new best of a lane is folded into the run's.
-    Above ATSP_SCHEDULE cities, when the CPU left after the first descent holds ATSP_RUN_DESCENTS of them, ATSP_RUNS
-    independent runs share the candidates and the rest of the CPU equally (LKH's runs, an import), each run's best
-    folded into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
+    (ATSP_SUBPI_STEPS warm steps). Above ATSP_SCHEDULE cities, where the runs are not split (below), a restart pull
+    makes ATSP_RESTARTS restarts (in the region's sub-solves too), and a fourth move kicks the best, ATSP_KICKS times
+    a pull: iterated Lin-Kernighan (Johnson and McGeoch, an import), each kick a double bridge of the order within
+    ATSP_KICK_SPAN cities descended by the chains from its six cities, kept when not longer. The moves run in the
+    loop's lanes: a new lane, opened when the newest stalls, works from a best of its own (its first restart an
+    unbiased walk), and each new best of a lane is folded into the run's. Above ATSP_SCHEDULE cities, when the CPU
+    left after the first descent holds ATSP_RUN_DESCENTS of them, ATSP_RUNS independent runs (one restart a pull, no
+    kick move) share the candidates and the rest of the CPU equally (LKH's runs, an import), each run's best folded
+    into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
     CPU it took to reach its last one (at least ATSP_STALL_MIN of cpu_limit) ends and an independent run takes what is
     left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains,
     shared by the runs: each takes its part of what the earlier ones left, its first descent within it.
     cpu_limit > 0 also limits setup, regional solves and moves to the call's process CPU budget.
     Returns the order of the cities (int64), in input order if setup exhausts the clock.
     """
-    return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
+    big = len(matrix) > ATSP_SCHEDULE
+    return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE, kicks=ATSP_KICKS if big else 0,
+                 restarts=ATSP_RESTARTS if big else 1)
 
 
-def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None):
+def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None, kicks=0, restarts=1):
     """atsp()'s search; region: the region move's size (0: off); schedule: up to this many cities the candidates' ascent
     by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's);
     t0: the process CPU cpu_limit counts from (None: the call's); pi: the transform's penalties (entries, then exits),
-    given: with schedule 0 on an asymmetric matrix, the candidates read off them (ATSP_SUBPI_STEPS warm steps)."""
+    given: with schedule 0 on an asymmetric matrix, the candidates read off them (ATSP_SUBPI_STEPS warm steps);
+    kicks: the kick move's kicks a pull (0: no kick move); restarts: the restarts a pull of the restart move, here and
+    in the region move's sub-solves; both where the runs are not split (split runs: no kick move, one restart)."""
     t0 = _entry_t0() if t0 is None else t0
     stop = t0 + cpu_limit if cpu_limit else 0.0
     with _tour_clock(stop):
-        return _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, stop)
+        return _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, stop, kicks, restarts)
 
 
-def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, deadline):
+def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, deadline, kicks, restarts):
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
     if C.ndim != 2 or C.shape != (n, n) or n < 4:
@@ -199,21 +212,36 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
         outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
         _lib.pfa_cap(-1, 0)   # charged as steps, which fit: the region's own run ends at its own budget
         try:
-            q = _atsp(S, steps, int(rng.integers(2**31)), problem.stop - t0 if deadline else 0.0, 0, 0, t0, given)
+            q = _atsp(S, steps, int(rng.integers(2**31)), problem.stop - t0 if deadline else 0.0, 0, 0, t0, given,
+                      restarts=restarts)
         finally:
             _lib.pfa_cap(*outer)
         new = float(S[q, np.roll(q, -1)].sum())
         if new >= old - 1e-9:
             return energy, best, steps
         return energy - old + new, lift(np.concatenate([nodes[i] for i in q])), steps
+    def kick(energy, best, rng):   # iterated Lin-Kernighan on the best: its kicks, each kept when not longer
+        t = best.copy()
+        chains = ctypes.c_long(0)
+        with _tour_clock(problem.stop):
+            e = _lib.pfa_tour_kicks(problem.n, problem.x, problem.y, 4, problem.K, problem.nn, problem.pi, t, BASIS,
+                                    kicks, ATSP_KICK_SPAN * (1 if sym else 2), 0 if sym else n,
+                                    int(rng.integers(1, 2**63)), ctypes.byref(chains))
+        return (e, t, max(1, chains.value)) if e < energy else (energy, best, max(1, chains.value))
     pe, px = (problem.pi, problem.pi) if sym else (problem.pi[:n], problem.pi[n:])
-    fs = [or3] + ([near] if region and n // 3 >= 20 else [])
+    fs = [or3] + ([near] if region and n // 3 >= 20 else []) + ([kick] if kicks else [])
     rng = np.random.default_rng(seed)
 
-    def restart(energy, best, rng):   # a walk biased to the lane's best (its first: unbiased), descended and folded in
-        t = problem.walk(rng, best)
-        e, used = problem.descend(t, best)
-        return problem.fold(energy, best, e, t, rng) + (used,) if best is not None else (e, t, used)
+    def restart(energy, best, rng):   # walks biased to the lane's best (its first: unbiased), each descended and folded in
+        w = 0
+        for _ in range(restarts):
+            t = problem.walk(rng, best)
+            e, used = problem.descend(t, best)
+            energy, best = problem.fold(energy, best, e, t, rng) if best is not None else (e, t)
+            w += used
+            if not used or (deadline and time.process_time() >= problem.stop):
+                break
+        return energy, best, w
 
     seen = [0.0, 0.0]   # the CPU at the run's start and at its last new best
 
@@ -251,6 +279,7 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
             d = time.process_time() - t1   # the first walk and descent: the run's unit of CPU
             if t0 + cpu_limit - time.process_time() >= ATSP_RUN_DESCENTS * d:
                 runs = ATSP_RUNS
+                restarts, fs = 1, [f for f in fs if f is not kick]   # split runs: one restart a pull, no kick move
         stall = stall or (runs == 1 and cpu_limit > 0 and schedule and ATSP_STALL > 0)
         stop = t0 + cpu_limit if stall else t1 + (r + 1) * (t0 + cpu_limit - t1) / runs
         if runs > 1:

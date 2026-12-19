@@ -286,6 +286,11 @@ _lib.pfa_tour_descent.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes
 _lib.pfa_tour_descent.restype = ctypes.c_double
 _lib.pfa_tour_descent_capped.argtypes = _lib.pfa_tour_descent.argtypes   # the same, no chain past the run's end (pfa_cap)
 _lib.pfa_tour_descent_capped.restype = ctypes.c_double
+# n, x, y, rounding, K, the candidates, the penalties, the tour (in and out), the depth, kicks, their span, the twins'
+# offset, seed, the chains run (added to); returns the length
+_lib.pfa_tour_kicks.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, _i32, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.POINTER(ctypes.c_long)]
+_lib.pfa_tour_kicks.restype = ctypes.c_double
 _lib.pfa_tour_deadline.argtypes = [ctypes.c_double]
 _lib.pfa_tour_deadline.restype = ctypes.c_double
 # n, x, y, rounding, K, the candidates, a tour to keep edges of or None, the share kept, the twins' offset, seed, the tour out

@@ -919,7 +919,8 @@ def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) 
     i started, d[i, j] = max over machines k of (p[i, 0..k] summed - p[j, 0..k-1] summed), and a dummy job of zero
     times closes the sequence (d from it 0, to it a job's total), so the makespan is the length of a closed tour on
     n + 1 cities and atsp() solves it exactly as given, as it runs on any matrix (its candidates' ascent by a step
-    schedule, kernel, the iterated segment-swap 3-opt, the region move, its independent runs and restarts).
+    schedule, kernel, the iterated segment-swap 3-opt, the region move, its independent runs and restarts; one
+    restart a pull and no kick move at any size).
     num_steps is atsp()'s budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many
     seconds of process CPU. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
     """

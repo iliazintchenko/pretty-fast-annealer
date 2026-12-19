@@ -477,7 +477,9 @@ uses Euclidean distances, `"nint"` rounds to nearest (EUC_2D) and `"ceil"` round
 - `pfa.tour(points, rounding=None)` visits all n ≥ 8 cities. The budget defaults to 1000 chains.
 - `pfa.atsp(matrix)` takes an n × n distance matrix (n ≥ 4), possibly asymmetric. It defaults to 1000 chains
   with eight candidates per city through 400 cities and five above. Timed runs may split the budget or
-  restart after a stall of twice the time to the last improvement and at least 10% of the limit.
+  restart after a stall of twice the time to the last improvement and at least 10% of the limit. Above
+  400 cities, unless the budget is split, a restart pull makes three restarts and a fourth move kicks
+  the best tour (iterated LK).
 - `pfa.gtsp(points, clusters, rounding=None)` visits one city from each cluster. Supply n cluster labels
   covering 0 through m − 1 for m ≥ 3. The default budget is 10⁹ slices.
 - `pfa.sop(matrix)` returns a path from 0 to n − 1. A −1 at (i, j) requires j before i. It defaults to

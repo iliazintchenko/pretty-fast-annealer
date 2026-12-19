@@ -303,6 +303,31 @@ static double kopt_chain(Tour *T, int t1, int t2, int depth, Chain *C, int *buf,
     return 0.0;
 }
 
+// Chains from both edges of each queued city (queue[head ..] cyclic in n, count of them, active marking them), a city
+// made inactive when no chain from it shortens the tour and queued again when a chain touches it, until the queue
+// empties, the deadline (C->late) or, with capped, the run's end (end, in chains). rn: the reference's two neighbours
+// of each city, none of whose edges a chain starts by removing, or NULL.
+static void tour_queue_descent(Tour *T, int *queue, unsigned char *active, int head, int count, int depth, long *chains,
+                               long end, int capped, const int *rn, Chain *C, int *buf, int *touched) {
+    const int n = T->n;
+    int ntouched;
+    while (count > 0 && !C->late) {
+        const int t1 = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[t1] = 0;
+        for (int i = 0; i < 2 && !active[t1] && !C->late; i++) {
+            if (rn && (rn[2 * t1] == T->nb[2 * t1 + i] || rn[2 * t1 + 1] == T->nb[2 * t1 + i])) continue;
+            if (capped && !cap_fits(*chains, 1, end)) { count = 0; break; }
+            (*chains)++;
+            if (kopt_chain(T, t1, T->nb[2 * t1 + i], depth, C, buf, touched, &ntouched) < 0.0) {
+                touched[ntouched++] = t1;
+                for (int q = 0; q < ntouched; q++) {
+                    const int z = touched[q];
+                    if (!active[z]) { active[z] = 1; queue[(head + count) % n] = z; count++; }
+                }
+            }
+        }
+    }
+}
+
 // The descent with don't-look bits: chains from both edges of every active city, a city made inactive when no chain
 // from it shortens the tour and active again when a chain touches it. Ends at a local optimum of the chained
 // neighbourhood. x, y: coordinates; nn: n x K candidates; pi: the ascent's penalties; tour_io: the city at each
@@ -314,7 +339,7 @@ static double tour_descent(int n, const double *x, const double *y, int round_mo
     long c0 = *chains, end = capped ? cap_open(c0) : LONG_MAX;
     Tour T = tour_new(n, K, round_mode, x, y, nn, tour_io, pi);
     int *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
-    int *touched = malloc(sizeof(int) * 2 * KOPT_MAXK * CHAIN_MAX), ntouched;
+    int *touched = malloc(sizeof(int) * 2 * KOPT_MAXK * CHAIN_MAX);
     unsigned char *active = malloc(n);
     Chain *C = malloc(sizeof(Chain));
     C->tick = 4096; C->late = tour_late();
@@ -323,23 +348,8 @@ static double tour_descent(int n, const double *x, const double *y, int round_mo
         rn = malloc(sizeof(int) * 2 * n);
         for (int p = 0; p < n; p++) { int c = ref[p]; rn[2 * c] = ref[p == 0 ? n - 1 : p - 1]; rn[2 * c + 1] = ref[p + 1 == n ? 0 : p + 1]; }
     }
-    int head = 0, count = n;
     for (int a = 0; a < n; a++) { queue[a] = a; active[a] = 1; }
-    while (count > 0 && !C->late) {
-        const int t1 = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[t1] = 0;
-        for (int i = 0; i < 2 && !active[t1] && !C->late; i++) {
-            if (rn && (rn[2 * t1] == T.nb[2 * t1 + i] || rn[2 * t1 + 1] == T.nb[2 * t1 + i])) continue;
-            if (capped && !cap_fits(*chains, 1, end)) { count = 0; break; }
-            (*chains)++;
-            if (kopt_chain(&T, t1, T.nb[2 * t1 + i], depth, C, buf, touched, &ntouched) < 0.0) {
-                touched[ntouched++] = t1;
-                for (int q = 0; q < ntouched; q++) {
-                    const int z = touched[q];
-                    if (!active[z]) { active[z] = 1; queue[(head + count) % n] = z; count++; }
-                }
-            }
-        }
-    }
+    tour_queue_descent(&T, queue, active, 0, n, depth, chains, end, capped, rn, C, buf, touched);
     double L = T.L;
     tour_free(&T); free(queue); free(buf); free(touched); free(active); free(C); free(rn);
     if (capped) cap_close(*chains - c0);
@@ -352,6 +362,67 @@ double pfa_tour_descent(int n, const double *x, const double *y, int round_mode,
 double pfa_tour_descent_capped(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
                                int *tour_io, int depth, long *chains, const int *ref) {
     return tour_descent(n, x, y, round_mode, K, nn, pi, tour_io, depth, chains, ref, 1);
+}
+
+// Iterated Lin-Kernighan (Johnson and McGeoch's ILK, an import of method) from a tour: kicks times a double bridge,
+// three tour edges within span positions of a random one cut and the two segments between them swapped (A B C D to
+// A C B D: no segment reversed, so on the asymmetric transform, pairs > 0, it is a move of the order; no twin edge is
+// cut), then chains from the kick's six cities only (don't-look bits), the result kept when not longer, else the tour
+// before the kick restored. tour_io: the city at each position, in and out; chains: one a kick plus the chains run,
+// added to; no kick or chain past the run's end (common.c's cap) or the deadline. Returns the length.
+double pfa_tour_kicks(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const double *pi,
+                      int *tour_io, int depth, int kicks, int span, int pairs, uint64_t seed, long *chains) {
+    long c0 = *chains, end = cap_open(c0);
+    Tour T = tour_new(n, K, round_mode, x, y, nn, tour_io, pi);
+    int *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n), *keep = malloc(sizeof(int) * n);
+    int *touched = malloc(sizeof(int) * 2 * KOPT_MAXK * CHAIN_MAX);
+    unsigned char *active = calloc(n, 1);
+    Chain *C = malloc(sizeof(Chain));
+    C->tick = 4096; C->late = tour_late();
+    memcpy(keep, T.tour, sizeof(int) * n);
+    double best = T.L;
+    uint64_t rng = seed | 1;
+    span = span < n - 1 ? span : n - 1;
+    for (int it = 0; it < kicks && span >= 2 && !C->late; it++) {
+        if (!cap_fits(*chains, 1, end)) break;
+        (*chains)++;
+        int p[3], ok = 0;
+        for (int tries = 0; tries < 16 && !ok; tries++) {   // cuts at p0 < p0 + a < p0 + b, cyclic
+            int p0 = rng_below(&rng, n), a = 1 + rng_below(&rng, span), b = 1 + rng_below(&rng, span);
+            if (a == b) continue;
+            if (a > b) { int s = a; a = b; b = s; }
+            p[0] = p0; p[1] = (p0 + a) % n; p[2] = (p0 + b) % n;
+            ok = 1;
+            for (int i = 0; i < 3 && pairs; i++) {
+                int u = T.tour[p[i]], v = T.tour[p[i] + 1 == n ? 0 : p[i] + 1];
+                if (u - v == pairs || v - u == pairs) ok = 0;
+            }
+        }
+        if (!ok) continue;
+        Move M = {3};
+        for (int i = 0; i < 3; i++) { M.rem[i][0] = T.tour[p[i]]; M.rem[i][1] = T.tour[p[i] + 1 == n ? 0 : p[i] + 1]; }
+        M.add[0][0] = M.rem[0][0]; M.add[0][1] = M.rem[1][1];   // the end of A to the start of C,
+        M.add[1][0] = M.rem[2][0]; M.add[1][1] = M.rem[0][1];   // the end of C to the start of B,
+        M.add[2][0] = M.rem[1][0]; M.add[2][1] = M.rem[2][1];   // the end of B to the start of D
+        int e[KOPT_MAXK], order[KOPT_MAXK], rev[KOPT_MAXK], cnt, count = 0;
+        if (kopt_check(&T, &M, e, order, rev, &cnt) != 1) continue;
+        for (int i = 0; i < 3; i++) T.L += tour_d(&T, M.add[i][0], M.add[i][1]) - tour_d(&T, M.rem[i][0], M.rem[i][1]);
+        kopt_apply(&T, &M, e, order, rev, buf);
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) {
+            const int z = M.rem[i][j];
+            if (!active[z]) { active[z] = 1; queue[count++] = z; }
+        }
+        tour_queue_descent(&T, queue, active, 0, count, depth, chains, end, 1, NULL, C, buf, touched);
+        memset(active, 0, n);   // a descent cut by the deadline or the cap leaves cities queued
+        if (T.L <= best + 1e-9) { best = T.L; memcpy(keep, T.tour, sizeof(int) * n); continue; }
+        memcpy(T.tour, keep, sizeof(int) * n);   // restored: positions, then every city's neighbours
+        for (int q = 0; q < n; q++) T.pos[T.tour[q]] = q;
+        for (int a = 0; a < n; a++) { T.nb[2 * a] = tour_succ(&T, a); T.nb[2 * a + 1] = tour_pred(&T, a); tour_set_nb(&T, a); }
+        T.L = best;
+    }
+    tour_free(&T); free(queue); free(buf); free(keep); free(touched); free(active); free(C);
+    cap_close(*chains - c0);
+    return best;
 }
 
 
