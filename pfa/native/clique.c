@@ -316,7 +316,9 @@ int pfa_cwalk_take(void *p, const int32_t *x) {
 // best swap and dropping the lightest of a random half of the clique (a tie swaps); every choice ties to the vertex
 // that moved least recently. After maxu steps without raising the restart's best, a walk perturbation: of
 // 1 + SW_JUMPS vertices drawn from those allowed and missing at least two members, the one gaining most enters and the
-// members it misses leave, whatever the weight. After L such steps the walk restarts: every member out, then random
+// members it misses leave, whatever the weight. On returning to the same core, take the first draw if a
+// uniform jump can be expected to break that core.
+// After L such steps the walk restarts: every member out, then random
 // adds to a maximal clique. A dense kernel (the caller's flag) takes the long periods and a removed vertex also waits
 // SW_TABU steps. The state offered to the loop is the complement's cover, as the clique walk's. A slice or take
 // makes no step whose most work would pass the run's end (common.c's cap).
@@ -332,6 +334,7 @@ typedef struct {
     uint64_t *ms;   // per vertex: the members it misses, count + (index sum << 32)
     int *C, *pos, *S0, *S1, *at, *best, *pool;
     uint8_t *where, *conf;   // where: 0 none, 1 S0, 2 S1, 3 C
+    uint8_t *previous;   // membership at the previous perturbation
     int64_t *stamp, *tabu, cw, bw, wlocal, total;
     uint64_t rng, work, step;
     double cpu_end;   // the process CPU at which a slice stops (0: none), read every SW_TICK steps
@@ -404,14 +407,26 @@ static void sw_restart(SWalk *R) {   // every member out, every conf 1; the adds
     R->building = 1;
 }
 
-static void sw_perturb(SWalk *R) {   // the walk perturbation: the best of 1 + SW_JUMPS drawn jumps, ties to the older
-    int n = 0;
-    for (int v = 0; v < R->V; v++) if (R->where[v] != 3 && (uint32_t)R->ms[v] >= 2 && sw_allowed(R, v)) R->pool[n++] = v;
+static void sw_perturb(SWalk *R) {
+    int n = 0, shared = 0, last = 0;
+    int64_t missing = 0;
+    for (int v = 0; v < R->V; v++) {
+        int member = R->where[v] == 3;
+        last += R->previous[v];
+        shared += member & R->previous[v];
+        R->previous[v] = member;
+        uint32_t miss = (uint32_t)R->ms[v];
+        if (!member && miss >= 2 && sw_allowed(R, v)) { R->pool[n++] = v; missing += miss; }
+    }
     R->work += R->V;
     if (n == 0) return;
+    // If both cliques retained three quarters of their members, drop the bias toward small losses
+    // when a random jump would remove more than a quarter of the current clique on average.
+    int repeat = 4L * shared >= 3L * (last > R->nc ? last : R->nc);
+    int draws = repeat && missing > (int64_t)n * R->nc / 4 ? 1 : SW_JUMPS + 1;
     int v = -1;
     int64_t bd = 0;
-    for (int j = 0; j <= SW_JUMPS; j++) {   // a jump's gain: its weight less the members it misses
+    for (int j = 0; j < draws; j++) {   // a jump's gain: its weight less the members it misses
         int u = R->pool[split_next(&R->rng) % (uint64_t)n];
         int64_t d = R->w[u];
         for (int64_t k = R->coff[u]; k < R->coff[u + 1]; k++) if (R->where[R->cadj[k]] == 3) d -= R->w[R->cadj[k]];
@@ -478,6 +493,7 @@ void *pfa_sccw_open(int V, const int64_t *off, const int32_t *adj, const int64_t
     SWalk *R = calloc(1, sizeof(SWalk));
     R->V = V; R->off = off; R->adj = adj; R->coff = coff; R->cadj = cadj; R->w = w; R->rng = seed;
     R->ms = calloc(V, sizeof(uint64_t));
+    R->previous = calloc(V, 1);
     R->C = malloc(sizeof(int) * V); R->pos = malloc(sizeof(int) * V); R->S0 = malloc(sizeof(int) * V);
     R->S1 = malloc(sizeof(int) * V); R->at = malloc(sizeof(int) * V); R->best = malloc(sizeof(int) * V);
     R->pool = malloc(sizeof(int) * V); R->where = calloc(V, 1); R->conf = malloc(V);
@@ -492,6 +508,7 @@ void *pfa_sccw_open(int V, const int64_t *off, const int32_t *adj, const int64_t
 
 void pfa_sccw_close(void *p) {
     SWalk *R = p;
+    free(R->previous);
     free(R->ms); free(R->C); free(R->pos); free(R->S0); free(R->S1); free(R->at); free(R->best); free(R->pool);
     free(R->where); free(R->conf); free(R->stamp); free(R->tabu); free(R);
 }
