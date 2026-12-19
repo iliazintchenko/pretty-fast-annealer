@@ -49,28 +49,32 @@ static int wcov_pick_remove(WCovRun *R, int skip_tabu) {
     return b < 0 ? S->clist[0] : b;
 }
 
-// The weights sum and the greedy start: a maximum weight independent set greedily (the vertex of greatest weight /
-// (live degree + 1) first, ties to the lowest index, its neighbours out), the cover its complement. A lazy heap: a
-// vertex's key only rises (its degree falls), so each fall pushes the new key and an entry that is not its vertex's
-// key is skipped.
+// Greedy independent set by greatest weight / (live degree + 1), ties to the lowest index. Each vertex holds
+// one heap slot, at[v]. Its key only rises as its degree falls. A settled vertex (degree -1) skips its turn.
 typedef struct { double k; int v; } WHeap;
-static void wh_push(WHeap *h, long *n, double k, int v) {
-    long i = (*n)++;
-    while (i > 0 && (h[(i - 1) / 2].k < k || (h[(i - 1) / 2].k == k && h[(i - 1) / 2].v > v))) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
-    h[i].k = k; h[i].v = v;
-}
-static WHeap wh_pop(WHeap *h, long *n) {
-    WHeap top = h[0], x = h[--*n];
-    long i = 0, m = *n;
-    for (;;) {
-        long c = 2 * i + 1;
-        if (c >= m) break;
-        if (c + 1 < m && (h[c + 1].k > h[c].k || (h[c + 1].k == h[c].k && h[c + 1].v < h[c].v))) c++;
-        if (h[c].k < x.k || (h[c].k == x.k && h[c].v > x.v)) break;
-        h[i] = h[c]; i = c;
+static int wh_above(WHeap a, WHeap b) { return a.k > b.k || (a.k == b.k && a.v < b.v); }
+
+static void wh_raise(WHeap *h, int *at, int i, double k, int v) {
+    WHeap x = {k, v};
+    while (i > 0 && wh_above(x, h[(i - 1) / 2])) {
+        h[i] = h[(i - 1) / 2]; at[h[i].v] = i;
+        i = (i - 1) / 2;
     }
-    if (m > 0) h[i] = x;
-    return top;
+    h[i] = x; at[v] = i;
+}
+
+static int wh_pop(WHeap *h, int *at, int n) {   // n entries left after the pop
+    int v = h[0].v, i = 0;
+    WHeap x = h[n];
+    while (i < n / 2) {
+        int c = 2 * i + 1;
+        if (c + 1 < n && wh_above(h[c + 1], h[c])) c++;
+        if (!wh_above(h[c], x)) break;
+        h[i] = h[c]; at[h[i].v] = i;
+        i = c;
+    }
+    h[i] = x; at[x.v] = i;
+    return v;
 }
 
 void pfa_wcover_greedy(int V, int E, const int *eu, const int *ev, const int64_t *vw, int *inc) {
@@ -79,28 +83,27 @@ void pfa_wcover_greedy(int V, int E, const int *eu, const int *ev, const int64_t
     for (int v = 0; v < V; v++) off[v + 1] += off[v];
     int *at = malloc((V + 1) * sizeof(int)); memcpy(at, off, (V + 1) * sizeof(int));
     for (int e = 0; e < E; e++) { nbr[at[eu[e]]++] = ev[e]; nbr[at[ev[e]]++] = eu[e]; }
-    free(at);
-    char *st = calloc(V, 1);   // 0 open, 1 in the set, 2 out
-    WHeap *h = malloc((2L * E + V + 1) * sizeof(WHeap)); long n = 0;
-    for (int v = 0; v < V; v++) { deg[v] = off[v + 1] - off[v]; wh_push(h, &n, (double)vw[v] / (deg[v] + 1), v); }
-    while (n > 0) {
-        WHeap t = wh_pop(h, &n);
-        int v = t.v;
-        if (st[v] || t.k != (double)vw[v] / (deg[v] + 1)) continue;
-        st[v] = 1;
+    WHeap *h = malloc(V * sizeof(WHeap));
+    for (int v = 0; v < V; v++) { deg[v] = off[v + 1] - off[v]; wh_raise(h, at, v, (double)vw[v] / (deg[v] + 1), v); }
+    for (int n = V; n > 0; ) {
+        int v = wh_pop(h, at, --n);
+        if (deg[v] < 0) continue;
+        inc[v] = 0; deg[v] = -1;
         for (int i = off[v]; i < off[v + 1]; i++) {
             int u = nbr[i];
-            if (st[u]) continue;
-            st[u] = 2;
+            if (deg[u] < 0) continue;
+            inc[u] = 1; deg[u] = -1;
             for (int j = off[u]; j < off[u + 1]; j++) {
                 int y = nbr[j];
-                if (!st[y]) { deg[y]--; wh_push(h, &n, (double)vw[y] / (deg[y] + 1), y); }
+                if (deg[y] >= 0) { deg[y]--; wh_raise(h, at, at[y], (double)vw[y] / (deg[y] + 1), y); }
             }
         }
     }
-    for (int v = 0; v < V; v++) inc[v] = st[v] != 1;
-    free(h); free(st); free(off); free(nbr); free(deg);
+    free(h); free(at); free(off); free(nbr); free(deg);
 }
+
+// The cover opening plus one pass to sum vertex weights, also the budget charge when the exchange has no slice.
+uint64_t pfa_wcover_opening(int V, int E) { return cov_open_work(V, E) + MEM_SEQ * V; }
 
 // The search, resumable, as pfa_cover_open/slice: opened on the cover (or any set) inc, the edge weights w and the
 // vertex weights vw; best_out gets the lightest cover found (inc itself until one is complete). Ends at a cover of
@@ -113,10 +116,9 @@ WCovRun *pfa_wcover_open(int V, int E, const int *eu, const int *ev, const int64
     R->vw = vw; R->target = target; R->best_out = best_out;
     R->added = malloc((V + 1) * sizeof(int));
     for (int v = 0; v < V; v++) if (inc[v]) R->wc += vw[v];
-    R->best = INT64_MAX;
-    if (R->S.nu == 0) { R->best = R->wc; memcpy(best_out, inc, V * sizeof(int)); }
-    else memcpy(best_out, inc, V * sizeof(int));
-    R->work = 6 * MEM_SEQ * (uint64_t)E + 9 * MEM_SEQ * (uint64_t)V + (uint64_t)E * (MEM_SEQ8 + 2 * MEM_SEQ + 4 * MEM_LINE);
+    R->best = R->S.nu == 0 ? R->wc : INT64_MAX;
+    memcpy(best_out, inc, V * sizeof(int));
+    R->work = pfa_wcover_opening(V, E);
     return R;
 }
 
@@ -186,7 +188,6 @@ int64_t pfa_wcover_slice(WCovRun *R, long max_steps, uint64_t work, double *stat
 void pfa_wcover_close(WCovRun *R) { cov_free(&R->S); free(R->added); free(R); }
 
 uint64_t pfa_wcover_counted(const WCovRun *R) { return R->work; }
-uint64_t pfa_wcover_step_work(const WCovRun *R) { return pfa_cover_step_work((const CovRun *)&R->S) ; }
 
 // The weighted presolve: exact reductions for a maximum weight independent set, to a fixed point, from a queue (the
 // weighted rules of Lamm, Schulz, Strash, Williger and Zhang). For a vertex v: if w(v) >= the weight of its live

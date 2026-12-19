@@ -562,8 +562,8 @@ _lib.pfa_wcover_slice.restype = ctypes.c_int64
 _lib.pfa_wcover_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_wcover_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_wcover_counted.restype = ctypes.c_uint64
-_lib.pfa_wcover_step_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_wcover_step_work.restype = ctypes.c_uint64
+_lib.pfa_wcover_opening.argtypes = [ctypes.c_int, ctypes.c_int]
+_lib.pfa_wcover_opening.restype = ctypes.c_uint64
 # maximum weight clique's reductions (clique.c): V, CSR offsets and neighbours, weights, seed, growth budget, kernel out,
 # best clique out, its size out; returns its weight
 _lib.pfa_clique_reduce.argtypes = [ctypes.c_int, _i64, _i32, _i64, ctypes.c_uint64, ctypes.c_int64, _i32, _i32, _i32]

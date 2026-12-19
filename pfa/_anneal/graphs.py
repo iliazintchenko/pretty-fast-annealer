@@ -783,27 +783,29 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         _lib.pfa_wcover_greedy(V, E, eu, ev, vw, first)
     else:
         first = np.ascontiguousarray(start, dtype=np.int32)
-    inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
+    sw = _lib.pfa_cover_step(V, E, int(first.sum()))
+    if budget is None:
+        _report(per=sw)
+    budget = min(int(num_steps) * sw, 2**62) if budget is None else int(budget)
     g = np.random.default_rng(seed)
-    run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), int(g.integers(1, 2**63)), best)
-    try:
-        sw = _lib.pfa_wcover_step_work(run)
-        if budget is None:   # num_steps exchange steps
-            _report(per=sw)
-        budget = min(int(num_steps) * sw, 2**62) if budget is None else int(budget)
-        if not lead:   # the loop from the first cover
-            pass
-        elif until:   # in sixteenths of a nominal second, to its share of the time left
-            cut = _deadline(until, lambda: _lib.pfa_wcover_counted(run), sw)[2]
-            stop, w0 = time.process_time() + (cut - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
-            while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < stop and not st[8]:
-                rest = budget // WCOVER_LEAD - (_lib.pfa_wcover_counted(run) - w0)
-                _lib.pfa_wcover_slice(run, 1 << 62, int(min(_piece(COVER_UNIT, cut - time.process_time()), rest)), st)
-        else:
-            _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
-        spent = int(_lib.pfa_wcover_counted(run))
-    finally:
-        _lib.pfa_wcover_close(run)
+    exchange_seed = int(g.integers(1, 2**63))
+    if not lead:   # keep the opening charge and the region's seed without building the exchange
+        best, spent = first, _lib.pfa_wcover_opening(V, E)
+    else:
+        inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
+        run = _lib.pfa_wcover_open(V, E, eu, ev, vw, inc, w, int(target), exchange_seed, best)
+        try:
+            if until:   # in sixteenths of a nominal second, to its share of the time left
+                cut = _deadline(until, lambda: _lib.pfa_wcover_counted(run), sw)[2]
+                stop, w0 = time.process_time() + (cut - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
+                while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < stop and not st[8]:
+                    rest = budget // WCOVER_LEAD - (_lib.pfa_wcover_counted(run) - w0)
+                    _lib.pfa_wcover_slice(run, 1 << 62, int(min(_piece(COVER_UNIT, cut - time.process_time()), rest)), st)
+            else:
+                _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
+            spent = int(_lib.pfa_wcover_counted(run))
+        finally:
+            _lib.pfa_wcover_close(run)
 
     def kernel(pre, h):   # a resumable kernel (pfa_<pre>_*) as a move of the loop
         out = np.empty(V, dtype=np.int32)
@@ -915,31 +917,22 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
         def due(end, runs):   # a run's deadline: the time left to its part's end over the part's runs left
             now = time.process_time()
             return min(until, now + max(end - now, 0.0) / runs)
+    if vw is None:
+        _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
     else:
+        _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
+    if not until:
+        sw = _lib.pfa_cover_step(V, E, int(greedy.sum()))
+        _report(per=sw)
+        budget, spent = int(num_steps) * sw, 0
         if vw is None:
-            _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
-            sw = _lib.pfa_cover_step(V, E, int(greedy.sum()))
-            _report(per=sw)   # the record counts num_steps in exchange steps
-            budget, spent = min(2**62, int(num_steps) * sw), 0
+            budget = min(2**62, budget)
         else:
-            best0, w = np.empty(V, dtype=np.int32), np.ones(E, dtype=np.uint64)
-            _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
-            run = _lib.pfa_wcover_open(V, E, eu, ev, vw, greedy.copy(), w, 0, 1, best0)
-            try:
-                budget = int(num_steps) * _lib.pfa_wcover_step_work(run)
-                _report(per=_lib.pfa_wcover_step_work(run))
-                spent = int(_lib.pfa_wcover_counted(run))
-            finally:
-                _lib.pfa_wcover_close(run)
+            spent = _lib.pfa_wcover_opening(V, E)
         B = budget
     while COVER_POOL_MAX and 2 * P <= COVER_POOL_MAX and B // (4 * P) >= COVER_POOL_LEAF * V:   # the fit
         P *= 2
     d = P.bit_length() - 1
-    if until:
-        if vw is None:
-            _lib.pfa_cover_greedy(V, E, eu, ev, greedy)
-        else:
-            _lib.pfa_wcover_greedy(V, E, eu, ev, vw, greedy)
     while len(level) < P and not (level and reached()):
         size, x, s = one(greedy.copy(), budget // (2 * P), due(t0 + T / 2, P - len(level)) if until else 0.0)
         spent += s

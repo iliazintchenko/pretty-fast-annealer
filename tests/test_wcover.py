@@ -66,6 +66,26 @@ def checked(e, V, w, weight, x):
     return weight
 
 
+def test_greedy():
+    """Compare the heap with recomputing every live degree at each pick, ties to the lowest vertex."""
+    rng = np.random.default_rng(8)
+    for t in range(60):
+        V = int(rng.integers(6, 40))
+        e = graph(rng, V, rng.uniform(0.05, 0.95))
+        w = rng.integers(1, 2 if t % 2 else 6, V, dtype=np.int64)
+        adj = np.zeros((V, V), dtype=bool)
+        adj[e[:, 0], e[:, 1]] = adj[e[:, 1], e[:, 0]] = True
+        live, expected = np.ones(V, dtype=bool), np.ones(V, dtype=np.int32)
+        while live.any():
+            v = np.argmax(w * live / (1 + adj[:, live].sum(axis=1)))
+            expected[v] = 0
+            live[v] = live[adj[v]] = False
+        got = np.empty_like(expected)
+        u, v = np.ascontiguousarray(e.T, dtype=np.int32)
+        L.pfa_wcover_greedy(V, len(e), u, v, w, got)
+        np.testing.assert_array_equal(got, expected)
+
+
 def test_optima():
     """the search finds the exact optimum on 60 random weighted graphs of 8-18 vertices, by cover() and searched whole, and on 60
     sparse ones of 10-20"""
