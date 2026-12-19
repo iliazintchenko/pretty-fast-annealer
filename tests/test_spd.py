@@ -59,6 +59,12 @@ def check(routes, D, dl, pk, cap):
     return sum(length(r, D) for r in routes)
 
 
+# Beyond the distance matrix, capacity alone still requires one route per customer.
+pts = np.c_[np.arange(3002), np.zeros(3002)]
+dl = np.array([0] + [51] * 3001)
+routes = pfa.route(pts, dl, 100, pickups=np.zeros_like(dl), num_steps=1, seed=1)
+assert sorted(routes) == [[i] for i in range(1, len(pts))]
+
 for seed in range(6):
     pts, dl, pk, D = instance(seed, 7)
     cap = 18

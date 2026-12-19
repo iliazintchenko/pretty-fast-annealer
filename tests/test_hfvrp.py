@@ -67,6 +67,13 @@ def check(routes, D, dem, fleet):
     return cost
 
 
+# Every customer needs a vehicle. Only the last needs the expensive type.
+pts = np.c_[[0] + [10] * 31, np.zeros(32)]
+dem = np.array([0] + [6] * 30 + [11])
+fleet = [(10, 0, 0), (11, 100, 0)]
+routes = pfa.hfvrp(pts, dem, fleet, num_steps=80, seed=1)
+assert check(routes, np.abs(pts[:, None, 0] - pts[None, :, 0]), dem, fleet) == 31 * 20 + 100
+
 FLEETS = [[(10, 20.0, 0), (20, 60.0, 0), (35, 140.0, 0)], [(12, 10.0, 2), (18, 50.0, 1), (40, 200.0, 1)],
           [(10, 0.0, 0, 1.0), (20, 0.0, 0, 1.4), (40, 0.0, 0, 2.1)], [(12, 30.0, 3, 1.0), (25, 60.0, 1, 1.3), (40, 0.0, 1, 1.9)]]
 for seed in range(8):

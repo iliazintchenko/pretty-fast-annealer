@@ -73,6 +73,13 @@ def optimum(pts, q, Q, k, W, O, F, D):
     return best
 
 
+# Both depots must serve 25 customers, each on a separate route.
+pts = np.c_[[0, 10] + [1] * 25 + [9] * 25, np.zeros(52)]
+q = np.array([0, 0] + [51] * 50)
+W, O = np.full(2, 1275), np.zeros(2)
+r = pfa.lrp(pts, q, 100, 2, W, O, num_steps=80, seed=1)
+assert cost(r, pts, q, 100, 2, W, O, 0, np.abs(pts[:, None, 0] - pts[None, :, 0])) == 100
+
 for seed in range(3):
     a = instance(seed, 3, 7, 15)
     r = pfa.lrp(*a[:7], num_steps=400, seed=seed)

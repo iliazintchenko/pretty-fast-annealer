@@ -38,6 +38,13 @@ def run(pts, dem, cap, steps, seed, rounding="nint", **switches):
         for k, v in was.items(): setattr(anneal, k, v)
 
 
+# Twenty routes suffice to pack the loads. Minimum distance needs twenty eastbound trips and five westbound.
+pts = np.c_[[0] + [1] * 20 + [-1] * 20, np.zeros(41)]
+dem = np.array([0] + [51] * 20 + [25] * 20)
+routes = pfa.route(pts, dem, 100, num_steps=80, seed=1)
+assert valid(routes, dem, 100)
+assert sum(np.abs(np.diff(pts[[0] + r + [0], 0])).sum() for r in routes) == 50
+
 # C1: the 16-bit matrix is the same distances, so the same routes, on the rounded distances (nint and ceil)
 cases = 0
 for n, seed, steps in ((60, 1, 40), (150, 2, 30), (300, 3, 20)):

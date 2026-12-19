@@ -261,14 +261,19 @@ static double route_gfold_(int nc, int m, const double *x, const double *y, int 
             for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) at[A.cp[r] - nc] = r;
             for (int r = 0; r < B.nr && ok; r++) if (GF_TAKEN(B, r)) {
                 int q = B.cp[r] - nc;
-                if (at[q] >= 0) { const int v = q / vt_per; q = v * vt_per; while (q < (v + 1) * vt_per && at[q] >= 0) q++; if (q == (v + 1) * vt_per) ok = 0; }
+                if (at[q] >= 0) {
+                    const int v = vt_of[q];
+                    q = vt_beg[v];
+                    while (q < vt_beg[v + 1] && at[q] >= 0) q++;
+                    if (q == vt_beg[v + 1]) ok = 0;
+                }
                 if (ok) at[q] = A.nr + r;
             }
             for (int q = 0; q < m && ok; q++) if (at[q] >= 0) {
                 const GSet *G = at[q] < A.nr ? &A : &B; const int r = at[q] < A.nr ? at[q] : at[q] - A.nr;
                 double d = G->cost[r];
                 for (int i = 0; i < G->len[r]; i++) d += vt_s[G->seq[G->start[r] + i] + 1];
-                vd[q / vt_per] += d;
+                vd[vt_of[q]] += d;
             }
             for (int v = 0; v < vt_nv && ok; v++) if (vd[v] > vt_T) ok = 0;
             if (ok) {
@@ -318,7 +323,7 @@ static double route_gfold_(int nc, int m, const double *x, const double *y, int 
 
 // Vehicles (pfa_route_vehicles): the routes of the cycle t (Split's) given to the vehicles longest first, each to the
 // vehicle of least duration so far with a free slot (LPT; the multi-trip memetic algorithm's assignment after its split,
-// an import); t rewritten with each slot's copy (nc + q, q / vt_per its vehicle) before its route, the slots in order.
+// an import); t rewritten with each slot's copy (nc + q) before its route, the slots in order.
 static void vt_assign(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, int *t) {
     GSet G;
     gf_read(&G, nc, m, x, y, round_mode, dist, t, NULL, 0);
@@ -334,8 +339,8 @@ static void vt_assign(int nc, int m, const double *x, const double *y, int round
     for (int q = 0; q < m; q++) at[q] = -1;
     for (int z = 0; z < G.nr; z++) {
         int v = -1;
-        for (int w = 0; w < vt_nv; w++) if (used[w] < vt_per && (v < 0 || vd[w] < vd[v])) v = w;
-        at[v * vt_per + used[v]++] = ord[z]; vd[v] += du[ord[z]];
+        for (int w = 0; w < vt_nv; w++) if (used[w] < vt_beg[w + 1] - vt_beg[w] && (v < 0 || vd[w] < vd[v])) v = w;
+        at[vt_beg[v] + used[v]++] = ord[z]; vd[v] += du[ord[z]];
     }
     int k = 0;
     for (int q = 0; q < m; q++) {
@@ -485,6 +490,7 @@ static void route_elim(int nc, int m, const double *x, const double *y, int roun
 // penalty is st[3], adapted as the load's towards the same target share (st[4]: the descents without time warp), its
 // floor 0.01 or its value when that is lower (a penalty that starts below the floor is never raised to it). With
 // vehicles (pfa_route_vehicles, no windows) their overtime is that time warp, and Split's trips go to them (vt_assign).
+// full, when given, records groups with every slot in use for expansion between pulls.
 static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, const int *t, double len, double ex, double lam,
                         double *itw, double wp, double mu) {
 #define IPC(i) (itw ? ilen[i] + lam * iex[i] + mu * itw[i] : ilen[i] + lam * iex[i])
@@ -504,7 +510,7 @@ static void ipool_offer(int PI, int n, int *ipool, double *ilen, double *iex, co
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                    int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
                    int repair, const short *d16, const double *par, double *st, int *ipool, double *ilen, double *iex,
-                   const double *tw, double *itw, const int *cdep, int nd) {
+                   const double *tw, double *itw, const int *cdep, int nd, int *full) {
     const int n = nc + m, PT = P, PI = (int)par[2], md = cdep != NULL;
     const double target = par[0], rshare = par[1];
     const double srex = tw ? par[3] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
@@ -584,6 +590,15 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         if ((ex > 0 || wp > 0) && PI > 0) ipool_offer(PI, n, ipool, ilen, iex, t, len, ex, lam, W ? itw : NULL, wp, mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
             for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) ls_solve(&S, t, &len, &ex, &mv, NULL, f * lam, f * mu, &wp, arcs);
+        if (full && (!filled || (ex == 0 && wp == 0 && len < best0))) {
+            const int *owner = md ? cdep : S.vof;
+            for (int i = 0; i < m;) {   // copies are contiguous by type, depot or vehicle
+                const int d = owner ? owner[i] : 0;
+                int busy = 1;
+                do busy &= S.R[i++].len > 0; while (i < m && (!owner || owner[i] == d));
+                full[d] |= busy;
+            }
+        }
         if (ex == 0 && wp == 0) {
             offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is

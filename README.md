@@ -224,6 +224,8 @@ this machinery and represents each required edge in both orientations, linked by
   `ROUTE_FIT_MIN` (15) and `ROUTE_POOL` (40). With windows or pickups the capacity is `ROUTE_POOL`.
   Plain CVRP allows at least the fleet from first fit decreasing and at least
   `ceil(ROUTE_FLEET × total demand / capacity) + 3` vehicles (`ROUTE_FLEET=1.3`).
+  A full fleet can grow between pulls. In `hfvrp()`, `lrp()` and `mtvrp()` each unlimited type, depot or
+  vehicle gets more copies or trip slots independently.
 - The adaptive iterated local search uses AILS-II perturbation and acceptance. Alongside the region move
   (from 300 plain CVRP customers), a capacity of at least `ROUTE_CILS_LOAD` (10) mean demands increases its
   allowance per turn from 1600 to `ROUTE_CILS_NEAR` (4800) iterations.

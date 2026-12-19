@@ -141,8 +141,9 @@ typedef struct {
     int *ecl, *emk, etk;   // with depots: per route the first route of its class (one depot place, one type: its empty
                            // routes test alike); per class the scan that last tried one, and the scans' count (with
                            // vehicles a class is a vehicle)
-    int *vof, nv, vper;    // vehicles (pfa_route_vehicles), or vof NULL: the routes are trips, route r vehicle vof[r] =
-    double *vd, vT;        // r / vper of nv; vd per vehicle its trips' durations (kept by ls_update), over vT priced
+    const int *vof, *vbeg; // vehicles (pfa_route_vehicles), or vof NULL: trip r on vehicle vof[r], its slots from vbeg
+    int nv;
+    double *vd, vT;        // vd per vehicle its trips' durations (kept by ls_update), over vT priced
     const double *vs;      // at mu per unit (as time warp) beside the length; vs per city its service
     int *vst, vlast;       // per vehicle the clock when vd last changed, and the latest such: a route's tests are made
                            // again after its vehicle's sum changed (the overtime prices them)
@@ -164,12 +165,15 @@ static _Thread_local const int *dc_dep, *dc_cap, *dc_dem;
 static _Thread_local int dc_nd;
 void pfa_route_depots(const int *dep, const int *cap, int nd, const int *dem) { dc_dep = dep; dc_cap = cap; dc_nd = nd; dc_dem = dem; }
 // vehicles running trips, set by pfa_route_vehicles() for the next calls (no windows, no depots): the routes are trips,
-// copy r vehicle r / per of nv (m = nv per); a vehicle's duration is its trips' length plus their service (s per city,
+// vehicle v has slots [beg[v], beg[v+1]), of[r] owns slot r. Its duration is the trips' length plus service (s per city,
 // the depot first), its overtime (over T) priced and counted as time warp (the loop's second penalty, mu); nv 0: none
-static _Thread_local int vt_nv, vt_per;
+static _Thread_local int vt_nv;
+static _Thread_local const int *vt_beg, *vt_of;
 static _Thread_local double vt_T;
 static _Thread_local const double *vt_s;
-void pfa_route_vehicles(int nv, int per, double T, const double *s) { vt_nv = nv; vt_per = per; vt_T = T; vt_s = s; }
+void pfa_route_vehicles(int nv, const int *beg, const int *of, double T, const double *s) {
+    vt_nv = nv; vt_beg = beg; vt_of = of; vt_T = T; vt_s = s;
+}
 static inline double arc_e(const LS *S, int a, int b);
 
 #ifdef ROUTE_CC
@@ -315,7 +319,7 @@ static void ls_update(LS *S, int r) {
         R->du = R->len ? R->dc[R->len] + R->e[R->len] : 0.0;
         const int v = S->vof[r];
         double s = 0.0;
-        for (int q = v * S->vper; q < (v + 1) * S->vper; q++) s += S->R[q].du;
+        for (int q = S->vbeg[v]; q < S->vbeg[v + 1]; q++) s += S->R[q].du;
         if (s != S->vd[v]) S->vst[v] = S->vlast = S->clock + 1;   // (the route's own stamp, below)
         S->vd[v] = s;
     }
@@ -853,7 +857,7 @@ static int ls_retrip(LS *S) {
         double best = -S->eps; int b = -1;
         for (int v = 0; v < S->nv; v++) {
             if (v == S->vof[r1]) continue;
-            for (int r2 = v * S->vper, empty = 0; r2 < (v + 1) * S->vper; r2++) {
+            for (int r2 = S->vbeg[v], empty = 0; r2 < S->vbeg[v + 1]; r2++) {
                 const Route *B = &S->R[r2];
                 if (!B->len) { if (empty) continue; empty = 1; }
                 const double g = ls_vt2(S, r1, r2, B->du - A->du, A->du - B->du);
@@ -1006,9 +1010,8 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     if (md) dist = NULL, d16 = NULL;
     S->dd = S->dk = NULL; S->dl = NULL;
     if (vt_nv && !md && !tw) {   // vehicles
-        S->nv = vt_nv; S->vper = vt_per; S->vT = vt_T; S->vs = vt_s;
-        S->vof = malloc(sizeof(int) * m); S->vd = calloc(vt_nv, sizeof(double)); S->vst = calloc(vt_nv, sizeof(int));
-        for (int r = 0; r < m; r++) S->vof[r] = r / vt_per;
+        S->nv = vt_nv; S->vbeg = vt_beg; S->vof = vt_of; S->vT = vt_T; S->vs = vt_s;
+        S->vd = calloc(vt_nv, sizeof(double)); S->vst = calloc(vt_nv, sizeof(int));
     }
     if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); S->nd = dc_nd; } }
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
@@ -1064,7 +1067,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->dck = calloc((size_t)nc * K, sizeof(int)); S->drt = malloc(sizeof(int) * nc * K);
     S->ock = calloc(nc + 1, sizeof(int)); S->ort = malloc(sizeof(int) * (nc + 1)); S->eck = calloc(nc + 1, sizeof(int));
     S->ecl = md || S->vof ? malloc(sizeof(int) * m) : NULL; S->emk = md || S->vof ? calloc(m, sizeof(int)) : NULL; S->etk = 0;
-    for (int r = 0; S->vof && r < m; r++) S->ecl[r] = S->vof[r] * S->vper;   // vehicles: a vehicle's empty slots test alike
+    for (int r = 0; S->vof && r < m; r++) S->ecl[r] = S->vbeg[S->vof[r]];   // a vehicle's empty slots test alike
     for (int r = 0; md && r < m; r++) {
         int q = 0;
         while (q < r && !((!S->rq || (S->rq[q] == S->rq[r] && S->rf[q] == S->rf[r] && (!S->ra || S->ra[q] == S->ra[r]))) && ls_samedep(S, &S->R[q], &S->R[r]))) q++;
@@ -1080,7 +1083,7 @@ static void ls_close(LS *S) {
     free((void *)S->x); free((void *)S->y); free((void *)S->dem); free((void *)S->nn); free(S->R);
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
-    free(S->vof); free(S->vd); free(S->vst); free(S->Dmd);
+    free(S->vd); free(S->vst); free(S->Dmd);
     pst_free(S->kpair); free(S->kmark); free(S->kI1); free(S->kI2);
 }
 // The kernel kept across descents (ls_solve's): ls_run's scratch held

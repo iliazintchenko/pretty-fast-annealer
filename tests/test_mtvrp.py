@@ -78,6 +78,13 @@ def best_packed(D, q, Q, m, T):
     return best
 
 
+# One vehicle's full shift goes to the distant customer. The other needs thirteen trips.
+pts = np.c_[[0, 13] + [1] * 13, np.zeros(15)]
+q = np.r_[0, np.ones(14, dtype=int)]
+veh = pfa.mtvrp(pts, q, 1, 2, 26., num_steps=80, seed=1)
+assert check(veh, np.abs(pts[:, None, 0] - pts[None, :, 0]), q, 1, 2, 26., np.zeros(15)) == 52
+assert sorted(map(len, veh)) == [1, 13]
+
 n, Q, m = 7, 12, 2
 for seed in range(5):
     pts, q, D = instance(seed, n)
