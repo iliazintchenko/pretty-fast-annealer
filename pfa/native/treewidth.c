@@ -6,8 +6,8 @@
 // up to there and rebuilds from there by the greedy (min fill over the lowest-degree vertices, the first pick at random
 // among them), a window of positions or the whole suffix; the rest keep their relative order. Accepted at a constant temperature
 // on the count. The degeneracy is a lower bound: a walk at it stops. The caller's work cap and CPU deadline are read
-// before every elimination; a pass past either leaves its uneliminated vertices as one bag. A slice makes no step past
-// the run's end (common.c's cap): a kick or region move that would pass it is dropped and the slice returns.
+// before every elimination. A cut pass bounds its suffix by one bag and scores a winning order by its elimination tree.
+// A kick or region move that would pass the run's end (common.c's cap) is dropped and the slice returns.
 // Nested dissection (tdepth.c's separators: minimum vertex cuts between narrow to wide BFS ends, priced by size over the
 // drop of the part size^0.5) gives a second start on the whole graph and the region move: from a step before a vertex
 // over the target, the elimination graph's ball about that vertex is dissected (separators after their parts, parts of
@@ -177,6 +177,57 @@ static void td_count(const Td *W, const int *clq, long *v, long *s) {
 
 static int td_max(const int *clq, int n) { int m = 0; for (int i = 0; i < n; i++) if (clq[i] > m) m = clq[i]; return m; }
 
+// Exact width of cur without materializing fill. In the elimination forest a vertex v is a later neighbour of
+// every vertex on the paths from its original earlier neighbours up to (excluding) v. Count their union by
+// differences on the tree, using the finished pass's scratch. Two scans of the edges and O(n) space.
+static int td_width(Td *W) {
+    int n = W->n, *rank = W->lo, *parent = W->bp, *child = W->bh, *next = W->bn;
+    int *root = W->scr, *last = W->elig, *degree = W->dg;
+    for (int i = 0; i < n; i++) {
+        rank[W->cur[i]] = i;
+        parent[i] = child[i] = last[i] = -1;
+        degree[i] = 0;
+    }
+    // Each component of the eliminated prefix adjacent to v has its root's first later neighbour at v.
+    for (int i = 0; i < n; i++) {
+        int v = W->cur[i];
+        root[v] = v;
+        for (int e = W->off[v]; e < W->off[v + 1]; e++) {
+            int u = W->adj[e];
+            if (rank[u] >= i) continue;
+            int r = uf_find(root, u);
+            if (r == v) continue;
+            root[r] = parent[r] = v;
+            next[r] = child[v]; child[v] = r;
+        }
+    }
+    for (int v = 0; v < n; v++) root[v] = v;
+    int width = 0;
+    for (int r = 0; r < n; r++) if (parent[r] < 0) {
+        int u = r;
+        while (u >= 0) {
+            if (child[u] >= 0) {
+                int c = child[u]; child[u] = next[c]; u = c;
+                continue;
+            }
+            // In postorder the first overlap with v's previous paths is the lowest common ancestor of u
+            // and its preceding neighbour. Its finished subtree has already been merged up to that ancestor.
+            for (int e = W->off[u]; e < W->off[u + 1]; e++) {
+                int v = W->adj[e];
+                if (rank[v] <= rank[u]) continue;
+                degree[u]++;
+                degree[last[v] < 0 ? v : uf_find(root, last[v])]--;
+                last[v] = u;
+            }
+            if (degree[u] > width) width = degree[u];
+            int p = parent[u];
+            if (p >= 0) { degree[p] += degree[u]; root[u] = p; }
+            u = p;
+        }
+    }
+    return width;
+}
+
 // tmp <- ord[0 .. start) replayed, then `len` greedy positions (the first at random among the candidates when noise),
 // then the rest in ord's relative order; tclq the degrees at elimination. Past the budget the vertices still alive follow
 // in ord's order as one bag, each counted at their number less one. Capped: returns, tmp unfinished
@@ -335,6 +386,7 @@ static void td_cur(Td *W) {   // cur <- tmp
 static void td_check(Td *W) {
     int w = td_max(W->clq, W->n);
     if (w < W->bw) {
+        if (W->late) w = td_width(W);
         W->bw = w; W->improved++;
         memcpy(W->best, W->cur, sizeof(int) * W->n);
         W->T = w - 1;
@@ -409,7 +461,7 @@ void *pfa_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, in
     td_check(W);
     // the second start: the whole graph by nested dissection, taken when no wider (none past the CPU deadline)
     W->lcap = off[n] > 16 ? off[n] : 16; W->ladj = malloc(sizeof(int) * W->lcap);
-    if (cpu_end > 0 && cpu_now() >= cpu_end) return W;
+    if (W->late || (cpu_end > 0 && cpu_now() >= cpu_end)) return W;
     td_reset(W, 0);
     memcpy(W->loff, off, sizeof(int) * (n + 1)); memcpy(W->ladj, adj, sizeof(int) * off[n]);
     for (int v = 0; v < n; v++) { W->gl[v] = v; W->lg[v] = v; }

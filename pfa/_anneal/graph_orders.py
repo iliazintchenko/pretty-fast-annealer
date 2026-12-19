@@ -36,10 +36,9 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     start. Fresh walks (other seeds) open as lanes.
     The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work (no move
     past it; the first state's excepted); cpu_limit > 0
-    also ends the run after that many seconds of process CPU (from the call), read inside every pass: a pass cut by either
-    leaves the vertices it has not eliminated as one bag, each counted at their number less one. Returns (width, order): the
-    width of the order's decomposition (each vertex's bag at elimination; a cut pass's rest as one bag), at least the order's
-    elimination width and equal to it when no pass was cut.
+    also ends the run after that many seconds of process CPU (from the call), read inside every pass.
+    Returns (width, order). A pass cut by either budget keeps the remaining vertices in their prior order.
+    The width includes all eliminations, counted from the elimination forest for an interrupted pass.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks" and "lower".
     """
     t0 = time.process_time()

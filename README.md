@@ -634,9 +634,9 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
   CPU limit. Kicks move up to `FAS_D` (8) items and region moves reorder `FAS_W` (60) consecutive items.
 - `pfa.bandwidth(edges, n=None, *, target=None)` returns the longest edge span and the vertices in
   position order. The walk stops at the degree bound ⌈max degree / 2⌉.
-- `pfa.treewidth(n, edges)` returns an upper bound and an elimination order. Both budgets apply inside
-  each pass. An interrupted pass puts all remaining vertices in one bag, so the bound can exceed the
-  order's elimination width. Reaching the degeneracy bound ends the run.
+- `pfa.treewidth(n, edges)` returns the elimination width and order. Both budgets apply inside each pass.
+  If a budget interrupts the pass, the elimination forest gives the width of the complete order.
+  Reaching the degeneracy bound ends the run.
 - `pfa.treedepth(n, edges)` returns an upper bound and a forest as parent indices, −1 at each root.
   Reaching degeneracy plus one ends the run.
 - `pfa.twinwidth(n, edges)` returns an upper bound and n − 1 contractions as `(survivor, removed)` pairs.

@@ -81,6 +81,12 @@ def main():
     for name, n, e, tw in named:
         w = run(n, np.array(e, dtype=np.int64).reshape(-1, 2))
         assert w == tw, (name, w, tw)
+    # Interrupt before the first elimination, then within a pass on a graph with several components.
+    n = 20_000
+    run(n, np.column_stack((np.arange(n - 1), np.arange(1, n))), num_steps=1)
+    edges = np.array(grid(6, 8) + [(48, 49), (49, 50)])
+    for budget in (1, 1000, 5000):
+        run(52, edges, num_steps=budget)
     rng = np.random.default_rng(7)
     hits = 0
     for t in range(40):
