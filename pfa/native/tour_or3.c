@@ -46,7 +46,9 @@ static double seg_descend(int n, const double *C, int K, const int *out, const i
     int rcs[K], c1s[K];   // a''s in-candidates c: offset from a (-1 when c cannot close a move) and successor
     double ca[K], cc[K];  // their lengths C[c, a'] and C[c, c'], read when first needed (cc NAN until then)
     for (int i = 0; i < n; i++) { queue[i] = t[i]; active[t[i]] = 1; }
+    int tick = 0;
     while (count > 0) {
+        if (!(tick++ & 255) && tour_late()) break;
         const int a = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[a] = 0;
         const int pa = pos[a];
         if (F && pa > n - 4) continue;
@@ -140,7 +142,7 @@ double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in
         for (int i = 0; i < n; i++) pos[t_io[i]] = i;
         L += seg_descend(n, C, K, out, in, NULL, t_io, pos, queue, active, buf, work);
     }
-    for (int it = 0; it < kicks; it++) {
+    for (int it = 0; it < kicks && !tour_late(); it++) {
         int p[3];
         for (int q = 0; q < 3; q++) p[q] = 1 + rng_below(&rng, n - 1);
         if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }

@@ -102,8 +102,9 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     folded into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
     CPU it took to reach its last one (at least ATSP_STALL_MIN of cpu_limit) ends and an independent run takes what is
     left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains,
-    shared by the runs: each takes its part of what the earlier ones left, its first descent within it; cpu_limit > 0 also ends the run after the move that passes that many seconds of process CPU. Returns the order of
-    the cities (int64), each followed by the next.
+    shared by the runs: each takes its part of what the earlier ones left, its first descent within it.
+    cpu_limit > 0 also limits setup, regional solves and moves to the call's process CPU budget.
+    Returns the order of the cities (int64), in input order if setup exhausts the clock.
     """
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE)
 
@@ -113,7 +114,13 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
     by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's);
     t0: the process CPU cpu_limit counts from (None: the call's); pi: the transform's penalties (entries, then exits),
     given: with schedule 0 on an asymmetric matrix, the candidates read off them (ATSP_SUBPI_STEPS warm steps)."""
-    t0 = time.process_time() if t0 is None else t0
+    t0 = _entry_t0() if t0 is None else t0
+    stop = t0 + cpu_limit if cpu_limit else 0.0
+    with _tour_clock(stop):
+        return _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, stop)
+
+
+def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, deadline):
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
     if C.ndim != 2 or C.shape != (n, n) or n < 4:
@@ -143,16 +150,18 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
 
         def order(t):
             return _atsp_order(t, n)
+    ascent = t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0
     if n <= schedule:
-        problem = _Tour(D, 4, min(ATSP_SCHEDULE_K, len(D) - 1), 1)
+        problem = _Tour(D, 4, min(ATSP_SCHEDULE_K, len(D) - 1), 1, end=ascent)
     elif schedule:
-        problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n,
-                        t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
+        problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n, ascent)
     elif pi is not None and not sym:
         problem = _Tour(D, 4, CANDIDATES, pi=pi)
     else:
-        problem = _Tour(D, 4, CANDIDATES, 0, 0, t0 + ATSP_ASCENT * cpu_limit if cpu_limit > 0 else 0.0)
-    problem.stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+        problem = _Tour(D, 4, CANDIDATES, 0, 0, ascent)
+    if deadline and time.process_time() >= deadline:   # the candidate rows may be incomplete
+        return np.arange(n, dtype=np.int64)
+    problem.stop = deadline
     # the native asymmetric move on the n cities: the best read as an order, kicked and descended
     K = min(ATSP_OR3_K, n - 1)
     Cf = np.ascontiguousarray(C)
@@ -163,8 +172,9 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
     def or3(energy, best, rng):
         o = order(best)
         work = ctypes.c_long(0)
-        L = _lib.pfa_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
-                              int(rng.integers(1, 2**63)), ctypes.byref(work), ATSP_OR3_WORK)
+        with _tour_clock(problem.stop):
+            L = _lib.pfa_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
+                                  int(rng.integers(1, 2**63)), ctypes.byref(work), ATSP_OR3_WORK)
         used = max(1, work.value // ATSP_OR3_WORK)
         e = L - base
         if e < energy:
@@ -189,7 +199,7 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
         outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
         _lib.pfa_cap(-1, 0)   # charged as steps, which fit: the region's own run ends at its own budget
         try:
-            q = _atsp(S, steps, int(rng.integers(2**31)), 0.0, 0, 0, pi=given)
+            q = _atsp(S, steps, int(rng.integers(2**31)), problem.stop - t0 if deadline else 0.0, 0, 0, t0, given)
         finally:
             _lib.pfa_cap(*outer)
         new = float(S[q, np.roll(q, -1)].sum())
@@ -226,8 +236,10 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
     t1, top, runs, r, stall, left = time.process_time(), None, 1, 0, False, num_steps
     while r < runs:   # independent runs on the same candidates, each run's best folded into the runs' best
         share = left if stall or r == 0 else left // (runs - r)   # the run's work, its first descent within it
-        if share < 1:
+        if share < 1 or (deadline and time.process_time() >= deadline):
             break
+        if r and not stall:
+            problem.stop = t1 + (r + 1) * (deadline - t1) / runs
         best = problem.walk(rng)
         outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
         _lib.pfa_cap(share if outer[0] < 0 else min(share, outer[0]), 0)
@@ -254,12 +266,13 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
         c = _Cycle(problem.n, dict(first=(energy, best, spent), moves=lane(0), lanes=lane, end=end, books=books), cast=False)
         best = _run(order=problem.n, cost=c, cycle=True, num_steps=left if stall else left // (runs - r), seed=rng)
         energy = c.energy
+        problem.stop = deadline
         top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
         r += 1
         left -= books["spent"]   # the runs share what each leaves
         if stall and time.process_time() < stop and left > 0:   # stalled: an independent run takes what is left
             runs += 1
-    return order(top[1]).astype(np.int64)
+    return order(top[1]).astype(np.int64) if top is not None else np.arange(n, dtype=np.int64)
 
 
 SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent

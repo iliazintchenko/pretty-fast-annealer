@@ -158,6 +158,7 @@ static double alpha_tree_pairs(int n, const double *x, const double *pi, int *pa
     double L = 0.0;
     float ku = 0.0f;
     for (int it = 0, u = 1, no = 0; it < h; it++) {
+        if (!(it % 64) && tour_late()) return NAN;
         const float a1 = px[u], a2 = pe[u];
         uk[u] = pe[u] = px[u] = INFINITY;
         const int c = uc[u], b = c < 0 || c & 1 ? u : h + u, a = c < 0 ? -1 : c & 1 ? h + (c >> 1) : c >> 1;   // the tree edge (a, b)
@@ -313,7 +314,7 @@ double pfa_tour_alpha_given(int n, const double *x, const double *y, int round_m
         UB += ALPHA_D(u, 0);
         free(in);
         memcpy(cur, pi, sizeof(double) * n);
-        for (int it = 0; it < steps; it++) {
+        for (int it = 0; it < steps && !tour_late(); it++) {
             double L = alpha_tree(n, x, y, round_mode, cur, 0, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
             for (int i = 0; i < n; i++) { sum += cur[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
             const double W = L - 2.0 * sum;
@@ -327,7 +328,7 @@ double pfa_tour_alpha_given(int n, const double *x, const double *y, int round_m
     double sum = 0.0;
     const double L = alpha_tree(n, x, y, round_mode, pi, 0, parent, order, key, deg, &rest);
     for (int i = 0; i < n; i++) sum += pi[i];
-    alpha_candidates(n, x, y, round_mode, K, nn_out, pi, parent, key, B);
+    if (!tour_late()) alpha_candidates(n, x, y, round_mode, K, nn_out, pi, parent, key, B);
     free(key); free(cur); free(vprev); free(parent); free(order); free(deg); free(B); alpha_rest_free(&rest);
     return L - 2.0 * sum;
 }

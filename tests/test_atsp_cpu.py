@@ -1,0 +1,15 @@
+"""ATSP candidate generation, regional calls and segment descent share the clock."""
+from time import process_time
+
+import numpy as np
+
+import pfa
+
+for n in (400, 100):
+    matrix = np.random.default_rng(125).integers(1, 1000, (n, n)).astype(float)
+    t = process_time()
+    order = pfa.atsp(matrix, seed=1, cpu_limit=.2)
+    elapsed = process_time() - t
+    print("atsp", n, elapsed)
+    assert np.array_equal(np.sort(order), np.arange(n))
+    assert .19 <= elapsed <= .202, elapsed
