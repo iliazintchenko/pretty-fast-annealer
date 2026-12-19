@@ -80,16 +80,14 @@ static void osp_construct(Osp *O, const int *p, uint64_t *rng, int rule, int *st
     free(jfree); free(mfree); free(jleft); free(mleft); free(done); free(jfill); free(mfill);
 }
 
-// The distance of two states: pairs on one machine or in one job ordered differently.
-static long osp_dist(const Osp *O, const int *A, const int *B, int *work, uint64_t *count) {   // work: 3N ints
-    const int n = O->n, m = O->m, N = O->N;
-    int *posB = work, *v = work + N, *tmp = work + 2 * N;
+// Rank B once for the relink steps and count inversions from A in each order.
+static long osp_dist(const int *A, const int *B, int rows, int len, int *posB, int *v) {
     long d = 0;
-    *count += SHOP_C_ARC(N) * (uint64_t)N * 2;
-    for (int k = 0; k < m; k++) for (int i = 0; i < n; i++) posB[B[k * n + i]] = i;
-    for (int k = 0; k < m; k++) { for (int i = 0; i < n; i++) v[i] = posB[A[k * n + i]]; d += shop_inversions(v, tmp, 0, n); }
-    for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) posB[B[N + j * m + i]] = i;
-    for (int j = 0; j < n; j++) { for (int i = 0; i < m; i++) v[i] = posB[A[N + j * m + i]]; d += shop_inversions(v, tmp, 0, m); }
+    for (int r = 0; r < rows; r++, A += len, B += len) {
+        for (int i = 0; i < len; i++) posB[B[i]] = i;
+        for (int i = 0; i < len; i++) v[i] = posB[A[i]];
+        d += shop_inversions(v, v + len, 0, len);
+    }
     return d;
 }
 
@@ -459,10 +457,10 @@ static int osp_pool_offer(const Osp *O, int P, int *pool, int *pcost, const int 
 typedef struct {
     int P, S2; long cutoff, itg, st[4];
     int *pool, *pcost; FjTabu *tab; const int *p;
-    int *t, *best, *work, *A, *B, *posM, *posJ;
+    int *path, *best, *posM, *posJ;   // path: long search's start, best: active search's incumbent
     uint64_t rng, clock;
     int phase; OspSearch *X; Osp *F, *W;
-    long d, alpha, beta, walked, s2, si; int bestc;
+    long d, alpha, beta, walked, s2, si; int pathc;
 } OspRelink;
 
 OspRelink *pfa_openshop_relink_new(int n, int m, const int *p, long cutoff, int P, int *pool, int *pcost) {
@@ -471,8 +469,8 @@ OspRelink *pfa_openshop_relink_new(int n, int m, const int *p, long cutoff, int 
     const int N = n * m;
     R->P = P; R->S2 = 2 * N; R->cutoff = cutoff; R->pool = pool; R->pcost = pcost; R->p = p;
     R->tab = fj_tabu_new();
-    R->t = malloc(sizeof(int) * 2 * N); R->best = malloc(sizeof(int) * 2 * N); R->work = malloc(sizeof(int) * 3 * N);
-    R->A = malloc(sizeof(int) * 2 * N); R->B = malloc(sizeof(int) * 2 * N); R->posM = malloc(sizeof(int) * N); R->posJ = malloc(sizeof(int) * N);
+    R->path = malloc(sizeof(int) * 2 * N); R->pathc = INT_MAX; R->best = malloc(sizeof(int) * 2 * N);
+    R->posM = malloc(sizeof(int) * N); R->posJ = malloc(sizeof(int) * N);
     R->itg = 1;
     return R;
 }
@@ -483,11 +481,11 @@ void pfa_openshop_relink_stats(const OspRelink *R, long *out) { memcpy(out, R->s
 void pfa_openshop_relink_free(OspRelink *R) {
     if (R->X) osp_search_free(R->X);
     osp_free(R->F); osp_free(R->W); fj_tabu_free(R->tab);
-    free(R->t); free(R->best); free(R->work); free(R->A); free(R->B); free(R->posM); free(R->posJ); free(R);
+    free(R->path); free(R->best); free(R->posM); free(R->posJ); free(R);
 }
 
-static void osp_search_from(OspRelink *R, long cutoff) {
-    osp_load(R->F, R->t);
+static void osp_search_from(OspRelink *R, const int *state, long cutoff) {
+    osp_load(R->F, state);
     if (!fj_eval(R->F->F)) abort();   // a restart's state is acyclic by construction
     R->X = osp_search_new(R->F, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best);
 }
@@ -505,23 +503,24 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
                 if (filled == 0) {
                     int bc = 0x7fffffff;
                     for (int d = 0; d < SHOP_STARTS; d++) {
-                        osp_construct(R->F, R->p, &R->rng, 1, R->A); osp_load(R->F, R->A); fj_eval(R->F->F);
-                        if (R->F->F->cmax < bc) { bc = R->F->F->cmax; memcpy(R->t, R->A, sizeof(int) * S2); }
+                        osp_construct(R->F, R->p, &R->rng, 1, R->best); osp_load(R->F, R->best); fj_eval(R->F->F);
+                        if (R->F->F->cmax < bc) { bc = R->F->F->cmax; memcpy(R->path, R->best, sizeof(int) * S2); }
                     }
-                } else osp_construct(R->F, R->p, &R->rng, rng_below(&R->rng, 2), R->t);
-                osp_search_from(R, R->cutoff); R->phase = RL_LONG;
+                } else osp_construct(R->F, R->p, &R->rng, rng_below(&R->rng, 2), R->path);
+                osp_search_from(R, R->path, R->cutoff); R->phase = RL_LONG;
                 break;
             }
             int ia = rng_below(&R->rng, filled), ib;
             do { ib = rng_below(&R->rng, filled); } while (ib == ia);
             R->si = R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
-            memcpy(R->A, R->pool + (long)ia * S2, sizeof(int) * S2); memcpy(R->B, R->pool + (long)ib * S2, sizeof(int) * S2);
-            R->d = osp_dist(R->F, R->A, R->B, R->work, &R->clock);
+            memcpy(R->path, R->pool + (long)ia * S2, sizeof(int) * S2);
+            const int *B = R->pool + (long)ib * S2;
+            R->clock += SHOP_C_ARC(N) * (uint64_t)N * 2;
+            R->d = osp_dist(R->path, B, m, n, R->posM, R->best);
+            R->d += osp_dist(R->path + N, B + N, n, m, R->posJ, R->best);
             R->alpha = R->d / 5 > 1 ? R->d / 5 : 1; R->beta = R->d / 10 > 2 ? R->d / 10 : 2;
-            for (int k = 0; k < m; k++) for (int i = 0; i < n; i++) R->posM[R->B[k * n + i]] = i;
-            for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) R->posJ[R->B[N + j * m + i]] = i;
-            osp_load(R->W, R->A); fj_eval(R->W->F);
-            R->bestc = 0x7fffffff; R->walked = 0; R->s2 = 0; R->phase = RL_ALPHA;
+            osp_load(R->W, R->path); fj_eval(R->W->F);
+            R->walked = 0; R->s2 = 0; R->phase = RL_ALPHA;
             break;
         }
         case RL_ALPHA:
@@ -529,13 +528,13 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
             else R->phase = RL_POINT;
             break;
         case RL_POINT:
-            if (R->walked <= R->d - R->alpha) { osp_store(R->W, R->t); osp_search_from(R, R->si); R->phase = RL_SHORT; }
+            if (R->walked <= R->d - R->alpha) { osp_store(R->W, R->best); osp_search_from(R, R->best, R->si); R->phase = RL_SHORT; }
             else R->phase = RL_FINAL;
             break;
         case RL_SHORT: {
             if (!osp_search_run(R->X, until)) return ended;
             int c = R->X->bestc; R->st[1] += R->X->it; osp_search_free(R->X); R->X = NULL;
-            if (c < R->bestc) { R->bestc = c; memcpy(R->t, R->best, sizeof(int) * S2); }
+            if (c < R->pathc) { R->pathc = c; memcpy(R->path, R->best, sizeof(int) * S2); }
             R->s2 = 0; R->phase = RL_BETA;
             break;
         }
@@ -545,8 +544,7 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
             break;
         case RL_FINAL:
             R->st[2] += R->walked;
-            if (R->bestc == 0x7fffffff) memcpy(R->t, R->A, sizeof(int) * S2);
-            osp_search_from(R, R->cutoff); R->phase = RL_LONG;
+            osp_search_from(R, R->path, R->cutoff); R->pathc = INT_MAX; R->phase = RL_LONG;
             break;
         case RL_LONG: {
             if (!osp_search_run(R->X, until)) return ended;
@@ -560,19 +558,17 @@ long pfa_openshop_relink_run(OspRelink *R, long restarts, uint64_t until) {
     return ended;
 }
 
-// A run cut inside a search (escapes make searches long): the search's best offered to the pool.
-void pfa_openshop_relink_flush(OspRelink *R) {
-    if (R->X) osp_pool_offer(R->F, R->P, R->pool, R->pcost, R->best, R->X->bestc, &R->clock);
-}
-
-// The lowest schedule the relink holds, its pool's or the search's in flight (a long search can run for most of a
-// run before it offers its best to the pool): its makespan returned (0x7fffffff: none) and its orders into state.
+// A short descent's best stays on the path until the long search takes it, then in that search
+// until the pool takes it. The decision bound must never rise between these transfers.
 int pfa_openshop_relink_best(const OspRelink *R, int *state) {
     int i = 0;
     for (int k = 1; k < R->P; k++) if (R->pcost[k] < R->pcost[i]) i = k;
-    if (R->X && R->X->bestc < R->pcost[i]) { memcpy(state, R->best, sizeof(int) * R->S2); return R->X->bestc; }
-    if (R->pcost[i] < 0x7fffffff) memcpy(state, R->pool + (long)i * R->S2, sizeof(int) * R->S2);
-    return R->pcost[i];
+    int c = R->pcost[i];
+    const int *orders = R->pool + (long)i * R->S2;
+    if (R->X && R->X->bestc < c) { c = R->X->bestc; orders = R->best; }
+    if (R->pathc < c) { c = R->pathc; orders = R->path; }
+    if (c < INT_MAX) memcpy(state, orders, sizeof(int) * R->S2);
+    return c;
 }
 
 // A schedule below the in-flight search's best (the decision form's) taken by that search: it goes on from there with
@@ -767,7 +763,7 @@ static uint32_t osp_lcg_theory(CD *S, void *ctx) {
 OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
     OspLcg *G = calloc(1, sizeof(OspLcg));
     const int N = n * m, D = n + m - 2, np = N * D / 2;
-    G->n = n; G->m = m; G->N = N; G->D = D; G->np = np; G->p = p;
+    G->n = n; G->m = m; G->N = N; G->D = D; G->np = np; G->p = p; G->TT = INT64_MAX;
     G->pa = malloc(sizeof(int) * np); G->pb = malloc(sizeof(int) * np); G->adj = malloc(sizeof(int) * N * D);
     int *fill = calloc(N, sizeof(int)), v = 0;
     for (int a = 0; a < N; a++) for (int b = a + 1; b < N; b++) if (a / m == b / m || a % m == b % m) {
@@ -811,7 +807,9 @@ int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int 
     for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) pos[state[N + j * m + i]] = i;
     for (int v = 0; v < G->np; v++) if (G->pa[v] / m == G->pb[v] / m) G->ph[v] = pos[G->pa[v]] < pos[G->pb[v]];
     pfa_cd_rephase(G->S, G->ph, G->np);
-    G->TT = (int64_t)T * G->K + (G->K - 1); G->recheck = 1;
+    const int64_t bound = (int64_t)T * G->K + (G->K - 1);
+    if (bound > G->TT) abort();   // learned clauses are valid only at equal or tighter bounds
+    G->TT = bound; G->recheck = 1;
     const int r = pfa_cd_solve(G->S, NULL, 0, -1, G->S->work + work / OSP_LCG_UNIT + 1, 0);
     if (r != 1) return r ? -1 : -2;
     pfa_cd_model(G->S, G->ph);

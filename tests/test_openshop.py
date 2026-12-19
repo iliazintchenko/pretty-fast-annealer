@@ -4,6 +4,7 @@ for a seed and a budget, the lower bound reached on a larger instance, validatio
 is checked here (no overlap on a machine or in a job).
 Usage: PYTHONPATH=. python tests/test_openshop.py"""
 import itertools
+from unittest.mock import patch
 
 import numpy as np
 
@@ -91,4 +92,44 @@ mk, start = pfa.openshop(q, num_steps=20, seed=1)
 check(q, mk, start)
 assert mk == optimum(q), (mk, optimum(q))
 print("zero times: makespan 0 with and without the decision form; a job of zeros at the optimum")
+
+# Two opposite orders of makespan five. Check every cut through the short descents, the
+# intervening path steps and the long search, including the schedule behind the decision bound.
+L = pfa.anneal._lib
+p = np.ones(9, dtype=np.int32)
+ops = np.arange(9, dtype=np.int32).reshape(3, 3)
+state = np.concatenate((ops.T.ravel(), ops.ravel()))
+pool = np.concatenate((state, state.reshape(6, 3)[:, ::-1].ravel()))
+costs = np.full(2, 5, dtype=np.int32)
+start = np.empty_like(p)
+r = L.pfa_openshop_relink_new(3, 3, p, 50, 2, pool, costs)
+try:
+    L.pfa_openshop_relink_seed(r, 1)
+    previous = 5
+    for step in range(1000):
+        done = L.pfa_openshop_relink_run(r, 1, L.pfa_openshop_relink_work(r) + 1)
+        c = L.pfa_openshop_relink_best(r, state)
+        assert L.pfa_openshop_schedule(3, 3, p, state, start) == c
+        assert c <= previous, (step, previous, c)
+        previous = c
+        if done:
+            break
+    assert done and costs.min() == previous == 3
+finally:
+    L.pfa_openshop_relink_free(r)
+
+# Cut the first two decisions by work so their bounds can be checked without timing noise.
+seen = []
+decide = L.pfa_openshop_lcg_run
+
+def observe(solver, bound, *args):
+    seen.append(bound)
+    return decide(solver, bound, *args)
+
+p = np.random.default_rng(5).integers(1, 60, (25, 25), dtype=np.int32)
+clock = dict(unit=pfa.anneal.SHOP_UNIT, piece=7_812_500, end=lambda: len(seen) >= 2)
+with patch.object(L, "pfa_openshop_lcg_run", observe), patch.object(pfa.anneal, "_clock", return_value=clock):
+    mk, start = pfa.openshop(p, seed=2)
+check(p, mk, start)
+assert len(seen) == 2 and seen[1] <= seen[0] and mk <= seen[0], (seen, mk)
 print("ok")

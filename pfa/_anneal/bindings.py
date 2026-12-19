@@ -452,7 +452,6 @@ _lib.pfa_openshop_relink_best.restype = ctypes.c_int
 _lib.pfa_openshop_relink_adopt.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
 _lib.pfa_openshop_relink_adopt.restype = ctypes.c_int
 _lib.pfa_openshop_relink_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_openshop_relink_flush.argtypes = [ctypes.c_void_p]
 _lib.pfa_openshop_relink_busy.argtypes = [ctypes.c_void_p]
 _lib.pfa_openshop_relink_busy.restype = ctypes.c_int
 _lib.pfa_openshop_relink_stats.argtypes = [ctypes.c_void_p, _i64]

@@ -252,7 +252,12 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     lb = int(max(p.sum(1).max(), p.sum(0).max()))
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
     rls = []
-    lcg = _lib.pfa_openshop_lcg_new(n, m, pp) if N <= OSP_LCG else None
+    initial, lcg = None, None
+    if N <= OSP_LCG:
+        # The first decision can run out of work before returning its starting schedule.
+        initial = np.empty(2 * N, dtype=np.int32)
+        first = _lib.pfa_openshop_start(n, m, pp, seed, initial)
+        lcg = _lib.pfa_openshop_lcg_new(n, m, pp)
     proven, found, led, sh, tmp = [False], np.zeros(2 * N, dtype=np.int32), [0], [OSP_LCG_SHARE], np.zeros(2 * N, dtype=np.int32)
     ad = [0.0, 0.0, 0.0, 0.0]   # decayed gains and work: the tabu's, the decision form's
 
@@ -262,7 +267,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
             c = _lib.pfa_openshop_relink_best(r.R, tmp)
             if c < b:
                 b, st = c, tmp.copy()
-        return b, st
+        return (first, initial) if initial is not None and first < b else (b, st)
 
     def descend(st, T, until, w):   # the decision form from st at T, down while it finds, until the slice's work reaches until
         w0, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, None   # low: the lowest found (None: none)
@@ -286,8 +291,8 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         def go(e, x, rng, left):
             if lcg is not None and led[0] < OSP_LCG_LEAD * SHOP_UNIT:   # the run's lead: the decision form first
                 b, st = best()
-                T = b - 1 if b < 0x7fffffff else _lib.pfa_openshop_start(n, m, pp, seed, found)
-                w, low, mk = descend(st if b < 0x7fffffff else found.copy(), T, int(left * OSP_LCG_SHARE), 0)
+                T = b - 1 if led[0] else b
+                w, low, mk = descend(st, T, int(left * OSP_LCG_SHARE), 0)
                 if low is not None:   # its lowest joins the pool, once a slice
                     _lib.pfa_openshop_relink_offer(rl.R, found, low)
                 c = float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
@@ -326,12 +331,8 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
         _report(sum(r.restarts for r in rls))
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
-            _lib.pfa_openshop_relink_flush(r.R)
             _lib.pfa_openshop_relink_stats(r.R, st); tot += st
-        best = min(rls, key=lambda r: int(r.cost.min()))
-        i = int(np.argmin(best.cost))
-        state = np.ascontiguousarray(best.pool[i * 2 * N:(i + 1) * 2 * N])
-        c = int(best.cost[i])
+        c, state = best()
     finally:
         for r in rls:
             _lib.pfa_openshop_relink_free(r.R)
@@ -339,7 +340,7 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
             _lib.pfa_openshop_lcg_free(lcg)
     start = np.zeros(N, dtype=np.int32)
     mk = _lib.pfa_openshop_schedule(n, m, pp, state, start)
-    assert mk == c, "the pool's makespan is not its state's"
+    assert mk == c, "the incumbent's makespan is not its state's"
     if books is not None:
         books.update(restarts=int(tot[0]), iterations=int(tot[1]), steps=int(tot[2]), lanes=len(rls), proven=proven[0])
     return mk, start.reshape(n, m)
