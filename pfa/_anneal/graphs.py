@@ -1054,11 +1054,13 @@ def _dom_twins(n, ri, cj):
     return len(rows) + len(r), np.concatenate([rmap[ri[keep]], cr]), np.concatenate([cj[keep], co[at(r)]])
 
 
-def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
+def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None, reset=0.0):
     """dom()'s search on a unit set-cover kernel of km rows and kn columns (entries (kri, kcj)): one walk of dom.c
     (setcover_swap.c's exchange with a best per connected part) in slices of the loop, under budget in dom.c's counted
-    work and cpu_limit from t0; target ends the run at a cover of that size or less. log gets _drive's books. Returns
-    (the best cover, one int per column; the walk's books)."""
+    work and cpu_limit from t0; target ends the run at a cover of that size or less. reset > 0: once the walk has gone
+    reset times the work it took to reach its last lower best without a lower one, it is put back on its best with every
+    row weight at its first (pfa_dom_reset; _lane's renewal on the same walk), so the patience grows with the run. log
+    gets _drive's books. Returns (the best cover, one int per column; the walk's books)."""
     kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
     h = _lib.pfa_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
     log["setup"] = _lib.pfa_dom_work(h)
@@ -1071,8 +1073,9 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None):
         return b, seen["bx"]
 
     try:
-        _, bx = _planned((np.inf, None, 0), _lane("dom", [], [], h, best), int(budget), None, target=target, books=log,
-                       **_clock(DOM_UNIT, cpu_limit, t0))
+        renew = (float(reset), lambda: h, _lib.pfa_dom_reset, DOM_UNIT) if reset > 0 else None
+        _, bx = _planned((np.inf, None, 0), _lane("dom", [], [], h, best, renew=renew), int(budget), None, target=target,
+                         books=log, **_clock(DOM_UNIT, cpu_limit, t0))
         if bx is None:   # the clock ran out before a slice: the walk's greedy start
             _, bx = best(h)
         walks = _walk_books([h], _lib.pfa_dom_books, ("steps", "bumps", "drops", "fallback", "work", "pdrops", "rests"))

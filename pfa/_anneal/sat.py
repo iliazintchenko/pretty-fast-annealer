@@ -119,6 +119,8 @@ SETCOVER_EXACT = 64    # on dom()'s walk, connected parts of at most this many c
                        # leave the walk; 0: none
 SETCOVER_EXACT_NODES = (2**16, 2**24)   # a part whose search passes NODES[0] nodes stays in the walk; no part is searched past
                                        # NODES[1] nodes in all
+SETCOVER_RESET = 0.5   # on dom()'s walk, once the walk has gone this many times the work it took to reach its last lower best
+                       # without a lower one, it is put back on its best with its row weights forgotten (_dom_walk's reset); 0: never
 SETCOVER_LOOPLESS_RHO = 4.0   # the no-loop band: on a kernel of equal column costs with entries per row above SETCOVER_SWAP_RHO and
                               # at most this, no loop runs and the exchange starts from its own greedy cover with the whole budget,
                               # num_steps * SETCOVER_RATE; set to SETCOVER_SWAP_RHO, the band is empty
@@ -228,9 +230,10 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
     loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
     SETCOVER_PART of the columns) its parts of at most SETCOVER_EXACT columns solved exactly (pfa_setcover_small_parts, not
-    counted in the budget; interrupted parts stay open) and dom()'s walk (_dom_walk: the exchange with a best per part)
-    on the rest, else the exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with
-    no cover can spend the remaining budget on the exchange. If its setup cannot fit, all kernel columns give a cover.
+    counted in the budget; interrupted parts stay open) and dom()'s walk (_dom_walk: the exchange with a best per part,
+    put back on its best with its row weights forgotten each time it stalls, SETCOVER_RESET) on the rest, else the
+    exchange alone, from their greedy start with the whole budget, converted by SETCOVER_RATE. A loop that ends with no
+    cover can spend the remaining budget on the exchange. If its setup cannot fit, all kernel columns give a cover.
     num_steps is the budget in counted work, as in maxsat(); a run is a function of the seed and the budget. cpu_limit > 0
     also ends the run after that many seconds from the call: the presolve's work is capped at its share of them (about
     10^9 units a second) and its tests stop at SETCOVER_PRESOLVE_CPU of them; the loop reads what is left as its deadline
@@ -312,7 +315,7 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
                 cmap = np.zeros(kn, dtype=np.int64); cmap[ocol] = np.arange(len(ocol))
                 from .graphs import _dom_walk
                 bx, _ = _dom_walk(len(orow), len(ocol), rmap[kr], cmap[kcj[live]], seed, hx, cpu_limit, t0, log,
-                                  target=kt // unit - int((done == 1).sum()) if kt > 0 else None)
+                                  target=kt // unit - int((done == 1).sum()) if kt > 0 else None, reset=SETCOVER_RESET)
                 x[cols[ocol[np.asarray(bx).astype(bool)]]] = True
             return finish(exchange=log["spent"])
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \

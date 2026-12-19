@@ -239,7 +239,7 @@ def parted(rows, n, c):
 
 def walked(rows, n, c, N, seed):
     """the band's composition on a kernel of many parts: its parts of at most SETCOVER_EXACT columns solved exactly, _dom_walk on
-    the rest at N x RATE, no target, no clock: (cost, x as bool, the walk's books)"""
+    the rest at N x RATE with SETCOVER_RESET, no target, no clock: (cost, x as bool, the walk's books)"""
     km, kn, kri, kcj = kernel(rows, n, c)[:4]
     done = small_parts(km, kn, kri, kcj)
     live = (done == 0)[kcj]
@@ -249,7 +249,8 @@ def walked(rows, n, c, N, seed):
         rmap, cmap = np.zeros(km, dtype=np.int64), np.zeros(kn, dtype=np.int64)
         rmap[orow], cmap[ocol] = np.arange(len(orow)), np.arange(len(ocol))
         kb, _ = anneal._dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed,
-                                 int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1], 0.0, 0.0, log)
+                                 int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1], 0.0, 0.0, log,
+                                 reset=anneal.SETCOVER_RESET)
         kx[ocol[np.asarray(kb).astype(bool)]] = True
     x = lift(kernel(rows, n, c), kx)
     return int(c[x].sum()), x, log
@@ -1030,6 +1031,54 @@ def parts_deadline():
     c = np.r_[0, 1, cj + 2].astype(np.int32)
     assert not anneal._lib.pfa_setcover_complete(401, 66, len(c), r, c, done)
     assert np.array_equal(done == 1, np.r_[1, 0, want])
+
+
+@section()
+def walk_reset():
+    # pfa_dom_reset puts the walk back on its best: the best stays, the walk goes on from it and its best never rises
+    g = np.random.default_rng(4401)
+    rows = [(p * 100 + np.sort(g.choice(100, 3, replace=False))).tolist() for p in range(12) for _ in range(150)]
+    ri = np.repeat(np.arange(len(rows)), 3).astype(np.int32)
+    cj = np.concatenate(rows).astype(np.int32)
+    A = np.zeros((len(rows), 1200), dtype=bool); A[ri, cj] = True
+    h = anneal._lib.pfa_dom_new(len(rows), 1200, len(ri), ri, cj, 7, 0.0)
+    bx = np.zeros(1200, dtype=np.int32)
+    try:
+        b0 = anneal._lib.pfa_dom_best(h, None)
+        for _ in range(20):
+            anneal._lib.pfa_dom_slice(h, 200_000)
+            b = anneal._lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p))
+            assert b <= b0 and b == bx.sum() and covers(A, bx), "reset walk: the best rose or is not a cover"
+            w = anneal._lib.pfa_dom_work(h)
+            anneal._lib.pfa_dom_reset(h)
+            assert anneal._lib.pfa_dom_work(h) > w, "reset: no work counted"
+            after = np.zeros(1200, dtype=np.int32)
+            assert anneal._lib.pfa_dom_best(h, after.ctypes.data_as(ctypes.c_void_p)) == b and np.array_equal(after, bx), \
+                "reset: the best changed"
+            b0 = b
+    finally:
+        anneal._lib.pfa_dom_free(h)
+    # setcover()'s walk is renewed by the reset on a long run (dom() never: reset 0), deterministic for a seed and budget
+    calls, real = [0], anneal._lib.pfa_dom_reset
+
+    def counted(p):
+        calls[0] += 1
+        real(p)
+    anneal._lib.pfa_dom_reset = counted
+    try:
+        a = pfa.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
+        n_set = calls[0]
+        b = pfa.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
+        calls[0] = 0
+        E = np.array([[i, (i + 1) % 300] for i in range(300)] + [[i, (i + 7) % 300] for i in range(0, 300, 3)])
+        pfa.dom(E, num_steps=50_000_000, seed=3)
+        n_dom = calls[0]
+    finally:
+        anneal._lib.pfa_dom_reset = real
+    assert parted(rows, 1200, np.ones(1200, dtype=np.int64)), "reset case: not dom()'s walk"
+    assert n_set > 0 and n_dom == 0, f"reset: setcover() {n_set} resets, dom() {n_dom}"
+    assert a[0] == b[0] and np.array_equal(a[1], b[1]) and covers(A, a[1]), "reset: not deterministic or not a cover"
+    print(f"walk reset: the best kept over 20 resets; setcover() {n_set} resets at 5e7 units, dom() none")
 
 
 print("ok: every test passed")

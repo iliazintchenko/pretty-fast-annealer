@@ -9,6 +9,7 @@
 // cheaper; a part covered again at its old count by a step that removes elsewhere keeps its new columns, so such moves add up across
 // visits. A part entered while short keeps its earlier start, so a part is only ever put back to a cover. Each part lists its
 // columns changed since that start and those changed since its record, so a rest or a record costs what changed, not its size.
+// pfa_dom_reset puts the walk back on its best with every row weight at its first (the caller's restart of a stalled walk).
 // Work is counted in common.c's units (scs_* count their own).
 #include <stdint.h>
 #include <stdlib.h>
@@ -159,6 +160,23 @@ long pfa_dom_slice(void *h, long left) {
     }
     cap_close((long)(S->work - w0));
     return D->bsize;
+}
+
+// The walk put back on its best with every row's weight at its first (SCS_W0) and every stamp cleared: a restart from the
+// best cover that keeps its columns and forgets the weights. Called between slices; its work is counted in the walk's total.
+void pfa_dom_reset(void *h) {
+    Dom *D = h; Scs *S = &D->S;
+    S->limit.end = 0;   // outside a slice: no cut (a cut slice's partial step is rebuilt here from the best)
+    for (int c = 0; c < D->np; c++) {
+        dom_clean(D, c);
+        for (int j = S->rhead[c], k; j >= 0; j = k) { k = S->rnext[j]; S->rnext[j] = -2; WORK_ADD(S, MEM_LINE); }
+        S->rhead[c] = -1; S->punc[c] = 0; S->pcnt[c] = 0;
+    }
+    WORK_ADD(S, (uint64_t)S->n * (4 * MEM_SEQ) + (uint64_t)S->m * MEM_SEQ8);
+    for (int j = 0; j < S->n; j++) { S->inc[j] = D->best[j]; S->ts[j] = 0; S->pcnt[S->cpart[j]] += S->inc[j]; }
+    for (int i = 0; i < S->m; i++) S->w[i] = SCS_W0;
+    S->tabu = S->tabu_add = -1;
+    scs_rescore(S);
 }
 
 long pfa_dom_work(void *h) { return (long)((Dom *)h)->S.work; }

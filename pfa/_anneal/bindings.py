@@ -721,7 +721,7 @@ _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("count", [_I, _I, _i32, _i32, _i32], _L))
 # minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop
 _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double], _V), *_WALK, ("best", [_V, _V], _L),
-      ("slice", [_V, _L], _L))
+      ("slice", [_V, _L], _L), ("reset", [_V]))
 # maximum k-plex (kplex.c): Nukplex's walk (an import), the reductions
 _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),

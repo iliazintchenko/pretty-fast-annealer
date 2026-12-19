@@ -283,6 +283,8 @@ weighted passes favour the heaviest clauses.
   Setting the two thresholds equal empties this interval. If the largest component holds at most
   `SETCOVER_PART` of the columns, the search keeps a best cover per component and attempts exact solves up to
   `SETCOVER_EXACT` columns, subject to node and time limits.
+  Once that search has gone `SETCOVER_RESET` (0.5) times the work it took to reach its best without a better
+  one, it restarts from its best cover with every row weight reset, and so on each time it stalls.
 - Otherwise the Max-SAT loop gets `SETCOVER_SPLIT` (1/4) of the budget when followed by exchange.
   `SETCOVER_RATE` (130/10) converts the balance to exchange work. Unequal costs use weighted exchange
   (`SETCOVER_WSWAP=1`). A budget below `SETCOVER_SWAP_FLOOR` times estimated setup leaves the work to
