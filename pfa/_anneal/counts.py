@@ -57,11 +57,12 @@ def _class_entries(m):
 def _swap_sparse_bytes(count, counts, pairs_stored):
     """The bytes the sparse exchange kernel takes on `count` stored couplings (pairs_stored of them pairs) and these
     counts: the couplings with their mirrors, pairs and pair ids, the fields and table (n x q twice), its three sampling
-    trees at 40 bytes an entry (the single moves' a tree per value held and other value, _class_entries) and 28 bytes
+    trees at 40 bytes an entry (the single moves' a tree per ordered pair of held values, _class_entries) and 28 bytes
     a class, the walk's penalties and tabu times (n x q twice), the values' exchange gains (q x q), 48 bytes a block
     (a pair of values) and 64 bytes a variable of scratch."""
     n, q = int(np.sum(counts)), len(counts)
-    entries = (q - 1) * sum(_class_entries(c) for c in counts[counts > 0].tolist())
+    held = counts[counts > 0].tolist()
+    entries = (len(held) - 1) * sum(_class_entries(c) for c in held)
     leaves = entries + 1 + q * (q - 1) // 2 + int(pairs_stored)
     return (32 * int(count) + 8 * n + 16 * n * q + 40 * leaves + 28 * q * (q - 1)
             + 16 * n * q + 8 * q * q + 48 * (q * (q - 1) // 2) + 64 * n)
@@ -346,7 +347,7 @@ def _swap_layout(A, counts, tabu_tenure):
         need = _swap_sparse_bytes(len(col), counts, len(uniq))
         if need > _memory():   # no exchange kernel fits: the dense ones were over half of the memory or slower
             raise MemoryError(f"the sparse exchange kernel needs about {need / 1e9:.1f} GB on {n} variables and {q} values (its "
-                              f"single-move trees, a class per value held and other value), over this machine's {_memory() / 1e9:.1f} GB")
+                              f"single-move trees, a class per ordered pair of held values), over this machine's {_memory() / 1e9:.1f} GB")
         lay.stored = (ptr, col, data, mirror, pid, len(uniq), (uniq // n).astype(np.int32), (uniq % n).astype(np.int32))
     else:
         lay.A = _array(A, n)
