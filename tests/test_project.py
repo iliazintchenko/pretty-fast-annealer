@@ -53,21 +53,23 @@ m_lo, _ = pfa.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=cp 
 assert m_lo == mk, "a caller's bound under the critical path is the critical path's"
 print(f"target: {mk + 5} gives {m_hi}; {cp - 10} (under the critical path {cp}) gives the default's {m_lo}")
 
-# lanes: lane k's GA holds up to PROJECT_GROW^k times the first lane's population, at most PROJECT_MAXPOP and
-# PROJECT_POP per PROJECT_FIT schedules of a sixteenth of those left; at 800,000 schedules every lane holds PROJECT_POP,
-# and with PROJECT_FIT at 1000 (a lane fits 1600 schedules left per member) lanes grow at 200,000
+# A resource-bound project can grow its restarts before a sixteenth of
+# the remaining budget would pay for a larger population.
 d4, r4, c4, s4 = psplib.read_sm(os.path.join(D, "j120", "j12036_4.sm"))
 P4 = anneal._Project(d4, r4, c4, s4)
 pp, fit = anneal.PROJECT_POP, anneal.PROJECT_FIT
-for budget, f in ((800_000, fit), (200_000, 1000)):
+assert (d4 @ r4 / c4).mean() > 1.25 * P4.cp
+for problem, budget, f, grows in ((P4, fit, fit, False), (P4, 800_000, fit, True), (P, 200_000, 1000, True)):
     anneal.PROJECT_FIT = f
     try:
-        pops = [ln["pop"] for ln in P4.run(budget, 1, P4.cp)[2]["lanes"]]
+        lanes = problem.run(budget, 19, problem.cp)[2]["lanes"]
+        pops = [ln["pop"] for ln in lanes]
     finally:
         anneal.PROJECT_FIT = fit
-    assert len(pops) >= 2 and pops[0] == pp, pops
+    assert pops[0] == pp, pops
     assert all(pp <= q <= min(pp * anneal.PROJECT_GROW ** k, anneal.PROJECT_MAXPOP) for k, q in enumerate(pops)), pops
-    assert (max(pops) == pp) == (f == fit), pops
+    assert (max(pops) > pp) == grows, pops
+    assert 1 + sum(ln["schedules"] for ln in lanes) == budget
     print(f"lanes' populations at {budget:,} schedules, PROJECT_FIT {f}:", pops)
 
 # the drop's reference is the population's largest makespan: after the initial population (not ranked), after each

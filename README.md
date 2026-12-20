@@ -240,10 +240,11 @@ span `SHOP_WIDTH` (25) mean durations times max(1, machines/jobs), sweeping back
 
 `project()` evolves activity lists in lanes, alternating forward and backward generations. The population
 is `PROJECT_POP` (100), scaled by √(budget / `PROJECT_FIT`) below 50,000 schedules, with at least two members;
-lane k's population is up to `PROJECT_GROW`^k (2) times the first, at most `PROJECT_MAXPOP` (3200) and
-`PROJECT_POP` per `PROJECT_FIT` schedules of a sixteenth (the lane slots) of those left (under `cpu_limit` at the
-run's rate), so long runs open larger GAs instead of filling the lane table with converged small ones (Auger and
-Hansen's increasing-population restarts, an import); 800,000 schedules or fewer run as before. Survival ranks with a
+lane k's population is up to `PROJECT_GROW`^k (default 2^k) times the first, at most `PROJECT_MAXPOP` (3200),
+following Auger and Hansen's increasing-population restarts. The budget allows 100 members per 50,000
+schedules in a sixteenth of the remaining count. When the mean resource workload exceeds 125% of the
+critical path, the allowance is at least 100 × √(remaining GA schedules / 50,000).
+This lets both population size and the number of generations increase. Survival ranks with a
 sort and finds duplicate schedules by hash.
 `PROJECT_BIAS` controls sampling by latest finish time, `PROJECT_PMUT` the adjacent swap probability and
 `PROJECT_PEAK` the percentage of children from peak resource crossover. Children whose first makespan exceeds

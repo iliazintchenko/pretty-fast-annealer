@@ -356,8 +356,8 @@ PROJECT_SLACK = 0.5     # children first decoded relaxed (overload at a steered 
 PROJECT_BIAS = 1.0      # the initial lists by regret-based biased random sampling on the latest finish times, this exponent; 0 uniform
 PROJECT_DROP = 0.02     # a child whose first decode is above the population's worst by this share is dropped before FBI
 PROJECT_UNIT = 1000     # full decodes of the instance in the loop's nominal second; another value gives other results
-PROJECT_GROW = 2        # lane k's GA holds up to PROJECT_GROW^k times the first's population (1: all alike), at most
-PROJECT_MAXPOP = 3200   # PROJECT_MAXPOP and PROJECT_POP per PROJECT_FIT schedules of its share (1 / the lane slots) of those left
+PROJECT_GROW = 2        # lane k's GA holds up to PROJECT_GROW^k times the first's population (1: all alike)
+PROJECT_MAXPOP = 3200   # upper limit on the population of a lane
 PROJECT_CUT = 0.1       # mmproject(): the share of lists whose modes are walked by critical-path cut moves while the
                         # best ends at its modes' path, halved per walked list in a row above the best; 0 none
 
@@ -382,9 +382,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     PROJECT_FIT schedules the population is fitted to the budget. It runs under the one loop in lanes,
     from the latest-finish-time list: a fresh GA opens when the newest has gone as long without a fall as it took to
     reach its last one; a new lane does not take the best. Lane k's population is up to PROJECT_GROW^k times the
-    first's, at most PROJECT_MAXPOP and PROJECT_POP per PROJECT_FIT schedules of a lane's share (1 / the loop's 16 lane
-    slots) of those left (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import): a budget of
-    16 PROJECT_FIT schedules or less keeps the first population size in every lane.
+    first's, at most PROJECT_MAXPOP (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import).
+    The budget allows PROJECT_POP per PROJECT_FIT schedules in a sixteenth of the remaining count. When the mean
+    resource workload exceeds the critical path by over a quarter, the allowance is at least PROJECT_POP times
+    the square root of the remaining GA budget in units of PROJECT_FIT.
     With at least 200 schedules per population member, a final search from the best list joins left-
     and right-justified schedules at a random time, propagating precedence and compulsory resource use.
     Some activities outside the join can move a few time units. With at least 200 schedules per
@@ -705,9 +706,8 @@ class _Project:
         modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
         self.dur and self.req hold; the loop's state is then the list followed by the modes.
         lag: the n x n time lags in inner labels (project.c's head); the starts are then checked by the caller.
-        grow: lane k's GA holds up to grow^k times the first lane's population (None: PROJECT_GROW), at most PROJECT_MAXPOP
-        and PROJECT_POP per PROJECT_FIT schedules of a lane's share (1 / the lane slots) of those left when it opens
-        (under cpu_limit at the run's rate so far).
+        grow: lane k's GA holds up to grow^k times the first lane's population (None: PROJECT_GROW), at most PROJECT_MAXPOP.
+        Size it from the remaining schedule count when it opens (under cpu_limit at the run's rate so far).
         Returns (makespan, starts in inner labels, {schedules, falls, lanes, res, modes}), res each activity's resource, lanes
         each lane's schedules, own best and population."""
         if num_steps < 1:
@@ -744,6 +744,11 @@ class _Project:
             else:
                 blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
+        heavy = False
+        if blocks and gr > 1 and PROJECT_FIT and num_steps - blocks > PROJECT_FIT:
+            work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
+            heavy = (work / self.cap).mean() > 1.25 * self.cp
+
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
 
@@ -754,7 +759,12 @@ class _Project:
             return n_
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32, its population grown with k
-            fit = int(PROJECT_POP * rest() / (_LOOP_SLOTS * PROJECT_FIT)) if PROJECT_FIT else PROJECT_MAXPOP
+            left = rest()
+            fit = int(PROJECT_POP * left / (_LOOP_SLOTS * PROJECT_FIT)) if PROJECT_FIT else PROJECT_MAXPOP
+            # On resource-bound projects a few lanes can consume most of the search.
+            # Let both population and generations grow with the available GA budget.
+            if heavy and left > blocks:
+                fit = max(fit, int(pop * ((left - blocks) / PROJECT_FIT) ** 0.5))
             p = max(pop, min(pop * gr ** min(k, 32), PROJECT_MAXPOP, fit))
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), p, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
