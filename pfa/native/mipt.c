@@ -6,7 +6,8 @@
 // MT_COLW of the entries, by columns (the same values and choices), Harris's ratio test (with flips, pfa_mipt's last
 // argument: the bound-flipping ratio test, HiGHS's, an import: the breakpoints sorted, each group within Harris's bound
 // passed, its variables to their other bounds, while the leaving row stays infeasible). Every nonbasic variable sits
-// at the bound its reduced cost prefers within tolerance (an infinite bound boxed at MT_BIG), so any basis is dual
+// at the bound its reduced cost prefers within tolerance (missing row sides bounded by activities where possible,
+// infinities still left boxed for the simplex only), so any basis is dual
 // feasible whatever the bounds: a plunge's child starts from the basis its parent left; a node taken from the heap, in
 // a tree given a point, from its parent's basis when the store (mt_keep) still holds it, else (and in a tree given
 // none, whose points come from the plunges' LPs) from the last node's. The rows are scaled by their largest
@@ -49,7 +50,7 @@ typedef struct {
     double *rz; int colw;       // rz: rho with its entries within 1e-12 of 0 as 0; colw: the last pivot row by columns
     int32_t *rinv, *ord, *rcnt, *pat;
     SparseBasis basis;
-    int fresh, loose;           // loose: a variable at an MT_BIG box at the last optimum
+    int fresh, loose;           // loose: the last optimum depends on an artificial bound
     int reprice;                // 1: restore original costs at primal feasibility, -1: restored
     double residual;            // worst improvement from reduced costs inside the sign tolerance
     int64_t piv, work, wlim;   // wlim > 0: the solves stop (out of time) past this much work
@@ -769,6 +770,7 @@ typedef struct {
     int n, m;
     const double *olo, *oup;  // the root's bounds
     const uint8_t *isint;
+    uint8_t *boxed;           // artificial sides of structurals and logicals (1 lower, 2 upper), NULL without any
     int *vb, *vr; double *va;  // each structural's rows (scaled coefficients), the cutoff row m among them
     int *prb, *prc; double *prv, *plo, *pup;   // the rows for propagation: m rows and the cutoff row
     int *q, *inq, qh, qn;   // the rows queued: a ring of m + 1
@@ -912,24 +914,58 @@ static int mt_load(Mtree *T, const int *p, int np) {
     return mt_prop(T, 64 * (int64_t)(T->m + 1));
 }
 
+// A missing row side can be bounded by the root's structural bounds. Sum the scaled terms outwards,
+// keeping the old box where it already contains that activity range (same simplex choices).
+static double mt_activity(const Mtree *T, int r, int sign) {
+    const Mt *L = T->L;
+    double sum = 0;
+    for (int q = L->rb[r]; q < L->rb[r + 1]; q++) {
+        int j = L->rc[q]; double a = sign * L->rv[q];
+        double b = a > 0 ? T->oup[j] : T->olo[j];
+        sum = nextafter(sum + nextafter(a * b, INFINITY), INFINITY);
+        if (!isfinite(sum)) return sign * INFINITY;
+    }
+    return sign * fmax(MT_BIG, sum);
+}
+
+// Only infinite sides need an artificial bound. Keep the box consistent with the opposite side.
+static double mt_box(Mtree *T, int k, int upper, double b, double opposite) {
+    if (isfinite(b)) return b;
+    if (!T->boxed) T->boxed = calloc(T->n + T->m, 1);
+    T->boxed[k] |= 1 << upper;
+    return upper ? fmax(MT_BIG, opposite) : fmin(-MT_BIG, opposite);
+}
+
+// Infeasibility inside a box need not hold outside. At an optimum the dual bound must survive removal
+// of every artificial side, even for a reduced cost within the simplex's sign tolerance.
+static int mt_restricted(const Mtree *T, int st) {
+    if (!T->boxed) return 0;
+    const Mt *L = T->L;
+    for (int k = 0; k < T->n + T->m; k++) {
+        int box = T->boxed[k];
+        if (box && (st == 2 || ((box & 1) && L->dj[k] > 0) || ((box & 2) && L->dj[k] < 0))) return 1;
+    }
+    return 0;
+}
+
 // the LP over the bounds now: 0 optimal (value in *z), 1 out of time, 2 infeasible, -1 trouble
 static int mt_lp(Mtree *T, clock_t end, double *z) {
     Mt *L = T->L;
     int n = T->n;
     for (int j = 0; j < n; j++) {
-        L->lb[j] = L->blo[j] < -MT_BIG ? -MT_BIG : L->blo[j];
-        L->ub[j] = L->bup[j] > MT_BIG ? MT_BIG : L->bup[j];
+        if (T->boxed) T->boxed[j] = 0;
+        L->lb[j] = mt_box(T, j, 0, L->blo[j], L->bup[j]);
+        L->ub[j] = mt_box(T, j, 1, L->bup[j], L->blo[j]);
     }
     L->work += n;
     L->fresh = 0;
     int64_t p0 = L->piv;
     int st = mt_solve(L, end);
     T->lpiv += L->piv - p0;
-    if (st) return st;
-    double v = 0; L->loose = 0;
+    if (st) return st == 2 && mt_restricted(T, st) ? -1 : st;
+    double v = 0; L->loose = mt_restricted(T, st);
     for (int k = 0; k < n; k++) {
         double x = L->pos[k] >= 0 ? L->xb[L->pos[k]] : mt_nb(L, k);
-        if (L->pos[k] < 0 && fabs(x) >= MT_BIG) L->loose = 1;
         if (!(x >= L->lb[k] - 1e-3 && x <= L->ub[k] + 1e-3)) return -1;   // a basis gone numerically wrong (NaN or off its box)
         v += T->L->cost[k] * x;
     }
@@ -1008,8 +1044,13 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     L->lb = malloc(sizeof(double) * N); L->ub = malloc(sizeof(double) * N);
     L->blo = malloc(sizeof(double) * n); L->bup = malloc(sizeof(double) * n);
     for (int r = 0; r < m; r++) {
-        L->lb[n + r] = isinf(rlo[r]) ? -MT_BIG : rlo[r] * sc[r];
-        L->ub[n + r] = isinf(rup[r]) ? MT_BIG : rup[r] * sc[r];
+        double l = rlo[r] * sc[r], u = rup[r] * sc[r];
+        if (delta > 0) {   // the tree only: a column generation master can acquire new columns
+            if (isinf(l)) l = mt_activity(T, r, -1);
+            if (isinf(u)) u = mt_activity(T, r, 1);
+        }
+        L->lb[n + r] = mt_box(T, n + r, 0, l, u);
+        L->ub[n + r] = mt_box(T, n + r, 1, u, l);
     }
     L->st = calloc(N, 1); L->head = malloc(sizeof(int32_t) * m); L->pos = malloc(sizeof(int32_t) * N);
     L->xb = calloc(m, sizeof(double)); L->y = calloc(m, sizeof(double)); L->dj = calloc(N, sizeof(double));
@@ -1074,7 +1115,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
 static void mt_del(Mtree *T) {
     Mt *L = T->L;
     for (int i = 0; i < T->hn; i++) free(T->heap[i].path);
-    free(T->heap); free(T->bh); free(T->bw); free(T->bid);
+    free(T->heap); free(T->bh); free(T->bw); free(T->bid); free(T->boxed);
     free(T->vb); free(T->vr); free(T->va); free(T->prb); free(T->prc); free(T->prv); free(T->plo); free(T->pup);
     free(T->q); free(T->inq); free(T->pcs); free(T->pcn); free(T->inc);
     free(T->pid); free(T->plen); free(T->pkd); free(T->g1); free(T->gq); free(T->gst); free(T->gct); free(T->gall); free(T->gl); free(T->gmn); free(T->gmx); free(T);
@@ -1680,15 +1721,16 @@ static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, cl
         L->fresh = 0; L->plim = L->piv + cap;
         int st = mt_dual(L, end);
         L->plim = 0;
-        double v = 0; int loose = 0;
-        if (st == 0) for (int k = 0; k < n; k++) { double xk = mt_val(L, k); loose |= L->pos[k] < 0 && fabs(xk) >= MT_BIG; v += L->cost[k] * xk; }
+        double v = 0;
+        if ((st == 0 || st == 2) && mt_restricted(T, st)) st = -1;
+        if (st == 0) for (int k = 0; k < n; k++) v += L->cost[k] * mt_val(L, k);
         double lower = v - T->margin - L->residual;
         L->work += n;
         L->lb[j] = lb; L->ub[j] = ub;
         ms_back(L, S);
         if (st == 1 && ((end && clock() > end) || (L->wlim && L->work > L->wlim))) return 1;
         if (st == 2) g[d] = INFINITY;
-        else if (st || loose || !isfinite(v)) g[d] = -1;
+        else if (st || !isfinite(v)) g[d] = -1;
         else g[d] = lower >= T->best - T->delta ? INFINITY : fmax(v - z, 0);
         if (g[d] >= 0 && !isinf(g[d])) { T->pcs[2 * j + d] += g[d] / (d ? ceil(x) - x : x - floor(x)); T->pcn[2 * j + d]++; }
     }
@@ -1992,7 +2034,9 @@ static int mt_rens(Mtree *T, int *fix, clock_t end) {
     double *v0 = malloc(sizeof(double) * (n + 1));
     for (int j = 0; j < n; j++) {
         double v = mt_val(L, j);
-        if (T->isint[j] && L->blo[j] < L->bup[j] && fabs(v - floor(v + 0.5)) < 1e-6) { v0[nc] = floor(v + 0.5); cv[nc++] = j; }
+        if (T->isint[j] && L->blo[j] < L->bup[j] && v >= INT32_MIN && v <= INT32_MAX && fabs(v - floor(v + 0.5)) < 1e-6) {
+            v0[nc] = floor(v + 0.5); cv[nc++] = j;
+        }
     }
     if (nc) { stk[0] = 0; stk[1] = nc; ns = 1; }
     while (ns && (!end || clock() < end)) {
@@ -2216,6 +2260,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         }
         if (branch >= 0) {   // the plunge's child now, the other to the heap (unless strong branching found it empty)
             double fl = floor(bx);
+            if (fl < INT32_MIN || fl >= INT32_MAX) break;   // path triples cannot represent these branch bounds
             int up1 = force >= 0 ? force : !isinf(T->best) ? T->inc[branch] > fl + 0.5 : bx - fl >= 0.5;
             if (np + 1 > pcap) { pcap = 2 * pcap + 16; path = realloc(path, sizeof(int) * 3 * pcap); }
             if (force < 0) {
