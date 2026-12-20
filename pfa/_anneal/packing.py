@@ -1004,6 +1004,92 @@ class _RfStop(Exception):
     """_bin_rf: an LP stopped at the search's end (end) by its time limit, or none begun with no time left."""
 
 
+def _bin_triples(w, C, bound, limit, end):
+    """Try a perfect packing by removing full triples, then partitioning a small remainder."""
+    items = {}
+    for i, v in enumerate(w.tolist()):
+        items.setdefault(v, []).append(i)
+    left = {v: len(items[v]) for v in sorted(items, reverse=True)}
+    bins = np.empty(len(w), dtype=np.int64)
+
+    def stop():
+        nonlocal limit
+        limit -= 1
+        if end is not None and time.process_time() >= end: limit = -1
+        return limit < 0
+
+    def finish(unit, b):
+        # A bit for each sum attainable by a suffix. Every open bin must still be fillable.
+        rest = [v for v in left for _ in range(left[v])]
+        if len(rest) > 32: return False
+        room = [C // unit] * (bound - b)
+        sums = [1] * (len(rest) + 1)
+        mask = (1 << (C // unit + 1)) - 1
+        for i in reversed(range(len(rest))):
+            s = sums[i + 1]
+            sums[i] = (s | s << (rest[i] // unit)) & mask
+
+        def put(i):
+            if i == len(rest): return True
+            if stop(): return False
+            v = rest[i] // unit
+            for j, r in enumerate(room):
+                if v > r or r in room[:j]: continue
+                room[j] -= v
+                if all(sums[i + 1] >> t & 1 for t in room) and put(i + 1):
+                    bins[items[rest[i]].pop()] = b + j
+                    return True
+                room[j] += v
+            return False
+        return put(0)
+
+    def match(unit, b, choices=None):
+        if stop(): return False
+        if choices is None:
+            # At even capacity each odd item above half needs an odd partner below half.
+            # With equal counts they pair one-to-one. Try completing each pair with one even item.
+            if C & unit: return finish(unit, b)
+            odd = [v for v in left if left[v] and v & unit]
+            big = [v for v in odd if 2 * v > C]
+            small = odd[len(big):]
+            if sum(left[v] for v in big) != sum(left[v] for v in small): return finish(unit, b)
+            choices = {v: [] for v in odd}
+            gaps = sum(left[x] * (C - x) for x in big)
+            total = sum(left[y] * y for y in small)
+            for x in big:
+                if stop(): return False
+                for y in small:
+                    z = C - x - y
+                    if left.get(z):
+                        p = x, y, z
+                        choices[x].append(p)
+                        choices[y].append(p)
+            # Prefer partners taking the same share of the gap as in aggregate.
+            for pairs in choices.values():
+                if stop(): return False
+                pairs.sort(key=lambda p: abs(gaps * p[1] - total * (C - p[0])))
+        best = None
+        for i, (v, pairs) in enumerate(choices.items()):
+            if i % 64 == 63 and stop(): return False
+            if not left[v]: continue
+            live = [p for p in pairs if left[p[0]] and left[p[1]] and left[p[2]]]
+            if not live: return False
+            if best is None or len(live) < len(best):
+                best = live
+                if len(best) == 1: break
+        if best is None: return match(2 * unit, b)   # the rest and the capacity now halve exactly
+        for p in best:
+            for v in p: left[v] -= 1
+            if match(unit, b + 1, choices):
+                for v in p: bins[items[v].pop()] = b
+                return True
+            for v in p: left[v] += 1
+            if limit < 0: break
+        return False
+
+    if match(1, 0): return bound, bins
+
+
 @_clocked
 def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, np.ndarray]:
@@ -1031,7 +1117,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     At the lower bound, skip an oversized LP dictionary when first fit decreasing meets the target.
     When first fit decreasing's bins are above the bound (and pricing and rounding each fit BIN_RF_CELLS cells),
-    first SSBCP's root, relax-and-fix, branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
+    try a perfect packing by parity on whole-bin totals (_bin_triples), then SSBCP's root, relax-and-fix,
+    branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
     it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
     run's first best and no LP follows; else its best packing is the first best when better than the dive below.
     Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
@@ -1087,7 +1174,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
             k = _lib.pfa_bin_fill(n, wf, C, order, bin_of, np.empty(n, dtype=np.int32))
         return k, bin_of.astype(np.int64)
 
-    rf = None   # first fit decreasing above the bound: SSBCP's relax-and-fix first
+    rf = perfect = None
     settled = bound in (1, n)
     oversized = 1 + len(sz) + bound > _bin_rows(len(sz))
     can_fix = not settled and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS
@@ -1095,13 +1182,17 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
         start = _ffd_types(sz, d, C)
         count = sum(c for _, c in start)
         settled = oversized and count == bound
+        # Bound the recursion, the pair lists and the suffix bitsets. Leave most of the budget for the LP.
+        if count > bound and bound <= 512 and n <= 2048 and C <= 2**18 and C % 2 == 0 and sz @ d == bound * C:
+            perfect = _bin_triples(wf, C, bound, min(4096, num_steps // 10000),
+                                   t0 + 0.05 * cpu_limit if cpu_limit > 0 else None)
         # Rounding expands the bins into pattern rows, then stacks a copy to undo the merges.
-        if can_fix and count > bound and 2 * count * (len(sz) + RF_MERGES) <= BIN_RF_CELLS:
+        if perfect is None and can_fix and count > bound and 2 * count * (len(sz) + RF_MERGES) <= BIN_RF_CELLS:
             rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
                             t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
             rf = (sum(c for _, c in rf), pack(rf)[1])
-    if (settled and bound <= goal) or (rf is not None and rf[0] <= bound):
-        lp, dive, node, lpwork = float(bound), rf, None, None
+    if perfect is not None or (settled and bound <= goal) or (rf is not None and rf[0] <= bound):
+        lp, dive, node, lpwork = float(bound), perfect or rf, None, None
     else:
         lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed),
                                          pack, end=t0 + cpu_limit if cpu_limit > 0 else None)

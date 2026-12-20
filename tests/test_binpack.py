@@ -109,6 +109,17 @@ for s in range(3):
     assert k == 40, f"a perfect packing of 40 bins: {k}"
 print("perfect packings: 40 bins on 3 of 3")
 
+# First fit leaves the twos in a seventh bin. Pair the odd items, then split the remaining even items.
+w = np.array([13, 5, 2, 11, 3, 6, 12, 8] * 2)
+with patch.object(pfa.anneal, "_bin_rf", side_effect=AssertionError("LP after perfect packing")):
+    k, x = pfa.binpack(w, 20, num_steps=1_000_000)
+    check(w, 20, k, x)
+    assert k == 6
+    s, d = np.unique(w, return_counts=True)
+    k, p, c = pfa.cutstock(s, d, 20, num_steps=1_000_000)
+    assert k == c.sum() == 6 and (p @ s == 20).all() and (c @ p == d).all()
+assert pfa.anneal._bin_triples(w, 20, 6, 0, None) is None
+
 # The first packing uses three bins. Dropping one scans the three items and tries both remaining bins.
 for steps, target, spent, why in ((1, 1, 0, "num_steps"), (10, 3, 5, "target")):
     books = {}
