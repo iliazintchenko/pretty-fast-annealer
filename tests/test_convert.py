@@ -58,6 +58,25 @@ assert np.array_equal(Qi, Q0)
 assert np.allclose([pfa.energy(x, Qi, fi) for x in X], [pfa.energy(2 * x - 1, J, h, off) for x in X])
 print("from_binary(): every state's energy (integer input too), inputs unchanged; run() on the spins at the 0/1 min")
 
+# Summing the first row in float16 loses the unit coupling, reversing the first flip's cost.
+small = np.array([[0, 2048, 1], [2048, 0, 0], [1, 0, 0]], dtype=np.float16)
+linear = np.array([0.25, 1., 1.])
+J, h, off = pfa.from_binary(small, linear)
+assert h[0] == 512.375, h
+for x in np.array(list(itertools.product((0, 1), repeat=3))):
+    assert pfa.energy(2 * x - 1, J, h, off) == pfa.energy(x, small, linear)
+
+# Both totals in the offset exceed the signed int64 range.
+large = 2**62
+_, _, off = pfa.from_binary(np.array([[0, large], [large, 0]]), np.array([large, large]))
+assert off == large + large // 4, off
+
+# Summing in float64 would lose the unit between the two large integers.
+mixed = np.zeros((4, 4), dtype=np.int64)
+mixed[0] = mixed[:, 0] = [0, large, 1, -large]
+_, h, off = pfa.from_binary(mixed, mixed[0])
+assert h[0] == 0.25 and off == 0.75, (h, off)
+
 # from_one_hot() and to_one_hot(): labels unsorted and sparse, slots shuffled, couplings within a variable ignored
 for t in range(10):
     labels = rng.choice(np.arange(-5, 40), int(rng.integers(2, 6)), replace=False)

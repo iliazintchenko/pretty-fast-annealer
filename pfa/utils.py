@@ -108,12 +108,23 @@ def from_binary(
 
     validate(couplings, fields)
 
-    if fields is None:
-        fields = np.zeros(len(couplings))
+    fields = np.zeros(len(couplings)) if fields is None else np.asarray(fields)
+    dtype = np.result_type(couplings.dtype, fields.dtype, np.float64)
+
+    def sum_type(a):
+        # Widen before summing. Use Python integers for large totals so cancellation survives
+        # conversion to float and the offset cannot wrap in int64.
+        if a.dtype.kind in "iu" and a.size * (np.iinfo(a.dtype).max + 1) > 2**53:
+            if a.size * max(-int(a.min()), int(a.max())) > 2**53:
+                return object
+        return dtype
+
+    qtype = sum_type(couplings)
     if offset is None:
         offset = 0.0
-    offset += np.sum(fields) / 2 + np.sum(couplings) / 8
-    fields = fields / 2 + np.sum(couplings, axis=1) / 4
-    couplings = couplings / 4
+    offset += np.sum(fields, dtype=sum_type(fields)) / 2 + np.sum(couplings, dtype=qtype) / 8
+    rows = np.sum(couplings, axis=1, dtype=qtype)
+    fields = fields.astype(dtype, copy=False) / 2 + rows.astype(dtype, copy=False) / 4
+    couplings = couplings.astype(dtype, copy=False) / 4
 
     return couplings, fields, offset
