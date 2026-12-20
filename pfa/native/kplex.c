@@ -15,7 +15,7 @@
 // addable neighbour of the start (drawn among the live vertices). Each new best peels the walk's graph to the
 // (best + 1 - k)-core: a peeled vertex lies in no larger k-plex and is no longer a candidate (kdc()'s peel; Nukplex
 // reduces its graph at each restart). On a graph of at least half density held as bits (the dense form) every vertex's
-// misses and saturated misses are kept, updated over the complement's bits at each move, with the addable and
+// misses and saturated misses are kept, updated over the complement at each move, with the addable and
 // swappable vertices as lists: a move costs the complements of the vertices it touches, not their neighbourhoods.
 // There the add takes the allowed vertex that entered the add list last (Nukplex's add, an import: its score
 // comparison picks the last allowed vertex of its list, most often the one the last move freed), and after k x best
@@ -43,6 +43,7 @@ typedef struct {
     const int64_t *off;
     const int32_t *adj;
     uint64_t *bits; int64_t words;   // the adjacency as bits, V x V (V at most KP_BITS), else sorted lists searched
+    uint16_t *non;   // dense form: non-neighbours in vertex order, where the lists fit
     int *S, *pos, *cnt, *addl, *swl, *swo, *best, *sat, *cand, nbest;
     int *freq, *dep, *thr, *lb, nlb, built;   // moves, deposits, thresholds; the cycle's best set
     int64_t *ts, *mom, cyc;   // the step each vertex last moved; momentum; the cycle's first step
@@ -78,13 +79,23 @@ static int kp_fits(KPlex *R, int64_t cost) {
 }
 
 // the dense form (a kernel of at least half density held as bits): every vertex's misses (members it does not meet)
-// and saturated misses are kept, read over the complement's bits, and the addable (class 0) and swappable (class 1)
+// and saturated misses are kept, read over the complement, and the addable (class 0) and swappable (class 1)
 // vertices are kept as lists; a deposit is the adds counted less those of non-neighbours since it was set
-#define KP_COMPL(R, u, w, BODY) for (int64_t _i = 0; _i < (R)->words; _i++) { \
+#define KP_NONBITS(R, u, w, BODY) for (int64_t _i = 0; _i < (R)->words; _i++) { \
     uint64_t _x = ~(R)->bits[(int64_t)(u) * (R)->words + _i]; \
     if (_i == (R)->words - 1 && ((R)->V & 63)) _x &= (1ULL << ((R)->V & 63)) - 1; \
     if (_i == ((u) >> 6)) _x &= ~(1ULL << ((u) & 63)); \
     while (_x) { int w = (int)(_i * 64 + __builtin_ctzll(_x)); _x &= _x - 1; BODY } }
+
+// Nukplex's non-neighbour lists. The first u rows have u(V - 1) entries less the edges in the CSR prefix.
+// Both scans visit the same vertices in the same order and charge the same work.
+static inline int kp_nonoff(KPlex *R, int u) { return u * (R->V - 1) - (int)R->off[u]; }
+#define KP_COMPL(R, u, w, BODY) do { \
+    if ((R)->non) { \
+        for (int _p = kp_nonoff(R, u), _end = kp_nonoff(R, (u) + 1); _p < _end; _p++) { \
+            int w = (R)->non[_p]; BODY } \
+    } else { KP_NONBITS(R, u, w, BODY) } \
+} while (0)
 
 static inline int64_t kp_depv(KPlex *R, int v) { return R->dense ? R->depa - R->nadd[v] - R->dofs[v] : R->dep[v]; }
 static inline void kp_depset(KPlex *R, int v, int64_t x) { if (R->dense) R->dofs[v] = R->depa - R->nadd[v] - x; else R->dep[v] = (int)x; }
@@ -109,7 +120,8 @@ static void kp_reclass(KPlex *R, int w) {   // a vertex outside S into its list 
 static void kp_satflip(KPlex *R, int u, int d) {   // member u saturated (d 1) or no longer (d -1)
     if (d > 0) R->satb[u >> 6] |= 1ULL << (u & 63); else R->satb[u >> 6] &= ~(1ULL << (u & 63));
     int64_t n = 0;
-    KP_COMPL(R, u, w, { R->satm[w] += d; n++; if (R->pos[w] < 0) kp_reclass(R, w); })
+    KP_COMPL(R, u, w, { R->satm[w] += d; n++;
+        if (R->miss[w] <= R->k && R->pos[w] < 0) kp_reclass(R, w); });
     R->work += R->words + n;
 }
 
@@ -118,7 +130,8 @@ static void kp_dense_add(KPlex *R, int v, int deposit) {
     R->pos[v] = R->nc; R->S[R->nc++] = v; R->inb[v >> 6] |= 1ULL << (v & 63);
     int64_t n = 0;
     KP_COMPL(R, v, w, { n++; R->miss[w]++; if (deposit) R->nadd[w]++;
-        if (R->pos[w] >= 0) { if (R->miss[w] == R->k - 1) kp_satflip(R, w, 1); } else kp_reclass(R, w); })
+        if (R->miss[w] > R->k + 1) continue;   // already outside both lists before the add
+        if (R->pos[w] >= 0) { if (R->miss[w] == R->k - 1) kp_satflip(R, w, 1); } else kp_reclass(R, w); });
     R->work += R->words + n;
     if (deposit) { R->depa++; R->nadd[v]++; }
     if (R->miss[v] == R->k - 1) kp_satflip(R, v, 1);
@@ -130,7 +143,8 @@ static void kp_dense_drop(KPlex *R, int v) {
     R->S[p] = last; R->pos[last] = p; R->pos[v] = -1; R->inb[v >> 6] &= ~(1ULL << (v & 63));
     int64_t n = 0;
     KP_COMPL(R, v, w, { n++; R->miss[w]--;
-        if (R->pos[w] >= 0) { if (R->miss[w] == R->k - 2) kp_satflip(R, w, -1); } else kp_reclass(R, w); })
+        if (R->miss[w] > R->k) continue;   // still outside both lists after the drop
+        if (R->pos[w] >= 0) { if (R->miss[w] == R->k - 2) kp_satflip(R, w, -1); } else kp_reclass(R, w); });
     R->work += R->words + n;
     kp_reclass(R, v);
 }
@@ -389,6 +403,14 @@ void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t
     if (R->bits && 2 * off[V] >= (int64_t)V * (V - 1)) {
         while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
         R->dense = 1;
+        int nn = kp_nonoff(R, V);
+        if (nn > 0 && nn <= (1 << 23)) {   // at most 16 MiB per lane, else scan the bits
+            R->non = malloc(sizeof(uint16_t) * nn);
+            if (R->non) {
+                int i = 0;
+                for (int u = 0; u < V; u++) KP_NONBITS(R, u, w, { R->non[i++] = w; })
+            }
+        }
         R->miss = calloc(V, sizeof(int)); R->satm = calloc(V, sizeof(int)); R->cls = malloc(sizeof(int) * V);
         R->p1 = malloc(sizeof(int) * V); R->p2 = malloc(sizeof(int) * V);
         R->inb = calloc(R->words, sizeof(uint64_t)); R->satb = calloc(R->words, sizeof(uint64_t));
@@ -401,7 +423,7 @@ void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t
 
 void pfa_kp_close(void *p) {
     KPlex *R = p;
-    free(R->bits); free(R->S); free(R->pos); free(R->cnt); free(R->addl); free(R->swl); free(R->swo); free(R->best);
+    free(R->bits); free(R->non); free(R->S); free(R->pos); free(R->cnt); free(R->addl); free(R->swl); free(R->swo); free(R->best);
     free(R->lb); free(R->sat); free(R->cand); free(R->mark);
     free(R->freq); free(R->dep); free(R->thr); free(R->ts); free(R->mom);
     free(R->miss); free(R->satm); free(R->cls); free(R->p1); free(R->p2); free(R->inb); free(R->satb); free(R->nadd); free(R->dofs);
