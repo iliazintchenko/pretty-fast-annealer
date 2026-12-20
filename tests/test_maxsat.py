@@ -11,6 +11,16 @@ import pfa
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
+# Dropping an always true clause must still account for every literal, including its unread suffix.
+hard = [[1], [2, -2, 3]]
+cost, x = pfa.maxsat(hard, [])
+assert cost == 0 and len(x) == 3 and x[0] == 1
+with np.testing.assert_raises_regex(ValueError, "variables"):
+    pfa.maxsat(hard, [], variables=1)
+assert len(pfa.maxsat([[1]], [iter([7, -7, 3])])[1]) == 7
+with np.testing.assert_raises_regex(ValueError, "literal"):
+    pfa.maxsat([[1]], [[2, -2, 0]])
+
 with np.testing.assert_raises_regex(ValueError, "num_steps"):
     pfa.maxsat([[1]], [], num_steps=0)
 

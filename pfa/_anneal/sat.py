@@ -41,19 +41,24 @@ def _clauses(clauses, weights=None, deadline=0.0):
             if lit == 0:
                 raise ValueError("a literal is 0")
             v = abs(lit)
+            if v > n:
+                n = v
+            if seen is None:   # still read and validate the rest of a tautology
+                continue
             if seen.get(v, lit) != lit:
-                break   # x and not x: always true
+                seen = None
+                continue
             seen[v] = lit
-        else:
-            if not seen:
-                raise ValueError("an empty clause")
-            for lit in seen.values():
-                lits.append(2 * (abs(lit) - 1) + (lit < 0))
-                if deadline and not len(lits) % 4096 and time.process_time() >= deadline:
-                    return None
-            off.append(len(lits))
-            kept.append(w)
-            n = max(n, max(seen))
+        if seen is None:
+            continue
+        if not seen:
+            raise ValueError("an empty clause")
+        for lit in seen.values():
+            lits.append(2 * (abs(lit) - 1) + (lit < 0))
+            if deadline and not len(lits) % 4096 and time.process_time() >= deadline:
+                return None
+        off.append(len(lits))
+        kept.append(w)
     return np.asarray(off), np.asarray(lits), np.asarray(kept), n
 
 
