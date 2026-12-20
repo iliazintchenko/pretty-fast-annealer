@@ -557,15 +557,23 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         c2, rows2, bounds2, cont2, off, post = agg
         if expired():
             return late_setup()
-        cost, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=None if target is None else int(np.ceil(target - off - 1e-9)),
-                                        books=books, bounds=bounds2, cpu_limit=cpu_limit, continuous=cont2)
-        if x is None:
-            return None, None, None
+        if len(c2):
+            _, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=None if target is None else int(np.ceil(target - off - 1e-9)),
+                                         books=books, bounds=bounds2, cpu_limit=cpu_limit, continuous=cont2)
+            if x is None:
+                return None, None, None
+        else:   # all variables defined, the residual problem has exactly one point
+            x = np.empty(0)
+            if books is not None:
+                books.update(path="aggregate", work=0)
         x = post(x)
         problem.check(x)
         cost = float(problem.cost @ x)
         whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
-        return (int(round(cost)) if whole else cost), x, None if bound is None else bound + (int(round(off)) if whole else off)
+        cost = int(round(cost)) if whole else cost
+        if not len(c2):
+            return cost, x, cost
+        return cost, x, None if bound is None else bound + (int(round(off)) if whole else off)
     par = _parity_solve(problem, expired) if BINARY_PARITY else None
     if par is not None:
         if books is not None:
