@@ -37,6 +37,7 @@ typedef struct {
     unsigned char *open, *bopen, *start; int *i1, *i2, *aff, *sl; long *d1, *d2, *S, *tabu, *w;
     long **X, **spare, *rows; int *served;
     long cost, best, step, work, evals, stop, d0, dlast, tcost, fmin, wt, tlow, end; uint64_t rs; int xheld, capped;
+    Relink link;
 } Uf;
 // common.c's cap: end, the count this call may reach (LONG_MAX outside a counted entry)
 #define UF_OPEN(u) long w0_ = (u)->work; (u)->end = cap_open((u)->work); (u)->capped = 0
@@ -443,27 +444,49 @@ void pfa_uflp_greedy(void *h, int k, int s) {
     if (!u->capped && uf_load(u, u->start, 0)) { u->best = u->cost; memcpy(u->bopen, u->open, n); memset(u->tabu, 0, sizeof(long) * n); }
     UF_CLOSE(u);
 }
-// Path relinking (Resende and Werneck's, an import): the loaded state walks toward the open set b, each step the
-// lowest-cost move that brings it closer (opening a facility b opens, closing one b closes, or a swap of one of each;
-// never the last open one closed), until one move from b; the lowest state strictly between is loaded and made the
-// walk's best, tabu cleared. Needs the swap on. Returns its cost, or -1 (the state unchanged) when a and b are under
-// two moves apart or the run's end refuses a step (the state then where the walk stopped, the best unchanged). Counted
-// work: moves evaluated, and the flips' own.
-long pfa_uflp_relink(void *h, const unsigned char *b) {
-    Uf *u = h; UF_OPEN(u); int n = u->n, *in = u->sl, *out = u->sl + n, ni = 0, no = 0; long bc = -1;
-    if (!u->X) abort();
-    for (int i = 0; i < n; i++) { if (b[i] && !u->open[i]) in[ni++] = i; else if (!b[i] && u->open[i]) out[no++] = i; }
-    while (ni + no > 2 || (ni + no == 2 && (ni == 0 || no == 0))) {   // a single move (flip or swap) would reach b
-        int bi = -1, br = -1; long bd = 0;
-        if (!uf_fits(u, ni + (u->nopen > 1 ? no : 0) + (long)ni * no)) { UF_CLOSE(u); return -1; }
-        for (int a = 0; a < ni; a++) { long d = (long)u->f[in[a]] - u->S[in[a]]; u->work++; if (bi < 0 && br < 0 || d < bd) { bi = a; br = -1; bd = d; } }
-        if (u->nopen > 1) for (int r = 0; r < no; r++) { long d = u->S[out[r]] - u->f[out[r]]; u->work++; if (bi < 0 && br < 0 || d < bd) { bi = -1; br = r; bd = d; } }
-        for (int a = 0; a < ni; a++) for (int r = 0; r < no; r++) { long d = uf_sdelta(u, in[a], out[r]); u->work++; if (d < bd) { bi = a; br = r; bd = d; } }
-        if (bi >= 0) { if (!uf_flip(u, in[bi])) { UF_CLOSE(u); return -1; } in[bi] = in[--ni]; }
-        if (br >= 0) { if (!uf_flip(u, out[br])) { UF_CLOSE(u); return -1; } out[br] = out[--no]; }
-        if (bc < 0 || u->cost < bc) { bc = u->cost; memcpy(u->start, u->open, n); }
-    }
-    if (bc < 0 || !uf_load(u, u->start, 0)) { UF_CLOSE(u); return -1; }
-    u->best = u->cost; memcpy(u->bopen, u->open, n); memset(u->tabu, 0, sizeof(long) * n);
-    UF_CLOSE(u); return bc;
+// Resende and Werneck's path. Distance is max(ni,no) since one move can pair an opening
+// with a closing. A single flip may leave that distance unchanged. Scan in tie order.
+typedef struct { Uf *u; int ni, no, stall, cap; } UfPath;
+static int uf_path_step(void *model, long *remaining) {
+    UfPath *p = model; Uf *u = p->u;
+    int ni = p->ni, no = p->no, *in = u->sl, *out = in + u->n, bi = -1, br = -1;
+    if (*remaining <= 1) return u->link.walked ? 0 : -1;
+    if (!uf_fits(u, ni + (u->nopen > 1 ? no : 0) + (long)ni * no)) return -1;
+    long bd = LONG_MAX;
+    for (int a = 0; a < ni; a++) { long d = uf_delta(u, in[a]); u->work++; if (d < bd) { bi = a; bd = d; } }
+    if (u->nopen > 1) for (int r = 0; r < no; r++) { long d = uf_delta(u, out[r]); u->work++; if (d < bd) { bi = -1; br = r; bd = d; } }
+    for (int a = 0; a < ni; a++) for (int r = 0; r < no; r++) { long d = uf_sdelta(u, in[a], out[r]); u->work++; if (d < bd) { bi = a; br = r; bd = d; } }
+    if (bi >= 0) { if (!uf_flip(u, in[bi])) return -1; in[bi] = in[--p->ni]; }
+    if (br >= 0) { if (!uf_flip(u, out[br])) return -1; out[br] = out[--p->no]; }
+    *remaining = p->ni > p->no ? p->ni : p->no;
+    return 1;
 }
+static int uf_path_begin(void *model, int final) {
+    Uf *u = ((UfPath *)model)->u;
+    if (!final) return 1;   // price the point itself
+    if (u->link.best == LONG_MAX || !uf_load(u, u->start, 0)) return 0;
+    u->best = u->cost; memcpy(u->bopen, u->open, u->n); memset(u->tabu, 0, sizeof(long) * u->n);
+    u->d0 = u->dlast = u->step;
+    return 1;
+}
+static int uf_path_descend(void *model, uint64_t until, long *cost) {
+    UfPath *p = model; Uf *u = p->u; (void)until;
+    if (u->link.phase == LINK_SHORT) { *cost = u->cost; return 1; }
+    *cost = uf_resume(u, p->stall, p->cap);
+    return !UF_STOPPED(u) && !u->capped;
+}
+// The walk is atomic within a slice (still subject to the run cap). Only the final
+// descent can be cut, resumed with b = NULL. No interior point or a refused walk gives -1.
+long pfa_uflp_relink_run(void *h, const unsigned char *b, int stall, int cap) {
+    Uf *u = h;
+    if (!b && u->link.phase != LINK_LONG) return -1;
+    UF_OPEN(u); UfPath p = {u, 0, 0, stall, cap};
+    if (b) {
+        if (!u->X) abort();
+        for (int i = 0; i < u->n; i++) if (b[i] != u->open[i]) u->sl[b[i] ? p.ni++ : u->n + p.no++] = i;
+        u->link = (Relink){p.ni > p.no ? p.ni : p.no, 1, 1, 1, 0, LONG_MAX, u->start, u->open, u->n};
+    }
+    int ok = relink_run(&u->link, &p, 0, NULL, uf_path_step, uf_path_begin, uf_path_descend);
+    UF_CLOSE(u); return ok < 0 ? -1 : u->best;
+}
+long pfa_uflp_relink(void *h, const unsigned char *b) { return pfa_uflp_relink_run(h, b, 0, 0); }

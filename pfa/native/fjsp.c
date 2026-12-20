@@ -457,6 +457,20 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
     free(end); free(nodes); free(q);
 }
 
+// Extend a reservoir draw with the feasible adjacent inversions of one view. With variable
+// assignments both operations must stay on this machine in B.
+static int fj_inversion(const Fj *F, const int *machB, const int *posB, int *seen, uint64_t *rng) {
+    int pick = -1;
+    for (int o = 0; o < F->N; o++) {
+        int v = F->ms[o];
+        if (v < 0 || posB[o] < posB[v]) continue;
+        if (machB && (machB[o] != F->mach[o] || machB[v] != F->mach[o])) continue;
+        int js = F->js[o], jp = F->jp[v];
+        if ((js < 0 || jp < 0 || F->r[jp] < F->r[js] + F->dur[js]) && !rng_below(rng, ++*seen)) pick = o;
+    }
+    return pick;
+}
+
 // One relink step toward B (machB, posB): drawn uniformly among the operations on another machine than B's (put on
 // B's machine before the first operation that follows it there in B, within Mastrolilli and Gambardella's range) and
 // the adjacent pairs that both stand on that machine in B in the other order (swapped under the O(1) test of shop.c's
@@ -464,18 +478,13 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
 static int fj_relink_step(Fj *F, const int *machB, const int *posB, uint64_t *rng) {
     const int N = F->N;
     *F->work += SHOP_C_STEP * (uint64_t)N;
-    int pick = -1, kind = 0, seen = 0;
-    for (int o = 0; o < N; o++) if (F->mach[o] != machB[o] && rng_below(rng, ++seen) == 0) { pick = o; kind = 0; }
-    for (int o = 0; o < N; o++) {
-        int v = F->ms[o];
-        if (v < 0 || machB[o] != F->mach[o] || machB[v] != F->mach[o] || posB[o] < posB[v]) continue;
-        int js = F->js[o], jp = F->jp[v];
-        if (!(js < 0 || jp < 0 || F->r[jp] < F->r[js] + F->dur[js])) continue;
-        if (rng_below(rng, ++seen) == 0) { pick = o; kind = 1; }
-    }
+    int pick = -1, seen = 0;
+    for (int o = 0; o < N; o++) if (F->mach[o] != machB[o] && !rng_below(rng, ++seen)) pick = o;
+    int pair = fj_inversion(F, machB, posB, &seen, rng);
+    if (pair >= 0) pick = pair;
     if (pick < 0) return 0;
     FjMove M;
-    if (kind == 1) M = (FjMove){pick, F->mach[pick], F->pos[pick] + 1, 0};
+    if (pair >= 0) M = (FjMove){pick, F->mach[pick], F->pos[pick] + 1, 0};
     else {
         const int k = machB[pick], *s = F->seq[k], c = F->cnt[k];
         int p = c, lo, hi;

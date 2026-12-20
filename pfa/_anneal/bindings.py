@@ -448,49 +448,7 @@ def _restarts(ended, func, args):
     return ended
 
 
-# Fixed and flexible job shops share the restart state machine and clock.
-for _new in (_lib.pfa_shop_relink_new, _lib.pfa_fjsp_relink_new):
-    _new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
-    _new.restype = ctypes.c_void_p
-_lib.pfa_shop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-_lib.pfa_shop_relink_seed.restype = None
-_lib.pfa_shop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
-_lib.pfa_shop_relink_run.restype = ctypes.c_long
-_lib.pfa_shop_relink_run.errcheck = _restarts
-_lib.pfa_shop_relink_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_shop_relink_work.restype = ctypes.c_uint64
-_lib.pfa_shop_relink_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_shop_relink_free.restype = None
-_lib.pfa_shop_relink_flush.argtypes = [ctypes.c_void_p]
-_lib.pfa_shop_relink_flush.restype = None
-_lib.pfa_shop_relink_busy.argtypes = [ctypes.c_void_p]
-_lib.pfa_shop_relink_busy.restype = ctypes.c_int
-_lib.pfa_shop_relink_stats.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_shop_relink_stats.restype = None
-_lib.pfa_fjsp_makespan.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
-_lib.pfa_fjsp_makespan.restype = ctypes.c_int
-# the open shop's relink (openshop.c): n, m, durations (n x m, row-major), the cutoff, the pool's size, the pool (states
-# of 2N), its makespans, its distances; the schedule of a state (start times, the makespan returned, -1 when invalid)
-_lib.pfa_openshop_relink_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, ctypes.c_long, ctypes.c_int, _i32, _i32]
-_lib.pfa_openshop_relink_new.restype = ctypes.c_void_p
-_lib.pfa_openshop_relink_seed.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-_lib.pfa_openshop_relink_run.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_uint64]
-_lib.pfa_openshop_relink_run.restype = ctypes.c_long
-_lib.pfa_openshop_relink_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_openshop_relink_work.restype = ctypes.c_uint64
-_lib.pfa_openshop_relink_offer.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
-_lib.pfa_openshop_relink_offer.restype = ctypes.c_int
-_lib.pfa_openshop_relink_best.argtypes = [ctypes.c_void_p, _i32]
-_lib.pfa_openshop_relink_best.restype = ctypes.c_int
-_lib.pfa_openshop_relink_adopt.argtypes = [ctypes.c_void_p, _i32, ctypes.c_int]
-_lib.pfa_openshop_relink_adopt.restype = ctypes.c_int
-_lib.pfa_openshop_relink_free.argtypes = [ctypes.c_void_p]
-_lib.pfa_openshop_relink_busy.argtypes = [ctypes.c_void_p]
-_lib.pfa_openshop_relink_busy.restype = ctypes.c_int
-_lib.pfa_openshop_relink_stats.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_openshop_schedule.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
-_lib.pfa_openshop_schedule.restype = ctypes.c_int
-# its decision form by lazy clause generation: n, m, durations; run(T, the orders to start from, work, orders found) -> makespan, -1 cut, -2 none
+# open shop's decision form by lazy clause generation: n, m, durations; run(T, the orders to start from, work, orders found) -> makespan, -1 cut, -2 none
 _lib.pfa_openshop_lcg_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32]
 _lib.pfa_openshop_lcg_new.restype = ctypes.c_void_p
 _lib.pfa_openshop_lcg_run.argtypes = [ctypes.c_void_p, ctypes.c_int, _i32, ctypes.c_uint64, _i32]
@@ -734,6 +692,17 @@ def _bind(pre, *entries):
             f.restype = r[0]
 
 
+# Shop pools have one clock and restart interface. The open shop also accepts decision-search offers.
+_relink_new = [_I, _I, _i32, _i32, _L, _I, _i32, _i32]
+_bind("fjsp", ("relink_new", _relink_new, _V), ("makespan", [_I, _I, _i32, _i32, _i32], _I))
+_RELINK = (("seed", [_V, ctypes.c_uint64], None), ("work", [_V], ctypes.c_uint64), ("run", [_V, _L, ctypes.c_uint64], _L),
+           ("free", [_V], None), ("busy", [_V], _I), ("stats", [_V, _i64], None))
+_bind("shop_relink", *_RELINK, ("new", _relink_new, _V), ("flush", [_V], None))
+_lib.pfa_shop_relink_run.errcheck = _restarts
+_bind("openshop_relink", *_RELINK, ("new", [_I, _I, _i32, _L, _I, _i32, _i32], _V), ("offer", [_V, _i32, _I], _I),
+      ("best", [_V, _i32], _I), ("adopt", [_V, _i32, _I], _I))
+_bind("openshop", ("schedule", [_I, _I, _i32, _i32, _i32], _I))
+
 _bind("choice", ("rows", [_I, _i32, _f64, _i32], None))
 _bind("inc", ("best", [_I, _i32, _i64, _f64], _I))
 _bind("tc", ("partial", [_V], _I))
@@ -900,7 +869,7 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
       ("random", [_V]),   # a random open set loaded
       ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
-      ("relink", [_V, _V], _L),   # path relinking toward b
+      ("relink", [_V, _V], _L), ("relink_run", [_V, _V, _I, _I], _L),   # path alone or with descent
       ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
 # the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure

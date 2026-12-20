@@ -220,30 +220,32 @@ class _Locate:
                 if v < now["be"]:
                     now["be"], now["bx"] = v, o; fb[2] += 1
 
-            def descended():   # a descent; one cut at the slice's end goes on in the next slice
-                if live(): _lib.pfa_uflp_descend(h, UFLP_FSTALL, UFLP_CAP)
+            def descended(toward=None):   # a cut descent resumes in the next slice
+                args = UFLP_FSTALL, UFLP_CAP
+                if toward is None:
+                    if live(): _lib.pfa_uflp_descend(h, *args)
+                elif _lib.pfa_uflp_relink_run(h, toward.ctypes.data, *args) < 0:
+                    return None   # no interior point, or the run cap refused the path
+                else:
+                    fb[1] += 1
                 while over():
                     yield
-                    _lib.pfa_uflp_resume(h, UFLP_FSTALL, UFLP_CAP)
+                    if toward is None: _lib.pfa_uflp_resume(h, *args)
+                    else: _lib.pfa_uflp_relink_run(h, None, *args)
                 return got()
 
-            def folded(a, b):   # a takes b's lower groups; a hybrid (some groups taken, not all) is descended
-                if not live():
-                    return
-                _lib.pfa_uflp_load(h, a); fb[0] += 1
-                if live() and _lib.pfa_uflp_fold(h, b.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
-                    fb[1] += 1; took(*(yield from descended()))
-
-            def relinked(a, b):   # the path from a toward b; its lowest state between them descended
-                if not live():
-                    return
+            def combined(a, b, va, vb):   # fold both ways, then walk from the lower toward the higher
+                for x, y in ((a, b), (b, a)):
+                    if not live(): return
+                    _lib.pfa_uflp_load(h, x); fb[0] += 1
+                    if live() and _lib.pfa_uflp_fold(h, y.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
+                        fb[1] += 1; took(*(yield from descended()))
+                if not live(): return
+                if va > vb: a, b = b, a
                 _lib.pfa_uflp_load(h, a)
-                if live() and _lib.pfa_uflp_relink(h, b.ctypes.data) >= 0:
-                    fb[1] += 1; took(*(yield from descended()))
-
-            def combined(a, b, va, vb):   # folded both ways, then relinked from the lower toward the higher
-                yield from folded(a, b); yield from folded(b, a)
-                yield from (relinked(a, b) if va <= vb else relinked(b, a))
+                if live():
+                    point = yield from descended(b)
+                    if point is not None: took(*point)
 
             def iteration():
                 pair = elite.pair(UFLP_PAIR)
