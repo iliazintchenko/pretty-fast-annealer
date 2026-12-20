@@ -2534,13 +2534,13 @@ class _Arcs(_Routes):
         from scipy.sparse.csgraph import shortest_path
         nodes, index = np.unique(np.r_[depot, ends.ravel()], return_inverse=True)
         pairs = index[1:].reshape(-1, 2)
-        # Store each undirected pair once, at the cheapest parallel edge's cost. Zero denotes no link.
+        # Store each undirected pair once, at the cheapest parallel edge's cost; a zero cost an explicit entry (csgraph
+        # reads a stored zero as an edge of length zero, an absent entry as no edge).
         uv, group = np.unique(np.sort(pairs, axis=1), axis=0, return_inverse=True)
         w = np.full(len(uv), np.inf)
         np.minimum.at(w, group.ravel(), costs)
-        present = (w != 0) & (w != np.inf)
-        u, v = uv[present].T
-        graph = csr_matrix((w[present], (u, v)), shape=(len(nodes), len(nodes)))
+        u, v = uv.T
+        graph = csr_matrix((w, (u, v)), shape=(len(nodes), len(nodes)))
         tail = np.r_[index[0], index[0], pairs[req].ravel()]
         head = tail.reshape(-1, 2)[:, ::-1].ravel()
         D = np.empty((len(head), len(tail)))
