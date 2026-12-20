@@ -2797,9 +2797,9 @@ TOP_LANES = 3            # its lanes (with two vehicles or more), each its own c
 TOP_LANE_STALL = 4       # a lane's calls without a fall of its least cost before a child of whole routes may replace it
 
 
-def _score_unit(p):
+def _score_unit(p, units=None):
     """The greatest common divisor of the positive scores p, each read as the fraction of denominator at most 10^6 it
-    equals (else its exact binary value): every sum of scores, and every difference of two, is a multiple of it."""
+    equals (else its exact binary value). Optionally save the exact numerators over one denominator."""
     import fractions
     import math
     fr = []
@@ -2807,7 +2807,10 @@ def _score_unit(p):
         f = fractions.Fraction(v).limit_denominator(10**6)
         fr.append(f if float(f) == v else fractions.Fraction(v))
     den = math.lcm(*(f.denominator for f in fr))
-    return float(fractions.Fraction(math.gcd(*(f.numerator * (den // f.denominator) for f in fr)), den))
+    if units is None:
+        units = []
+    units.extend(f.numerator * (den // f.denominator) for f in fr)
+    return float(fractions.Fraction(math.gcd(*units), den))
 
 
 class _Top:
@@ -2828,7 +2831,9 @@ class _Top:
             return
         ds, de = ds[cust], de[cust]
         p = scores[cust]
-        step = _score_unit(p)   # every two sums of scores differ by a multiple of it
+        timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
+        self.units = [] if timed else None
+        step = _score_unit(p, self.units)
         if p.sum() / step >= 2.0**50:   # no such unit a float cost resolves: the least score or difference of scores
             u = np.unique(p)
             step = min(u[0], np.diff(u).min()) if len(u) > 1 else u[0]
@@ -2842,7 +2847,6 @@ class _Top:
         self.y = np.ascontiguousarray(np.concatenate([points[cust, 1], [points[0, 1]]]))
         self.K = K = max(1, min(ROUTE_CANDIDATES, nc - 1))
         near = _route_near(dd, K, None, stable=True)
-        timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
         self.nnw = np.concatenate([near.ravel(), np.argsort(ds + de, kind="stable")[:K]], dtype=np.int32)
         if timed and nc > 1:
             near = _route_near(dd, K, tw[cust], stable=True)
@@ -2907,11 +2911,31 @@ class _Top:
         finally:
             self.ils_low = float(self.plen.min())
 
+    def _timed_best(self):
+        """Only feasible cycles enter the pool. Compare exact prizes and break ties by travel.
+        The weighted lengths in plen still guide the search, including when its score unit is approximate."""
+        nc = self.nc
+        empty = ~np.isfinite(self.plen)
+        prize, distance = [0] * self.P, np.zeros(self.P)
+        D = self.D.reshape(nc + 1, nc + 1)
+        for i in np.flatnonzero(~empty):
+            t = self.pool[i * self.n:][:self.n]
+            t = np.roll(t, -np.argmax(t == nc))   # the unvisited route straddles the ends
+            depots = np.flatnonzero(t > nc)
+            path = t[depots[0]:depots[-1] + 1]
+            prize[i] = -sum(self.units[c] for c in path if c < nc)
+            v = np.where(path < nc, path + 1, 0)
+            distance[i] = D[v[:-1], v[1:]].sum()
+        # Rank the Python integers losslessly even when their common denominator is large.
+        ranks = np.unique(np.asarray(prize, dtype=object), return_inverse=True)[1]
+        return _lib.pfa_inc_best(self.P, empty.astype(np.int32), ranks.astype(np.int64), distance)
+
     def best(self):
         nc, n = self.nc, self.n
         if not np.isfinite(self.plen).any():   # no restart reached a solution: no customer visited
             return 0.0, [[] for _ in range(self.m)]
-        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
+        i = self._timed_best() if self.par[8] else int(np.argmin(self.plen))
+        t = self.pool[i * n:][:n]
         first = int(np.flatnonzero(t > nc)[0])
         routes, cur, skip = [], [], False
         for c in list(np.roll(t, -first)) + [nc + 1]:

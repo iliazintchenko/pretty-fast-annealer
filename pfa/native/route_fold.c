@@ -483,20 +483,15 @@ static void route_mix(LS *S, const int *a, const int *b, int *t, uint64_t *rng, 
 // Reprice the infeasible pool from the share of feasible offspring in a block.
 // With prizes a single unbounded penalty controls time. Otherwise the first price is load.
 #define TW_UPDATE 20
-static double route_rate(double price, double share, double target, double lo, double hi) {
-    if (share < target - 0.05) return fmin(price * 1.2, hi);
-    if (share > target + 0.05) return fmax(price * 0.85, lo);
-    return price;
-}
 static void route_steer(double *st, double target, int period, int mode, double ex, double wp) {
     int prizes = mode == ROUTE_PRIZES, timed = mode == ROUTE_TIMED || mode == ROUTE_PAIRS;
     st[1] += (prizes ? wp : ex) == 0; st[2]++;
     if (timed) st[4] += wp == 0;
     if (st[2] < period) return;
-    st[0] = route_rate(st[0], st[1] / st[2], target, prizes ? 0 : 0.1, prizes ? INFINITY : 1e5);
+    st[0] = inc_steer(st[0], st[1] / st[2], target, prizes ? 0 : 0.1, prizes ? INFINITY : 1e5);
     if (timed) {
 #ifndef ROUTE_CC
-        st[3] = route_rate(st[3], st[4] / st[2], target, mode == ROUTE_PAIRS ? 0.01 : fmin(st[3], 0.01), 1e5);
+        st[3] = inc_steer(st[3], st[4] / st[2], target, mode == ROUTE_PAIRS ? 0.01 : fmin(st[3], 0.01), 1e5);
 #endif
         st[4] = 0;
     }

@@ -27,8 +27,8 @@ struct Tc {
     int *ol, *op, *or_, nlog, logcap;    // the move's log: item, its period and room before (-1: it was unassigned)
     int *A, *B, *inA, *inB, na, nb;      // the Kempe chain's two sides
     long *tabu;                          // insert-and-eject's (item, period) tabu
-    int *bp, *br; long beste;            // the walk's best
-    int *fp, *fr, fpend, fcyc; long fb0; // the other state a fold takes at the next cycle's start; that cycle's start best
+    int *bp, *br, partial; long beste;   // the walk's best, possibly a partial state for repair
+    int *fp, *fr, fpend, fcyc; Rank fb0; // the other state a fold takes at the next cycle's start; that cycle's start best
     double T0, T1, TR, mix, scale, temp; // first cycle's temperatures, a later cycle's start, move2's share, their unit
     double low, light;                   // the smallest rise a move has offered; the rises' TC_Q quantile
     long cyc_len, cyc_at;                // this cycle's length and the work into it
@@ -116,13 +116,19 @@ static void tc_undo(Tc *W) {
     }
 }
 
-// the state is the walk's best when ok and its energy e is below it
-static void tc_keep(Tc *W, int ok, long e) {
-    if (!ok || e >= W->beste) return;
+// Keep partial states for repair until the first complete feasible one. The fixed repair
+// cost drops out on a feasible state, leaving the exact objective in beste.
+static Rank tc_rank(const Tc *W) { return (Rank){W->partial, W->beste}; }
+int pfa_tc_partial(void *h) { return ((Tc *)h)->partial; }
+static int tc_record(Tc *W, Rank rank) {
+    if (!inc_better(rank, tc_rank(W), 0)) return 0;
     if (W->reheat > 0) W->bt = cpu_now();
-    W->beste = e; memcpy(W->bp, W->ps, sizeof(int) * W->n);
+    W->partial = rank.hard; W->beste = rank.primary;
+    memcpy(W->bp, W->ps, sizeof(int) * W->n);
     if (W->rs) memcpy(W->br, W->rs, sizeof(int) * W->n);
+    return 1;
 }
+static void tc_keep(Tc *W, int ok, long e) { tc_record(W, (Rank){!ok, e}); }
 
 static inline int tc_accept(Tc *W, double d) {
     W->priced++;
@@ -131,6 +137,12 @@ static inline int tc_accept(Tc *W, double d) {
     if (W->light == 0) W->light = d;
     else W->light *= d < W->light ? exp(-TC_QS * (1 - TC_Q)) : exp(TC_QS * TC_Q);
     return rng_unit(&W->rng) < exp(-d / W->temp);
+}
+
+// Price a logged move by its steering delta. Only an accepted state competes for the record.
+static void tc_offer(Tc *W, double delta) {
+    if (tc_accept(W, delta)) { W->accepted++; W->keep(W); }
+    else tc_undo(W);
 }
 
 // x onto the chain's side B (side 1) or A, unless there
@@ -166,7 +178,7 @@ static void tc_swap(Tc *W, int p1, int p2) {
             tc_put_log(W, x, p, r);
         }
     }
-    if (ok && tc_accept(W, W->search(W) - e0)) { W->accepted++; W->keep(W); }
+    if (ok) tc_offer(W, W->search(W) - e0);
     else tc_undo(W);
 }
 
@@ -184,8 +196,8 @@ static void tc_step(Tc *W) {
         if (!tc_fits(W, W->most_restore + (W->fpend ? W->most_cross : 0))) return;
         W->cycles++; W->cyc_at = 0; W->cyc_len *= 2;
         W->restore(W);
-        if (W->fcyc && W->beste < W->fb0) W->fold_falls++;
-        W->fcyc = W->fpend; W->fb0 = W->beste;
+        if (W->fcyc && inc_better(tc_rank(W), W->fb0, 0)) W->fold_falls++;
+        W->fcyc = W->fpend; W->fb0 = tc_rank(W);
         if (W->fpend) { W->cross(W); W->folds++; W->fpend = 0; }
         if (W->nun) W->eject(W, 50L * W->n);
     }
@@ -248,12 +260,12 @@ static long tc_slice(Tc *W, long left) {
 // the fold with another state (P, R): the walk's next cycle starts from the fold of its best with it instead of its
 // best; annealing for `left` work. Returns 1 when the walk's best fell.
 static int tc_fold(Tc *W, const int *P, const int *R, long left) {
-    long b0 = W->beste;
+    Rank b0 = tc_rank(W);
     memcpy(W->fp, P, sizeof(int) * W->n);
     if (R) memcpy(W->fr, R, sizeof(int) * W->n);
     W->fpend = 1;
     tc_slice(W, left);
-    return W->beste < b0;
+    return inc_better(tc_rank(W), b0, 0);
 }
 
 // the best state into P (and R); returns its energy

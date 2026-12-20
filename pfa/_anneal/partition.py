@@ -4,9 +4,8 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .drive import _Move
 from .labels import _run_labels
-from .loop import _clock, _clocked
+from .loop import _clock, _clocked, _lane
 from .run import _planned
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
@@ -196,6 +195,20 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     pin32 = np.ascontiguousarray((np.cumsum(live) - 1)[P[on]], dtype=np.int32)
     hs, owns = [], []
 
+    def best(h):
+        bx = np.empty(hn, dtype=np.int32)
+        b = _lib.pfa_hp_best(h, bx)
+        return (np.inf if b >= 2**62 else b), bx
+
+    def fold(h, e, x, left):   # V-cycles until there is a run best, then folds until the slice or the deadline
+        w0 = _lib.pfa_hp_work(h)
+        while _lib.pfa_hp_work(h) - w0 < left:
+            w1 = _lib.pfa_hp_work(h)
+            if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(min(e, 2**62))):
+                _lib.pfa_hp_slice(h, left - (w1 - w0))
+            if _lib.pfa_hp_work(h) == w1:
+                break
+
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
         h = _lib.pfa_hp_new(hn, hm, eptr, pin32, hvw, hew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, HP_CMIN)
@@ -204,41 +217,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         if j:
             _lib.pfa_hp_follow(h, hs[0])
         _lib.pfa_hp_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(j == 0))
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bx = np.empty(hn, dtype=np.int32); b = _lib.pfa_hp_best(h, bx)
-            b = np.inf if b >= 2**62 else float(b)
-            owns[i] = min(owns[i], b)
-            work = int(_lib.pfa_hp_work(h) - w0)
-            return (b, bx, work) if b < e else (e, x, work)
-
-        def walk(e, x, rng, left):
-            w0 = _lib.pfa_hp_work(h)
-            _lib.pfa_hp_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):   # folds with the run's best until the slice is spent (or a turn does no work: past
-            w0, left = _lib.pfa_hp_work(h), max(1, int(left))   # the deadline); V-cycles when there is none
-            while _lib.pfa_hp_work(h) - w0 < left:
-                w1 = _lib.pfa_hp_work(h)
-                if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(min(e, 2**62))):
-                    _lib.pfa_hp_slice(h, left - (_lib.pfa_hp_work(h) - w0))
-                if _lib.pfa_hp_work(h) == w1:
-                    break
-            return out(e, x, w0)
-
-        def take(e, x, rng):
-            if x is None:
-                return False, 0
-            t = _lib.pfa_hp_take(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
-            if t:
-                owns[i] = min(owns[i], float(e))
-            return bool(t), 0
-
-        return [_Move(walk, take=take if j == 0 else None, cut=True, own=lambda: owns[i]),
-                _Move(fold, cut=True, own=lambda: owns[i])]
+        return _lane("hp", hs, owns, h, best, fold, _lib.pfa_hp_take if j == 0 else None)
 
     log, walks = {}, []
     first = (np.inf, None, 0)

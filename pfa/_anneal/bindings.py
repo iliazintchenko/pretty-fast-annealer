@@ -735,6 +735,8 @@ def _bind(pre, *entries):
 
 
 _bind("choice", ("rows", [_I, _i32, _f64, _i32], None))
+_bind("inc", ("best", [_I, _i32, _i64, _f64], _I))
+_bind("tc", ("partial", [_V], _I))
 # the walks of a class under the loop's lanes: new -> a handle; free, work, books (int64s out), best (the state out)
 _WALK = (("free", [_V]), ("work", [_V], _L), ("books", [_V, _i64]))
 # the permutation flow shop (flowshop.c), with or without blocking, makespan or flowtime: a walk of NEH, the insertion

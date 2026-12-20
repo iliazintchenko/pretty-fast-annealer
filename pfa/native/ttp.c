@@ -6,10 +6,8 @@
 // steered towards a target share of moves ending without a count (route()'s steering). Moves (TTSA's neighbourhood,
 // Anagnostopoulos, Michel, Van Hentenryck and Vergados): swap homes, swap rounds, swap teams, partial swap rounds and
 // partial swap teams, each its own inverse; a move re-prices only the teams it touches (each row in O(R)) and is
-// undone by applying it again. A walk anneals in cycles (temperature from T0 to T1 times a sampled mean rise, cycles
-// from the walk's best, a cycle twice as long after one without a lower best), or once over the run's budget. The fold flips each pair's home game
-// in the walk's best where another schedule (the run's best) holds it in the other half of the season, keeping the
-// flips that do not raise the penalised travel. pfa_ttp_*().
+// undone by applying it again. The walk anneals once from T0 to T1 times a sampled mean rise. It keeps the fewest
+// violations, then the shortest travel. Only the scalar report to the loop needs big.
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,7 +25,6 @@ typedef struct {
     double travel, lam, T0, T1, unit, target, wfeas, wall;
     int viol;
     double bt; int bv;              // the walk's best
-    double cb;                      // the walk's best when the cycle began
     long work, moves, acc, cyc, at, folds, fold_falls, cycles;
     double p[5];                    // move shares: homes, rounds, teams, partial rounds, partial teams
     uint64_t rng;
@@ -170,13 +167,13 @@ static void ttp_untouch(Ttp *P, int restore) {
     P->nl = 0;
 }
 
-static inline int ttp_better(int v1, double t1, int v0, double t0) { return v1 < v0 || (v1 == v0 && t1 < t0 - 1e-9); }
+static void ttp_save(Ttp *P) {
+    P->bv = P->viol; P->bt = P->travel;
+    memcpy(P->bS, P->S, sizeof(int) * P->n * P->R);
+}
 
-static void ttp_keep(Ttp *P) {
-    if (ttp_better(P->viol, P->travel, P->bv, P->bt)) {
-        P->bv = P->viol; P->bt = P->travel;
-        memcpy(P->bS, P->S, sizeof(int) * P->n * P->R);
-    }
+static inline int ttp_improves(const Ttp *P, int v, double t, double eps) {
+    return inc_better((Rank){v != 0, v}, (Rank){P->bv != 0, P->bv}, t < P->bt - eps);
 }
 
 // one move at temperature T (T <= 0: only moves that do not raise the penalised travel)
@@ -191,18 +188,14 @@ static void ttp_step(Ttp *P, double T) {
     if (d <= 1e-9 || (T > 0 && rng_unit(&P->rng) < exp(-d / T))) {
         ttp_untouch(P, 0);
         P->travel += dt; P->viol += dv; P->acc++;
-        if (dv < 0 || dt < 0) ttp_keep(P);
+        if ((dv < 0 || dt < 0) && ttp_improves(P, P->viol, P->travel, 1e-9)) ttp_save(P);
     } else {
         ttp_untouch(P, 1);
         ttp_apply(P, a); ttp_untouch(P, 0);
     }
-    // steering: lam x 1.2 when fewer than target - 0.05 of the last 1000 states keep every constraint, x 0.85 above + 0.05
-    P->wall += 1.0; if (P->viol == 0) P->wfeas += 1.0;
-    if (P->wall >= 1000) {
-        const double fr = P->wfeas / P->wall;
-        if (fr < P->target - 0.05) P->lam *= 1.2; else if (fr > P->target + 0.05) P->lam *= 0.85;
-        if (P->lam < 1e-6 * P->unit) P->lam = 1e-6 * P->unit;
-        if (P->lam > 1e3 * P->unit) P->lam = 1e3 * P->unit;
+    P->wfeas += P->viol == 0;
+    if (++P->wall >= 1000) {
+        P->lam = inc_steer(P->lam, P->wfeas / P->wall, P->target, 1e-6 * P->unit, 1e3 * P->unit);
         P->wall = P->wfeas = 0.0;
     }
 }
@@ -246,8 +239,7 @@ void *pfa_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, l
     P->lam = P->unit; P->target = target; P->cyc = cyc;
     memcpy(P->p, p, sizeof(double) * 5);
     ttp_start(P);
-    P->bv = P->viol; P->bt = P->travel; memcpy(P->bS, P->S, sizeof(int) * n * R);
-    P->cb = P->bt + P->big * P->bv;
+    ttp_save(P);
     // the mean rise of drawn moves sets the temperatures
     double rise = 0.0; int nr = 0;
     for (int it = 0; it < 400; it++) {
@@ -306,12 +298,12 @@ long pfa_ttp_anneal(void *h, long left, double f0, double f1) {
     return P->work - w0;
 }
 
-// cur <- x when x's best-order energy s is below the walk's best
+// The beam offers a feasible schedule, with a strict travel comparison.
 int pfa_ttp_take(void *h, const int *x, double s) {
     Ttp *P = h;
-    if (s >= P->bt + P->big * P->bv) return 0;
+    if (!ttp_improves(P, 0, s, 0)) return 0;
     memcpy(P->S, x, sizeof(int) * P->n * P->R); ttp_sums(P);
-    P->bv = P->viol; P->bt = P->travel; memcpy(P->bS, P->S, sizeof(int) * P->n * P->R);
+    ttp_save(P);
     return 1;
 }
 

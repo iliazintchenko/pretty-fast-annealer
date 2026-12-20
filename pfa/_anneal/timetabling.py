@@ -11,10 +11,14 @@ from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _wa
 from .run import _Assign, _planned, _run
 
 
-def _tt_best(pre, n):   # timetable()'s and exams()'s best: (penalty, (period, room) per entry)
+def _tt_best(pre, n):
     def best(h):
         bp, br = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32)
-        return getattr(_lib, f"pfa_{pre}_best")(h, bp, br), (bp, br)
+        e = getattr(_lib, f"pfa_{pre}_best")(h, bp, br)
+        if pre == "tt":
+            return e, (bp, br)
+        # Embed the hard flag above the entire signed long range for the scalar loop. A feasible cost stays exact.
+        return e + (_lib.pfa_tc_partial(h) << 64), (bp, br, h) if pre == "cs" else (bp, br)
     return best
 
 
@@ -58,11 +62,12 @@ class _TtAssign(_Assign):
 
     def first(self, hs):
         e, x = self.best(hs[0])
-        return float(e), x, int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
+        return (float(e) if self.pre == "tt" else e), x, int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
 
     def check(self, x, e):
         bp, br = x
-        if e >= self.unplaced:
+        incomplete = e >= self.unplaced if self.co is None else (bp < 0).any()
+        if incomplete:
             raise RuntimeError("no complete timetable found: " + (f"{int(e) // self.unplaced} lectures unplaced" if self.co is None
                                                                   else f"exams {np.flatnonzero(bp < 0).tolist()} unplaced"))
         pen = int(getattr(_lib, f"pfa_{self.pre}_check")(*self.data, bp, br))
@@ -389,14 +394,14 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             h0 = lane(0)
             e, x = _tt_best("cs", n)(hs[0])
             end = max(cpu_limit * frac - late * (frac == CS_PHASES[-1]), 1e-9) if cpu_limit > 0 else 0.0
-            e, x = _planned((float(e), x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
+            e, x = _planned((e, x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
                           target=0.0, books=log, lanes=lane, **_clock(CS_UNIT, end, t0))
             walks += _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
-            if data[-9]:   # the sections of the lane with the lowest best
-                so, got = data[-8], []
-                for g in hs:
-                    buf = np.zeros(max(1, int(so[-1])), dtype=np.int32); got.append((int(_lib.pfa_cs_sections(g, buf)), buf))
-                buf = min(got, key=lambda t: t[0])[1]
+            x, winner = x[:2], x[2]
+            if data[-9]:   # the sections of the same incumbent, even when two lanes tie
+                so = data[-8]
+                buf = np.zeros(max(1, int(so[-1])), dtype=np.int32)
+                _lib.pfa_cs_sections(winner, buf)
                 secs = [np.sort(buf[so[s]:so[s + 1]]).astype(np.int64) for s in range(len(secs))]
         finally:
             for g in hs:

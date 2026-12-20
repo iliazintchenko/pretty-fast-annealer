@@ -105,20 +105,23 @@ static void ex_lift(void *h, int e) {
     tc_list(&S->c, e);
 }
 
-static void ex_keep(void *h) { EX *S = h; tc_keep(&S->c, S->over == 0, ex_energy(S)); }
+static void ex_keep(void *h) {
+    EX *S = h;
+    if (!S->over) tc_record(&S->c, (Rank){S->c.nun != 0, ex_energy(S)});
+}
 
 // the room of period p that costs exam e least (its penalty, a new duration in the room), then the tightest fit
 static int ex_room(EX *S, int e, int p) {
-    int best = -1; long bd = 0, r0 = rng_below(&S->c.rng, S->R);
+    int best = -1, r0 = rng_below(&S->c.rng, S->R);
+    Rank cost = {1, 0}; long space = 0;
     for (int k = 0; k < S->R; k++) {
         int r = (int)((r0 + k) % S->R);
         int pr = p * S->R + r;
-        if (S->exc[pr] || (S->excl[e] && S->cnt[pr] > 0)) continue;
-        if (S->load[pr] + S->size[e] > S->rcap[r]) continue;
+        if (!ex_fits_r(S, e, p, r)) continue;
         long d = S->rpen[r] + (S->cnt[pr] > 0 && S->dcnt[(long)pr * S->ND + S->dcl[e]] == 0 ? S->wnmd : 0);
         long slack = S->rcap[r] - S->load[pr] - S->size[e];
-        d = (slack < 0 ? -slack : 0) * (1L << 40) + d * 1000000L + (slack > 0 ? slack : 0);
-        if (best < 0 || d < bd) { best = r; bd = d; }
+        Rank candidate = {0, d};
+        if (inc_better(candidate, cost, slack < space)) { best = r; cost = candidate; space = slack; }
     }
     S->c.work += S->R;
     return best;
@@ -187,8 +190,7 @@ static void ex_swap(EX *S) {
     }
     int n0 = S->c.nlog;
     if (!ex_place(S, a, pb, rb, n0) || !ex_place(S, b, pa, ra, n0)) { tc_undo(&S->c); return; }
-    if (tc_accept(&S->c, ex_search(S) - e0)) { S->c.accepted++; ex_keep(S); }
-    else tc_undo(&S->c);
+    tc_offer(&S->c, ex_search(S) - e0);
 }
 
 // the change in soft penalty when periods p1 and p2 exchange all their exams (rooms kept: the rooms' terms stay),
@@ -260,8 +262,7 @@ static void ex_room_move(EX *S, int e) {
         if (!ex_fits_r(S, e, p, r) || !ex_fits_r(S, f, p, r0)) { tc_undo(&S->c); return; }
         tc_put_log(&S->c, e, p, r); tc_put_log(&S->c, f, p, r0);
     }
-    if (tc_accept(&S->c, ex_search(S) - e0)) { S->c.accepted++; ex_keep(S); }
-    else tc_undo(&S->c);
+    tc_offer(&S->c, ex_search(S) - e0);
 }
 
 static void ex_move(void *h) {
@@ -281,8 +282,7 @@ static void ex_move(void *h) {
     double e0 = ex_search(S);
     S->c.nlog = 0;
     if ((S->cett && !ex_open(S, e, p, -1)) || !ex_group_to(S, e, p)) { tc_undo(&S->c); return; }
-    if (tc_accept(&S->c, ex_search(S) - e0)) { S->c.accepted++; ex_keep(S); }
-    else tc_undo(&S->c);
+    tc_offer(&S->c, ex_search(S) - e0);
 }
 
 static void ex_add(EX *S, int x, int side) {   // x's group onto the chain's side
@@ -553,7 +553,7 @@ void *pfa_ex_new(int E, int P, int R, int ND, int G, const int *size, const int 
     }
     free(key); free(ord);
     S->c.nlog = 0;
-    S->c.beste = EX_W * (E + 1);
+    S->c.partial = 1; S->c.beste = EX_W * (E + 1);
     ex_eject(S, 500L * E);
     ex_keep(S);
     // the temperatures' unit: the mean rise of a sample of refused moves

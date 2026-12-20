@@ -61,7 +61,7 @@ typedef struct {
     int pair0, pen0; long tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
                                               // KaHyPar's) the lowest final of its fresh cycles and their count
     int *ord; long *conn; double *acc;
-    int *logv, *logf; long logn, logcap;
+    int *logv, *logf; long logn, logcap, logbest;
     long cycles, vcycles, folds, fold_falls, vfalls;
     int fell;   // the walk's last cycle lowered its best
     double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
@@ -164,26 +164,44 @@ static void hg_incidence(HG *g) {
 
 static void hg_free(HG *g) { free(g->eptr); free(g->pins); free(g->vptr); free(g->vnets); free(g->vw); free(g->ew); }
 
-static void st_init(St *s, HG *g, int k, const int *part, long lmax) {
-    s->g = g; s->k = k; s->lmax = lmax; s->lim = NULL;
+static void st_limit(St *s, long lmax) {
+    s->lmax = lmax; s->over = 0;
+    for (int b = 0; b < s->k; b++) s->over += s->bw[b] > lmax;
+}
+
+// The same balance test for a graph start, a hypergraph and every change of bound.
+static void st_blocks(St *s, HG *g, int k, const int *part, long lmax) {
+    s->g = g; s->k = k; s->lim = NULL;
     s->part = malloc(sizeof(int) * g->n); memcpy(s->part, part, sizeof(int) * g->n);
     s->bw = calloc(k, sizeof(long));
+    for (int v = 0; v < g->n; v++) s->bw[part[v]] += g->vw[v];
+    st_limit(s, lmax);
+    s->cost = 0;
+}
+
+static void st_nets(St *s) {
+    HG *g = s->g;
+    int k = s->k;
     s->phi = calloc((size_t)g->m * k, sizeof(int));
     s->mask = calloc(g->m, sizeof(uint64_t));
-    for (int v = 0; v < g->n; v++) s->bw[part[v]] += g->vw[v];
-    s->cost = 0;
     for (int e = 0; e < g->m; e++) {
         for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) {
-            int b = part[g->pins[i]];
+            int b = s->part[g->pins[i]];
             if (s->phi[(size_t)e * k + b]++ == 0) s->mask[e] |= 1ULL << b;
         }
         s->cost += g->ew[e] * (__builtin_popcountll(s->mask[e]) - 1);
     }
-    s->over = 0;
-    for (int b = 0; b < k; b++) s->over += s->bw[b] > lmax;
+}
+
+static void st_init(St *s, HG *g, int k, const int *part, long lmax) {
+    st_blocks(s, g, k, part, lmax);
+    st_nets(s);
 }
 
 static inline long hp_lim(const St *s, int b) { return s->lim ? s->lim[b] : s->lmax; }
+
+// A coarse start can be repaired later. All unbalanced starts tie behind every balanced one.
+static inline Rank st_rank(const St *s) { return (Rank){!!s->over, s->over ? 0 : s->cost}; }
 
 // how far the heavier of a and b (by weights wa, wb) is above its bound
 static inline long hp_over(const St *s, int a, int b, long wa, long wb) {
@@ -193,28 +211,31 @@ static inline long hp_over(const St *s, int a, int b, long wa, long wb) {
 
 static void st_free(St *s) { free(s->part); free(s->bw); free(s->phi); free(s->mask); }
 
-static void st_limit(St *s, long lmax) {
-    s->lmax = lmax; s->over = 0;
-    for (int b = 0; b < s->k; b++) s->over += s->bw[b] > lmax;
-}
-
-static inline void st_move(Hyp *H, St *s, int v, int to) {
+// Keep the hard count even when the graph move can skip the net counters.
+static inline int st_assign(Hyp *H, St *s, int v, int to) {
     HG *g = s->g;
     long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
-    if (!hp_fits(H, wk)) return;   // past the run's end: not made
-    int k = s->k, from = s->part[v];
+    if (!hp_fits(H, wk)) return 0;
+    int from = s->part[v];
     long w = g->vw[v];
     s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
     s->bw[from] -= w; s->bw[to] += w;
     s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
     s->part[v] = to;
+    H->work += wk;
+    return 1;
+}
+
+static inline void st_move(Hyp *H, St *s, int v, int to) {
+    HG *g = s->g;
+    int k = s->k, from = s->part[v];
+    if (!st_assign(H, s, v, to)) return;
     for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
         int e = g->vnets[i];
         int *ph = s->phi + (size_t)e * k;
         if (--ph[from] == 0) { s->mask[e] &= ~(1ULL << from); s->cost -= g->ew[e]; }
         if (ph[to]++ == 0) { s->mask[e] |= 1ULL << to; s->cost += g->ew[e]; }
     }
-    H->work += wk;
 }
 
 // the best move of v to a block its nets touch with room for it under lmax: returns the gain (cost saved), *to = -1
@@ -263,7 +284,19 @@ static void log_push(Hyp *H, int v, int f) {
     H->logv[H->logn] = v; H->logf[H->logn++] = f;
 }
 
+// The log is exactly the moves since the lowest feasible cost (or the start if none).
+static void log_start(Hyp *H, const St *s) {
+    H->logn = 0;
+    H->logbest = s->over ? LONG_MAX : s->cost;
+}
 
+static inline void log_check(Hyp *H, const St *s) {
+    if (inc_lower(!s->over, s->cost, &H->logbest)) H->logn = 0;
+}
+
+static void log_undo(Hyp *H, St *s) {
+    while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+}
 
 // annealing sweeps from beta b0 to b1 (in units of the mean net weight), each vertex in a random order offered its best
 // move, then greedy sweeps until one makes no gain; the moves after the lowest feasible cost seen are undone
@@ -275,8 +308,7 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
     scale = g->m ? scale / g->m : 1.0;
     int *ord = H->ord;
     for (int v = 0; v < n; v++) ord[v] = v;
-    long bestc = s->over ? LONG_MAX : s->cost;
-    H->logn = 0;
+    log_start(H, s);
     for (int sw = 0; sw < sweeps + 8 && !hp_done(H); sw++) {
         int hot = sw < sweeps;
         double beta = hot ? (sweeps > 1 ? b0 * pow(b1 / b0, (double)sw / (sweeps - 1)) : b1) / scale : INFINITY;
@@ -291,12 +323,11 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
             log_push(H, v, s->part[v]);
             st_move(H, s, v, to);
             if (gn > 0) gained += gn;
-            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; }
+            log_check(H, s);
         }
         if (!hot && gained == 0) break;
     }
-    if (bestc < LONG_MAX)
-        while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+    if (H->logbest < LONG_MAX) log_undo(H, s);
 }
 
 // a max-heap of (gain, vertex, block)
@@ -652,14 +683,13 @@ static void cold(Hyp *H, St *s, int idle) {
     for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
         memset(bar, 0, n);
         hn = 0;
-        long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
-        H->logn = 0;
+        long start = s->cost;
+        log_start(H, s);
         for (int v = 0; v < n && !H->capped; v++) {
             int to; long gn = st_best(H, s, v, s->lmax, &to, 0);
             if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
         }
-        int since = 0;
-        while (hn > 0 && since < idle && !hp_late(H)) {
+        while (hn > 0 && H->logn < idle && !hp_late(H)) {
             HE x = heap_pop(h, &hn);
             if (bar[x.v]) continue;
             int to; long gn = st_best(H, s, x.v, s->lmax, &to, 0);
@@ -670,8 +700,7 @@ static void cold(Hyp *H, St *s, int idle) {
             st_move(H, s, x.v, to);
             if (H->capped) break;   // the move refused at the run's end: not made
             bar[x.v] = 1;
-            since++;
-            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+            log_check(H, s);
             for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1] && !H->capped; i++) {   // nets whose pins' gains changed
                 int e = g->vnets[i];
                 const int *ph = s->phi + (size_t)e * s->k;
@@ -684,8 +713,7 @@ static void cold(Hyp *H, St *s, int idle) {
                 }
             }
         }
-        if (bestc < LONG_MAX)
-            while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+        if (H->logbest < LONG_MAX) log_undo(H, s);
         if (s->cost >= start) break;
     }
     free(bar); free(h);
@@ -713,8 +741,8 @@ static void fm2(Hyp *H, St *s, int idle) {
         if (!hp_take(H, (long)g->vptr[n] * MEM_LINE)) break;   // the gains set
         memset(bar, 0, n);
         hn[0] = hn[1] = 0;
-        long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
-        H->logn = 0;
+        long start = s->cost;
+        log_start(H, s);
         for (int v = 0; v < n; v++) {
             int f = s->part[v];
             ben[v] = pen[v] = 0;
@@ -726,8 +754,7 @@ static void fm2(Hyp *H, St *s, int idle) {
             }
             if (FM_OPEN(v)) heap_push(&h[!f], &hn[!f], &hc[!f], (HE){ben[v] - pen[v], v, !f});
         }
-        int since = 0;
-        while (hn[0] + hn[1] > 0 && since < idle && !hp_late(H)) {
+        while (hn[0] + hn[1] > 0 && H->logn < idle && !hp_late(H)) {
             int pick = -1;
             for (int b = 0; b < 2; b++) {   // each heap's top, its barred, moved or stale entries cleaned first
                 while (hn[b] > 0) {
@@ -762,8 +789,7 @@ static void fm2(Hyp *H, St *s, int idle) {
             st_move(H, s, v, to);
             if (H->capped) break;
             bar[v] = 1;
-            since++;
-            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+            log_check(H, s);
             for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the critical nets' pins back into the heap
                 int e = g->vnets[i];
                 const int *ph = s->phi + 2 * (size_t)e;
@@ -776,8 +802,7 @@ static void fm2(Hyp *H, St *s, int idle) {
             }
         }
 #undef FM_OPEN
-        if (bestc < LONG_MAX)
-            while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
+        if (H->logbest < LONG_MAX) log_undo(H, s);
         if (s->cost >= start) break;
     }
     free(bar); free(ben); free(pen); free(tot); free(h[0]); free(h[1]);
@@ -803,72 +828,23 @@ static void ga_make(const HG *g, GA *a) {
 
 static void ga_free(GA *a) { free(a->oth); free(a->ow); }
 
-// st_init on a graph without the nets' counters and sets (s->phi, s->mask NULL until st_recount): the cost, a net's
-// weight where its pins' blocks differ
-static void st_ginit(St *s, HG *g, int k, const int *part, long lmax) {
-    s->g = g; s->k = k; s->lmax = lmax; s->lim = NULL;
-    s->part = malloc(sizeof(int) * g->n); memcpy(s->part, part, sizeof(int) * g->n);
-    s->bw = calloc(k, sizeof(long));
-    s->phi = NULL; s->mask = NULL;
-    for (int v = 0; v < g->n; v++) s->bw[part[v]] += g->vw[v];
-    s->cost = 0;
-    for (int e = 0; e < g->m; e++) s->cost += g->ew[e] * (part[g->pins[g->eptr[e]]] != part[g->pins[g->eptr[e] + 1]]);
-    s->over = 0;
-    for (int b = 0; b < k; b++) s->over += s->bw[b] > lmax;
-}
-
-// st_move on a graph without the nets' counters and sets (s->phi, s->mask go stale until st_recount): the blocks'
+// st_move on a graph without the nets' counters and sets (s->phi, s->mask unused): the blocks'
 // weights, the part and the cost, which a net changes by its weight times whether it is cut after less before
 static inline void st_gmove(Hyp *H, St *s, const GA *a, int v, int to) {
     HG *g = s->g;
-    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
-    if (!hp_fits(H, wk)) return;   // past the run's end: not made
     int from = s->part[v];
-    long w = g->vw[v], dc = 0;
-    s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
-    s->bw[from] -= w; s->bw[to] += w;
-    s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
-    s->part[v] = to;
+    if (!st_assign(H, s, v, to)) return;
+    long dc = 0;
     for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
         const int pu = s->part[a->oth[i]];
         dc += a->ow[i] * ((pu != to) - (pu != from));
     }
     s->cost += dc;
-    H->work += wk;
-}
-
-// st_gmove with the cost's change dc already summed
-static inline void st_gmoved(Hyp *H, St *s, int v, int to, long dc) {
-    HG *g = s->g;
-    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
-    if (!hp_fits(H, wk)) return;
-    int from = s->part[v];
-    long w = g->vw[v];
-    s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
-    s->bw[from] -= w; s->bw[to] += w;
-    s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
-    s->part[v] = to;
-    s->cost += dc;
-    H->work += wk;
-}
-
-// the nets' counters and sets from the part (as st_init makes them)
-static void st_recount(St *s) {
-    HG *g = s->g;
-    const int k = s->k;
-    if (!s->phi) { s->phi = malloc(sizeof(int) * (size_t)g->m * k); s->mask = malloc(sizeof(uint64_t) * g->m); }
-    memset(s->phi, 0, sizeof(int) * (size_t)g->m * k);
-    memset(s->mask, 0, sizeof(uint64_t) * g->m);
-    for (int e = 0; e < g->m; e++)
-        for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) {
-            int b = s->part[g->pins[i]];
-            if (s->phi[(size_t)e * k + b]++ == 0) s->mask[e] |= 1ULL << b;
-        }
 }
 
 // fm2 on a graph (a->oth): the same moves, a net's pins read as the other pin of each incidence; a net of two pins
 // has at most one pin in a block, so every net of a moved vertex is critical and its other pin's gains change by its
-// weight. The nets' counters and sets are left stale (st_recount)
+// weight. The nets' counters and sets are left stale.
 static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
     if (H->capped) return;
     HG *g = s->g;
@@ -883,8 +859,8 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
         if (!hp_take(H, (long)g->vptr[n] * MEM_LINE)) break;   // the gains set
         memset(bar, 0, n);
         hn = 0;
-        long start = s->cost, bestc = s->over ? LONG_MAX : s->cost;
-        H->logn = 0;
+        long start = s->cost;
+        log_start(H, s);
         for (int v = 0; v < n; v++) {
             int f = s->part[v];
             long b = 0, p = 0;
@@ -894,8 +870,7 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
             ben[v] = b; pen[v] = p;
             if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
         }
-        int since = 0;
-        while (hn > 0 && since < idle && !hp_late(H)) {
+        while (hn > 0 && H->logn < idle && !hp_late(H)) {
             HE x = heap_pop(h, &hn);
             int v = x.v;
             if (bar[v] || !FM_OPEN(v)) continue;
@@ -912,10 +887,9 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
             }
             H->work += dg * 2 * MEM_SEQ;
             log_push(H, v, from);
-            st_gmoved(H, s, v, to, dc);   // fits: checked with the updates above
+            if (st_assign(H, s, v, to)) s->cost += dc;   // fits: checked with the updates above
             bar[v] = 1;
-            since++;
-            if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+            log_check(H, s);
             if (big) continue;
             for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the other pins back into the heap
                 const int u = a->oth[i];
@@ -924,7 +898,7 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
             }
         }
 #undef FM_OPEN
-        if (bestc < LONG_MAX)
+        if (H->logbest < LONG_MAX)
             while (H->logn > 0 && !H->capped) { H->logn--; st_gmove(H, s, a, H->logv[H->logn], H->logf[H->logn]); }
         if (s->cost >= start) break;
     }
@@ -1161,7 +1135,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     if (H->capped) return;
     int n = g->n, pool = k == 2 && n <= 2 * H->cmin ? H->pool : 0;
     int *ord = malloc(sizeof(int) * n), *cur = malloc(sizeof(int) * n);
-    long bc = LONG_MAX;
+    Rank best = {2, 0};
     double t0 = H->pend ? cpu_now() : 0;
     GA ga = {NULL, NULL};
     if (pool) ga_make(g, &ga);
@@ -1169,18 +1143,16 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         grow(H, g, t % H->starts, lmax, cur, &ga);
         if (H->capped) break;   // past the run's end: the start not made
         St s;
-        if (ga.oth) {   // the counters only where restore reads them; fm2_graph leaves them stale, unread below
-            st_ginit(&s, g, 2, cur, lmax);
-            st_limit(&s, lmax);
-            if (s.over) { st_recount(&s); restore(H, &s, lmax); }
-            if (H->idle) fm2_graph(H, &s, H->idle, &ga);
-        } else {
-            st_init(&s, g, 2, cur, lmax);
-            restore(H, &s, lmax);
-            if (H->idle) fm2(H, &s, H->idle);
+        st_blocks(&s, g, 2, cur, lmax);
+        if (ga.oth && !s.over) {   // the cut alone suffices on a graph needing no repair
+            s.phi = NULL; s.mask = NULL;
+            for (int e = 0; e < g->m; e++) s.cost += g->ew[e] * (cur[g->pins[g->eptr[e]]] != cur[g->pins[g->eptr[e] + 1]]);
+        } else { st_nets(&s); restore(H, &s, lmax); }
+        if (H->idle) {
+            if (ga.oth) fm2_graph(H, &s, H->idle, &ga);
+            else fm2(H, &s, H->idle);
         }
-        long c = s.over ? LONG_MAX - 1 : s.cost;
-        if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
+        if (inc_better(st_rank(&s), best, 0)) { best = st_rank(&s); memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
     for (int t = 0; !pool && t < H->tries && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
@@ -1205,8 +1177,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         anneal(H, &s, H->isweeps, H->b0 * 0.25, H->b1);
         restore(H, &s, lmax);
         if (H->idle) cold(H, &s, H->idle);
-        long c = s.over ? LONG_MAX - 1 : s.cost;
-        if (c < bc) { bc = c; memcpy(part, s.part, sizeof(int) * n); }
+        if (inc_better(st_rank(&s), best, 0)) { best = st_rank(&s); memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
     free(ord); free(cur); ga_free(&ga);
@@ -1386,7 +1357,7 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
                 }
             }
             long hv = hp_over(s, a, b, wa + d, wb - d);
-            if (wa + d <= ba && wb - d <= bb && hv < bv) { bv = hv; bp = no; memcpy(bord, ord, sizeof(int) * no); }
+            if (inc_lower(wa + d <= ba && wb - d <= bb, hv, &bv)) { bp = no; memcpy(bord, ord, sizeof(int) * no); }
         }
     }
     int fit = bv < LONG_MAX && !H->capped;   // past the run's end: no split
@@ -1519,6 +1490,20 @@ typedef struct { int *rid, *nid, *q, *list, *vis, vst, *rp, *ro; char *hf; int *
 // a region's network kept for piercing (in H->P): its region nodes (R, 0 none), nodes (the source and the sink last),
 // the current split's cut in it, the region's vertices and their distances from the cut
 typedef struct { int R, N; int64_t c0; int *list, *dist; } PSnap;
+
+// mbc has already checked the pair's bounds. Only an ordinary cut uses balance on a cost tie.
+static int flow_keep(Hyp *H, St *s, int a, int b, int R, const int *list, const int *lev, int balance) {
+    long before = s->cost, heavy = hp_over(s, a, b, s->bw[a], s->bw[b]);
+    H->logn = 0;
+    for (int i = 0; i < R && !H->capped; i++) {
+        int v = list[i], to = lev[i] == 1 ? a : b;
+        if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
+    }
+    int lighter = balance && hp_over(s, a, b, s->bw[a], s->bw[b]) < heavy;
+    if (inc_better((Rank){0, s->cost}, (Rank){0, before}, lighter)) return s->cost != before;
+    log_undo(H, s);
+    return -1;
+}
 
 // the alpha steps of flow refinement of one pair of blocks (a, b) whose nets cut: a region of a's and b's vertices
 // grown by breadth-first search from the pair's cut nets, each side at most what the other block may take under
@@ -1672,7 +1657,6 @@ static int flow_halves(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB
             for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
             return -1;
         }
-        long wa = s->bw[a], wb = s->bw[b];
         int which = F->cut && mbc(H, F, N, snk, R, list, s, a, b);
         if (!which && F->cut && H->pierce && al == H->alpha) {   // the first region's network kept for piercing
             int64_t fl = 0;
@@ -1683,22 +1667,10 @@ static int flow_halves(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB
                 memcpy(ps->list, list, sizeof(int) * R); memcpy(ps->dist, B->dist, sizeof(int) * R);
             }
         }
-        int done = 0, kept = 0;
-        if (which) {
-            long before = s->cost;
-            H->logn = 0;
-            for (int i = 0; i < R && !H->capped; i++) {
-                int v = list[i], to = F->lev[i] == 1 ? a : b;
-                if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
-            }
-            long hb = hp_over(s, a, b, wa, wb), ha = hp_over(s, a, b, s->bw[a], s->bw[b]);
-            if (s->cost < before) done = 1;
-            else if (s->cost > before || ha >= hb) while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
-            else kept = H->logn > 0;
-        }
         for (int i = 0; i < R; i++) rid[list[i]] = -1;
         for (int i = 0; i < nn; i++) nid[nets[i]] = -1;
-        if (which || !F->cut) return done ? 1 : kept ? 0 : -1;
+        if (which) return flow_keep(H, s, a, b, R, list, F->lev, 1);
+        if (!F->cut) return -1;
     }
     return -1;
 }
@@ -1711,16 +1683,8 @@ static int flow_pair(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB *
     int r = flow_halves(H, s, a, b, seeds, ns, B, &ps);
     if (ps.R && r < 0 && !H->capped && !hp_late_now(H)) {
         int R = ps.R, N = ps.N;
-        if (pierce(H, N, N - 2, N - 1, R, ps.list, ps.dist, s, a, b, ps.c0)) {
-            long before = s->cost;
-            H->logn = 0;
-            for (int i = 0; i < R && !H->capped; i++) {
-                int v = ps.list[i], to = H->P.lev[i] == 1 ? a : b;
-                if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
-            }
-            if (s->cost < before) r = 1;
-            else while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
-        }
+        if (pierce(H, N, N - 2, N - 1, R, ps.list, ps.dist, s, a, b, ps.c0))
+            r = flow_keep(H, s, a, b, R, ps.list, H->P.lev, 0);
     }
     free(ps.list);
     return r > 0;
@@ -1953,16 +1917,15 @@ static void nl_move(Hyp *H, St *s, NL *X, int u, int to) {
 // after the lowest are undone
 static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc) {
     HG *g = s->g;
-    long hn = 0, bestc = s->over ? LONG_MAX : s->cost;
+    long hn = 0;
     int sid = ++X->stamp, to;
-    H->logn = 0;
+    log_start(H, s);
     int us[2] = {u0, u1};
     for (int i = 0; i < 2; i++) {
         long gn = nl_best(H, s, X, us[i], s->lmax, &to);
         if (to >= 0) heap_push(h, &hn, hc, (HE){gn, us[i], to});
     }
-    int since = 0;
-    while (hn > 0 && since < idle && !hp_late(H)) {
+    while (hn > 0 && H->logn < idle && !hp_late(H)) {
         HE x = heap_pop(*h, &hn);
         if (X->bar[x.v] == sid) continue;
         long gn = nl_best(H, s, X, x.v, s->lmax, &to);
@@ -1973,8 +1936,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         nl_move(H, s, X, x.v, to);
         if (H->capped) break;   // the move refused at the run's end: not made
         X->bar[x.v] = sid;
-        since++;
-        if (!s->over && s->cost < bestc) { bestc = s->cost; H->logn = 0; since = 0; }
+        log_check(H, s);
         int mid = ++X->stamp, nt = X->nmt;   // the moved unit's nets, with its pins on each
         for (int t = 0; t < nt; t++) {
             int e = X->mt[t], ce = X->mn[t];
@@ -1992,7 +1954,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         }
         if (H->capped) break;
     }
-    if (bestc < LONG_MAX)
+    if (H->logbest < LONG_MAX)
         while (H->logn > 0 && !H->capped) { H->logn--; nl_move(H, s, X, H->logv[H->logn], H->logf[H->logn]); }
 }
 
@@ -2002,8 +1964,6 @@ static void level1(Hyp *H, HG **lv, int **maps, int l, St *s, double end) {
     nlevel(H, lv + l, maps + l, 1, s, H->k, H->lslack, 0);
     if (H->flow && !(end && cpu_now() > end)) flows(H, s);
 }
-
-static long st_cost(const St *s) { return s->over ? LONG_MAX : s->cost; }
 
 // a beam at k <= HP_BEAMK from the coarsest's partition in *s (made in tip seconds): the levels down to 1 taken one at
 // a time by up to HP_BEAM partitions while HP_BEAMM times every one's next level and one's rest of the levels, at the
@@ -2038,7 +1998,7 @@ static int beam(Hyp *H, HG **lv, int **maps, int L, St *s, double tip, double en
         }
         if (H->capped) { while (n > 1) st_free(b + --n); break; }   // past the run's end: the first left, at its level
         for (int i = 1; i < n; i++)
-            for (int j = i; j > 0 && st_cost(b + j) < st_cost(b + j - 1); j--) { St x = b[j]; b[j] = b[j - 1]; b[j - 1] = x; }
+            for (int j = i; j > 0 && inc_better(st_rank(b + j), st_rank(b + j - 1), 0); j--) { St x = b[j]; b[j] = b[j - 1]; b[j - 1] = x; }
         for (int i = n - 1; i > 0; i--) {
             int d = 0;
             for (int j = 0; j < i && !d; j++) {
@@ -2296,7 +2256,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
             int won = 0;   // made (not past the run's end) and lower
             if (!H->capped) {
                 st_init(&sw, lw[Lw], k, pw, H->lslack);
-                won = st_cost(&sw) < st_cost(&s);
+                won = inc_better(st_rank(&sw), st_rank(&s), 0);
                 if (!won) st_free(&sw);
             }
             if (won) {
@@ -2387,13 +2347,11 @@ void pfa_hp_books(void *h, int64_t *out) {
     out[6] = H->flows; out[7] = H->flow_falls;
 }
 
-static int keep(Hyp *H, int *x, long c) {
-    if (c < H->bc || (c == H->bc && c < LONG_MAX)) {
-        int fell = c < H->bc;
-        memcpy(H->best, x, sizeof(int) * H->g0.n); H->bc = c;
-        return fell;
-    }
-    return 0;
+// A cycle refreshes the partition on a tie. Only a strict gain earns another V-cycle.
+static int keep(Hyp *H, const int *x, long c, int refresh) {
+    int fell = inc_lower(c != LONG_MAX, c, &H->bc);
+    if (fell || (refresh && c != LONG_MAX && c == H->bc)) memcpy(H->best, x, sizeof(int) * H->g0.n);
+    return fell;
 }
 
 // cycles until left work is spent or hp_quit: a V-cycle from the walk's best after a cycle that lowered it, else (and
@@ -2412,9 +2370,9 @@ long pfa_hp_slice(void *h, long left) {
                   && (!H->cpu_end || cpu_now() + H->tf <= H->cpu_end);
         if (!H->fell || two) {
             double t = cpu_now();
-            H->fell = keep(H, x, cycle(H, NULL, NULL, x));
+            H->fell = keep(H, x, cycle(H, NULL, NULL, x), 1);
             H->tf = cpu_now() - t;
-        } else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x)); H->vfalls += H->fell; }
+        } else { H->vcycles++; H->fell = keep(H, x, cycle(H, H->best, NULL, x), 1); H->vfalls += H->fell; }
         if (H->work == before) break;   // let the loop detect a stall when no nets charge work
     }
     free(x);
@@ -2435,7 +2393,7 @@ int pfa_hp_fold(void *h, const int *other, long oc) {
     H->end = cap_open(H->work);
     if (oc < H->bc) { a = other; b = H->best; }
     H->folds++;
-    int fell = keep(H, x, cycle(H, a, b, x));
+    int fell = keep(H, x, cycle(H, a, b, x), 1);
     H->fold_falls += fell;
     free(x);
     H->end = LONG_MAX; H->capped = 0;
@@ -2443,12 +2401,7 @@ int pfa_hp_fold(void *h, const int *other, long oc) {
     return 1;
 }
 
-int pfa_hp_take(void *h, const int *x, long c) {
-    Hyp *H = h;
-    if (c >= H->bc) return 0;
-    memcpy(H->best, x, sizeof(int) * H->g0.n); H->bc = c;
-    return 1;
-}
+int pfa_hp_take(void *h, const int *x, long c) { return keep(h, x, c, 0); }
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 every level but the coarsest; alpha the largest region's scale; at most rounds

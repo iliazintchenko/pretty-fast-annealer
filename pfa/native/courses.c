@@ -243,9 +243,9 @@ static int cs_fits(CS *S, int i, int t, int r, int skip) {
 }
 
 static void cs_keep(void *h) {
-    CS *S = h; long b0 = S->c.beste;
-    tc_keep(&S->c, 1, cs_energy(S));
-    if (S->ns && S->c.beste < b0) { memcpy(S->bscl, S->scl, sizeof(int) * S->stoff[S->ns]); S->c.work += S->stoff[S->ns] / 64; }
+    CS *S = h;
+    if (!tc_record(&S->c, (Rank){S->c.nun || S->nhard, cs_energy(S)}) || !S->ns) return;
+    memcpy(S->bscl, S->scl, sizeof(int) * S->stoff[S->ns]); S->c.work += S->stoff[S->ns] / 64;
 }
 
 static void cs_half(CS *S, int a, int b, int d) {   // the count of pair (a, b) on a's side changed by d
@@ -467,8 +467,7 @@ static int cs_gmove(CS *S, int i) {
         if (rj == -1) { tc_undo(&S->c); return 1; }
         tc_put_log(&S->c, j, tj, rj < 0 ? -1 : rj);
     }
-    if (tc_accept(&S->c, cs_price(S, dec) - e0)) { S->c.accepted++; cs_keep(S); }
-    else tc_undo(&S->c);
+    tc_offer(&S->c, cs_price(S, dec) - e0);
     return 1;
 }
 
@@ -506,8 +505,7 @@ static void cs_move(void *h) {
         if (rj < 0) { tc_undo(&S->c); return; }
         tc_put_log(&S->c, j, tj, rj);
     }
-    if (tc_accept(&S->c, cs_price(S, dec) - e0)) { S->c.accepted++; cs_keep(S); }
-    else tc_undo(&S->c);
+    tc_offer(&S->c, cs_price(S, dec) - e0);
 }
 
 // a class takes a drawn time in its room; the one class in its way there takes the class's old time when it has it
@@ -534,8 +532,7 @@ static void cs_swap(void *h) {
     tc_put_log(&S->c, i, t2, r);
     if (!cs_fits(S, j, tj, rj, -1)) { tc_undo(&S->c); return; }
     tc_put_log(&S->c, j, tj, rj);
-    if (tc_accept(&S->c, cs_price(S, dec) - e0)) { S->c.accepted++; cs_keep(S); }
-    else tc_undo(&S->c);
+    tc_offer(&S->c, cs_price(S, dec) - e0);
 }
 
 // First try free rooms at sampled times. On failure, repair considers every non-tabu time
@@ -929,7 +926,7 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
     }
     for (int k = 0; k < n && ((k & 63) || !tc_late()); k++) cs_place(S, ord[k], 0);   // to the deadline
     free(ord);
-    S->c.beste = CS_U * (n + 1);
+    S->c.partial = 1; S->c.beste = CS_U * (n + 1);
     cs_eject(S, 200L * n);
     cs_keep(S);
     return S;
@@ -952,7 +949,7 @@ void pfa_cs_load(void *h, const int *T, const int *Rm) {
     CS *S = h;
     cs_set(S, T, Rm);
     cs_eject(S, 200L * S->n);
-    S->c.beste = CS_U * (S->n + 2);
+    S->c.partial = 1; S->c.beste = CS_U * (S->n + 2);
     cs_keep(S);
 }
 

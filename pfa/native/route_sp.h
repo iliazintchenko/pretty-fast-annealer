@@ -107,7 +107,6 @@
 #define route_elim RS_(route_elim)
 #define route_gfold RS_(route_gfold)
 #define route_srex RS_(route_srex)
-#define route_rate RS_(route_rate)
 #define route_steer RS_(route_steer)
 #define route_angles RS_(route_angles)
 #define route_mix RS_(route_mix)

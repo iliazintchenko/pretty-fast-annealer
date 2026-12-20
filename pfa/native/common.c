@@ -1,7 +1,8 @@
-// The generator and the clock every class shares, once (included by each file that uses them).
+// Shared generator, incumbents and clocks, once (included by each file that uses them).
 #ifndef PFA_COMMON_C
 #define PFA_COMMON_C
 #include <limits.h>
+#include <math.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <time.h>
@@ -20,6 +21,38 @@ static inline uint64_t split_next(uint64_t *s) {
 static inline double rng_unit(uint64_t *s) { return (rng_next(s) >> 11) * (1.0 / 9007199254740992.0); }   // in [0, 1)
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
+
+// Minimise hard violations (zero feasible), then an exact objective. Supply the secondary
+// preference on ties in its own units and precision, e.g. signed slack or travel with a tolerance.
+typedef struct { long hard, primary; } Rank;
+static inline int inc_better(Rank x, Rank best, int wins_tie) {
+    if (x.hard != best.hard) return x.hard < best.hard;
+    return x.primary != best.primary ? x.primary < best.primary : wins_tie;
+}
+
+// A pool evaluated in Python. Equal records retain the earlier member.
+int pfa_inc_best(int n, const int *hard, const int64_t *primary, const double *secondary) {
+    if (n <= 0) return -1;
+    int b = 0;
+    for (int i = 1; i < n; i++)
+        if (inc_better((Rank){hard[i], primary[i]}, (Rank){hard[b], primary[b]}, secondary[i] < secondary[b])) b = i;
+    return b;
+}
+
+// A feasible-only record with no secondary. The caller saves the state on a strict improvement.
+static inline int inc_lower(int feasible, long value, long *best) {
+    if (!inc_better((Rank){!feasible, value}, (Rank){0, *best}, 0)) return 0;
+    *best = value;
+    return 1;
+}
+
+// Steer each move penalty by its own feasible share and bounds, independently of the saved rank.
+static inline double inc_steer(double price, double share, double target, double lo, double hi) {
+    if (share < target - 0.05) return fmin(price * 1.2, hi);
+    if (share > target + 0.05) return fmax(price * 0.85, lo);
+    return price;
+}
+
 // The work clocks' unit: memory traffic in sixteenths of a 64-byte line. A value read or written in the order of an
 // array is its part of a line (MEM_SEQ for 4 bytes, MEM_SEQ8 for 8), a value at a computed index is a whole line
 // (MEM_LINE).
