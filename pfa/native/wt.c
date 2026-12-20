@@ -45,6 +45,7 @@ typedef struct {
     int ln[17], lc[17];      // their counts and capacities
     long learn;              // the walk's kicks before the thresholds are set (the RVND prices every move until then)
     int learned;             // the thresholds are set
+    int started;             // the walk's first descent is made (its best is set)
     double quant;            // a threshold: this quantile of the learned variations
     int64_t *shared;         // the run's thresholds (17) and whether set ([17]): the first walk to learn sets them, the
                              // later walks take them
@@ -266,10 +267,13 @@ static void wt_learned(Wt *W) {
 // a candidate again; it ends when none gains. A move is priced only when its setup variation is at most its
 // neighbourhood's threshold; until the walk's learn kicks the thresholds are off and the applied moves' variations are
 // kept, then each threshold is their quant quantile; a walk opened after the run's first has learned takes its
-// thresholds and does not learn.
+// thresholds and does not learn. Once the thresholds are set, a descent that ends below the walk's best (or makes its
+// first) goes on with every move priced (the filter checked where a new best would be kept), and a neighbourhood whose
+// move then gains past its threshold has the threshold raised to that move's variation.
 static void wt_vnd(Perm *P, int *seq, long *c) {
     Wt *W = (Wt *)P;
-    int n = P->n, L = W->lmax < n - 1 ? W->lmax : n - 1, nv = L + 1, left = nv, fresh = 0;
+    int n = P->n, L = W->lmax < n - 1 ? W->lmax : n - 1, nv = L + 1, fresh = 0, first = !W->started;
+    W->started = 1;
     if (!W->learned && W->shared[17]) {   // a walk before this one has learned: its thresholds
         for (int v = 0; v < 17; v++) W->thr[v] = W->shared[v];
         W->learned = 1;
@@ -279,55 +283,60 @@ static void wt_vnd(Perm *P, int *seq, long *c) {
         for (int v = 0; v < 17; v++) W->shared[v] = W->thr[v];
         W->shared[17] = 1;
     }
-    for (int v = 0; v < nv; v++) W->nb[v] = v;
-    while (left && *c > 0) {
-        if (perm_late(P)) return;
-        if (!fresh) {
-            wt_scan(W, seq, n); wt_wsuf(W, seq, n); wt_late(W, seq);
-            if (P->capped) return;
-            fresh = 1;
-        }
-        int q = rng_below(&P->rng, left), v = W->nb[q], bi = -1, bj = 0, bk = 0;
-        long best = 0, bsv = 0, thr = W->learned ? W->thr[v] : LONG_MAX;
-        long moves = v ? (long)(n - v) * (n - v + 1) : (long)n * (n - 1) / 2;
-        if (!perm_fits(P, moves)) return;
-        P->work += moves;
+    for (int open = 0;; open = 1) {   // open: every move priced
+        int left = nv;
+        for (int v = 0; v < nv; v++) W->nb[v] = v;
+        while (left && *c > 0) {
+            if (perm_late(P)) return;
+            if (!fresh) {
+                wt_scan(W, seq, n); wt_wsuf(W, seq, n); wt_late(W, seq);
+                if (P->capped) return;
+                fresh = 1;
+            }
+            int q = rng_below(&P->rng, left), v = W->nb[q], bi = -1, bj = 0, bk = 0;
+            long best = 0, bsv = 0, thr = W->learned && !open ? W->thr[v] : LONG_MAX;
+            long moves = v ? (long)(n - v) * (n - v + 1) : (long)n * (n - 1) / 2;
+            if (!perm_fits(P, moves)) return;
+            P->work += moves;
 #define WT_TRY(lo, hi, k) do {                                                  \
-            long sv = wt_sv(W, seq, lo, hi, k);                                    \
-            if (sv > thr) break;                                                   \
-            long d = wt_price(W, seq, lo, hi, k, best);                            \
-            if (P->capped) return;                                                 \
-            if (d < best) { best = d; bi = lo; bj = hi; bk = k; bsv = sv; }        \
-        } while (0)
-        if (!v) {
-            for (int i = 0; i < n - 1; i++) for (int j = i + 1; j < n; j++) WT_TRY(i, j, 0);
-        } else {   // the run at i .. i + v - 1 put after position j, or before it
-            for (int i = 0; i + v < n; i++) for (int j = i + v; j < n; j++) WT_TRY(i, j, 2 * v - 1);
-            for (int i = 1; i + v <= n; i++) for (int j = 0; j < i; j++) WT_TRY(j, i + v - 1, 2 * v);
-        }
+                long sv = wt_sv(W, seq, lo, hi, k);                                \
+                if (sv > thr) break;                                               \
+                long d = wt_price(W, seq, lo, hi, k, best);                        \
+                if (P->capped) return;                                             \
+                if (d < best) { best = d; bi = lo; bj = hi; bk = k; bsv = sv; }    \
+            } while (0)
+            if (!v) {
+                for (int i = 0; i < n - 1; i++) for (int j = i + 1; j < n; j++) WT_TRY(i, j, 0);
+            } else {   // the run at i .. i + v - 1 put after position j, or before it
+                for (int i = 0; i + v < n; i++) for (int j = i + v; j < n; j++) WT_TRY(i, j, 2 * v - 1);
+                for (int i = 1; i + v <= n; i++) for (int j = 0; j < i; j++) WT_TRY(j, i + v - 1, 2 * v);
+            }
 #undef WT_TRY
-        if (bi < 0) { W->nb[q] = W->nb[--left]; continue; }
-        if (!W->learned) {
-            if (W->ln[v] == W->lc[v]) {
-                W->lc[v] = W->lc[v] ? 2 * W->lc[v] : 64;
-                W->lv[v] = realloc(W->lv[v], sizeof(long) * W->lc[v]);
+            if (bi < 0) { W->nb[q] = W->nb[--left]; continue; }
+            if (!W->learned) {
+                if (W->ln[v] == W->lc[v]) {
+                    W->lc[v] = W->lc[v] ? 2 * W->lc[v] : 64;
+                    W->lv[v] = realloc(W->lv[v], sizeof(long) * W->lc[v]);
+                }
+                W->lv[v][W->ln[v]++] = bsv;
             }
-            W->lv[v][W->ln[v]++] = bsv;
-        }
-        perm_block(seq, bi, bj, bk);
-        *c += best;
-        fresh = 0;
+            if (open && bsv > W->thr[v]) W->thr[v] = bsv;   // a gain the threshold had hidden
+            perm_block(seq, bi, bj, bk);
+            *c += best;
+            fresh = 0;
 #ifdef WT_CHECK
-        {
-            long t = 0, e = 0;
-            for (int u = 0; u < n; u++) {
-                t += wt_set(W, u ? seq[u - 1] : -1, seq[u]) + W->p[seq[u]]; e += wt_tard(W, seq[u], t);
+            {
+                long t = 0, e = 0;
+                for (int u = 0; u < n; u++) {
+                    t += wt_set(W, u ? seq[u - 1] : -1, seq[u]) + W->p[seq[u]]; e += wt_tard(W, seq[u], t);
+                }
+                if (e != *c) { fprintf(stderr, "wt_vnd: cost %ld, kept %ld (v %d kind %d)\n", e, *c, v, bk); abort(); }
             }
-            if (e != *c) { fprintf(stderr, "wt_vnd: cost %ld, kept %ld (v %d kind %d)\n", e, *c, v, bk); abort(); }
-        }
 #endif
-        left = nv;
-        for (int u = 0; u < nv; u++) W->nb[u] = u;
+            left = nv;
+            for (int u = 0; u < nv; u++) W->nb[u] = u;
+        }
+        if (open || !W->learned || (!first && *c >= P->bc) || *c <= 0) return;
     }
 }
 

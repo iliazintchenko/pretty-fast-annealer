@@ -1,5 +1,6 @@
 """wtardiness()'s tests: optima on small random instances (by a shortest path over job subsets without setups, by
-enumeration with setups and first setups), determinism for a seed and a budget, the target, validation, a cost above
+enumeration with setups and first setups), determinism for a seed and a budget, the target, with setups a run the
+strictest move filter does not trap, validation, a cost above
 2^53 exact. Every returned order's cost is recomputed here.
 Usage: PYTHONPATH=. python tests/test_wtardiness.py"""
 from unittest.mock import patch
@@ -7,6 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 import pfa
+import pfa._anneal.scheduling as sch
 
 
 def cost(p, w, d, s, f, order):
@@ -67,6 +69,22 @@ for st in (None, s):
     c3, _ = pfa.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6)
     assert c3 <= c1 + 10**6
 print("determinism, books and the target")
+
+# with setups the descent's learned filter cannot trap the run: thresholds at the least learned setup change
+# (WT_QUANT 0: nearly every move filtered out) on an instance of n 60, tau 0.3, R 0.25, eta 0.75; a filtered
+# descent below the walk's best goes on with every move priced and loosens the filter where it hid a gain, so the run
+# still falls after the learning kicks (a filter that is never checked ends at 684 and 770, the default filter 170-180)
+r = np.random.default_rng(228003)
+n = 60
+p = r.integers(50, 151, n); w = r.integers(0, 11, n)
+d = np.where(r.random(n) < 0.3, r.integers(3858, 5146, n), r.integers(5145, 5697, n))
+S = r.integers(0, 151, (n + 1, n))
+with patch.object(sch, "WT_QUANT", 0.0):
+    for seed in (2, 3):
+        c, o = pfa.wtardiness(p, w, d, setups=S[:n], first=S[n], num_steps=300_000_000, seed=seed)
+        assert c == cost(p, w, d, S[:n], S[n], o)
+        assert c < 400, f"seed {seed}: {c} under the strictest filter"
+print("with setups, the strictest filter does not trap the run")
 
 for bad in (dict(p=[1], w=[1], d=[1]), dict(p=[1, -1], w=[1, 1], d=[1, 1]), dict(p=[1, 2], w=[1], d=[1, 1]),
             dict(p=[1.5, 2], w=[1, 1], d=[1, 1])):

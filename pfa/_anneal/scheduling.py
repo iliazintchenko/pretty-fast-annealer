@@ -1443,7 +1443,9 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     lateness sorted with running sums of weight and weighted lateness (after Ergun and Orlin); it is priced only when
     its setup change, read in O(1) from the arcs it cuts and makes, is at most its neighbourhood's threshold: the
     WT_QUANT quantile of the setup changes of the moves the neighbourhood applied over the first walk's first
-    WT_LEARN x n kicks (until then every move is priced; the walks opened later take those thresholds). The kick takes WT_D jobs out at random
+    WT_LEARN x n kicks (until then every move is priced; the walks opened later take those thresholds); a filtered
+    descent that ends below its walk's best goes on with every move priced, and a neighbourhood whose move then gains
+    past its threshold has the threshold raised to that move's setup change. The kick takes WT_D jobs out at random
     and puts them back at their best positions, then the descent; without setups or release dates the order is then
     crossed with the walk's best by parts (cut where both orders' first t jobs are one set, each part from the order
     whose part costs less: a partition crossover), taken with a descent when it lowers that best; accepted at a
