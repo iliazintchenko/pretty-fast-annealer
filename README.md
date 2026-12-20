@@ -634,7 +634,8 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
   of the CPU limit early for it.
 - `pfa.dfvs(n, arcs, *, target=None)` and `pfa.fvs(n, edges, *, target=None)` return the number and sorted
   indices of vertices removed to leave a directed acyclic graph or an undirected forest, respectively.
-  The undirected version accepts multigraphs.
+  The undirected version accepts multigraphs. Its odd lanes start each annealing cycle from
+  belief-propagation-guided decimation (Zhou 2013) at re-weighting `FVS_X` (12).
 - `pfa.fas(n, arcs, weights=None, *, target=None)` returns the weight and sorted indices of arcs removed
   to break all cycles. Positive integer weights default to one. Reduction and search both check the
   CPU limit. Kicks move up to `FAS_D` (8) items and region moves reorder `FAS_W` (60) consecutive items.

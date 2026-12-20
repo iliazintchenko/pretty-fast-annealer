@@ -1,6 +1,6 @@
 """fvs()'s tests: optima by enumeration on small random multigraphs (with self-loops and repeated edges), named graphs
 (cycles, cliques, a wheel, a grid, a Petersen graph), a graph the reductions solve alone, determinism for a seed and a
-budget, the target, validation. Every returned set is checked here to leave a forest.
+budget, the target, the decimating lanes, validation. Every returned set is checked here to leave a forest.
 Usage: PYTHONPATH=. python tests/test_fvs.py"""
 import itertools
 
@@ -90,6 +90,11 @@ assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 check(n, E.tolist(), *x)
 s, out = pfa.fvs(n, E, num_steps=10**12, seed=3, target=n)
 check(n, E.tolist(), s, out)
+b = {}   # lanes open: the odd ones decimate, the even ones do not
+s, out = pfa.fvs(n, E, num_steps=400_000_000, seed=3, books=b)
+check(n, E.tolist(), s, out)
+assert s <= x[0] and len(b["walks"]) > 1, (s, x[0], b["walks"])
+assert all((w["decimations"] > 0) == (k % 2 == 1) for k, w in enumerate(b["walks"])), b["walks"]
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int)),
                    (3, np.ones((2, 3), dtype=int)), (3, np.ones((2, 2)))):
     try:

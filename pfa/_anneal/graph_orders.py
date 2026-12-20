@@ -729,8 +729,10 @@ class _FasOrder(_Order):
 FVS_T0 = 0.6            # the annealing's first temperature
 FVS_ALPHA = 0.99        # the temperature's factor after each stage
 FVS_STAGE = 5.0         # moves in a stage, per vertex
-FVS_FAIL = 50           # stages without a smaller best, then the walk goes back to its best and reheats
+FVS_FAIL = 50           # stages without a size below the cycle's smallest, then a new cycle
 FVS_UNIT = 2e7          # counted work (edges read, parents walked) in the loop's nominal second
+FVS_X = 12.0            # the decimation's re-weighting (Zhou's value for random graphs)
+FVS_TB = 0.0            # the temperature of a decimating walk's cycle after its decimation (0: no move grows the set)
 
 
 @_clocked
@@ -744,15 +746,18 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     are capped at 2. The search on what is left keeps the vertices outside the set as rooted trees: a move takes a
     vertex of the set into the forest as a new root, keeps one of its forest neighbours per tree (re-rooted below it)
     and sends the others, and any joined to it by two edges, to the set; the change of size is their count less one,
-    accepted at a temperature (FVS_T0, lowered by FVS_ALPHA after each stage of FVS_STAGE moves a vertex). After
-    FVS_FAIL stages without a smaller best the walk goes back to its best and reheats. Fresh walks (own
-    seeds) open as lanes of the loop.
+    accepted at a temperature (FVS_T0, lowered by FVS_ALPHA after each stage of FVS_STAGE moves a vertex). A cycle
+    ends after FVS_FAIL stages without a size below its own smallest; the next starts from an empty forest at FVS_T0
+    (SALS's runs, Qin and Zhou 2014, import). Fresh walks (own seeds) open as lanes of the loop; those of odd lanes
+    start each cycle from belief-propagation-guided decimation (Zhou 2013, the authors' FVSbpdV01 rules, import:
+    re-weighting FVS_X, 1 % of the active vertices of largest empty probability to the set per round, the leaves
+    peeled to the forest) and walk from its forest at FVS_TB.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best size
     reaches it. Returns (size, vertices): the set, sorted, checked to leave a forest.
     books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (moves, accepted,
-    restarts, work per walk), "reduced" (vertices and edges left for the search) and "forced" (vertices put in the
-    set by reductions).
+    restarts, work, decimations per walk), "reduced" (vertices and edges left for the search) and "forced" (vertices put
+    in the set by reductions).
     """
     A = np.asarray(edges)
     if A.size == 0:
@@ -794,15 +799,16 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
 
 class _FvsSubset(_Subset):
     """fvs()'s pricer (run()'s subset form): fvs.c's walk on the N vertices the reductions leave (the set's vertices
-    out of a forest of rooted trees, annealed), the cost the set's size."""
-    pre, take, keys = "fvs", True, ("moves", "accepted", "restarts", "work")
+    out of a forest of rooted trees, annealed; decimating in odd lanes), the cost the set's size."""
+    pre, take, keys = "fvs", True, ("moves", "accepted", "restarts", "work", "decimations")
 
     def __init__(self, N, off, adj):
         self.unit = FVS_UNIT
         self.n, self.off, self.adj = N, off, adj
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
-        return _lib.pfa_fvs_new(self.n, self.off, self.adj, seed, FVS_T0, FVS_ALPHA, FVS_STAGE, FVS_FAIL)
+        return _lib.pfa_fvs_new(self.n, self.off, self.adj, seed, FVS_T0, FVS_ALPHA, FVS_STAGE, FVS_FAIL, k % 2,
+                                FVS_X, FVS_TB)
 
     def cost(self, x):
         return int(x.sum())

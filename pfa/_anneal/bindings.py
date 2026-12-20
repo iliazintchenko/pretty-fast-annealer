@@ -786,8 +786,9 @@ _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I], 
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _D, _i32, _i32, _i32], _I),
       ("acyclic", [_I, _i32, _i32, _i32], _I))
-# undirected feedback vertex set (fvs.c): reductions, a forest check, walks of annealing over a rooted forest
-_bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+# undirected feedback vertex set (fvs.c): reductions, a forest check, walks of annealing over a rooted forest (and of
+# belief-propagation-guided decimation)
+_bind("fvs", ("new", [_I, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _I, _I, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _i32, _i32, _i32], _I),
       ("forest", [_I, _I, _i32, _i32, _i32], _I))
 # single-machine weighted tardiness (wt.c on perm.c): a walk of the insertion descent and dynasearch (with setups: the

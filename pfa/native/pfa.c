@@ -89,7 +89,8 @@
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
 //   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, pfa_dfvs_*()
 //   fas.c                  feedback arc set: sparse insertion over a keyed order, windows on lop.c, pfa_fas_*()
-//   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, pfa_fvs_*()
+//   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, BP-guided
+//                          decimation, pfa_fvs_*()
 //   tdepth.c               treedepth: nested dissection with exact small parts, pfa_tdp_*(); its kernel, pfa_td_kernel()
 //   treewidth.c            treewidth: elimination orderings under the decision form, pfa_tw_*()
 //   twinwidth.c            twin-width: greedy contraction sequences under the decision form, pfa_twin_*()
