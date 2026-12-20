@@ -22,4 +22,13 @@ for steps in (1, 2, 50):
     print("tsptw", steps, t, priced(t))
     assert priced(t) == (103.0, 0.0), (steps, t, priced(t))   # the shortest tour without warp (the other: 202)
 
+# Two successive moves each shorten the tour at just 0.75e-9 more lateness.
+C = np.array([[0, 1, 1, 100], [1, 0, 100, 10], [100, 1, 0, 1], [10, 7.5e-10, 7.5e-10, 0]])
+W = np.array([[0, 500], [0, 1.99999999925], [0, 500], [0, 500]])
+for steps in (1, 2, 50):
+    books = {}
+    t = pfa.tsptw(C, W, num_steps=steps, books=books)
+    length, late = priced(t)
+    assert late == 0 and length <= 112 and books["record"]["feasible"], (steps, t, length, late)
+
 print("ok: every test passed")

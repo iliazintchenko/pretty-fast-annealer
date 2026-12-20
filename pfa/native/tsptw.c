@@ -45,6 +45,7 @@ static int tw_late(Tw *T) {   // past the deadline (sticky); the clock read once
 static inline Seg tw_city(const Tw *T, int c) { return sg_city(T->tw, c, c); }
 
 static inline int tw_better(double c1, double w1, double c0, double w0) {   // by time warp, then by length
+    if ((w1 == 0.0) != (w0 == 0.0)) return w1 == 0.0;
     return w1 < w0 - 1e-9 || (w1 <= w0 + 1e-9 && c1 < c0 - 1e-9);
 }
 
@@ -54,11 +55,20 @@ static void tw_sums(Tw *T) {
     const int n = T->n;
     int *t = T->t;
     T->P[0] = tw_city(T, t[0]); T->pc[0] = 0.0;
-    for (int i = 1; i <= n; i++) { T->P[i] = sg_join(T->P[i - 1], tw_city(T, t[i]), TW_D(t[i - 1], t[i])); T->pc[i] = T->pc[i - 1] + TW_D(t[i - 1], t[i]); }
+    // Check the incumbent by earliest arrival, as in _tsptw_kept. Segment sums can round differently.
+    double now = T->P[0].e, late = 0.0;
+    for (int i = 1; i <= n; i++) {
+        const Seg city = tw_city(T, t[i]);
+        const double d = TW_D(t[i - 1], t[i]);
+        T->P[i] = sg_join(T->P[i - 1], city, d); T->pc[i] = T->pc[i - 1] + d;
+        now = fmax(now + d, city.e);
+        if (now > city.l && !late) late = now - city.l;
+    }
     T->S[n] = tw_city(T, t[n]);
     for (int i = n - 1; i >= 0; i--) T->S[i] = sg_join(tw_city(T, t[i]), T->S[i + 1], TW_D(t[i], t[i + 1]));
     T->cost = T->pc[n]; T->warp = T->P[n].warp;
-    if (T->best && tw_better(T->cost, T->warp, T->bc, T->bw)) { T->bc = T->cost; T->bw = T->warp; memcpy(T->best, t, sizeof(int) * n); }
+    const double warp = late == 0.0 ? 0.0 : (T->warp > 0.0 ? T->warp : late);
+    if (T->best && tw_better(T->cost, warp, T->bc, T->bw)) { T->bc = T->cost; T->bw = warp; memcpy(T->best, t, sizeof(int) * n); }
 }
 
 // the or-opt scan's pricer (tour_or3.c's seg_oropt): the stretch crossed grows the prefix (forward) or the suffix

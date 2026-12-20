@@ -534,10 +534,10 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     work = ctypes.c_long(0)
     rng = np.random.default_rng(seed)
 
-    def ils(t, kicks, rng):   # the loop's energy: every tour without time warp (tsptw.c's 1e-9) below every tour with
+    def ils(t, kicks, rng):   # rank every tour meeting all windows ahead of any late one across pulls too
         _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, int(rng.integers(1, 2**63)),
                            t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
-        return res[0] + big * res[1] + (big if res[1] > 1e-9 else 0.0)
+        return res[0] + big * res[1] + (big if res[1] > 0.0 else 0.0)
 
     def walk(rng, best):   # from city 0: the best's next city (when given), or one of the three unplaced that can start soonest
         nxt = None
