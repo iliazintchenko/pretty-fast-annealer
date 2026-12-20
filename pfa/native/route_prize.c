@@ -178,8 +178,9 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
 // order the longest run of customers that fits in the limit and their windows (tw, from the depot's ready time),
 // then at most m disjoint runs of greatest total prize. Keep two rows of suffix scores and one decision bit per
 // vehicle and position. A new run consumes at least one customer, so nc vehicles suffice even for a larger fleet.
-static void pz_split(int nc, int m, const int *order, const double *D, const double *tw, const double *pzc, int *t,
-                     int *pos, int *jend, double *sc, double *f, unsigned char *take, unsigned char *in) {
+// Return the sum of the original scores in visiting order, as in the answer.
+static double pz_split(int nc, int m, const int *order, const double *D, const double *tw, const double *pzc, int *t,
+                       int *pos, int *jend, double *sc, double *f, unsigned char *take, unsigned char *in, const double *scores) {
     const double limit = tw[1];
     const long N1 = nc + 1;
 #define DT(a, b) D[(long)(a) * N1 + (b)]   // a, b: 0 the depot, a customer c at c + 1
@@ -212,16 +213,18 @@ static void pz_split(int nc, int m, const int *order, const double *D, const dou
         double *tmp = prev; prev = row; row = tmp;
     }
     int k = 0, r = 0;
+    double prize = 0.0;
     memset(in, 0, nc);
     for (int i = 0; i < L && r < rows;) {
         if (!(take[(long)(rows - 1 - r) * stride + (i >> 3)] & (1u << (i & 7)))) { i++; continue; }
         t[k++] = nc + 1 + r++;
         const int end = jend[i];
-        for (; i <= end; i++) { t[k++] = pos[i]; in[pos[i]] = 1; }
+        for (; i <= end; i++) { t[k++] = pos[i]; in[pos[i]] = 1; prize += scores[pos[i]]; }
     }
     for (; r < m; r++) t[k++] = nc + 1 + r;
     t[k++] = nc + 1 + m; t[k++] = nc;
     for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
+    return prize;
 }
 
 // `restarts` restarts of the loop for prizes, route()'s loop: a pool of P solutions (pool, plen, cnt persist; route
@@ -235,11 +238,12 @@ static void pz_split(int nc, int m, const int *order, const double *D, const dou
 // x, y: nc + 1 (the customers, then the depot); nn: nc x K candidates, nnw: the same with a row for the marker (the
 // walk's); D: (nc + 1)^2, the depot first (its row from the start, its column to the end); Dg: D with the marker last;
 // tw: (nc + 1) x 3, ready, due and service times, the depot first (its due time the limit); pzc: nc + 1 weighted
-// prizes, the marker's 0. Restarts stop at the route deadline (route_late). Returns the restarts after which
-// the best fell.
+// prizes, the marker's 0. Plain TOP keeps the best split across calls and its unweighted prize in st[3]
+// (initially 0). With windows, return each split of this pull for exact ranking in Python.
+// Restarts stop at the route deadline (route_late). Returns the restarts after which the best fell.
 int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const int *nn, const int *nnw, int restarts, uint64_t seed,
                  double share, int P, int *pool, double *plen, int *cnt, const double *D, const double *Dg,
-                 const double *tw, const double *pzc, const double *par, double *st) {
+                 const double *tw, const double *pzc, const double *par, double *st, const double *scores, int *split) {
     const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1];
     const double target = par[0];
     double *pzl = malloc(sizeof(double) * (nc + 1));
@@ -257,7 +261,9 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         const int crossed = j2 >= 0 && (r + (int)par[2]) % 4 != 3;
         if (crossed) pool_ox(nc1, m1, pop_member(&V, j), pop_member(&V, j2), order, &rng, taken);
         else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? pop_key(&V, j) : NULL, share, rng_next(&rng), order);
-        pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take, taken);
+        const double prize = pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take, taken, scores);
+        if (par[8]) memcpy(split + (long)r * n, t, sizeof(int) * n);
+        else if (prize > st[3]) { st[3] = prize; memcpy(split, t, sizeof(int) * n); }
         double wp, len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
         if (target > 0) route_steer(st, target, TW_UPDATE, ROUTE_PRIZES, 0, wp);
         for (int q = 0, fm = 10; wp > 0 && q <= repair && !route_late(); q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);

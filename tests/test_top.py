@@ -52,6 +52,26 @@ def check(points, scores, m, limit, end, seed, budget):
     return score
 
 
+# A split visits one customer. Descent inserts both and repair never removes either.
+score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999)
+assert score == 1 and routes in ([[1]], [[2]]), (score, routes)
+score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999,
+                        service=[0, 0.125, 0.125])
+assert score == 1 and routes in ([[1]], [[2]]), (score, routes)
+
+# With windows the split and the pool must use the same exact comparison. The extra unit
+# disappears in the reported float. At the same exact prize the shorter route wins.
+from pfa._anneal.routing import _Top
+
+problem = _Top(np.array([[0., 0], [1., 0], [5., 0], [2., 0]]), np.array([0., 2**53, 1., 1.]),
+               1, 20., 0, 10, np.tile([0., 19., 0.], (4, 1)))
+problem.plen[0] = 0.
+problem.pool[:6] = [4, 0, 5, 3, 1, 2]
+problem.split = np.array([4, 0, 1, 5, 3, 2], dtype=np.int32)
+assert problem.best()[1] == [[1, 2]]
+problem.pool[:6] = [4, 0, 2, 5, 3, 1]
+assert problem.best()[1] == [[1, 3]]
+
 rng = np.random.default_rng(5)
 runs = 0
 for trial in range(120):

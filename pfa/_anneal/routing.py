@@ -2719,7 +2719,8 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     pool by cost and diversity and its group fold are route()'s (the unvisited one more route, costed by their
     scores, each times a weight above every route's length over the scores' common unit, so a cost orders prizes
     first; scores with no such unit a float resolves take the least score or difference of two); children by order
-    crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an import). Beside the restarts,
+    crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an import). Keep the best feasible
+    split before descent alongside the pool. With windows compare exact scores, then travel. Beside the restarts,
     route()'s iterated local search for prizes (pfa_top_ils): from the pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
     random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
     routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point and
@@ -2830,7 +2831,7 @@ class _Top:
         if nc == 0:
             return
         ds, de = ds[cust], de[cust]
-        p = scores[cust]
+        self.prizes = p = np.ascontiguousarray(scores[cust])
         timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
         self.units = [] if timed else None
         step = _score_unit(p, self.units)
@@ -2858,7 +2859,8 @@ class _Top:
         closed = bool((points[0] == points[end]).all())   # the routes' distances symmetric: their orders re-toured
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS,
                              TOP_RETOUR * (closed and not timed), timed], dtype=np.float64)
-        self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
+        self.split = None if timed else np.empty(n, dtype=np.int32)
+        self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
         self.made = None   # restarts made so far, when the pool grows with them
         # the search's lanes: each its current solution (from the pool's best at -1) and its penalty's state, the
         # least cost it has held last; their calls in turn; each lane's calls since its least cost last fell
@@ -2874,9 +2876,18 @@ class _Top:
         if self.made is not None:
             self.par[2] = self.made % 4
             self.made += restarts
-        return _lib.pfa_top_loop(self.nc, self.m, self.x, self.y, self.K, self.nn, self.nnw, restarts, int(rng.integers(1, 2**63)),
+        splits = self.split
+        if self.par[8]:   # at most ten restarts per pull. A deadline can leave the last rows unwritten.
+            splits = np.empty((restarts, self.n), dtype=np.int32)
+            splits[:, 0] = -1
+        fell = _lib.pfa_top_loop(self.nc, self.m, self.x, self.y, self.K, self.nn, self.nnw, restarts, int(rng.integers(1, 2**63)),
                                  WALK_SHARE, P, self.pool, self.plen, self.cnt, self.D, self.Dg, self.tw, self.pz,
-                                 self.par, self.st)
+                                 self.par, self.st, self.prizes, splits.ravel())
+        if self.par[8] and restarts and splits[0, 0] >= 0:
+            cycles = [] if self.split is None else [self.split]
+            cycles.extend(t for t in splits if t[0] >= 0)
+            self.split = self._timed_best(cycles).copy()
+        return fell
 
     def ils(self, iters, rng):
         """iters iterations of the iterated local search beside the pool (pfa_top_ils) in the next lane, its current
@@ -2911,15 +2922,13 @@ class _Top:
         finally:
             self.ils_low = float(self.plen.min())
 
-    def _timed_best(self):
-        """Only feasible cycles enter the pool. Compare exact prizes and break ties by travel.
+    def _timed_best(self, cycles):
+        """Compare feasible cycles by exact prize and break ties by travel.
         The weighted lengths in plen still guide the search, including when its score unit is approximate."""
-        nc = self.nc
-        empty = ~np.isfinite(self.plen)
-        prize, distance = [0] * self.P, np.zeros(self.P)
+        nc, count = self.nc, len(cycles)
+        prize, distance = [0] * count, np.zeros(count)
         D = self.D.reshape(nc + 1, nc + 1)
-        for i in np.flatnonzero(~empty):
-            t = self.pool[i * self.n:][:self.n]
+        for i, t in enumerate(cycles):
             t = np.roll(t, -np.argmax(t == nc))   # the unvisited route straddles the ends
             depots = np.flatnonzero(t > nc)
             path = t[depots[0]:depots[-1] + 1]
@@ -2928,14 +2937,21 @@ class _Top:
             distance[i] = D[v[:-1], v[1:]].sum()
         # Rank the Python integers losslessly even when their common denominator is large.
         ranks = np.unique(np.asarray(prize, dtype=object), return_inverse=True)[1]
-        return _lib.pfa_inc_best(self.P, empty.astype(np.int32), ranks.astype(np.int64), distance)
+        return cycles[_lib.pfa_inc_best(count, np.zeros(count, dtype=np.int32), ranks.astype(np.int64), distance)]
 
     def best(self):
-        nc, n = self.nc, self.n
-        if not np.isfinite(self.plen).any():   # no restart reached a solution: no customer visited
-            return 0.0, [[] for _ in range(self.m)]
-        i = self._timed_best() if self.par[8] else int(np.argmin(self.plen))
-        t = self.pool[i * n:][:n]
+        empty = 0.0, [[] for _ in range(self.m)]
+        if self.par[8]:
+            cycles = [self.pool[i * self.n:][:self.n] for i in np.flatnonzero(np.isfinite(self.plen))]
+            if self.split is not None:
+                cycles.append(self.split)   # on an exact tie keep the earlier pool member
+            return self._result(self._timed_best(cycles)) if cycles else empty
+        i = int(np.argmin(self.plen))
+        best = self._result(self.pool[i * self.n:][:self.n]) if np.isfinite(self.plen[i]) else empty
+        return self._result(self.split) if self.st[3] > best[0] else best
+
+    def _result(self, t):
+        nc = self.nc
         first = int(np.flatnonzero(t > nc)[0])
         routes, cur, skip = [], [], False
         for c in list(np.roll(t, -first)) + [nc + 1]:

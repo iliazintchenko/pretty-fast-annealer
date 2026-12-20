@@ -428,7 +428,7 @@ for _n in ("pfa_route_loop", "pfa_route_ils_open", "pfa_route_ils_close", "pfa_r
         getattr(_lib, _n + _s).argtypes = getattr(_lib, _n).argtypes
         getattr(_lib, _n + _s).restype = getattr(_lib, _n).restype
 _lib.pfa_top_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double,
-                              ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
+                              ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64, _f64, _i32]
 _lib.pfa_top_loop.restype = ctypes.c_int
 _lib.pfa_top_ils.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_int,
                              _i32, ctypes.c_int, _i32, _f64, _i32, _f64, _f64, _f64, _f64, _f64, _f64]
