@@ -323,6 +323,24 @@ first = next(k for k, (found, _) in enumerate(on) if found)
 assert on[first][1] and out[3] >= 1 and out[7] > 0.3 * end, (on[:first + 1], out[3], out[7])
 print(f"chains: on at the walk's first point (slice {first}); its dives at {int(out[7])} of {end} counts, past a tenth of its own")
 
+# prices: the chains in slices of 2e5 counts, far shorter than a pricing phase; a phase a slice cuts goes on at the next
+# round, so the run's bound (no dives: the walk's work stays under a tenth of the end) is a whole phase's L
+c, rows = models.gap(np.random.default_rng(9), 200, 10, "E")
+Q = anneal._Binary(c, rows)
+end = 40_000_000_000
+h = anneal._lib.pfa_mip01_new(Q.n, Q.m, Q.rb, Q.rc, Q.rv, Q.sense, Q.rhs, Q.cost, Q.lo, Q.up, Q.cont, 7, 1, end, -np.inf, anneal._binary_params(), *Q.quad)
+w, out = anneal._lib.pfa_mip01_first(h), np.zeros(7 + 3 * 32)
+anneal._lib.pfa_mip01_ec_new(h)
+while w < 2_000_000_000 and not anneal._lib.pfa_mip01_info(h, None):
+    w = anneal._lib.pfa_mip01_slice(h, w + 1_000_000)
+    if anneal._lib.pfa_mip01_ec_on(h):
+        w = anneal._lib.pfa_mip01_ec(h, w + 200_000)
+lb, best = anneal._lib.pfa_mip01_bound(h), anneal._lib.pfa_mip01_best(h, None)
+anneal._lib.pfa_mip01_info(h, out.ctypes.data)
+anneal._lib.pfa_mip01_free(h)
+assert out[3] == 0 and lb >= 0.995 * best, (out[3], lb, best)
+print(f"prices: phases resumed across slices of 2e5 counts: bound {lb:.1f} for a best of {best:.0f}, no dives")
+
 # state: a run after every run above in this process equal to the same run in a fresh process; the
 # threads above ran dives
 c, rows = models.gap(np.random.default_rng(8), 30, 4, "D")

@@ -1620,9 +1620,11 @@ static int hx_iterate(MpS *s) {   // one iteration (cut at the deadline); 0 once
 // and penalty control of their TSEC (INFORMS JoC 16, 2004), run on the walk's handle (pfa_mip01_ec, a share of each
 // slice after the walk's, from the walk's first point on, else its dives or half the run): the two share the best (a point within capacity below it becomes the run's best, its row 0
 // bound moved with it), the dives and the stop. A probe a slice cuts goes on at the next; one that takes more than
-// 1 / EC_PROBE of the run (ec_end), or a reference set not full past 1 / EC_FILL of it, retires the chains for the run. Prices are made once a probe has seen a point within
-// capacity (PREC's first feasible point; the walk's do not count), then at a new best of the run while the work since
-// the last pricing is at least four times its own, and are cut at the slice's end. Its state:
+// 1 / EC_PROBE of the run (ec_end), or a reference set not full past 1 / EC_FILL of it,
+// retires the chains for the run. Once a probe has seen a point within capacity (PREC's first feasible point; the walk's
+// do not count), each job's second-lowest cost is its price while the reference set fills; once it is full, pricing
+// phases at a new best of the run while the chains' work since the last phase is at least four times its own, a phase
+// a slice cuts resumed at the next round before any probe. Its state:
 //   - a point (every job at one agent, capacities free), priced at cost plus alpha_i times agent i's excess load;
 //     alpha from the least-squares fit of Section 5 (projected Gauss-Seidel, all zero: 1e-3), after each probe raised
 //     by 1 + 0.01 (1 + k / EC_RAMP) q_i / max q (q_i the excess over capacity, k the probes before it in a row that saw
@@ -1655,6 +1657,9 @@ struct MpEc {
     int *R, Rn, incR; double incv; int *S, Sn; int *path; double *pv; int *pc; int *y;
     int *Bn; double *sgv, *sgs, *sgb, *kr;   // B(j)'s sizes; the subgradient's scratch
     double pbest; int *px;   // the best point within capacity seen while the reference set fills (kept aside), its cost
+    int v0, sgrun, sgcnt;   // initial prices made, pricing in progress, iterations without a better bound
+    double refined, mu; uint64_t pairw;   // incumbent last searched, price of capacity and total work on pairs
+    double sgL, sgLb, sglam;   // current and best bounds, step multiplier
     int inp, kind, cycp, lg, ready;   // ready: ec_init made; a probe under way, of a random point (0) or of S (1), its cyclic double shifts still to make; log2 n
     uint64_t sgw, sgat, own, win, pw0; int retired;
     MpMT rng;   // the chains' own generator, so that the walk draws as it would alone   // the last pricing's work and the clock at its end; the chains' work before this
@@ -1670,11 +1675,14 @@ struct MpEc {
 #define EC_BLK 16   // the candidate lists' blocks: a block none of whose jobs fits is passed whole
 #define EC_RAMP 20   // > 0: Case 1's step grows by 1 / EC_RAMP of itself for each probe in a row with no point within capacity; 0: fixed
 static inline double ec_pen(const MpEc *e, int i, long l) { long p = l - e->cap[i]; return p > 0 ? e->alpha[i] * (double)p : 0.0; }
-static inline double ec_dshift(const MpEc *e, int j, int to) {
-    int fr = e->s[j]; if (fr == to) return 0;
+static inline double ec_shift_at(const MpEc *e, int j, int fr, int to, long lf, long lt) {
     long af = e->A[EC_S(e, j, fr)], at = e->A[EC_S(e, j, to)];
-    return (double)(e->C[EC_S(e, j, to)] - e->C[EC_S(e, j, fr)]) + ec_pen(e, fr, e->load[fr] - af) - ec_pen(e, fr, e->load[fr])
-         + ec_pen(e, to, e->load[to] + at) - ec_pen(e, to, e->load[to]);
+    return (double)e->C[EC_S(e, j, to)] - e->C[EC_S(e, j, fr)] + ec_pen(e, fr, lf - af) - ec_pen(e, fr, lf)
+         + ec_pen(e, to, lt + at) - ec_pen(e, to, lt);
+}
+static inline double ec_dshift(const MpEc *e, int j, int to) {
+    int fr = e->s[j];
+    return fr == to ? 0 : ec_shift_at(e, j, fr, to, e->load[fr], e->load[to]);
 }
 static inline void ec_addload(MpEc *e, int i, long d) { int o = e->load[i] > e->cap[i]; e->load[i] += d; e->nover += (e->load[i] > e->cap[i]) - o; }
 static inline void ec_move(MpEc *e, int j, int to) {
@@ -1757,32 +1765,40 @@ static double ec_lagr(MpEc *e, MpS *s, const double *v, double *g) {
     }
     return L;
 }
-static void ec_subgradient(MpEc *e, MpS *s, double UB) {
-    int n = e->n, m = e->m; double *v = e->sgv, *g = e->sgs, *b = e->sgb; int zero = 1;
-    for (int j = 0; j < n; j++) if (e->vt[j] != 0) { zero = 0; break; }
-    for (int j = 0; j < n; j++) {
-        if (!zero) { v[j] = e->vt[j]; continue; }
+static void ec_second(MpEc *e, double *v) {   // each job's second-lowest cost (its lowest with one agent)
+    for (int j = 0; j < e->n; j++) {
         long m1 = LONG_MAX, m2 = LONG_MAX;
-        for (int i = 0; i < m; i++) { long x = e->C[EC_S(e, j, i)]; if (x < m1) { m2 = m1; m1 = x; } else if (x < m2) m2 = x; }
+        for (int i = 0; i < e->m; i++) { long x = e->C[EC_S(e, j, i)]; if (x < m1) { m2 = m1; m1 = x; } else if (x < m2) m2 = x; }
         v[j] = (double)(m2 == LONG_MAX ? m1 : m2);
     }
-    double Lb = ec_lagr(e, s, v, g), L = Lb, lam = 2.0; int cnt = 0;
-    memcpy(b, v, n * sizeof(double));
-    while (!ec_stop(s)) {   // cut at the slice's end: the best prices so far kept
+}
+// Keep the phase's upper bound and iterates across slices. No probe uses the scratch until pricing finishes.
+static void ec_subgradient(MpEc *e, MpS *s) {
+    int n = e->n; double *v = e->sgv, *g = e->sgs, *b = e->sgb;
+    if (!e->sgrun) {
+        e->sgrun = 1; e->sgub = s->best_obj; e->sgat = e->own + (s->work - e->win);
+        if (!e->v0) ec_second(e, v); else memcpy(v, e->vt, n * sizeof(double));
+        e->sgLb = e->sgL = ec_lagr(e, s, v, g); e->sglam = 2.0; e->sgcnt = 0;
+        memcpy(b, v, n * sizeof(double));
+    }
+    for (;;) {
+        if (ec_stop(s)) return;
         double nn = 0; for (int j = 0; j < n; j++) nn += g[j] * g[j];
         if (nn < 1e-12) break;
-        double st = lam * (UB - L) / nn;
+        double st = e->sglam * (e->sgub - e->sgL) / nn;
         for (int j = 0; j < n; j++) v[j] += st * g[j];
-        L = ec_lagr(e, s, v, g);
-        if (L > Lb) { Lb = L; memcpy(b, v, n * sizeof(double)); cnt = 0; } else cnt++;
-        if (cnt > 0 && cnt % 20 == 0) lam /= 2;
-        if (cnt >= 300 || lam < 0.005) break;
+        e->sgL = ec_lagr(e, s, v, g);
+        if (e->sgL > e->sgLb) { e->sgLb = e->sgL; memcpy(b, v, n * sizeof(double)); e->sgcnt = 0; } else e->sgcnt++;
+        if (e->sgcnt > 0 && e->sgcnt % 20 == 0) e->sglam /= 2;
+        if (e->sgcnt >= 300 || e->sglam < 0.005) break;
     }
-    if (Lb > e->Lvt) { memcpy(e->vt, b, n * sizeof(double)); e->Lvt = Lb; e->jdirty = 1; } else if (!ec_stop(s)) e->chksg = 0;
+    uint64_t cw = e->own + (s->work - e->win);
+    e->sgrun = 0; e->sgw = cw - e->sgat; e->sgat = cw;
+    double Lb = e->sgLb;
+    if (Lb > e->Lvt) { memcpy(e->vt, b, n * sizeof(double)); e->v0 = 1; e->Lvt = Lb; e->jdirty = 1; } else e->chksg = 0;
     if (Lb > s->lbest) s->lbest = Lb;
     double proof = ceil(s->lbest - 1e-6); if (proof > s->stop_at) s->stop_at = proof;
 }
-// a point within capacity below the run's best becomes it (bx, row 0's bound); 0 once the stop is reached
 // a point as the run's best (bx, row 0's bound); 0 once the stop is reached
 static int ec_publish(MpEc *e, MpS *s, const int *x, long cost) {
     for (size_t v = 0; v < s->nv; v++) s->bx[v] = 0;
@@ -1821,11 +1837,6 @@ static int ec_shift_ls(MpEc *e, MpS *s) {
     }
     return any;
 }
-static inline double ec_ddouble(MpEc *e, int j0, int j1, int t) {   // j1 -> j0's agent, then j0 -> t
-    int i1 = e->s[j1]; double d = ec_dshift(e, j1, e->s[j0]);
-    ec_move(e, j1, e->s[j0]); d += ec_dshift(e, j0, t); ec_move(e, j1, i1);
-    return d;
-}
 static int ec_double_ls(MpEc *e, MpS *s, int cyc) {
     if (e->jdirty) ec_lists(e, s);
     int n = e->n, any = 0, idle = 0, p = 0;
@@ -1841,8 +1852,13 @@ static int ec_double_ls(MpEc *e, MpS *s, int cyc) {
             int j1 = L[r++], i1 = e->s[j1];
             if (i1 == i0) continue;
             EC_W(s, 8);
-            if (ec_ddouble(e, j0, j1, i1) < -1e-9) { ec_move(e, j1, i0); ec_move(e, j0, i1); ec_note(e, s); imp = 1; break; }
-            if (is >= 0 && is != i1 && ec_ddouble(e, j0, j1, is) < -1e-9) { ec_move(e, j1, i0); ec_move(e, j0, is); ec_note(e, s); imp = 1; break; }
+            // Price both destinations at the loads after j1 moves, without applying that trial move.
+            double d = ec_dshift(e, j1, i0);
+            long l0 = e->load[i0] + e->A[EC_S(e, j1, i0)], l1 = e->load[i1] - e->A[EC_S(e, j1, i1)];
+            if (d + ec_shift_at(e, j0, i0, i1, l0, l1) < -1e-9) { ec_move(e, j1, i0); ec_move(e, j0, i1); ec_note(e, s); imp = 1; break; }
+            if (is >= 0 && is != i1 && d + ec_shift_at(e, j0, i0, is, l0, e->load[is]) < -1e-9) {
+                ec_move(e, j1, i0); ec_move(e, j0, is); ec_note(e, s); imp = 1; break;
+            }
             counter++;
         }
         s->work += r;
@@ -1994,13 +2010,125 @@ static void ec_relink(MpEc *e, MpS *s) {   // S from two members of the referenc
     }
     EC_W(s, (uint64_t)g * (np + n));
 }
+// Redistribute a pair of agents' jobs together. At a common price for capacity each job has a
+// cheaper side. Flipping a subset from those sides adds the sum of its nonnegative reduced costs
+// to the pair's lower bound. Only the integer cost and the two loads decide acceptance.
+typedef struct { double price; long dc; int j, da, db; } EcFlip;
+typedef struct {
+    EcFlip *f; int n, nodes, path[64], take[64], nt;
+    long best;
+} EcPair;
+static int ec_by_price(const void *p, const void *q) {
+    const EcFlip *a = p, *b = q;
+    return a->price == b->price ? a->j - b->j : (a->price < b->price ? -1 : 1);
+}
+static void ec_subset(EcPair *d, int k, int depth, long a, long b, long dc, double bound) {
+    d->nodes++;
+    if (a <= 0 && b <= 0 && dc < d->best) {
+        d->best = dc; d->nt = depth; memcpy(d->take, d->path, depth * sizeof(int));
+    }
+    if (depth == 64) return;
+    for (; k < d->n; k++) {
+        const EcFlip *f = d->f + k;
+        if (bound + f->price > d->best - 1 + 1e-6 || d->nodes >= 30000) break;
+        d->path[depth] = k;
+        ec_subset(d, k + 1, depth + 1, a + f->da, b + f->db, dc + f->dc, bound + f->price);
+    }
+}
+// Price the sum of the capacities by bisection. This works even if the probes retired before pricing.
+static double ec_capacity(MpEc *e, MpS *s, uint64_t limit) {
+    long cap = 0; int m = e->m;
+    for (int i = 0; i < m; i++) cap += e->cap[i];
+    double lo = 0, hi = HUGE_VAL, mu = 1;
+    for (int t = 0; t < 64 && s->work + 4 * s->nv <= limit && !mp_past(s); t++) {
+        long load = 0;
+        for (int j = 0; j < e->n; j++) {
+            double best = HUGE_VAL; int w = 0;
+            for (int i = 0; i < m; i++) {
+                size_t v = EC_S(e, j, i); double p = e->C[v] + mu * e->A[v];
+                if (p < best) { best = p; w = e->A[v]; }
+            }
+            load += w;
+        }
+        EC_W(s, 2 * (uint64_t)e->n * m);
+        if (load > cap) lo = mu; else hi = mu;
+        mu = hi == HUGE_VAL ? 2 * mu : (lo + hi) / 2;
+        if (hi - lo < 1e-8) break;
+    }
+    return mu;
+}
+// Once the walk and the chains have had most of the run, search their best even if the chains have
+// retired. Use separate scratch so a suspended probe or pricing phase can still resume.
+static void ec_refine(MpEc *e, MpS *s) {
+    double best = fmin(e->pbest, s->best_obj);
+    if ((!s->found && e->pbest == HUGE_VAL) || (e->pairw && best >= e->refined)) return;
+    uint64_t w0 = s->work, end = ec_end(s);
+    if (w0 < end - end / 10 || w0 >= end || e->pairw >= end / 20) return;
+    uint64_t room = end / 20 - e->pairw;
+    if (room > end - w0) room = end - w0;
+    if (room < 2 * s->nv) return;
+    int n = e->n, m = e->m, *x = e->y;
+    if (best == e->pbest) memcpy(x, e->px, n * sizeof(int));
+    else {
+        mp_bx(s);
+        for (int j = 0; j < n; j++) for (int i = 0; i < m; i++)
+            if (s->bx[s->jag[EC_S(e, j, i)]] > 0.5) { x[j] = i; break; }
+    }
+    EC_W(s, s->nv);
+    if (!e->mu) e->mu = ec_capacity(e, s, w0 + room);
+    double mu = e->mu;
+    EcFlip *f = malloc(n * sizeof *f);
+    long cost = (long)best;
+    for (;;) {
+        long old = cost;
+        for (int i = 0; i < m; i++) for (int h = i + 1; h < m; h++) {
+            if (s->work - w0 >= room || mp_past(s)) goto done;
+            EcPair d = {.f = f};
+            long a = -e->cap[i], b = -e->cap[h], dc = 0;
+            for (int j = 0; j < n; j++) {
+                if (x[j] != i && x[j] != h) continue;
+                size_t u = EC_S(e, j, i), v = EC_S(e, j, h);
+                long c = (long)e->C[v] - e->C[u];
+                int p = e->A[u], q = e->A[v];
+                double r = c + mu * (q - p);
+                int side = r == 0 ? x[j] : (r > 0 ? i : h);
+                if (side == i) a += p; else b += q;
+                if (side != x[j]) dc += side == i ? -c : c;
+                int sign = side == i ? 1 : -1;
+                f[d.n++] = (EcFlip){fabs(r), sign * c, j, -sign * p, sign * q};
+            }
+            EC_W(s, n + 8 * (uint64_t)d.n);
+            double bound = dc + mu * (a + b);
+            if (bound > -1 + 1e-6) continue;
+            qsort(f, d.n, sizeof *f, ec_by_price);
+            ec_subset(&d, 0, 0, a, b, dc, bound);
+            EC_W(s, (uint64_t)d.n * e->lg + 8 * (uint64_t)d.nodes);
+            if (d.best < 0) {
+                for (int t = 0; t < d.n; t++) x[f[t].j] = f[t].da < 0 ? i : h;
+                for (int t = 0; t < d.nt; t++) { int j = f[d.take[t]].j; x[j] = x[j] == i ? h : i; }
+                cost += d.best;
+                if (cost <= s->stop_at) goto done;
+            }
+        }
+        if (cost == old) break;
+    }
+done:
+    free(f);
+    if (cost < s->best_obj) ec_publish(e, s, x, cost);
+    e->pairw += s->work - w0;
+    e->refined = s->best_obj;
+}
 // one round: the prices at a new best of the run; a probe of a random point while the reference set fills, else of a
 // point of S (relinked when empty); a probe a slice cuts goes on at the next
 static void ec_iterate(MpS *s) {
     MpEc *e = s->ec; int n = e->n;
     if (!e->inp) {
-        if (e->seen && e->chksg && s->best_obj < e->sgub && s->work - e->sgat >= 4 * e->sgw) {   // at most a fifth of the time on prices
-            uint64_t w0 = s->work; e->sgub = s->best_obj; ec_subgradient(e, s, s->best_obj); e->sgw = s->work - w0; e->sgat = s->work;
+        uint64_t cw = e->own + (s->work - e->win);   // the chains' own work
+        if (e->seen && e->Rn < e->rho && !e->v0) {   // while the set fills: each job's second-lowest cost as its price
+            ec_second(e, e->vt); EC_W(s, (uint64_t)n * e->m); e->v0 = 1; e->jdirty = 1; }
+        if (e->sgrun || (e->seen && e->chksg && e->Rn == e->rho && s->best_obj < e->sgub && cw - e->sgat >= 4 * e->sgw)) {   // at most a fifth of the chains' work on prices
+            ec_subgradient(e, s);
+            if (e->sgrun) return;
             if (s->best_obj <= s->stop_at) { s->done = 1; return; } }
         if (e->Rn < e->rho) {
             int *x = e->y;
@@ -2305,6 +2433,7 @@ uint64_t pfa_mip01_first(void *h) {
 #define MP_PAST_WORK 100000
 uint64_t pfa_mip01_slice(void *h, uint64_t until) {
     MpS *s = h; s->until = until;
+    if (s->ec && !s->done && s->work < until) ec_refine(s->ec, s);
     while (!s->done && s->work < until && !mp_late(s, 16)) {
         uint64_t w = s->work;
         if (!mp_iterate(s)) s->done = 1;

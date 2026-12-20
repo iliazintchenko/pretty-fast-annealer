@@ -435,10 +435,14 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
     agents or more, PREC's path relinking with ejection chains (Yagiura, Ibaraki and Glover's; an import, mip01.c's ec_*)
     takes that share of the search's work on the same best (the walk first in each slice, a step that outruns its share
-    paid from its next shares; from the walk's first point on, else its dives or half the run; its own generator, its
-    prices made once its own probes have seen a point within capacity; the walk's dives at a tenth of its own work),
+    paid from its next shares; from the walk's first point on, else its dives or half the run; its own generator;
+    the walk's dives at a tenth of its own work),
     until one of its probes takes more than a tenth of the run (EC_PROBE), or its reference set is not full by a fifth
-    (EC_FILL): the walk then has it all. With BINARY_TARGET
+    (EC_FILL). Once a probe has found a feasible point, the chains price jobs at their second-lowest costs until
+    the reference set fills, then resume Lagrangian pricing across slices. In the last tenth of the run, even if
+    the chains have retired, the walk can spend up to a twentieth of the work searching for cheaper assignments
+    of the incumbent's jobs between pairs of agents, pricing the sum of their capacities to bound the search.
+    With BINARY_TARGET
     half the kicks are instead a descent over shifts and exchanges under a penalty on excess load that the run adapts towards
     a target share of feasible results, from the best or a member of a pool of infeasible results, and the start is
     the cheapest agents descended under that penalty; on packing structure (every row "<=" with nonnegative
