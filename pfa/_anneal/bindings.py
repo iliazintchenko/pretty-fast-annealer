@@ -270,6 +270,9 @@ _lib.pfa_pair_near.argtypes = [ctypes.c_int, _i64, _i32, ctypes.c_int64, _i64, _
 _lib.pfa_pair_near.restype = None
 _lib.pfa_pair_support.argtypes = [ctypes.c_int, _i64, _i32, _u8]   # n, row starts, columns, the flags out
 _lib.pfa_pair_support.restype = None
+_lib.pfa_partition.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_uint64, ctypes.c_double,
+                               ctypes.c_int]
+_lib.pfa_partition.restype = ctypes.c_long
 # a fragment move's take (pairing.c): row starts, columns, couplings, x, y (in place), a, b, size, the front's count,
 # variables and gains, scratch (n doubles), the variables taken (out); returns the number taken
 _lib.pfa_mend_take.argtypes = [_i64, _i32, _f64, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64,

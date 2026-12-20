@@ -74,6 +74,7 @@
 //   hfs.c                  hybrid flow shop: list-schedule decodes of an order on perm.c, pmsetup.c's decision form, pfa_hfs_*()
 //   ocm.c                  one-sided crossing minimisation: windowed insertion with costs read from neighbour lists on perm.c, pfa_ocm_*()
 //   hypart.c               hypergraph partitioning (connectivity metric): levels over per-net block counters, pfa_hp_*()
+//   partition.c            balanced graph cuts by weighted levels and equal-size transfers, pfa_partition()
 //   timetabling.c          (included by timetable.c, exams.c, roster.c) the shared annealing walk in cycles
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, pfa_bin_*()
 //   ipm.c                  a primal-dual interior point method (dense normal equations) for column-generation masters
@@ -278,6 +279,8 @@ uint64_t pfa_route_tries(void) { return route_tries; }
 #include "wt.c"
 #include "ocm.c"
 #include "hypart.c"
+#include "transfers.c"
+#include "partition.c"
 #include "binpack.c"
 #include "timetable.c"
 #include "exams.c"

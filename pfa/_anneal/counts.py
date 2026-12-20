@@ -10,7 +10,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _Move, _cap_count
 from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Slicer, _solve
-from .loop import _drive
+from .loop import UNBOUNDED, _drive
 from .run import _array, _count, _entries, _memory
 
 
@@ -83,7 +83,7 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_kernels)
     buys fewer steps than num_steps and than RUN_FIT's gate, size the scan and restarts to that forecast
     (at least one doubling of the scan)."""
-    from .levels import LEVEL_MIN, RUN_LEVELS, _cut_table, _levels, _unlinked
+    from .levels import LEVEL_MIN, RUN_LEVELS, _cut_table, _levels, _unlinked, _weighted_levels
     n = len(fields)
     end = (lambda: time.process_time() >= until) if until else None
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
@@ -106,6 +106,10 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
             return _drive(first, [_swap_cold_move(problem, rng, end, start)], num_steps, rng, unit=W * n, end=end,
                           piece=W * n / 16 if end else 0)[1].astype(np.int64)
         if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
+            if until and num_steps == UNBOUNDED and problem.q in (4, 8, 16):
+                x = _weighted_levels(problem, rng, until)
+                if x is not None:
+                    return x
             return _levels(problem, num_steps, rng, until=until, alt=_unlinked(problem)).astype(np.int64)
         forecast = None
         if until:

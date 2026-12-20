@@ -43,6 +43,51 @@ LEVEL_HOP_BYTES = 48   # a two-hop product's bytes per entry at its peak (the pr
 LEVEL_LOSS = 5.0     # more than two values held: where a fresh cycle's levels hold the best's state (projected) at over this many times its energy at the coarsest, the rest of the run is recursive bisection (_halved); 0: never. 5 is fitted on seen graphs (the projection ratio of the one seen graph where recursive bisection wins against the highest of the rest)
 
 
+def _mesh(A):
+    """Look for a single large component with long distances and varying degrees. Two breadth-first
+    searches estimate diameter. Allow shorter paths in dense meshes, where one step reaches more vertices."""
+    from scipy.sparse.csgraph import breadth_first_order
+    n = A.shape[0]
+    degree = np.diff(A.indptr)
+    if degree.std() < 0.5:
+        return False
+    order, _ = breadth_first_order(A, int(degree.argmax()))
+    if len(order) < (1 - LEVEL_SLACK) * n:
+        return False
+    order, parent = breadth_first_order(A, int(order[-1]))
+    d, i = 0, order[-1]
+    while parent[i] >= 0:
+        i = parent[i]
+        d += 1
+    return d**3 * max(1., A.nnz / (2 * LEVEL_DENSE * n)) >= 3 * n
+
+
+def _weighted_levels(problem, rng, until):
+    """Weighted matching and boundary searches on mesh-like graphs with interchangeable blocks.
+    Return None where the ordinary levels apply, including a hierarchy that stalls before its first cut."""
+    from scipy.sparse import csr_matrix
+    n, k, counts = problem.n, problem.q, problem.counts
+    if np.ptp(counts) > 1 or problem.fields.any() or n * k >= 2**31:
+        return None
+    A = csr_matrix(problem.A)
+    if not A.nnz or A.nnz >= 2**30 or not np.all(A.data == 1):
+        return None
+    if not _mesh(A):
+        return None
+    if time.process_time() >= until:
+        return problem.start(rng).astype(np.int64)
+    x = np.empty(n, dtype=np.int32)
+    cut = _lib.pfa_partition(n, k, np.ascontiguousarray(A.indptr, dtype=np.int32),
+                             np.ascontiguousarray(A.indices, dtype=np.int32), np.ones(A.nnz, dtype=np.int32),
+                             x, int(rng.integers(1, 2**63)), until, 192)
+    if cut < 0:
+        return problem.start(rng).astype(np.int64) if time.process_time() >= until else None
+    # A remainder may go to any block during search. Restore the requested label order.
+    value = np.empty(k, dtype=np.int64)
+    value[np.argsort(np.bincount(x, minlength=k))] = np.argsort(counts)
+    return value[x]
+
+
 def _unlinked(problem):
     """The problem with its small connected components unlinked, and the way back: every component but the largest, of
     at most the levels' slack of variables (LEVEL_SLACK of the largest count) and with constant fields, loses its

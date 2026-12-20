@@ -81,7 +81,9 @@ def run(
     with couplings n x n, table q x q and fields n x q. Every step exchanges the values of two variables at
     different values, so the counts never change: k of n, balanced partitions, permutations (counts all 1).
     The tabu holds a variable's return to the value it left, for tabu_tenure times the mean number of steps
-    between two moves of a variable at that value.
+    between two moves of a variable at that value. With cpu_limit alone, a balanced cut into 4, 8 or 16
+    blocks on a mesh-like graph can instead use weighted levels. The search allows slack on the way
+    down, restores the counts and exchanges equal numbers of vertices around cycles of blocks.
 
     With labels, variable r takes any value x_r in 0 .. labels - 1, and the energy is
         sum over r < s of couplings[r, s] [x_r == x_s]  +  0.5 sum over values v of |sum over r at v of factors[r]|^2
