@@ -777,7 +777,7 @@ def _aggregate(c, rows, lo, up, cont):
             rmn = -np.inf if nmn - (not np.isfinite(tl)) else mn - (tl if np.isfinite(tl) else 0.0)   # the rest's range
             rmx = np.inf if nmx - (not np.isfinite(th)) else mx - (th if np.isfinite(th) else 0.0)
             xl, xu = ((b - rmx) / a, (b - rmn) / a) if a > 0 else ((b - rmn) / a, (b - rmx) / a)
-            imp = xl >= lo[j] - 1e-9 * (1 + abs(lo[j])) and xu <= up[j] + 1e-9 * (1 + abs(up[j]))
+            imp = np.rint(xl) >= lo[j] and np.rint(xu) <= up[j]   # integers: the rest's range rounded, compared exactly
             k = len(at[j]) - 1
             if k * (len(d) - 1) - k - (len(d) if imp else 1) <= BINARY_AGGREGATE and (best is None or k < best[2]):
                 best = (j, a, k, imp)
@@ -1363,7 +1363,10 @@ class _Binary:
         return (int(best) if whole else best), np.rint(x).astype(np.int64), bound, info
 
     def check(self, x):
-        """every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
+        """every bound and every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
+        out = np.flatnonzero((x < self.lo - 1e-6) | (x > self.up + 1e-6))
+        if len(out):
+            raise RuntimeError(f"variable {out[0]} at {x[out[0]]:g} is outside its bounds at the best point")
         if self.m == 0:
             return
         a = np.add.reduceat(self.rv * x[self.rc], self.rb[:-1]) - self.rhs   # every row has two terms or more
