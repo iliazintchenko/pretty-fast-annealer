@@ -3,6 +3,12 @@ import numpy as np
 
 import pfa
 
+h = 2**54
+books = {}
+k, pats, cnt = pfa.cutstock([h, h + 1], [2, 1], 2 * h, books=books)
+assert k == books["bound"] == 2, (k, books)
+assert (pats @ [h, h + 1] <= 2 * h).all() and (cnt @ pats == [2, 1]).all()
+
 for sizes, demands, rolls in (([1000000], [3000], 3000), ([700000, 400000], [2500, 1500], 3250)):
     k, pats, cnt = pfa.cutstock(sizes, demands, 1000000, cpu_limit=10)
     print("cutstock", sizes, demands, k, pats.tolist(), cnt.tolist())

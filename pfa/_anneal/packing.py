@@ -289,10 +289,9 @@ def _bin_bound(w, C, d=None):
     count = np.concatenate(([0], np.cumsum(d)))
     a = np.concatenate(([0], w[w <= C // 2]))
     lo, hi = np.searchsorted(w, a), np.searchsorted(w, C - a, side="right")
-    mid = np.count_nonzero(w <= C / 2)
-    end = np.maximum(hi, mid)   # the floating half-capacity can round past C - a
-    bins = -((size[lo] - size[end]) // C)
-    return int(np.max(count[-1] - count[hi] + np.maximum(count[end] - count[mid], bins)))
+    mid = len(a) - 1   # number of sizes <= C // 2, so hi >= mid at every threshold
+    bins = -((size[lo] - size[hi]) // C)
+    return int(np.max(count[-1] - count[hi] + np.maximum(count[hi] - count[mid], bins)))
 
 
 def _ffd_types(sz, dem, C):
