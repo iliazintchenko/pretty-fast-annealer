@@ -396,6 +396,8 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     16 PROJECT_FIT schedules or less keeps the first population size in every lane.
     With at least 200 schedules per population member, a final search from the best list joins left-
     and right-justified schedules at a random time, propagating precedence and compulsory resource use.
+    Some activities outside the join can move a few time units. On equal makespans the search favours
+    schedules with slack spread over many activities.
     For larger projects or resource profiles it reschedules blocks in time windows or packs them by
     resource use (Goncharov's GANS).
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA

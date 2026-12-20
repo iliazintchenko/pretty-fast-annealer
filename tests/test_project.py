@@ -122,6 +122,25 @@ try:
 finally:
     L.pfa_project_free(h)
 
+# Several jobs must share each resource. Exercise backtracking with nonempty
+# compulsory parts and zero-duration joins, including a cut during a repair.
+parallel = ([1, 3, 5, 4, 6, 2, 0, 0, 4, 5, 3, 1],
+            [[0, 0], [3, 1], [1, 4], [2, 2], [4, 1], [1, 3], [0, 0], [0, 0],
+             [2, 3], [3, 2], [1, 2], [0, 0]], [4, 4],
+            [[1, 2, 3, 4, 5], [6], [6], [7], [7], [10], [8], [9], [11], [11], [11], []])
+Pj = anneal._Project(*parallel)
+for count in (3, 17, 501):
+    h = L.pfa_project_new(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, Pj.ss, Pj.sl, 9, 2, 0., 0, 0., 0., 0.,
+                          None, None, None, None, None, 0, None, None, None, None)
+    try:
+        order, start = np.arange(Pj.n, dtype=np.int32), np.empty(Pj.n, dtype=np.int32)
+        v = L.pfa_project_blocks(h, count, 9, Pj.cp, order)
+        assert L.pfa_project_count(h) == count
+        assert L.pfa_project_decode(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, None, None, None, order, start, None) == v
+        assert psplib.check(*parallel, start) == v
+    finally:
+        L.pfa_project_free(h)
+
 # activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)
 pi = rng.permutation(n)                   # activity a is called pi[a]

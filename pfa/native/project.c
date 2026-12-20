@@ -562,60 +562,66 @@ static int pj_pack(PjGA *g, const int *start, int size, int *list) {
 // For small profiles, keep one byte per resource. Bias each byte so bit 7 flags
 // overload. Even adding the largest request to a feasible profile cannot carry.
 #define PJ_OVER UINT64_C(0x8080808080808080)
-#define PJ_NODES 40
+#define PJ_NODES 48
+#define PJ_MOBILE 60
 typedef struct {
-    uint64_t empty, req[256], *fixed, *use;
-    int top, m, jobs[256], weight[256], priority[256], nodes;
+    uint64_t empty, req[256], *use;
+    struct { int t, a; } *trail;
+    int added, m, jobs[256], weight[256], priority[256], nodes;
 } PjRepair;
+
+// A narrower window can only extend the compulsory part [latest start, earliest
+// finish). Trail the added periods so a failed branch need not rebuild the profile.
+static int pj_extend(PjRepair *r, int a, int from, int to) {
+    for (int i = from; i < to; i++) {
+        r->trail[r->added].t = i; r->trail[r->added++].a = a;
+        if ((r->use[i] += r->req[a]) & PJ_OVER) return 0;
+    }
+    return 1;
+}
+
+// Push changed bounds along the affected arcs. A raised lower bound propagates
+// only forward, a lowered upper bound only backward.
+static int pj_narrow(PjP *p, PjRepair *r, int *lo, int a, int l, int h) {
+    if (l > h) return 0;
+    int *hi = lo + p->n, d = p->dur[a], end = lo[a] + d, old = hi[a];
+    lo[a] = l; hi[a] = h;
+    p->work += 1 + d;
+    if (!pj_extend(r, a, h, old < end ? old : end) || !pj_extend(r, a, h > end ? h : end, l + d)) return 0;
+    if (l + d > end) for (int e = p->ss[a]; e < p->ss[a + 1]; e++) {
+        int b = p->sl[e];
+        if (lo[b] < l + d && !pj_narrow(p, r, lo, b, l + d, hi[b])) return 0;
+    }
+    if (h < old) for (int e = p->ps[a]; e < p->ps[a + 1]; e++) {
+        int b = p->pl[e];
+        if (hi[b] + p->dur[b] > h && !pj_narrow(p, r, lo, b, lo[b], h - p->dur[b])) return 0;
+    }
+    return 1;
+}
 
 // Propagate both ends of the start windows to a fixed point. Even an unplaced
 // activity consumes its requests throughout [latest start, earliest finish).
 // A conflict outside this compulsory part can rule out a whole range of starts.
 static int pj_place(PjP *p, PjRepair *r, int *lo) {
-    if (!r->nodes || pj_late(p)) return 0;
-    r->nodes--;
     int n = p->n, *hi = lo + n, pick, changed;
     uint64_t *u = r->use;
     do {
-        changed = 0;
-        for (int j = 0; j < r->m; j++) {
-            int a = r->jobs[j];
-            for (int e = p->ps[a]; e < p->ps[a + 1]; e++) {
-                int b = p->pl[e], t = lo[b] + p->dur[b];
-                if (t > lo[a]) lo[a] = t;
-            }
-            p->work += 1 + p->ps[a + 1] - p->ps[a];
-            if (lo[a] > hi[a]) return 0;
-        }
-        for (int j = r->m - 1; j >= 0; j--) {
-            int a = r->jobs[j], t = hi[a] + p->dur[a];
-            for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (hi[p->sl[e]] < t) t = hi[p->sl[e]];
-            p->work += 1 + p->ss[a + 1] - p->ss[a];
-            hi[a] = t - p->dur[a];
-            if (hi[a] < lo[a]) return 0;
-        }
-        memcpy(u, r->fixed, sizeof(*u) * r->top);
-        p->work += r->top;
-        for (int j = 0; j < r->m; j++) {
-            int a = r->jobs[j], end = lo[a] + p->dur[a];
-            for (int t = hi[a]; t < end; t++) {
-                p->work++;
-                if ((u[t] += r->req[a]) & PJ_OVER) return 0;
-            }
-        }
-        pick = -1;
+        changed = 0; pick = -1;
         for (int j = 0; j < r->m; j++) {
             int a = r->jobs[j], l = lo[a], h = hi[a], d = p->dur[a];
             if (l == h) continue;
             for (int t = (l + d < h ? l + d : h) - 1; t >= l; t--) {
                 p->work++;
-                if ((u[t] + r->req[a]) & PJ_OVER) { lo[a] = t + 1; changed = 1; break; }
+                if ((u[t] + r->req[a]) & PJ_OVER) { l = t + 1; break; }
             }
             for (int t = l + d > h ? l + d : h; t < h + d; t++) {
                 p->work++;
-                if ((u[t] + r->req[a]) & PJ_OVER) { hi[a] = t - d; changed = 1; break; }
+                if ((u[t] + r->req[a]) & PJ_OVER) { h = t - d; break; }
             }
-            if (lo[a] > hi[a]) return 0;
+            if (l != lo[a] || h != hi[a]) {
+                if (!pj_narrow(p, r, lo, a, l, h)) return 0;
+                changed = 1;
+            }
             if (!changed && (pick < 0 || (long)r->priority[a] * (1 + hi[pick] - lo[pick]) >
                                          (long)r->priority[pick] * (1 + h - l))) pick = a;
         }
@@ -626,37 +632,69 @@ static int pj_place(PjP *p, PjRepair *r, int *lo) {
     int l = lo[pick], h = hi[pick], late = pj_below(p, 2), *next = hi + n;
     while (l <= h && r->nodes && !pj_late(p)) {
         memcpy(next, lo, sizeof(int) * 2 * n);
-        next[pick] = next[n + pick] = late ? h-- : l++;
+        int t = late ? h-- : l++, mark = r->added;
+        r->nodes--;
         p->work += 2 * n;
-        if (pj_place(p, r, next)) { memcpy(lo, next, sizeof(int) * n); return 1; }
+        if (pj_narrow(p, r, next, pick, t, t) && pj_place(p, r, next)) {
+            memcpy(lo, next, sizeof(int) * n);
+            return 1;
+        }
+        while (r->added > mark) {
+            int j = --r->added;
+            u[r->trail[j].t] -= r->req[r->trail[j].a];
+        }
         late = !late;
     }
     return 0;
 }
 
 // Join the left and right justifications at a random time, sometimes removing
-// one time unit there. Release nearby activities and a few more elsewhere so
-// that a change of packing can also move work across the join.
+// one time unit there. Release nearby activities and a few more elsewhere.
+// Let a wider sample move a short distance so distant bottlenecks can shift
+// together. Allow more decisions when more activities can move.
 static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo, int *list) {
     PjP *p = &g->p; int n = p->n, *hi = lo + n, end = s[n - 1], first = p->dur[0];
     int cut = end > first && !pj_below(p, 3), t = first + pj_below(p, end - first + 1 - cut);
-    int width = pj_below(p, 1 + 2 * (p->H / n)), out = pj_below(p, 8);
-    r->top = end - cut; r->m = 0; r->nodes = PJ_NODES;
-    for (int i = 0; i < r->top; i++) r->fixed[i] = r->empty;
+    int width = pj_below(p, 1 + 2 * (p->H / n)), out = pj_below(p, 11);
+    int radius = 1 + pj_below(p, 4), mobile = pj_below(p, PJ_MOBILE + 15) - 15, top = end - cut;
+    r->m = r->added = 0; r->nodes = PJ_NODES + (mobile > 0 ? mobile : 0);
+    for (int i = 0; i < top; i++) r->use[i] = r->empty;
     lo[0] = hi[0] = 0;
-    lo[n - 1] = hi[n - 1] = r->top;
-    p->work += n + r->top;
+    lo[n - 1] = hi[n - 1] = top;
+    p->work += n + top;
     for (int a = 1; a < n - 1; a++) {
         int d = p->dur[a], early = s[a] + d <= t - width;
-        if ((early || s[a] - t >= width + cut) && pj_below(p, 100) >= out)
-            lo[a] = hi[a] = early ? s[a] : right[a] - cut;
-        else {
-            r->jobs[r->m++] = a; lo[a] = first; hi[a] = r->top - d;
-            r->priority[a] = (10 + r->weight[a]) * (3 + pj_below(p, 10));
-            continue;
+        lo[a] = first; hi[a] = top - d;
+        if ((early || s[a] - t >= width + cut) && pj_below(p, 100) >= out) {
+            int at = early ? s[a] : right[a] - cut;
+            if (at - first > radius) lo[a] = at - radius;
+            if (hi[a] - at > radius) hi[a] = at + radius;
+            if (pj_below(p, 100) >= mobile || lo[a] == hi[a]) {
+                lo[a] = hi[a] = at;
+                for (int i = at; i < at + d; i++) r->use[i] += r->req[a];
+                p->work += d;
+                continue;
+            }
         }
-        for (int i = lo[a]; i < lo[a] + d; i++) r->fixed[i] += r->req[a];
-        p->work += d;
+        r->jobs[r->m++] = a;
+        r->priority[a] = (10 + r->weight[a]) * (3 + pj_below(p, 10));
+    }
+    // Close the initial windows in topological order, then seed the profile.
+    for (int j = 0; j < r->m; j++) {
+        int a = r->jobs[j];
+        for (int e = p->ps[a]; e < p->ps[a + 1]; e++) {
+            int b = p->pl[e], v = lo[b] + p->dur[b];
+            if (v > lo[a]) lo[a] = v;
+        }
+        p->work += 1 + p->ps[a + 1] - p->ps[a];
+        if (lo[a] > hi[a]) return 0;
+    }
+    for (int j = r->m - 1; j >= 0; j--) {
+        int a = r->jobs[j], v = hi[a] + p->dur[a];
+        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (hi[p->sl[e]] < v) v = hi[p->sl[e]];
+        p->work += 1 + p->ss[a + 1] - p->ss[a];
+        hi[a] = v - p->dur[a];
+        if (hi[a] < lo[a] || !pj_extend(r, a, hi[a], lo[a] + p->dur[a])) return 0;
     }
     if (!pj_place(p, r, lo)) return 0;
     pj_start_order(g, lo, list);
@@ -676,8 +714,9 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
     for (int k = 0; k < K; k++) if (p->cap[k] >= 128) compact = 0;
     g->weight = NULL;
     if (compact) {
-        r.fixed = malloc(2L * best * sizeof(uint64_t)); r.use = r.fixed + best;
-        bounds = malloc(PJ_NODES * 2 * n * sizeof(int));
+        r.use = malloc(best * sizeof(*r.use));
+        r.trail = malloc(p->H * sizeof(*r.trail));   // each activity adds at most its duration along a branch
+        bounds = malloc((PJ_NODES + PJ_MOBILE) * 2 * n * sizeof(int));
         for (int k = 0; k < K; k++) {
             r.empty |= (uint64_t)(127 - p->cap[k]) << (8 * k);
             for (int a = 0; a < n; a++) {
@@ -696,13 +735,28 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
     }
     p->work += 2L * n * K;
     int size = 2 + n / 12, tries = 0, valid = 0, stall = 0, accepted = 0, fresh = 1;
-    int limit = n - 2 < 24 ? n - 2 : 24;
+    int limit = n - 2 < 24 ? n - 2 : 24, slack = -1;
     while (p->count < cap && best > target && !pj_late(p)) {
         if (fresh) {
             for (int a = 0; a < n; a++) { ch[a] = g->pos[a] = a; g->fi[a] = cur[a] + p->dur[a]; }
             pj_k1 = g->fi; pj_k2 = cur; pj_k3 = g->pos; qsort(ch, n, sizeof(int), pj_desc);
             pj_ssgs(p, ch, p->ss, p->sl, g->st, right);
             for (int a = 0; a < n; a++) right[a] = best - right[a];
+            if (bounds) {
+                // On a plateau prefer slack on many activities over a large gap on a few.
+                // Sometimes accept less slack to keep exploring different packings.
+                int score = 0;
+                for (int a = 1; a < n - 1; a++) {
+                    int d = right[a] - cur[a];
+                    if (d > 0) score += 5 + (d < 3 ? d : 3);
+                }
+                if (score < slack && pj_below(p, slack - score + 3) >= 3) {
+                    memcpy(cur, saved, n * sizeof(int)); memcpy(right, mut, n * sizeof(int));
+                } else {
+                    slack = score;
+                    memcpy(saved, cur, n * sizeof(int)); memcpy(mut, right, n * sizeof(int));
+                }
+            }
             fresh = 0;
             if (p->count >= cap) break;
         }
@@ -712,7 +766,7 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
             if (!pj_join(g, &r, cur, right, bounds, ch) || p->count == cap) continue;
             int v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
             if (v > best || !memcmp(cur, g->st, sizeof(int) * n)) continue;
-            if (v < best) { best = v; memcpy(list, ch, sizeof(int) * n); }
+            if (v < best) { best = v; slack = -1; memcpy(list, ch, sizeof(int) * n); }
             memcpy(cur, g->st, sizeof(int) * n); fresh = 1;
             continue;
         }
@@ -749,7 +803,7 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
         memcpy(cur, g->st, n * sizeof(int)); fresh = 1;
         tabu[accepted++ % 24] = sum;
     }
-    free(bounds); free(r.fixed); free(g->weight); free(cur);
+    free(bounds); free(r.use); free(r.trail); free(g->weight); free(cur);
     return best;
 }
 
