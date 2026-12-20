@@ -854,6 +854,8 @@ def _mended(problem, x, until=0.0):
     A = csr_matrix(problem.A, copy=True)   # its own index arrays: eliminate_zeros() below compacts them in place
     A.data = np.where(A.data > 0, A.data, 0.0)
     A.eliminate_zeros()
+    if not A.nnz:   # no fragment can couple to another value
+        return x
     ptr, col, w = A.indptr.astype(np.int64), A.indices.astype(np.int32), A.data
     row = np.repeat(np.arange(problem.n), np.diff(ptr))
     x = x.copy()
@@ -880,6 +882,8 @@ def _mended(problem, x, until=0.0):
         kept = 0
         pieces = []
         for a in range(problem.q):
+            if until and time.process_time() >= until:
+                return x
             S = np.flatnonzero(x == a)
             if len(S) < 2:
                 continue
@@ -888,7 +892,14 @@ def _mended(problem, x, until=0.0):
                 continue
             sizes = np.bincount(lab)
             big = np.argmax(sizes)
-            pieces += [(int(sizes[c]), S[lab == c]) for c in range(k) if c != big]
+            # Group once, preserving both component order and vertex order within each fragment.
+            grouped = S[np.argsort(lab, kind="stable")]
+            ends = np.cumsum(sizes)
+            first = grouped[ends - sizes]
+            live = (sizes > 1) | (ptr[first] != ptr[first + 1])   # omit globally isolated singletons
+            live[big] = False
+            for c in np.flatnonzero(live):
+                pieces.append((int(sizes[c]), grouped[ends[c] - sizes[c]:ends[c]]))
         for size, C in sorted(pieces, key=lambda p: p[0]):
             if until and time.process_time() >= until:
                 return x
