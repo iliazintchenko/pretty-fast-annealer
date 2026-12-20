@@ -390,7 +390,8 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     large parts (_planted), every pairing breaks its weak pairs and pairs by two-hop attraction (_two_hop). Each
     cycle's state is folded into the best. With regions, at more than two values held and no fields, the first fresh
     cycle after the first projects the best through its levels (a pair at its first member's value); where the
-    coarsest holds over LEVEL_LOSS times the best's energy, the rest of the budget and time go to recursive bisection
+    coarsest holds over LEVEL_LOSS times the best's cut (the constant table offset removed before coarsening),
+    the rest of the budget and time go to recursive bisection
     (_halved) and the lower of its state and the best is returned. With regions, on a problem of more than two values
     held and under LEVEL_DENSE couplings a variable, every other cycle is a V-cycle from the best: the pairing only
     within the best's values, the coarsest refined (_refine) from the best's projection; the others are fresh. With
@@ -408,6 +409,13 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     cycles = max(1, work // (LEVEL_CYCLE * problem.n))
     cycle = work // cycles
     best = None
+    held = np.count_nonzero(problem.counts)
+    lossy = bool(LEVEL_LOSS) and top and held > 2 and not problem.fields.any()
+    if lossy and problem.table[0, 0]:
+        # A constant per edge must not affect a loss ratio. Remove it before contractions
+        # put some edges in the fields and drop edges between fixed singles.
+        problem = _Swap(problem.A, problem.table - problem.table[0, 0], problem.fields, problem.counts,
+                        problem.lam, problem.tabu_tenure)
     forms = [problem] if alt is None else [problem, alt[0]]
     roots = [_slacked(p, LEVEL_SLACK) if LEVEL_SLACK > 0 else p for p in forms]
     lows = [np.inf] * len(forms)   # each form's lowest cycle
@@ -415,8 +423,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
     share = LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE
     first = int(cycle * share)
-    floor = LEVEL_MIN * (np.count_nonzero(problem.counts) / 2) ** LEVEL_GROW if dense else LEVEL_MIN
-    held = np.count_nonzero(problem.counts)
+    floor = LEVEL_MIN * (held / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     rated = dense and held > 2
     if greedy is None:
         greedy = held > 2 and problem.n >= LEVEL_GREEDY * held
@@ -430,7 +437,6 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     skip, skipped = bool(LEVEL_SKIP) and dense and held > 2, False   # the first cycle may settle that later ones skip the bisection
     planted = bool(LEVEL_PLANT) and top and _planted(problem)
     allow = LEVEL_SCAN * (stop - begun) if until and held > 2 and LEVEL_SCAN else 0.0   # a coarsest scan's CPU at most
-    lossy = bool(LEVEL_LOSS) and top and held > 2 and not problem.fields.any()   # (energy = cut) a later fresh cycle may settle on recursive bisection
     for done in range(cycles):
         if until and done and time.process_time() + 0.5 * (time.process_time() - begun) / done > stop:
             cycles = done
@@ -453,7 +459,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
                 x = np.ascontiguousarray(x[pairs[:, 0]])
             return coarse, (pairs, singles, values)
         levels, maps = _ladder(root, coarsen)
-        if lossy and best is not None and not vee:   # how much of the best's cut the hierarchy keeps
+        if lossy and maps and best is not None and not vee:   # how much of the best's cut the hierarchy keeps
             lossy = False
             y = np.concatenate((best, np.repeat(np.arange(problem.q), root.counts - problem.counts))).astype(np.int32)
             for m in maps:
@@ -542,9 +548,11 @@ def _halved(problem, budget, rng, until=0.0):
             return 0
         h = (len(vals) + 1) // 2
         return int(problem.counts[vals].sum()) + work(vals[:h]) + work(vals[h:])
-    left = [work(np.flatnonzero(problem.counts > 0))]
+    left = work(np.flatnonzero(problem.counts > 0))
+    remaining = int(budget)
 
     def split(S, vals):
+        nonlocal left, remaining
         if len(vals) == 1:
             x[S] = vals[0]
             return
@@ -555,10 +563,11 @@ def _halved(problem, budget, rng, until=0.0):
         F2 = np.zeros((len(S), q))
         F2[:, a], F2[:, b] = F[np.ix_(S, vals[:h])].mean(axis=1), F[np.ix_(S, vals[h:])].mean(axis=1)
         part = _Swap(_sub(A, S, S).tocsr(), T, F2, counts, problem.lam, problem.tabu_tenure)
-        share = len(S) / left[0]
-        left[0] -= len(S)
+        share = len(S) / left
+        steps = remaining * len(S) // left
+        left -= len(S)
+        remaining -= steps
         at = (time.process_time() + (until - time.process_time()) * share) if until else 0.0
-        steps = int(budget * share)
         if counts[counts > 0].min() >= 2 * LEVEL_MIN:
             y = _levels(part, steps, rng, until=at, alt=_unlinked(part))
         else:
