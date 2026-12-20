@@ -569,7 +569,9 @@ def _presolve(couplings, fields):
         adj[v].clear()
         if len(nb) == 1:
             (u, a), = nb
-            h[u] += (abs(h[v] - a) - abs(h[v] + a)) / 2
+            m = min(abs(h[v]), abs(a))   # (|h_v - a| - |h_v + a|) / 2 exactly: no cancellation of a far larger a
+            if m:
+                h[u] += -m if (h[v] > 0) == (a > 0) else m
         elif len(nb) == 2:
             (u, a), (w, b) = nb
             # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
