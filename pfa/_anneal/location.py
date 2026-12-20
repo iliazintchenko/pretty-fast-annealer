@@ -407,7 +407,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         raise ValueError("num_steps must be at least 1")
     if not 0 <= int(seed) < 2**32:
         raise ValueError("seed must be in 0 .. 2^32 - 1")
-    if c.dtype.kind in "iu" and c.max() < 2**31:   # integers are their own ranks
+    if c.dtype.kind in "iu" and c.max() < 2**31 - 1:   # integers are their own ranks, below pcenter.c's INT32_MAX (no radius yet)
         vals, R2 = None, np.ascontiguousarray(c, dtype=np.int32)
     else:
         vals, inv = np.unique(c, return_inverse=True)
