@@ -37,6 +37,14 @@ def _hp_cost(net, pins, ew, k, part):
     return int((ew * np.maximum(lam - 1, 0)).sum())
 
 
+def _hp_limit(weight, k, epsilon):
+    """Floor the capacity once, taking epsilon at its round-trip decimal value (e.g. 0.03 or 0.16)."""
+    from fractions import Fraction
+    eps = Fraction(str(epsilon))
+    mean = -(-weight // int(k))
+    return mean + mean * eps.numerator // eps.denominator
+
+
 def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
     """Sparsify by shared incidence, then score the expanded start on every net."""
     n, m = len(vw), len(ew)
@@ -67,7 +75,7 @@ def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
     _, group = np.unique(np.where(merge[lab], lab, n + np.arange(n)), return_inverse=True)
     nc = int(group.max()) + 1
     limit = end - time.process_time() if end else 0
-    if nc < k or nc > n // 2 or weight.max() > (1 + epsilon) * -(-int(vw.sum()) // k) or (end and limit <= 0):
+    if nc < k or nc > n // 2 or weight.max() > _hp_limit(int(vw.sum()), k, epsilon) or (end and limit <= 0):
         return empty
     coarse = np.zeros(nc, dtype=np.int64)
     np.add.at(coarse, group, vw)
@@ -94,7 +102,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     Hypergraph partitioning under the connectivity metric: net e holds the vertices pins[offsets[e]:offsets[e + 1]]
     (vertices 0 .. n - 1, n the largest pin + 1 or len(vertex_weights)); a partition into k blocks (2 <= k <= 64)
     costs the sum over nets of the net's weight times (the number of blocks its pins touch - 1), every block's weight at
-    most (1 + epsilon) ceil(W / k), W the total vertex weight. Weights default to 1.
+    most (1 + epsilon) ceil(W / k), W the total vertex weight, epsilon taken at its round-trip decimal value.
+    Weights default to 1.
     The state is a block per vertex. Each net keeps a counter of its pins per block and the set of blocks it touches, so
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating, the sum over shared nets of
@@ -177,7 +186,7 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     net, P = key // n, key % n
     O = np.concatenate(([0], np.cumsum(np.bincount(net, minlength=m)))).astype(np.int64)
     W = int(vw.sum())
-    lmax = int(np.floor((1 + epsilon) * -(-W // k)))
+    lmax = _hp_limit(W, k, epsilon)
     if vw.max() > lmax:
         raise ValueError("a vertex weighs more than a block may")
     lslack = lmax + max(int(np.ceil(HP_SLACK * W / k)), int(vw.max()))   # at least one vertex's room, so that a move is open at exact balance
