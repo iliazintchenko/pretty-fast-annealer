@@ -2546,8 +2546,8 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     the kernel's load is the linehaul load; the arc from the depot to a backhaul costs a route's length bound more,
     so a route of backhauls alone is never the best. With vehicles, as many copies, and every arc between customers
     costs 2 (longest arc + 1) more (n - 1 - routes such arcs), so a solution with fewer routes is never the best, and
-    the moves are the restarts and the iterated local search (no route elimination). The time-warp penalty starts at
-    the load penalty over S.
+    the moves are restarts and route()'s adaptive iterated local search. The time-warp penalty starts at the load
+    penalty over S.
     num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true;
     cpu_limit > 0 also ends the run after that many seconds of process CPU, its setup included, read at slice ends and
     inside each restart and iteration of the local search.
@@ -2589,6 +2589,8 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     problem.D16 = None
     problem.st[3] = problem.lam / S
     problem.flags, problem.halt = dict(fixed=vehicles is not None), end
+    if vehicles is not None:
+        problem.adaptive(num_steps, cpu_limit, _entry_t0())
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit) or []
     kept = sorted(c for r in routes for c in r) == list(range(1, n)) and len(routes) == (vehicles or len(routes))
     for r in routes:   # a linehaul first, no linehaul after a backhaul, each load within the capacity
