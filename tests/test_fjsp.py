@@ -78,6 +78,15 @@ assert a == b, "not deterministic"
 check(jobs, *a)
 print("determinism: ok")
 
+# Equal-duration alternatives exercise both the shorter pool and the search from a saved path point.
+jobs = [[[(int(k), int(p)) for k in rng.choice(4, width, replace=False)]
+         for width, p in zip((2, 1, 3, 2, 1), rng.integers(1, 20, 5))] for _ in range(6)]
+books = {}
+a = pfa.fjsp(jobs, num_steps=60, seed=3, books=books)
+assert books["restarts"] == 60 and books["steps"] > 0
+assert a == pfa.fjsp(jobs, num_steps=60, seed=3)
+check(jobs, *a)
+
 for bad in ([], [[]], [[[]]], [[[(0, 0)]]], [[[(0, 2), (0, 3)]]], [[[(-1, 2)]]]):
     try:
         pfa.fjsp(bad)

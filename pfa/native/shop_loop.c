@@ -71,8 +71,11 @@ ShopRelink *pfa_shop_relink_new(int n, int m, const int *mach, const int *dur, l
 }
 
 ShopRelink *pfa_fjsp_relink_new(int n, int m, const int *jfirst, const int *pd, long cutoff, int P, int *pool, int *pcost) {
+    Fj *F = fj_new(n, m, jfirst, pd);
+    // Start combining assignments early when many machine choices have the same duration.
+    if (F->interchangeable && P > 5) P = 5;
     ShopRelink *R = rl_new(n, m, jfirst[n], 2 * jfirst[n], cutoff, P, pool, pcost);
-    R->F = fj_new(n, m, jfirst, pd); R->F->work = &R->clock;
+    R->F = F; F->work = &R->clock;
     R->tab = fj_tabu_new(); R->itg = 1;
     return R;
 }
@@ -173,7 +176,10 @@ static int rl_search(ShopRelink *R, int phase) {
     long cutoff = phase == RL_LONG ? R->cutoff : R->cutoff / 25 > 50 ? R->cutoff / 25 : 50;
     R->phase = phase;
     if (R->F) {
-        fj_load(R->F, R->t);
+        // Keep the best polished point in t while testing the next point in the search buffer.
+        int *start = R->F->interchangeable && phase == RL_SHORT ? R->best : R->t;
+        if (phase == RL_SHORT) fj_store(R->W, start);
+        fj_load(R->F, start);
         if (!fj_eval(R->F)) return 0;
         R->Y = fj_search_new(R->F, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best);
     } else {
@@ -209,8 +215,7 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
         }
         case RL_POINT:
             if (R->walked > R->d - R->alpha) { R->phase = RL_FINAL; break; }
-            if (R->F) fj_store(R->W, R->t);
-            else memcpy(R->t, R->S->seq, sizeof(int) * R->width);
+            if (!R->F) memcpy(R->t, R->S->seq, sizeof(int) * R->width);
             if (!rl_search(R, RL_SHORT)) return -1;
             break;
         case RL_SHORT:
@@ -225,8 +230,7 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
                 if (status < 0) return -1;
                 if (!status) return ended;
                 c = R->X->best; R->st[1] += R->X->it;
-                // Without a new record the fixed shop continues from the terminal schedule,
-                // the flexible shop from the sampled point.
+                // Without a new record the fixed shop continues from the terminal schedule.
                 if (R->phase == RL_SHORT && c >= R->bestc) memcpy(R->t, R->X->S->seq, sizeof(int) * R->width);
                 shop_search_free(R->X); R->X = NULL;
             }
@@ -252,5 +256,8 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
 // When the budget ends inside a search, keep its best even if no restart has finished.
 void pfa_shop_relink_flush(ShopRelink *R) {
     if (R->X) rl_offer(R, R->X->best);
-    if (R->Y) rl_offer(R, R->Y->bestc);
+    if (R->F && R->F->interchangeable && R->phase >= RL_POINT && R->bestc < (R->Y ? R->Y->bestc : INT_MAX)) {
+        memcpy(R->best, R->t, sizeof(int) * R->width);
+        rl_offer(R, R->bestc);
+    } else if (R->Y) rl_offer(R, R->Y->bestc);
 }

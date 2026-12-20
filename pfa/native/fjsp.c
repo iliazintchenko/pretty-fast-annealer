@@ -20,6 +20,7 @@ typedef struct {
     int *jp, *js, *last;         // job neighbours (-1 at the ends); last[j] the last operation of job j
     int *mach, *dur;             // the assignment
     int *nk;                     // per operation the size of its machine set
+    int interchangeable;         // most operations have a choice of machines at equal duration
     int **seq, *cnt;             // seq[k][p]: the operation at position p of machine k; cnt[k] its length
     size_t slots;                // one slot per eligible (operation, machine) pair
     int *pos, *mp, *ms;          // position on its machine, machine neighbours (-1 at the ends)
@@ -39,9 +40,20 @@ static Fj *fj_view(int n, int m, int N, const int *pd) {
     F->mach = malloc(sizeof(int) * N); F->pos = malloc(sizeof(int) * N);
     F->cnt = calloc(m, sizeof(int));
     if (pd) {
+        int choices = 0;
         F->nk = calloc(N, sizeof(int));
-        for (int o = 0; o < N; o++) for (int k = 0; k < m; k++)
-            if (pd[(size_t)o * m + k]) { F->nk[o]++; F->cnt[k]++; }
+        for (int o = 0; o < N; o++) {
+            int last = 0, same = 1;
+            for (int k = 0; k < m; k++) {
+                int d = pd[(size_t)o * m + k];
+                if (!d) continue;
+                if (last && d != last) same = 0;
+                last = d;
+                F->nk[o]++; F->cnt[k]++;
+            }
+            choices += same && F->nk[o] > 1;
+        }
+        F->interchangeable = choices > N / 2;
     } else {
         for (int k = 0; k < m; k++) F->cnt[k] = n;
     }
@@ -283,7 +295,15 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
                 FjMove *M = &X->moves[i];
                 if (M->est == 0x7fffffff) continue;   // refused: it closed a cycle
                 *F->work += SHOP_C_ARCRD;
-                if (fj_tabu_get(X->tab, fj_tab(F, M->x, F->mach[M->x])) > now && !(M->est < X->bestc)) continue;
+                if (M->est >= X->bestc) {
+                    int k = F->mach[M->x];
+                    if (fj_tabu_get(X->tab, fj_tab(F, M->x, k)) > now) continue;
+                    // With interchangeable machines, favor reassignment over displacing a frozen block endpoint.
+                    if (F->interchangeable && M->k == k) {
+                        *F->work += SHOP_C_ARCRD;
+                        if (fj_tabu_get(X->tab, fj_tab(F, F->seq[k][M->p], k)) > now) continue;
+                    }
+                }
                 admissible++;
                 if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
                 else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
