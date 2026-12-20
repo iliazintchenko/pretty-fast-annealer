@@ -8,7 +8,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count, _cap_fits, _decision_search
-from .loop import _check_budget, _clock, _clocked, _entry_t0, _walk_books
+from .loop import _Elite, _check_budget, _clock, _clocked, _entry_t0, _walk_books
 from .run import _Assign, _planned, _run
 
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
@@ -147,17 +147,6 @@ def _lanes_with(special, walk):
     return lane
 
 
-def _offer(elite, size, c, s):
-    """(c, s) enters the elite if new and below the worst (or room); it replaces the nearest member not below it."""
-    if any(np.array_equal(s, es) for _, es in elite):
-        return
-    if len(elite) < size:
-        elite.append((c, s))
-    elif c < max(q[0] for q in elite):
-        j = min((k for k in range(len(elite)) if elite[k][0] >= c), key=lambda k: int(np.count_nonzero(elite[k][1] != s)))
-        elite[j] = (c, s)
-
-
 class _Locate:
     """All walks share opening costs f, facility-major costs c and city-major lists of facilities ord and
     costs cs in increasing cost order, ties by facility index."""
@@ -214,11 +203,9 @@ class _Locate:
         def folder():   # the fold move: new local optima offered to an elite, each combined with a member; pairs of members combined
             h = new_walk(7)
             owns.append(np.inf)
-            i, elite, rr, opened = len(owns) - 1, [], np.random.default_rng([int(seed), 7]), []
+            i, opened = len(owns) - 1, []
+            elite = _Elite(UFLP_ELITE, np.random.default_rng([int(seed), 7]))
             ng, nt = ctypes.c_int(), ctypes.c_int()
-
-            def offer(c, s):
-                _offer(elite, UFLP_ELITE, c, s)
 
             def got():
                 s = np.zeros(n, dtype=np.uint8); v = float(_lib.pfa_uflp_best(h, s.ctypes.data)); return v, s
@@ -229,7 +216,7 @@ class _Locate:
                 return _lib.pfa_uflp_work(h) - now["w0"] >= now["left"] or not live()
 
             def took(v, o):   # a local optimum offered to the elite, and the slice's best when lower
-                offer(v, o); owns[i] = min(owns[i], v)
+                elite.offer(v, o); owns[i] = min(owns[i], v)
                 if v < now["be"]:
                     now["be"], now["bx"] = v, o; fb[2] += 1
 
@@ -259,8 +246,9 @@ class _Locate:
                 yield from (relinked(a, b) if va <= vb else relinked(b, a))
 
             def iteration():
-                if len(elite) == UFLP_ELITE and rr.integers(4) < UFLP_PAIR:   # two members combined
-                    (va, a), (vb, b) = (elite[j] for j in rr.choice(len(elite), 2, replace=False))
+                pair = elite.pair(UFLP_PAIR)
+                if pair:
+                    (va, a), (vb, b) = pair
                     yield from combined(a, b, va, vb)
                 else:
                     if opened:   # sample greedy to the mean open count of the starts' local optima
@@ -269,7 +257,7 @@ class _Locate:
                     else:
                         _lib.pfa_uflp_random(h)
                     v, o = yield from descended(); opened.append(int(o.sum()))
-                    g = elite[int(rr.integers(len(elite)))] if elite else None
+                    g = elite.parent()
                     took(v, o)
                     if g is not None:
                         yield from combined(o, g[1], v, g[0])
@@ -841,7 +829,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         start = (start[0], np.ascontiguousarray(inv[start[1]], dtype=np.int32) if ss else np.ascontiguousarray(start[1][keep]))
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
-    hs, owns, elite, hms, gone, held, h0 = [], [], [], [], [], [], []   # hs, owns: the special lanes' walks
+    hs, owns, hms, gone, held, h0 = [], [], [], [], [], []   # hs, owns: the special lanes' walks
     pre = "pfa_cflp_" if ss else "pfa_cflms_"
     L = lambda nm: getattr(_lib, pre + nm)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
@@ -910,11 +898,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     def folder():
         h, i = opened(7)
-        rr, ng, nt = np.random.default_rng([int(seed), 7]), ctypes.c_int(), ctypes.c_int()
-
-        def offer(v, y):
-            if v != np.inf:
-                _offer(elite, CFLP_ELITE, v, y)
+        elite = _Elite(CFLP_ELITE, np.random.default_rng([int(seed), 7]))
+        ng, nt = ctypes.c_int(), ctypes.c_int()
 
         def folded(a, b, tried):
             if not live():
@@ -930,18 +915,19 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             over = lambda: _lib.pfa_cflp_work(h) - w0 >= left or not live()
             while not over():
                 tried = []
-                if len(elite) == CFLP_ELITE and rr.integers(4) < CFLP_PAIR:
-                    a, b = rr.choice(len(elite), 2, replace=False)
-                    folded(elite[a][1], elite[b][1], tried); folded(elite[b][1], elite[a][1], tried)
+                pair = elite.pair(CFLP_PAIR)
+                if pair:
+                    (_, a), (_, b) = pair
+                    folded(a, b, tried); folded(b, a, tried)
                 else:
                     _lib.pfa_cflp_random(h)
                     if live(): _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP)
                     o = state(h); tried.append(o)
-                    if elite and o[0] < np.inf and not over():
-                        g = elite[int(rr.integers(len(elite)))][1]
-                        folded(o[1], g, tried); folded(g, o[1], tried)
+                    g = elite.parent() if elite.members and o[0] < np.inf and not over() else None
+                    if g is not None:
+                        folded(o[1], g[1], tried); folded(g[1], o[1], tried)
                 for v, y in tried:
-                    offer(v, y); owns[i] = min(owns[i], v)
+                    elite.offer(v, y); owns[i] = min(owns[i], v)
                     if v < be:
                         be, bx = v, y
             return be, bx, int(_lib.pfa_cflp_work(h) - w0)

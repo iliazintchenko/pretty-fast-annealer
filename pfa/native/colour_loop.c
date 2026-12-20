@@ -1,11 +1,8 @@
-// The loop around the colouring kernel: the HEAD duet of Moalic and Gondran (two parents, each generation two children
-// by GPX in the two parent orders, each searched by TabuCol, two elites), as the shared loop's first state and move,
-// and a loop over them with a wall limit.
+// Moalic and Gondran's duet. GPX in the two parent orders followed by TabuCol.
 #include "common.c"
 #include "loop.c"
 
-
-// Vertices matched between two colourings under a greedy matching of their classes (HEAD's Solution::proxi).
+// Vertices matched between two colourings under a greedy matching of their classes.
 static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
     int *M = work;                                   // k*k counts, k*k marks
     for (int i = 0; i < k * k; i++) M[i] = 0;
@@ -52,30 +49,25 @@ long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t see
 long pfa_colour_gen(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
     long L = (long)st[3];
     if (!cap_fits(0, 2 * L, cap_open(0))) return best;
-    uint64_t rng = st[0];
-    long gen = (long)st[1] + 1;
     const double c0 = count[0];
-    int elite = (int)st[2], seuil = (int)(0.99 * V);
-    int *pop[4], *child[2], *tmp = malloc(V * sizeof(int)), *work = malloc((size_t)k * k * sizeof(int));
+    size_t w = V * sizeof(int);
+    int *child = malloc(2 * w), *tmp = malloc(w), elite = 2 + (int)st[2];
+    PopSimilarity p = {{pop_, w}, k, (int)(0.99 * V), malloc((size_t)k * k * sizeof(int)), col_proxi};
     long cfit[2];
-    for (int i = 0; i < 4; i++) pop[i] = pop_ + (size_t)i * V;
-    for (int i = 0; i < 2; i++) child[i] = malloc(V * sizeof(int));
     col_target = fit[0] < fit[1] ? fit[0] : fit[1];
+    st[1]++;
     for (int i = 0; i < 2; i++) {
-        double s[8];
-        pfa_colour_gpx(V, k, pop[0], pop[1], i, (int)st[6], rng_next(&rng), tmp);
-        cfit[i] = pfa_colour_tabu(V, k, off, nbr, tmp, L, rng_next(&rng), child[i], s);
+        double s[8]; int *x = child + (long)i * V;
+        pfa_colour_gpx(V, k, pop_, pop_ + V, i, (int)st[6], rng_next(st), tmp);
+        cfit[i] = pfa_colour_tabu(V, k, off, nbr, tmp, L, rng_next(st), x, s);
         count[0] += s[0];
+        if (pop_keep(best_out, &best, x, cfit[i], w, 0)) st[4] = st[1];
+        pop_keep(pop_row(p.rows, elite), fit + elite, x, cfit[i], w, 1);
     }
-    for (int i = 0; i < 2; i++) {
-        if (cfit[i] < best) { best = cfit[i]; st[4] = (uint64_t)gen; memcpy(best_out, child[i], V * sizeof(int)); }
-        memcpy(pop[i], child[i], V * sizeof(int)); fit[i] = cfit[i];
-        if (cfit[i] <= fit[2 + elite]) { memcpy(pop[2 + elite], child[i], V * sizeof(int)); fit[2 + elite] = cfit[i]; }
-    }
-    st[5] = col_proxi(V, k, pop[0], pop[1], work) >= seuil;
-    st[0] = rng; st[1] = (uint64_t)gen;
+    memcpy(pop_, child, 2 * w); memcpy(fit, cfit, sizeof(cfit));
+    st[5] = pop_clustered(p, 2);
     cap_close((long)(count[0] - c0));
-    free(child[0]); free(child[1]); free(tmp); free(work);
+    free(child); free(tmp); free(p.scratch);
     return best;
 }
 
@@ -106,40 +98,28 @@ static void col_eliminate(int V, int k, const int *off, const int *nbr, int *col
 // within 1 %. With k > 1, the elite copied in has its smallest class eliminated (col_eliminate) and is searched.
 // The best so far given and the best after it returned; count as for a generation.
 long pfa_colour_fresh(int V, int k, const int *off, const int *nbr, int *pop_, long *fit, uint64_t *st, long best, int *best_out, double *count) {
-    uint64_t rng = st[0];
-    long L = (long)st[3];
-    int elite = (int)st[2] ^ 1, seuil = (int)(0.99 * V);
-    int *pop[4], *tmp = malloc(V * sizeof(int)), *work = malloc(((size_t)k * k + 2 * (size_t)k + V) * sizeof(int));
-    for (int i = 0; i < 4; i++) pop[i] = pop_ + (size_t)i * V;
-    int r = rng_below(&rng, 2);
-    if (col_proxi(V, k, pop[r ^ 1], pop[2 + elite], work) >= seuil) r ^= 1;
-    memcpy(pop[r], pop[2 + elite], V * sizeof(int)); fit[r] = fit[2 + elite];
-    fit[2 + elite] = 1L << 60;
+    size_t w = sizeof(int) * V;
+    int *tmp = malloc(w), *work = malloc(((size_t)k * k + 2 * (size_t)k + V) * sizeof(int));
+    PopSimilarity p = {{pop_, w}, k, (int)(0.99 * V), work, col_proxi};
+    st[2] ^= 1;
+    int r = pop_promote(p, fit, 2 + st[2], st);
     count[1]++;
-    if (k > 1) {   // the elite with a class eliminated, searched
-        double s[8];
-        memcpy(tmp, pop[r], V * sizeof(int));
-        col_eliminate(V, k, off, nbr, tmp, &rng, work);
-        col_target = -1;
-        fit[r] = pfa_colour_tabu(V, k, off, nbr, tmp, L, rng_next(&rng), pop[r], s);
-        count[0] += s[0];
-        if (fit[r] < best) { best = fit[r]; st[4] = st[1]; memcpy(best_out, pop[r], V * sizeof(int)); }
-    }
-    if (col_proxi(V, k, pop[0], pop[1], work) >= seuil) {
-        int all = 1;
-        for (int e = 2; e < 4 && all; e++) all = col_proxi(V, k, pop[0], pop[e], work) >= seuil;
-        if (all) {
-            int q = rng_below(&rng, 2);
-            double s[8];
-            pfa_colour_random(V, k, rng_next(&rng), tmp);
-            col_target = -1;
-            fit[q] = pfa_colour_tabu(V, k, off, nbr, tmp, L, rng_next(&rng), pop[q], s);
-            count[0] += s[0];
-            if (fit[q] < best) { best = fit[q]; st[4] = st[1]; memcpy(best_out, pop[q], V * sizeof(int)); }
-            count[2]++;
+    for (int kick = k == 1; kick < 2; kick++) {
+        if (kick) {
+            if (!pop_clustered(p, 4)) break;
+            r = rng_below(st, 2);
+            pfa_colour_random(V, k, rng_next(st), tmp); count[2]++;
+        } else {
+            memcpy(tmp, pop_row(p.rows, r), w);
+            col_eliminate(V, k, off, nbr, tmp, st, work);
         }
+        double s[8]; int *x = pop_row(p.rows, r);
+        col_target = -1;
+        fit[r] = pfa_colour_tabu(V, k, off, nbr, tmp, (long)st[3], rng_next(st), x, s);
+        count[0] += s[0];
+        if (pop_keep(best_out, &best, x, fit[r], w, 0)) st[4] = st[1];
     }
-    st[0] = rng; st[2] = (uint64_t)elite; st[5] = 0;
+    st[5] = 0;
     free(tmp); free(work);
     return best;
 }

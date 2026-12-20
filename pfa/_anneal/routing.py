@@ -433,13 +433,8 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
         base = problem.plan
 
         def plan(num_steps, cpu_limit, t0, rng):
-            out, made = _pool_out(problem), base(num_steps, cpu_limit, t0, rng)
-
-            def search(energy, state, rng, left, restarts=min(10, num_steps)):   # a pull within what is left; its energy the pool's best
-                r = _within(restarts, left)
-                problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
-                return out(energy, state, r)
-            made["moves"].append(_Move(search, rest=True, evidence=ROUTE_EVIDENCE))
+            made = base(num_steps, cpu_limit, t0, rng)
+            made["moves"].append(_pool_search(problem, min(10, num_steps), evidence=ROUTE_EVIDENCE))
             return made
         problem.plan = plan
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
@@ -887,6 +882,19 @@ def _sd_cost(d, routes):   # the length of routes given as dicts customer -> amo
     return sum(float(d[0, s[0]] + d[s[-1], 0] + d[s[:-1], s[1:]].sum()) for s in (np.array(list(a)) for a in routes) if len(s))
 
 
+def _pool_search(problem, restarts, strict=False, **options):
+    """Run restarts until a feasible parent is available for iterated local search."""
+    out = _pool_out(problem)
+    def search(energy, state, rng, left):
+        r = _within(restarts, left)
+        if np.isfinite(problem.plen).any():
+            problem.ils(max(1, (ROUTE_ILS_REGION if strict else ROUTE_ILS) * r // restarts), rng, strict=strict)
+        else:
+            problem.loop(r, rng)
+        return out(energy, state, r)
+    return _Move(search, rest=True, **options)
+
+
 def _route_moves(problem, restarts, region=False, fixed=False):
     """route()'s moves for the loop: the pool's restarts (on long routes the iterated local search) and, with time
     windows, route elimination; with region (route()): without windows the iterated local search
@@ -904,37 +912,35 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     md = problem.cdep is not None   # depots or types use neither single-depot sectors nor route elimination
     pull = lambda left: _within(restarts, left)
     out = _pool_out(problem)
-    if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
-            and problem.nc // 3 >= ROUTE_REGION_MIN_TW:
-        def search(energy, state, rng, left):
-            r = pull(left)
-            if np.isfinite(problem.plen).any():
-                problem.ils(max(1, ROUTE_ILS_REGION * r // restarts), rng, strict=True)
-            else:
-                problem.loop(r, rng)
-            return out(energy, state, r)
-        return [_Move(search, rest=True), _Move(lambda energy, state, rng, left: out(energy, state, problem.region(rng, left)), rest=True)]
+    if getattr(problem, "long", False):
+        strict = region and ROUTE_REGION and not cum and problem.nc // 3 >= ROUTE_REGION_MIN_TW
+        moves = [_pool_search(problem, restarts, strict=bool(strict))]
+        if strict:
+            moves.append(_Move(lambda energy, state, rng, left: out(energy, state, problem.region(rng, left)), rest=True))
+        return moves
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
     near = region and ROUTE_REGION and big and not md and problem.region_move and problem.adapt is not None \
         and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
     cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > 5
     priced = md and problem.nc <= ROUTE_MD_ILS
     clusters = md and region and ROUTE_REGION and big and problem.region_move
-    book = [0, 0]   # priced: the restarts made and their descents' tests
-    if (region and ROUTE_REGION and big and not md or cils) and not getattr(problem, "long", False):
-        def restart(elim=False):
-            def go(energy, state, rng, left):
-                if clusters and problem.adapt[0] >= 0.75 and np.isfinite(problem.plen).any():
-                    return out(energy, state, problem.region(rng, left))
-                r = pull(left)
+    measured = (region and ROUTE_REGION and big and not md) or cils
+    made, per_it = [0, 0], [0.0]   # restart count and descent tests, then tests per ILS iteration
+
+    def restart(elim=False, **options):
+        def go(energy, state, rng, left):
+            if measured and clusters and problem.adapt[0] >= 0.75 and np.isfinite(problem.plen).any():
+                return out(energy, state, problem.region(rng, left))
+            r = pull(left)
+            if measured:
                 t0 = _lib.pfa_route_tries()
-                problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
-                if priced:
-                    book[0] += r; book[1] += _lib.pfa_route_tries() - t0
+            problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
+            if measured:
                 made[0] += r; made[1] += _lib.pfa_route_tries() - t0
-                return out(energy, state, r)
-            return _Move(go, rest=True)
-        made, per_it = [0, 0], [0.0]   # split: the restarts made and their tests; the search's tests an iteration
+            return out(energy, state, r)
+        return _Move(go, rest=True, **options)
+
+    if measured:
         moves = [restart()]
         if tw and not cum and not fixed and not md:
             moves.append(restart(elim=True))
@@ -946,17 +952,17 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     r = pull(left)
                     problem.loop(r, rng)
                     return out(energy, state, r)
-                if priced and book[1] > 0:   # a restart pull's work, priced by the last turn's tests, its tests
+                if priced and made[1] > 0:   # a restart pull's work, priced by the last turn's tests, its tests
                     iters = max(1, int(min(restarts, left) / per[0]))   # held to those what is left of the budget buys
                     t0 = _lib.pfa_route_tries()
-                    _lib.pfa_route_tries_end(t0 + max(1, int(left * book[1] / book[0])))
+                    _lib.pfa_route_tries_end(t0 + max(1, int(left * made[1] / made[0])))
                     if problem.adapt is not None:
                         problem.adapt[0] = problem.share(left)
                     try:
                         problem.ils(iters, rng)
                     finally:
                         _lib.pfa_route_tries_end(0)
-                    w = (_lib.pfa_route_tries() - t0) * book[0] / book[1]
+                    w = (_lib.pfa_route_tries() - t0) * made[0] / made[1]
                     per[0] = max(w, 1e-9) / iters
                     return out(energy, state, max(1, int(round(w))))
                 iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS_NEAR if near else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
@@ -972,25 +978,12 @@ def _route_moves(problem, restarts, region=False, fixed=False):
         if region and ROUTE_REGION and big and not md and problem.region_move:
             moves.append(_Move(lambda energy, state, rng, left: out(energy, state, problem.region(rng, left)), rest=True))
         return moves
-    if getattr(problem, "long", False):   # until the pool holds a solution, its restarts
-        def search(energy, state, rng, left):
-            r = pull(left)
-            problem.ils(max(1, ROUTE_ILS * r // restarts), rng) if np.isfinite(problem.plen).any() else problem.loop(r, rng)
-            return out(energy, state, r)
-        return [_Move(search, rest=True)]
-
     per = getattr(problem, "fixed", 0.0)   # a route's price above any length (pdptw()): routes first, then length
     level = (lambda e: e // per) if per else None
 
-    def plain(elim=False):
-        def go(energy, state, rng, left):
-            r = pull(left)
-            problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
-            return out(energy, state, r)
-        return _Move(go, rest=True, evidence=ROUTE_EVIDENCE, level=level, lead=elim and level is not None)
-    moves = [plain()]
-    if problem.tw is not None and not md:
-        moves.append(plain(elim=True))
+    moves = [restart(evidence=ROUTE_EVIDENCE, level=level)]
+    if tw and not md:
+        moves.append(restart(elim=True, evidence=ROUTE_EVIDENCE, level=level, lead=level is not None))
     return moves
 
 
@@ -1061,6 +1054,16 @@ def _fleet_floor(demands, capacity):
     return sum(c for _, c in _ffd_types(sz, cnt, int(capacity)))
 
 
+def _route_fit(cap, restarts):
+    return int(min(cap, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT))) if ROUTE_FIT and restarts is not None else cap
+
+
+def _route_pool(n, restarts):
+    """Allocate states, costs and per-member counts of uses and falls."""
+    P = _route_fit(ROUTE_POOL, restarts)
+    return P, np.zeros(P * n, dtype=np.int32), np.full(P, np.inf), np.zeros(2 * P, dtype=np.int32)
+
+
 class _Routes:
     """A routing problem as the kernel sees it: customers 0 .. nc - 1, m depot copies after them, the distance matrix
     with the depot first, the candidates, the pool."""
@@ -1107,7 +1110,7 @@ class _Routes:
         """like: a _Routes of the same instance and arguments (another lane's), whose fleet, coordinates, distances and
         candidates are taken as they are: read only, as every user of them reads them. cand: candidates per customer
         (0: ROUTE_CANDIDATES), a region's sub-instance's too."""
-        self.nc = nc = len(points) - 1
+        self.nc = len(points) - 1
         self.cand = cand
         self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
@@ -1120,21 +1123,15 @@ class _Routes:
         self._pool(restarts, ROUTE_SREX)
 
     def _pool(self, restarts, exchange):
-        nc, m = self.nc, self.m
-        self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
-        if ROUTE_FIT and self.tw is None and restarts is not None:   # the pool fitted to the budget
-            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
-            PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
-        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
-        self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
+        n = self.nc + self.m
+        self.P, self.pool, self.plen, self.cnt = _route_pool(n, restarts if self.tw is None else None)
+        PI = ROUTE_INFEASIBLE if self.P == ROUTE_POOL else int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, exchange, 0, 0], dtype=np.float64)
-        self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(PI, 1)
-        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
-        self.itw = None
-        if self.tw is not None:   # then also the time-warp penalty and its count
-            self.st = np.array([self.lam, 0.0, 0.0, 1.0 if self.pick is None else self.lam, 0.0])
-            self.itw = np.zeros(PI)
+        self.ipool, self.ilen, self.iex = np.zeros(PI * n, dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
+        self.itw = None if self.tw is None else np.zeros(PI)
+        warp = [] if self.tw is None else [1.0 if self.pick is None else self.lam, 0.0]
+        self.st = np.array([self.lam, 0.0, 0.0, *warp])
 
     def _slots(self, counts, limit):
         """Contiguous copies per depot, type or vehicle. A nonempty route needs at least one customer."""
@@ -2850,12 +2847,8 @@ class _Top:
         self.nn = near.ravel()
         Dg = np.zeros((nc + 2, nc + 2)); Dg[:nc + 1, :nc + 1] = D
         self.D, self.Dg = D.ravel(), Dg.ravel()
-        self.P = ROUTE_POOL
-        if ROUTE_FIT and restarts is not None:
-            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
         self.n = n = nc + m + 2
-        self.pool, self.plen = np.zeros(self.P * n, dtype=np.int32), np.full(self.P, np.inf)
-        self.cnt = np.zeros(2 * self.P, dtype=np.int32)
+        self.P, self.pool, self.plen, self.cnt = _route_pool(n, restarts)
         closed = bool((points[0] == points[end]).all())   # the routes' distances symmetric: their orders re-toured
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS,
                              TOP_RETOUR * (closed and not timed), timed], dtype=np.float64)
@@ -2868,9 +2861,7 @@ class _Top:
         self.ils_low = np.inf   # the pool's best after the last iterated local search
 
     def fitted(self):   # growing: the members fitted to the restarts made, as num_steps fits them (slots past it stay empty)
-        if self.made is not None and ROUTE_FIT:
-            return int(min(self.P, max(ROUTE_FIT_MIN, self.made // ROUTE_FIT)))
-        return self.P
+        return _route_fit(self.P, self.made)
 
     def loop(self, restarts, rng):
         P = self.fitted()

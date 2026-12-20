@@ -356,13 +356,13 @@ static void pj_crossover(PjP *p, const int *m, const int *f, int *child, unsigne
 
 typedef struct {
     PjP p; uint64_t rs; int pop, np, best, started, peak; long gen; double pmut;
-    int *L, *mk, *st, *fi, *pos, *idx, *tmp, *bestL; unsigned char *used;
-    int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts (S2 survival's copy), the utilisation profile
+    int *L, *mk, *st, *fi, *pos, *tmp, *bestL; unsigned char *used;
+    int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts, block scratch, latest finishes and utilisation profile
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
     double drop;                                // a child's first decode above the worst by this share: dropped before FBI
     int worst;                                  // the population's largest makespan (the drop's reference)
     double *weight;                             // each activity's resource price in the block search
-    int *M, *D, *R, *tM, *tD, *tR, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
+    int *M, *D, *R, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
     double cut; int *hd, *tl, *cheap, *m2, *fh, *fn, *ft, *fq, *seen; long *fc, *u2; unsigned char *fx;   // pj_cut's
     int cbest, cbound, walked, cfail; long copp, cnext;   // pj_bound's cache; pj_cut_due's and pj_cut_kept's count
 } PjGA;
@@ -1105,7 +1105,6 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     if (ms) {
         long P2 = (long)pop * 2;
         g->M = malloc(sizeof(int) * n * P2); g->D = malloc(sizeof(int) * n * P2); g->R = malloc(sizeof(int) * n * K * P2);
-        g->tM = malloc(sizeof(int) * n * pop); g->tD = malloc(sizeof(int) * n * pop); g->tR = malloc(sizeof(int) * n * K * pop);
         g->bestM = malloc(sizeof(int) * n); g->multi = malloc(sizeof(int) * n);
         g->last = malloc(sizeof(int) * n); g->nu = malloc(sizeof(long) * (Kn + 1));
         for (int a = 0; a < n; a++) if (ms[a + 1] - ms[a] > 1) g->multi[g->nmulti++] = a;
@@ -1119,9 +1118,9 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     g->p.use = calloc((size_t)K * (g->p.H + 1), sizeof(int));
     g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
     g->L = malloc(sizeof(int) * n * pop * 2); g->mk = malloc(sizeof(int) * pop * 2); g->st = malloc(sizeof(int) * n); g->fi = malloc(sizeof(int) * n);
-    g->pos = malloc(sizeof(int) * n); g->idx = malloc(sizeof(int) * pop * 2); g->tmp = malloc(sizeof(int) * n * pop); g->bestL = malloc(sizeof(int) * n);
+    g->pos = malloc(sizeof(int) * n); g->tmp = malloc(sizeof(int) * n); g->bestL = malloc(sizeof(int) * n);
     g->used = malloc(n);
-    g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n * pop); g->ru = malloc(sizeof(double) * (g->p.H + 1));
+    g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n); g->ru = malloc(sizeof(double) * (g->p.H + 1));
     g->alpha = alpha; g->lf = malloc(sizeof(int) * n);
     if (alpha > 0) {   // latest finish times from the critical path backward
         int *ef = malloc(sizeof(int) * n), T = 0;
@@ -1137,8 +1136,8 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
 }
 void pfa_project_free(void *h) {
     PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
-    free(g->idx); free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
-    free(g->lf); free(g->M); free(g->D); free(g->R); free(g->tM); free(g->tD); free(g->tR); free(g->bestM); free(g->multi);
+    free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
+    free(g->lf); free(g->M); free(g->D); free(g->R); free(g->bestM); free(g->multi);
     free(g->last); free(g->nu); free(g->p.lb); free(g->hd); free(g->tl); free(g->cheap); free(g->m2);
     free(g->fx); free(g->u2); free(g->fh); free(g->fq); free(g->seen); free(g->fn); free(g->ft); free(g->fc); free(g);
 }
@@ -1158,53 +1157,12 @@ static void pj_worst(PjGA *g) {   // the largest makespan of the population (ran
     for (int i = 0; i < g->np; i++) if (g->mk[i] > g->worst) g->worst = g->mk[i];
 }
 
-// survival's rank: makespan ascending, on a tie the children (index >= pj_np) first, then the index (a stable rank)
-static _Thread_local const int *pj_rmk; static _Thread_local int pj_np;
-static int pj_rank(const void *x, const void *y) {
-    int a = *(const int *)x, b = *(const int *)y;
-    if (pj_rmk[a] != pj_rmk[b]) return pj_rmk[a] < pj_rmk[b] ? -1 : 1;
-    int ca = a >= pj_np, cb = b >= pj_np;
-    if (ca != cb) return cb - ca;
-    return (a > b) - (a < b);
-}
-
-static uint64_t pj_hash(const int *x, int n, uint64_t h) {   // FNV-1a over n ints
-    for (int i = 0; i < n; i++) { h ^= (uint32_t)x[i]; h *= 0x100000001B3ULL; }
-    return h;
-}
-
-static void pj_survive(PjGA *g, int tot) {   // the best `pop` lists of distinct schedules of tot kept (a stable rank: children win ties)
-    int n = g->p.n, pop = g->pop, np = g->np;
-    for (int i = 0; i < tot; i++) g->idx[i] = i;
-    pj_rmk = g->mk; pj_np = np; qsort(g->idx, tot, sizeof(int), pj_rank);
-    int keep = 0, *mk2 = malloc(sizeof(int) * pop), hn = 4; while (hn < 2 * pop) hn *= 2;
-    int *tab = malloc(sizeof(int) * hn); uint64_t *th = malloc(sizeof(uint64_t) * pop);
-    for (int i = 0; i < hn; i++) tab[i] = -1;
-    for (int i = 0; i < tot && keep < pop; i++) {   // no schedule kept twice: a hash of its starts (and modes), checked in full
-        const int *c = g->L + (long)g->idx[i] * n, *cs = g->S + (long)g->idx[i] * n, *cm = g->M ? g->M + (long)g->idx[i] * n : NULL;
-        uint64_t h = pj_hash(cs, n, 0xCBF29CE484222325ULL ^ (uint32_t)g->mk[g->idx[i]]); if (cm) h = pj_hash(cm, n, h);
-        int dup = 0, q = (int)(h >> 7) & (hn - 1);
-        for (; tab[q] >= 0 && !dup; q = (q + 1) & (hn - 1)) {
-            int j = tab[q];
-            dup = th[j] == h && mk2[j] == g->mk[g->idx[i]] && !memcmp(g->S2 + (long)j * n, cs, sizeof(int) * n)
-                  && (!g->M || !memcmp(g->tM + (long)j * n, cm, sizeof(int) * n));
-        }
-        if (dup) continue;
-        tab[q] = keep; th[keep] = h;
-        memcpy(g->tmp + (long)keep * n, c, sizeof(int) * n); memcpy(g->S2 + (long)keep * n, cs, sizeof(int) * n);
-        if (g->M) {
-            long i0 = g->idx[i], K = g->p.K;
-            memcpy(g->tM + (long)keep * n, g->M + i0 * n, sizeof(int) * n); memcpy(g->tD + (long)keep * n, g->D + i0 * n, sizeof(int) * n);
-            memcpy(g->tR + (long)keep * n * K, g->R + i0 * n * K, sizeof(int) * n * K);
-        }
-        mk2[keep++] = g->mk[g->idx[i]];
-    }
-    free(tab); free(th);
-    memcpy(g->L, g->tmp, sizeof(int) * n * keep); memcpy(g->S, g->S2, sizeof(int) * n * keep);
-    if (g->M) {
-        memcpy(g->M, g->tM, sizeof(int) * n * keep); memcpy(g->D, g->tD, sizeof(int) * n * keep);
-        memcpy(g->R, g->tR, sizeof(int) * n * g->p.K * keep);
-    } memcpy(g->mk, mk2, sizeof(int) * keep); free(mk2); g->np = keep;
+// Children win ties. Starts and optional modes identify each schedule at a given makespan.
+static void pj_survive(PjGA *g, int tot) {
+    size_t row = sizeof(int) * g->p.n;
+    PopColumn fields[] = {{g->M, row}, {g->S, row}, {g->L, row}, {g->D, row}, {g->R, row * g->p.K}};
+    g->np = pop_survive(g->pop, tot, g->np, (PopColumn){g->mk, sizeof(int)},
+                        g->M ? fields : fields + 1, g->M ? 2 : 1, g->M ? 5 : 2);
 }
 
 // The hand-over: `list` (the loop's best) in place of the population's worst, when lower; one schedule, counted.
@@ -1280,7 +1238,8 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         long child_cap = back ? back_cap : cap;
         if (p->count >= child_cap) { pfa_cap_refuse(); break; }
         for (int c = 0; c < g->pop && p->work < until && p->count < child_cap && !pj_late(p); c++) {
-            int jm = pj_below(p, g->np), jf = pj_below(p, g->np), *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
+            PopPair pair = pop_parents(p->rs, g->np, rng_mod, 0, NULL);
+            int jm = pair.a, jf = pair.b, *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
             int peak = g->peak && pj_below(p, 100) < g->peak;
             if (g->M) { pj_child_modes(g, jm, jf, g->np + nc); pj_on(g, jf); }   // the father's requests for the peak
             if (peak) {   // the child in forward order; on odd generations reversed, as the moves below take it

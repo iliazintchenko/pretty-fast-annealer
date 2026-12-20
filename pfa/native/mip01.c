@@ -151,9 +151,9 @@ typedef struct {
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
     double par[11]; double omag, *rmag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
-    int *pc, *pw, *pa, *pl, *ip, ipn; double lam, lam0, *ipv;   // costs, weights (job by agent), assignment, loads, the infeasible pool
+    int *pc, *pw, *pa, *pl; double lam, lam0; Population infeasible;   // assignment and packing restart pool
     double *lo, *up; unsigned char *cont; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
-    int pack; unsigned char *gx, *gp; double *gact;   // packing structure (mp_gkick): its state, activities, the infeasible pool            // the objective's weight multiplier off assignment structure, its feasible steps, steps
+    int pack; unsigned char *gx; double *gact;   // packing state and activities
     size_t ndep, nodep, *odep, norow, *orow, m1, *db, *dv, *cdl, ncl, *cy, ny; unsigned char *dep, *hasdep; double *cdd, *cyd; uint32_t *cdm, *cym, cdtok;   // the dependent variables (par[8])
     int quad; const int *qb, *qc; const double *qv; double *c0, *gg;   // borrowed couplings, linear costs, mp_gkick's field
     double cpu_end, cpu_start, now; unsigned tick; int late;   // process CPU deadline (0: none), start and last sample
@@ -966,10 +966,23 @@ static void pk_descent(MpS *s, int *asg, int *load, double lam) {   // ends at t
 static long pk_excess(const MpS *s, const int *load) { long e = 0; for (size_t i = 0; i < s->na; i++) e += pk_ex(s, i, load[i]); return e; }
 static long pk_cost(const MpS *s, const int *asg) { long c = 0; for (size_t j = 0; j < s->nj; j++) c += s->pc[j * s->na + asg[j]]; return c; }
 static void pk_loads(const MpS *s, const int *asg, int *load) { memset(load, 0, s->na * sizeof(int)); for (size_t j = 0; j < s->nj; j++) load[asg[j]] += s->pw[j * s->na + asg[j]]; }
+static void mp_pool(MpS *s, size_t width) {
+    int n = (int)s->par[1];
+    Population *p = &s->infeasible;
+    if (n > 0) {
+        *p = (Population){.cap=n, .width=width, .rows=malloc(n * width), .cost=malloc(n * sizeof(double))};
+        for (int i = 0; i < n; i++) p->cost[i] = INFINITY;
+    }
+}
+static const void *mp_parent(MpS *s, int *cross) {
+    int n = s->infeasible.held, from = n && (mp_next(&s->rng) & 1u);
+    *cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
+    return from ? pop_member(&s->infeasible, mp_next(&s->rng) % n) : NULL;
+}
 static void pk_build(MpS *s) {
-    size_t nj = s->nj, na = s->na, PI = s->par[1] > 0 ? (size_t)s->par[1] : 1;
+    size_t nj = s->nj, na = s->na;
     s->pc = malloc(nj * na * sizeof(int)); s->pw = malloc(nj * na * sizeof(int)); s->pa = malloc(nj * sizeof(int)); s->pl = malloc(na * sizeof(int));
-    s->ip = malloc(PI * nj * sizeof(int)); s->ipv = malloc(PI * sizeof(double)); s->ipn = 0;
+    mp_pool(s, nj * sizeof(int));
     double sc = 0, sw = 0;
     for (size_t j = 0; j < nj; j++) for (size_t i = 0; i < na; i++) { size_t v = s->jag[j * na + i];
         s->pc[j * na + i] = (int)s->cost[v]; s->pw[j * na + i] = (int)s->acoef[v]; sc += fabs(s->cost[v]); sw += s->acoef[v]; }
@@ -978,9 +991,8 @@ static void pk_build(MpS *s) {
 static int mp_pkick(MpS *s) {
     mp_bx(s);
     size_t nj = s->nj, na = s->na; int *asg = s->pa, *load = s->pl;
-    int from = s->ipn && (mp_next(&s->rng) & 1u), cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
-    const int *mem = from ? s->ip + (size_t)(mp_next(&s->rng) % (uint32_t)s->ipn) * nj : NULL;
-    if (from && !cross) memcpy(asg, mem, nj * sizeof(int));
+    int cross; const int *mem = mp_parent(s, &cross);
+    if (mem && !cross) memcpy(asg, mem, nj * sizeof(int));
     else for (size_t j = 0; j < nj; j++) { size_t e = s->jrow[j];
         for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->bx[s->cv[k]] > 0.5) { asg[j] = (int)s->agt_of[s->cv[k]]; break; } }
     s->work += s->cb[s->nc] + nj;
@@ -992,13 +1004,9 @@ static int mp_pkick(MpS *s) {
     s->lam *= exp(s->par[4] * (s->par[0] - (ex == 0)));   // steered: at rest when a share par[0] of the descents ends feasible
     if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
     if (ex) {
-        size_t PI = (size_t)s->par[1];
-        if (PI) {   // the infeasible pool, by cost; a copy of a member is not taken
-            double c = (double)pk_cost(s, asg); size_t worst = 0; int dup = 0;
-            for (size_t p = 0; p < (size_t)s->ipn && !dup; p++) { if (s->ipv[p] > s->ipv[worst]) worst = p; dup = s->ipv[p] == c && !memcmp(s->ip + p * nj, asg, nj * sizeof(int)); }
-            s->work += (size_t)s->ipn + nj;
-            if (!dup && (size_t)s->ipn < PI) { memcpy(s->ip + (size_t)s->ipn * nj, asg, nj * sizeof(int)); s->ipv[s->ipn++] = c; }
-            else if (!dup && c < s->ipv[worst]) { memcpy(s->ip + worst * nj, asg, nj * sizeof(int)); s->ipv[worst] = c; }
+        if (s->infeasible.cap) {
+            s->work += s->infeasible.held + nj;
+            pop_offer(&s->infeasible, asg, (double)pk_cost(s, asg));
         }
         if ((double)mp_next(&s->rng) / 4294967296.0 >= s->par[2]) return 1;
         for (int r = 0; r < 2 && ex; r++) { pk_descent(s, asg, load, s->lam * (r ? 100.0 : 10.0)); ex = pk_excess(s, load); }
@@ -1099,9 +1107,9 @@ static int pg_tabu(MpS *s, unsigned char *xb, double *act, double lam) {
     return over;
 }
 static void pg_build(MpS *s, double sc) {
-    size_t PI = s->par[1] > 0 ? (size_t)s->par[1] : 1;
+    mp_pool(s, s->nv);
     if (s->par[9] > 0) { s->tb = malloc(s->nv * sizeof *s->tb); s->tbx = malloc(s->nv); }
-    s->gx = malloc(s->nv); s->gact = calloc(s->nc, sizeof(double)); s->gp = malloc(PI * s->nv); s->ipv = malloc(PI * sizeof(double)); s->ipn = 0;
+    s->gx = malloc(s->nv); s->gact = calloc(s->nc, sizeof(double));
     double sw = 0;
     for (size_t q = s->cb[1]; q < s->cb[s->nc]; q++) sw += s->cc[q];
     sc /= (double)s->nv; sw /= (double)(s->cb[s->nc] - s->cb[1]);
@@ -1120,9 +1128,8 @@ static void pg_acts(MpS *s, const unsigned char *xb, double *act) {
 static int mp_gkick(MpS *s) {
     mp_bx(s);
     size_t n = s->nv; unsigned char *xb = s->gx; double *act = s->gact;
-    int from = s->ipn && (mp_next(&s->rng) & 1u), cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
-    const unsigned char *mem = from ? s->gp + (size_t)(mp_next(&s->rng) % (uint32_t)s->ipn) * n : NULL;
-    if (from && !cross) memcpy(xb, mem, n);
+    int cross; const unsigned char *mem = mp_parent(s, &cross);
+    if (mem && !cross) memcpy(xb, mem, n);
     else for (size_t v = 0; v < n; v++) xb[v] = s->bx[v] > 0.5;
     if (cross) for (size_t v = 0; v < n; v++) { if (mp_next(&s->rng) & 1u) xb[v] = mem[v]; }   // the child: each variable from the best or the member
     else for (int t = 0; t < 3; t++) { size_t v = mp_below(&s->rng, n - 1); xb[v] ^= 1; }
@@ -1133,14 +1140,10 @@ static int mp_gkick(MpS *s) {
     s->lam *= exp(s->par[4] * (s->par[0] - (tabu ? !over : ex == 0)));
     if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
     if (ex) {
-        size_t PI = (size_t)s->par[1];
-        if (PI) {
+        if (s->infeasible.cap) {
             double c = 0; for (size_t v = 0; v < n; v++) c += (s->quad ? (s->c0[v] + s->gg[v]) / 2 : s->cost[v]) * xb[v];
-            size_t worst = 0; int dup = 0;
-            for (size_t p = 0; p < (size_t)s->ipn && !dup; p++) { if (s->ipv[p] > s->ipv[worst]) worst = p; dup = s->ipv[p] == c && !memcmp(s->gp + p * n, xb, n); }
-            s->work += (size_t)s->ipn + n;
-            if (!dup && (size_t)s->ipn < PI) { memcpy(s->gp + (size_t)s->ipn * n, xb, n); s->ipv[s->ipn++] = c; }
-            else if (!dup && c < s->ipv[worst]) { memcpy(s->gp + worst * n, xb, n); s->ipv[worst] = c; }
+            s->work += s->infeasible.held + n;
+            pop_offer(&s->infeasible, xb, c);
         }
         if ((double)mp_next(&s->rng) / 4294967296.0 >= s->par[2]) return 1;
         for (int r = 0; r < 2 && ex; r++) { if (tabu) pg_tabu(s, xb, act, s->lam * (r ? 100.0 : 10.0)); else pg_descent(s, xb, act, s->lam * (r ? 100.0 : 10.0)); ex = pg_excess_n(s, act); }
@@ -2481,7 +2484,7 @@ void pfa_mip01_free(void *h) {
                  s->spos, s->ainc, s->adec, s->linc, s->ldec, s->stamp, s->lbd, s->ubd, s->ld, s->opv, s->opd, s->bms, s->rmv, s->rms, s->nf_list,
                  s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
-                 s->pc, s->pw, s->pa, s->pl, s->ip, s->ipv, s->gx, s->gp, s->gact, s->lo, s->up, s->jq, s->cont,
+                 s->pc, s->pw, s->pa, s->pl, s->infeasible.rows, s->infeasible.cost, s->gx, s->gact, s->lo, s->up, s->jq, s->cont,
                  s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
                  s->ltn, s->lts, s->lta, s->ltd, s->ltl, s->bxv, s->bxo};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);

@@ -908,6 +908,7 @@ _bind("pcen", ("new", [_I, _I, _i32, _i32, _i32, _I, _I, ctypes.c_uint64], _V), 
       ("best", [_V, _u8], _L), ("slice", [_V, _L], _L))
 _DecisionTry = ctypes.CFUNCTYPE(_I, _V, _D, _L, ctypes.POINTER(_D))
 _bind("decision", ("search", [_D, _D, _i32, _i32, _I, _L, _DecisionTry], _D))
+_bind("pop", ("nearest", [_I, _f64, _D, _f64], _I))
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
 _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L, _I], _L))

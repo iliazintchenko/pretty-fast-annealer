@@ -566,6 +566,31 @@ def _lower(energy, state, work, b, y=None):
     return (b, state if y is None else y, work) if b < energy else (energy, state, work)
 
 
+class _Elite:
+    """Live pool with Hamming distance. Keep selected tuples valid across replacements and suspended moves."""
+
+    def __init__(self, size, rng):
+        self.cost, self.members, self.rng = np.full(size, np.inf), [], rng
+
+    def offer(self, value, state):
+        if value == np.inf:
+            return
+        dist = np.empty_like(self.cost)
+        dist[:len(self.members)] = [np.count_nonzero(x != state) for _, x in self.members]
+        i = _lib.pfa_pop_nearest(len(self.cost), self.cost, value, dist)
+        if i >= 0:
+            self.cost[i] = value
+            self.members[i:i + 1] = [(value, state)]
+
+    def parent(self):
+        return self.members[self.rng.integers(len(self.members))] if self.members else None
+
+    def pair(self, share):
+        n = len(self.members)
+        if n == len(self.cost) and self.rng.integers(4) < share:
+            return tuple(self.members[i] for i in self.rng.choice(n, 2, replace=False))
+
+
 def _pool_out(problem, routes=False):
     """_lower on a routing pool (problem.plen, each member's cost): out(energy, state, work), with routes the pool's
     best routes as the state when lower."""

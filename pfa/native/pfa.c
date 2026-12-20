@@ -14,6 +14,7 @@
 //   sparse_swap.c          exchanges, sparse couplings: pfa_anneal_sparse_swap()
 //   common.c               the generator and the work clock
 //   choice.c               constrained alternatives, greedy assignment and repair
+//   population.c           parent draws, survival, diversity, replacement and renewal
 //   tour.c                 tours through cities by coordinates: tour structure and edge lengths
 //   tour_chain.c           Lin-Kernighan descent with don't-look bits, pfa_tour_descent(); pfa_tour_walk()
 //   alpha.c                candidate edges by alpha-nearness: pfa_tour_alpha()
@@ -239,6 +240,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "tour_gtsp.c"
 #include "sop.c"
 #include "choice.c"
+#include "population.c"
 static _Thread_local uint64_t route_tries;   // per thread: the route descents' tests, every variant's (pfa_route_tries): the work a move is priced by
 uint64_t pfa_route_tries(void) { return route_tries; }
 #include "route.c"

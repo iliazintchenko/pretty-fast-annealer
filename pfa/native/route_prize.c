@@ -246,60 +246,27 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     pzl[0] = 0.0;
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
     int *dem = calloc(nc, sizeof(int)), *order = malloc(sizeof(int) * nc1), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
-    int *bn = malloc(sizeof(int) * 2 * nc1), *pos = malloc(sizeof(int) * nc), *jend = malloc(sizeof(int) * nc);
-    double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * 2 * nc1), *was = malloc(sizeof(double) * P);
-    unsigned char *take = malloc((size_t)(m < nc ? m : nc) * ((nc + 7) / 8)), *taken = malloc(nc1), *used = malloc(P);
-    DivPool V;
-    div_open(&V, P, nc1, m1, pool, plen);
-#define offer(t_, l_) pool_offer_div(&V, P, nc1, m1, pool, plen, t_, l_, cnt)
+    int *pos = malloc(sizeof(int) * nc), *jend = malloc(sizeof(int) * nc);
+    double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * 2 * nc1);
+    unsigned char *take = malloc((size_t)(m < nc ? m : nc) * ((nc + 7) / 8)), *taken = malloc(nc1);
+    Population V = route_pool(P, nc1, m1, pool, plen, cnt);
     uint64_t rng = seed | 1;
     int improved = 0;
     for (int r = 0; r < restarts && !route_late(); r++) {
-        int filled = 0;
-        for (int i = 0; i < P; i++) filled += plen[i] < INFINITY;
-        const double best0 = plen[pool_best(P, plen)];
-        int j = -1, j2 = -1;
-        for (int i = 0; i < P; i++) { was[i] = plen[i]; used[i] = 0; }
-#define PICK(out) { int pick = rng_mod(&rng, filled); for (int i = 0; i < P; i++) if (plen[i] < INFINITY && pick-- == 0) { out = i; break; } }
-        if (filled) {
-            PICK(j); { int alt = j; PICK(alt); if (plen[alt] < plen[j]) j = alt; }
-            if (filled >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (plen[alt] < plen[j2]) j2 = alt; } while (j2 == j); }
-            pool_edges(nc1, m1, pool + (long)j * n, bn);
-        }
-#undef PICK
+        int j, j2, filled = pop_start(&V, NULL, 0, 0, &rng, &j, &j2);
         const int crossed = j2 >= 0 && (r + (int)par[2]) % 4 != 3;
-        if (crossed) pool_ox(nc1, m1, pool + (long)j * n, pool + (long)j2 * n, order, &rng, taken);
-        else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
+        if (crossed) pool_ox(nc1, m1, pop_member(&V, j), pop_member(&V, j2), order, &rng, taken);
+        else pfa_route_walk(nc1, x, y, K, nnw, j >= 0 ? pop_key(&V, j) : NULL, share, rng_next(&rng), order);
         pz_split(nc, m, order, D, tw, pzc, t, pos, jend, sc, f, take, taken);
         double wp, len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
-        if (target > 0) {
-            st[1] += wp == 0; st[2] += 1;
-            if (st[2] >= 20) {
-                const double fr = st[1] / st[2];
-                if (fr < target - 0.05) st[0] *= 1.2;
-                else if (fr > target + 0.05) st[0] *= 0.85;
-                st[1] = st[2] = 0;
-            }
-        }
+        if (target > 0) route_steer(st, target, TW_UPDATE, ROUTE_PRIZES, 0, wp);
         for (int q = 0, fm = 10; wp > 0 && q <= repair && !route_late(); q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
-        if (wp == 0) {
-            offer(t, len);
-            if (filled)
-                for (int i = 0; i < P; i++) if (plen[i] < INFINITY) {
-                    int tk, gr; const double pl = plen[i];
-                    const double c = route_gfold(nc1, m1, x, y, 0, Dg, pool + (long)i * n, t, child, &tk, &gr, NULL, 0.0, NULL, pzc);
-                    if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(child, c); }
-                }
-        }
-        const int fell = plen[pool_best(P, plen)] < best0 - 1e-9;
-        improved += fell;
-        if (j >= 0) used[j] = 1;
-        if (j2 >= 0) used[j2] = 1;
-        for (int i = 0; i < P; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }
+        if (wp == 0)
+            route_offspring(&V, filled, t, len, child, nc1, m1, x, y, 0, Dg, NULL, 0.0, NULL, pzc, NULL, 0);
+        improved += pop_finish(&V, j, j2);
     }
-#undef offer
-    div_close(&V);
-    free(pzl); free(dem); free(order); free(t); free(child); free(bn); free(pos); free(jend); free(sc); free(f); free(was); free(take); free(taken); free(used);
+    pop_close(&V);
+    free(pzl); free(dem); free(order); free(t); free(child); free(pos); free(jend); free(sc); free(f); free(take); free(taken);
     return improved;
 }
 
@@ -349,10 +316,9 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
     for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
     if (wp > 0) cost = INFINITY;
     else {
-        DivPool V;
-        div_open(&V, P, nc + 1, m + 1, pool, plen);
-        pool_offer_div(&V, P, nc + 1, m + 1, pool, plen, t, cost, cnt);
-        div_close(&V);
+        Population V = route_pool(P, nc + 1, m + 1, pool, plen, cnt);
+        pop_offer(&V, t, cost);
+        pop_close(&V);
     }
     free(sa); free(oa); free(pick); free(dem); free(in); free(pzl);
     return cost;
@@ -447,8 +413,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     memset(S.prom, 0, nc + 1);
     double wp, now = pz_store(&S, save, &wp);
     if (now < ist[3]) ist[3] = now;
-    DivPool V;
-    div_open(&V, P, nc1, m1, pool, plen);
+    Population V = route_pool(P, nc1, m1, pool, plen, cnt);
     uint64_t rng = seed | 1;
     int improved = 0;
     for (int i = 0; i < iters && !route_late(); i++) {
@@ -512,21 +477,14 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         }
         do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
         double cost = pz_store(&S, t, &wp);
-        ist[1] += wp == 0; ist[2] += 1;
-        if (ist[2] >= 20) {   // steered as the loop's, towards par[3] within the limit
-            const double fr = ist[1] / ist[2];
-            if (fr < par[3] - 0.05) ist[0] *= 1.2; else if (fr > par[3] + 0.05) ist[0] *= 0.85;
-            ist[1] = ist[2] = 0;
-        }
+        route_steer(ist, par[3], TW_UPDATE, ROUTE_PRIZES, 0, wp);
         for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) {
             S.mu = fm * mu;
             do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
             cost = pz_store(&S, t, &wp);
         }
         S.mu = mu;
-        if (wp == 0) {
-            pool_offer_div(&V, P, nc1, m1, pool, plen, t, cost, cnt);
-        }
+        if (wp == 0) pop_offer(&V, t, cost);
         const int take = wp == 0 && cost < now - par[5] * log(1.0 - rng_unit(&rng));
         if (take) {
             memcpy(cur, t, sizeof(int) * n); save = cur;
@@ -534,7 +492,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         } else pz_undo(&S, save, c0);
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
-    div_close(&V);
+    pop_close(&V);
     free(S.prom); S.prom = NULL;
     ls_close(&S);
     free(pzl); free(dem); free(t); free(pick); pst_free(pair); free(mark); free(rd); free(I1); free(I2); free(ck); free(cm); free(ord);

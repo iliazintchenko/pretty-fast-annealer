@@ -770,7 +770,7 @@ static int pr_minimise(PS *S, int *t, int *ps, int persist, int mcap, int mkick,
 int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *demand, const int *sib, int Q, double lambda, int K,
                   const int *nn, int restarts, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *dist, int repair,
                   const double *par, double *st, int *ipool, double *ilen, double *iex, const double *tw, double *itw, double fixed) {
-    const int n = nc + m, PT = P, PI = (int)par[2];
+    const int n = nc + m, PI = (int)par[2];
     const double target = par[0], rshare = par[1], srex = par[3], rlo = par[5], rhi = par[6];
     const int elim = par[4] > 0, kmax = par[8] < PAIR_KMAX ? (int)par[8] : PAIR_KMAX, ecap = (int)par[9];
     double lam = target > 0 ? st[0] : lambda, mu = st[3];
@@ -799,20 +799,19 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
     const int ekick = (int)ceil(par[10] * np);
     double *rel = malloc(sizeof(double) * np);
     unsigned char *out = calloc(nc + 1, 1);
-    DivPool V;
-    div_open(&V, P, nc, m, pool, plen);
-#define offer(t_, l_) pool_offer_div(&V, P, nc, m, pool, plen, t_, l_, cnt)
+    Population V = route_pool(P, nc, m, pool, plen, cnt);
+    Population I = {.cap=PI, .width=sizeof(int) * n, .rows=ipool, .cost=ilen, .ex=iex, .warp=itw};
     int *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
     long work = 0;
     S.work = &work;
     uint64_t rng = seed | 1;
     const int mcap = (int)par[12], mkick = (int)ceil(par[13] * np);
-    if (par[4] == 2 && plen[pool_best(PT, plen)] < INFINITY) {   // route minimisation
+    if (par[4] == 2 && plen[pool_best(P, plen)] < INFINITY) {   // route minimisation
         const long wlim = (long)par[11], wfar = (long)(par[14] * par[11]);
         double l0, x0, w0;
         S.cf = calloc((size_t)(nc + 1) * (nc + 1), 1); S.cc = malloc(sizeof(int) * m);
         pr_conflicts(&S, picks, np, fixed);
-        pr_load(&S, pool + (long)pool_best(PT, plen) * n);
+        pr_load(&S, pool + (long)pool_best(P, plen) * n);
         pr_write(&S, t, &l0, &x0, &w0);
         const int won = pr_minimise(&S, t, ps, par[22] > 0 ? 1 : 0, mcap, mkick, fixed, wlim, wfar, &rng);
         if (won) {
@@ -820,16 +819,16 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             pr_prices(&S, fixed, fixed * 1e9); S.shut = 1;
             pr_descend(&S);
             const int nr = pr_write(&S, t, &l0, &x0, &w0);
-            if (x0 == 0 && w0 == 0) offer(t, l0 + fixed * nr);
+            if (x0 == 0 && w0 == 0) pop_offer(&V, t, l0 + fixed * nr);
         }
         free(S.cf); free(S.cc);
     }
-    if (par[4] > 2 && plen[pool_best(PT, plen)] < INFINITY) {   // LNS from the pool's best, late acceptance
+    if (par[4] > 2 && plen[pool_best(P, plen)] < INFINITY) {   // LNS from the pool's best, late acceptance
         const long wlim = (long)par[11];
         const int lh = (int)par[15], qmax = (int)(par[16] * np) > 2 ? (int)(par[16] * np) : 2;
         double *hist = malloc(sizeof(double) * lh), l0, x0, w0;
         int *cur = malloc(sizeof(int) * n);
-        pr_load(&S, pool + (long)pool_best(PT, plen) * n);
+        pr_load(&S, pool + (long)pool_best(P, plen) * n);
         pr_prices(&S, fixed, fixed * 1e9);
         const int nr0 = pr_write(&S, cur, &l0, &x0, &w0);
         double bc = l0 + fixed * nr0, gb = bc, g0 = bc;   // bc: the run's best (in t), gb: the LNS's (in gt), g0: gb at the run's start
@@ -898,43 +897,28 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         S.shut = 1;
         pr_descend(&S);
         const int nr = pr_write(&S, t, &l0, &x0, &w0);
-        if (x0 == 0 && w0 == 0) offer(t, l0 + fixed * nr);
+        if (x0 == 0 && w0 == 0) pop_offer(&V, t, l0 + fixed * nr);
         free(hist); free(cur);
         free(S.cf); free(S.cc);
     }
-    unsigned char *used = malloc(PT);
-    double *was = malloc(sizeof(double) * PT);
     int improved = 0;
     double fmax = 10, len, ex, wp;
     for (int q = 0; q < repair; q++) fmax *= 10;
     for (int r = 0; r < restarts && !route_late(); r++) {
-        int filled = 0, ifilled = 0;
+        int j, j2, filled = pop_start(&V, &I, lam, mu, &rng, &j, &j2);
         double ins = INFINITY;
-        for (int i = 0; i < PT; i++) filled += plen[i] < INFINITY;
-        for (int i = 0; i < PI; i++) ifilled += ilen[i] < INFINITY;
-        const int b = pool_best(PT, plen), all = filled + ifilled;
-        const double best0 = plen[b];
-        int j = -1, j2 = -1;
-        for (int i = 0; i < PT; i++) { was[i] = plen[i]; used[i] = 0; }
-#define PCOST(i) ((i) < PT ? plen[i] : ilen[(i) - PT] + lam * iex[(i) - PT] + mu * itw[(i) - PT])
-#define PMEM(i) ((i) < PT ? pool + (long)(i) * n : ipool + (long)((i) - PT) * n)
-#define PICK(o) { int pick = rng_mod(&rng, all); for (int i = 0; i < PT + PI; i++) if (PCOST(i) < INFINITY && pick-- == 0) { o = i; break; } }
-        if (filled) {
-            PICK(j); { int alt = j; PICK(alt); if (PCOST(alt) < PCOST(j)) j = alt; }
-            if (all >= 2) { do { PICK(j2); int alt = j2; PICK(alt); if (PCOST(alt) < PCOST(j2)) j2 = alt; } while (j2 == j); }
-        }
-#undef PICK
         S.lam = lam; S.mu = mu;
         for (int c = 0; c <= nc; c++) { S.last[c] = 0; S.last2[c] = 0; }
         // route elimination from a feasible parent (the better of the two); from an infeasible one, its ruin within its fleet
-        if (elim && j >= 0 && (j >= PT || (j2 >= 0 && j2 < PT && PCOST(j2) < PCOST(j))) && j2 >= 0 && j2 < PT) j = j2;
-        const int el = elim && j >= 0 && j < PT;
+        if (elim && j >= 0 && j2 >= 0 && j2 < P && (j >= P || V.score[j2] < V.score[j])) j = j2;
+        const int el = elim && j >= 0 && j < P;
         if (elim) j2 = -1;
+        const int *a = pop_parent(&V, &I, j);
         S.shut = el;
         const int kreg = 1 + rng_mod(&rng, kmax);   // the children's insertion: in order (1) or by regret-k
         const int rx = !elim && j2 >= 0 && r % 4 != 3 && rng_unit(&rng) < srex;
         if (el) {   // route elimination: one of the three shortest routes of the parent emptied, its pairs put into the others
-            pr_load(&S, PMEM(j));
+            pr_load(&S, a);
             int sh[3] = {-1, -1, -1};
             for (int q = 0; q < m; q++) {
                 if (!S.R[q].len) continue;
@@ -951,7 +935,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             pr_insert_all(&S, ps, nps, 0, kreg);
         } else if (rx) {   // route exchange: k neighbouring routes of one parent (by the angle of their centre) replace b's nearest; missing pairs put back
             GSet A, B;
-            const int *a = PMEM(j), *bb = PMEM(j2);
+            const int *bb = pop_parent(&V, &I, j2);
             gf_read(&A, nc, m, x, y, 0, dist, a, NULL, 0); gf_read(&B, nc, m, x, y, 0, dist, bb, NULL, 0);
             const int lo = A.nr < B.nr ? A.nr : B.nr;
             int *oa = malloc(sizeof(int) * (A.nr + B.nr)), *ob = oa + A.nr;
@@ -988,11 +972,11 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             pr_insert_all(&S, ps, nps, 1, kreg);
             free(oa); free(aa); free(selA); free(selB); gf_free(&A); gf_free(&B);
         } else if (j >= 0) {   // a member with related pairs taken out (the nearest to a drawn pair, or drawn ones) and put back
-            pr_load(&S, PMEM(j));
+            pr_load(&S, a);
             const int q = (int)(rlo * np + (rhi - rlo) * np * rng_unit(&rng));
             const int nps = q < 2 ? 2 : q > np ? np : q;
             pr_ruin(&S, picks, np, nps, ord, rel, out, ps, &rng);
-            pr_insert_all(&S, ps, nps, j >= PT ? 0 : 1, kreg);   // an infeasible member's ruin keeps its fleet
+            pr_insert_all(&S, ps, nps, j < P, kreg);   // an infeasible member's ruin keeps its fleet
         } else {   // from nothing: every pair put in, in a random order
             for (int rr = 0; rr < m; rr++) { S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr); }
             for (int i = 0; i < np; i++) ps[i] = picks[i];
@@ -1004,44 +988,25 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         }
         pr_descend(&S);
         int nr = pr_write(&S, t, &len, &ex, &wp);
-        if (target > 0) {   // the penalties towards the target share of descents within the capacity, without time warp
-            st[1] += ex == 0; st[2] += 1; st[4] += wp == 0;
-            if (st[2] >= TW_UPDATE) {
-                const double f = st[1] / st[2], fw = st[4] / st[2];
-                if (f < target - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; } else if (f > target + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }
-                if (fw < target - 0.05) { st[3] *= 1.2; if (st[3] > 1e5) st[3] = 1e5; } else if (fw > target + 0.05) { st[3] *= 0.85; if (st[3] < 0.01) st[3] = 0.01; }
-                st[1] = st[2] = st[4] = 0;
-            }
+        if (target > 0) {
+            route_steer(st, target, TW_UPDATE, ROUTE_PAIRS, ex, wp);
             lam = st[0]; mu = st[3];
         }
         // the infeasible pool takes no result of fewer routes than one below the best's
-        if ((ex > 0 || wp > 0) && PI > 0 && (!filled || nr + 1 >= (int)(best0 / fixed))) ipool_offer(PI, n, ipool, ilen, iex, t, len + fixed * nr, ex, S.lam, itw, wp, S.mu);
+        if ((ex > 0 || wp > 0) && PI > 0 && (!filled || nr + 1 >= (int)(V.best / fixed)))
+            pop_infeasible(&I, &V, t, len + fixed * nr, ex, wp, S.lam, S.mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || rng_unit(&rng) < rshare))
             for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) { pr_prices(&S, f * S.lam, f * S.mu); pr_descend(&S); nr = pr_write(&S, t, &len, &ex, &wp); }
-        if (ex == 0 && wp == 0) {
-            const double c0 = len + fixed * nr;
-            offer(t, c0);
-            if (filled)   // the group fold with every member (whole routes: each pair stays on one)
-                for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
-                    int tk, gr; const double pl = plen[i];
-                    const double c = route_gfold(nc, m, x, y, 0, dist, pool + (long)i * n, t, child, &tk, &gr, NULL, fixed, NULL, NULL);
-                    if (tk && c < fmin(pl, c0) - 1e-9) { used[i] = 1; offer(child, c); }
-                }
-        } else if (ins < INFINITY) offer(child, ins);   // an empty pool takes the insertion the descent left infeasible
-#undef PMEM
-#undef PCOST
-        const int fell = plen[pool_best(PT, plen)] < best0 - 1e-9;
-        improved += fell;
-        if (j >= 0 && j < PT) used[j] = 1;
-        if (j2 >= 0 && j2 < PT) used[j2] = 1;
-        for (int i = 0; i < PT; i++) if (used[i] && plen[i] == was[i]) { cnt[2 * i]++; cnt[2 * i + 1] += fell; }
+        if (ex == 0 && wp == 0)
+            route_offspring(&V, filled, t, len + fixed * nr, child, nc, m, x, y, 0, dist, NULL, fixed, NULL, NULL, NULL, 0);
+        else if (ins < INFINITY) pop_offer(&V, child, ins);   // an empty pool takes the insertion the descent left infeasible
+        improved += pop_finish(&V, j, j2);
     }
-#undef offer
-    div_close(&V);
+    pop_close(&V);
     st[5] += work;
     for (int r = 0; r < m; r++) free(S.R[r].seq);
     free(S.T.seq);
     free(S.R); free(S.rof); free(S.pof); free(S.mark); free(S.last); free(S.last2); free(S.buf); free(S.sv1); free(S.sv2); free(S.rc); free(S.rst); free(S.rpi); free(S.rpj); free(S.pc); free(S.qw);
-    free(dem); free(sb); free(cnn); free(picks); free(ps); free(ord); free(rel); free(out); free(t); free(child); free(used); free(was);
+    free(dem); free(sb); free(cnn); free(picks); free(ps); free(ord); free(rel); free(out); free(t); free(child);
     return improved;
 }

@@ -1,0 +1,263 @@
+// Population management. The solver owns the states and the random stream. Draw in slot order,
+// optionally by binary tournament. A missing parent is -1 (no draws for it).
+#include "common.c"
+#include <math.h>
+#include <string.h>
+
+typedef struct { int a, b; } PopPair;
+static PopPair pop_parents(uint64_t *rng, int count, int (*draw)(uint64_t *, int), int distinct, const double *score) {
+    int p[2] = {-1, -1};
+    for (int k = 0; k < 2 && count > k * distinct; k++) do {
+        p[k] = draw(rng, count);
+        if (score) { int i = draw(rng, count); if (score[i] < score[p[k]]) p[k] = i; }
+    } while (k && distinct && p[k] == p[0]);
+    return (PopPair){p[0], p[1]};
+}
+
+typedef struct { void *data; size_t width; } PopColumn;
+static void *pop_row(PopColumn c, int i) { return (char *)c.data + i * c.width; }
+
+// One exact-cost offer to a ranked pool. An elite is a single slot with selectable tie policy.
+static int pop_insert(PopColumn rows, long *cost, int held, int cap, const int *x, long value, int ties) {
+    int end = held < cap ? held : cap - 1, i = end;
+    if (held == cap && (value > cost[end] || (!ties && value == cost[end]))) return 0;
+    while (i && cost[i - 1] > value) i--;
+    for (int j = i - 1; j >= 0 && cost[j] == value; j--)
+        if (!memcmp(pop_row(rows, j), x, rows.width)) return 0;
+    if (i < end) {
+        memmove(cost + i + 1, cost + i, (end - i) * sizeof(long));
+        memmove(pop_row(rows, i + 1), pop_row(rows, i), (end - i) * rows.width);
+    }
+    memcpy(pop_row(rows, i), x, rows.width); cost[i] = value;
+    return 1;
+}
+static int pop_keep(int *state, long *cost, const int *x, long value, size_t width, int ties) {
+    return pop_insert((PopColumn){state, width}, cost, 1, 1, x, value, ties);
+}
+
+// Promote the alternate elite to a random parent, preferring the one too close to it.
+// Its old slot loses its price but still participates in the diversity check.
+typedef struct {
+    PopColumn rows; int scale, threshold, *scratch;
+    int (*proximity)(int, int, const int *, const int *, int *);
+} PopSimilarity;
+static int pop_similar(PopSimilarity p, int i, int j) {
+    return p.proximity(p.rows.width / sizeof(int), p.scale, pop_row(p.rows, i), pop_row(p.rows, j), p.scratch) >= p.threshold;
+}
+static int pop_clustered(PopSimilarity p, int n) {
+    for (int i = 1; i < n; i++) if (!pop_similar(p, 0, i)) return 0;
+    return 1;
+}
+static int pop_promote(PopSimilarity p, long *cost, int elite, uint64_t *rng) {
+    int i = rng_below(rng, 2);
+    if (pop_similar(p, i ^ 1, elite)) i ^= 1;
+    memcpy(pop_row(p.rows, i), pop_row(p.rows, elite), p.rows.width);
+    cost[i] = cost[elite]; cost[elite] = 1L << 60;
+    return i;
+}
+
+// Batch survival. Rank exact integer costs stably, starting ties at first. The first
+// 'keys' columns identify a state at a given cost. Gather all columns in lockstep.
+typedef struct { long cost; int tie, i; } PopRank;
+static int pop_rank(const void *a, const void *b) {
+    const PopRank *x = a, *y = b;
+    return x->cost == y->cost ? x->tie - y->tie : x->cost < y->cost ? -1 : 1;
+}
+static int pop_survive(int cap, int total, int first, PopColumn cost, PopColumn *fields, int keys, int columns) {
+    int keep = 0, size = 4;
+    while (size < 2 * cap) size *= 2;
+    int *tab = calloc(size, sizeof(int));
+    PopRank *r = malloc(sizeof(*r) * total);
+    for (int i = 0; i < total; i++) {
+        long v = cost.width == sizeof(int) ? ((int *)cost.data)[i] : ((long *)cost.data)[i];
+        r[i] = (PopRank){v, i < first ? i + total : i, i};
+    }
+    qsort(r, total, sizeof(*r), pop_rank);
+    for (int i = 0; i < total && keep < cap; i++) {
+        uint64_t h = 0xCBF29CE484222325ULL ^ r[i].cost;
+        for (int k = 0; k < keys; k++) {   // FNV-1a over integer keys, collisions checked in full
+            const int *x = pop_row(fields[k], r[i].i);
+            for (size_t j = 0; j < fields[k].width / sizeof(int); j++) h = (h ^ (uint32_t)x[j]) * 0x100000001B3ULL;
+        }
+        int q = (int)(h >> 7) & (size - 1);
+        while (tab[q]) {
+            PopRank a = r[tab[q] - 1];
+            int same = a.cost == r[i].cost;
+            for (int k = 0; k < keys && same; k++)
+                same = !memcmp(pop_row(fields[k], a.i), pop_row(fields[k], r[i].i), fields[k].width);
+            if (same) break;
+            q = (q + 1) & (size - 1);
+        }
+        if (!tab[q]) { r[keep++] = r[i]; tab[q] = keep; }
+    }
+    for (int k = -1; k < columns; k++) {
+        PopColumn c = k < 0 ? cost : fields[k], tmp = {malloc(c.width * keep), c.width};
+        for (int i = 0; i < keep; i++) memcpy(pop_row(tmp, i), pop_row(c, r[i].i), c.width);
+        memcpy(c.data, tmp.data, keep * c.width); free(tmp.data);
+    }
+    free(tab); free(r);
+    return keep;
+}
+
+// Count unchanged means cumulatively, retaining the last mean across renewals.
+static int pop_renew(const long *cost, int held, double *mean, int *still, int patience) {
+    double m = 0;
+    for (int i = 0; i < held; i++) m += cost[i];
+    m /= held;
+    if (fabs(m - *mean) < 1e-6) (*still)++; else *mean = m;
+    if (*still <= patience) return 0;
+    *still = 0;
+    return 1;
+}
+
+static int pool_best(int n, const double *cost) {
+    int b = 0;
+    for (int i = 1; i < n; i++) if (cost[i] < cost[b]) b = i;
+    return b;
+}
+
+// Vidal's biased fitness. Rank the newcomer too, protect the cheapest, break ties by slot.
+// Sum equal distances in one product to preserve the rounding of the nearest-five mean.
+static double pop_near(const double *row, int n, int skip) {
+    int close = n > 5 ? 5 : n - 1, taken = 0;
+    double s = 0, last = -1;
+    while (taken < close) {
+        double lo = INFINITY; int k = 0;
+        for (int j = 0; j < n; j++) if (j != skip && row[j] > last) {
+            if (row[j] < lo) { lo = row[j]; k = 1; } else if (row[j] == lo) k++;
+        }
+        if (k > close - taken) k = close - taken;
+        s += k * lo; taken += k; last = lo;
+    }
+    return s / close;
+}
+static int pop_biased(int n, const double *cost, const double *D) {
+    double div[n], high = -INFINITY;
+    int best = pool_best(n, cost), worst = -1;
+    for (int i = 0; i < n; i++) div[i] = pop_near(D + i * n, n, i);
+    for (int i = 0; i < n; i++) if (i != best) {
+        int r = 0, d = 0;
+        for (int j = 0; j < n; j++) {
+            r += cost[j] < cost[i] || (cost[j] == cost[i] && j < i);
+            d += div[j] > div[i] || (div[j] == div[i] && j < i);
+        }
+        double f = (double)r / (n - 1) + (1.0 - 4.0 / n) * d / (n - 1);
+        if (f > high) { high = f; worst = i; }
+    }
+    return worst == n - 1 ? -1 : worst;
+}
+
+// A live pool. INFINITY marks vacancies. Reject duplicates even when there is room.
+// Without a diversity matrix replace the first worst, or the nearest no better member
+// if distances are supplied. The candidate must strictly beat the worst in either case.
+static int pop_slot(int n, const double *cost, double value, const double *dist, const double *D) {
+    int worst = 0, near = -1;
+    for (int i = 0; i < n; i++) {
+        if (cost[i] > cost[worst]) worst = i;
+        if (!dist || cost[i] == INFINITY) continue;
+        if (dist[i] == 0) return -1;
+        if (cost[i] >= value && (near < 0 || dist[i] < dist[near])) near = i;
+    }
+    if (!n || cost[worst] == INFINITY) return n ? worst : -1;
+    if (!D) return value < cost[worst] ? (dist ? near : worst) : -1;
+    double all[n + 1];
+    memcpy(all, cost, n * sizeof(double)); all[n] = value;
+    return pop_biased(n + 1, all, D);
+}
+int pfa_pop_nearest(int n, const double *cost, double value, const double *dist) {
+    return pop_slot(n, cost, value, dist, NULL);
+}
+
+typedef struct {
+    int cap, held; size_t width; void *rows; double *cost, *ex, *warp;
+    int *cnt, *key, dim; double *D;   // optional diversity cache with one extra slot for the newcomer
+    void (*encode)(int, int, const int *, int *);
+    double (*distance)(int, const int *, const int *);
+    double best, *score; int *id; unsigned char *used;   // pre-replacement scores and eligible slots
+} Population;
+static void *pop_member(const Population *p, int i) { return pop_row((PopColumn){p->rows, p->width}, i); }
+static const void *pop_parent(const Population *p, const Population *other, int i) {
+    if (i < 0) return NULL;
+    return i < p->cap ? pop_member(p, i) : pop_member(other, i - p->cap);
+}
+static int *pop_key(Population *p, int i) { return p->key + (long)p->dim * i; }
+static void pop_encode(Population *p, int i, const int *x) {
+    p->encode(p->dim, p->width / sizeof(int), x, pop_key(p, i));
+}
+static Population pop_open(int cap, int n, int *rows, double *cost, int *cnt, int dim,
+                           void (*encode)(int, int, const int *, int *), double (*distance)(int, const int *, const int *)) {
+    int m = cap + 1;
+    Population p = {.cap=cap, .width=n * sizeof(int), .rows=rows, .cost=cost, .cnt=cnt, .dim=dim, .encode=encode,
+                    .distance=distance, .key=malloc(sizeof(int) * dim * m), .D=malloc(sizeof(double) * m * m), .used=malloc(cap)};
+    for (int i = 0; i < cap; i++) if (cost[i] < INFINITY) {
+        p.held++; pop_encode(&p, i, pop_member(&p, i));
+        for (int j = 0; j < i; j++) if (cost[j] < INFINITY)
+            p.D[j*m+i] = p.D[i*m+j] = distance(dim, pop_key(&p, j), pop_key(&p, i));
+    }
+    return p;
+}
+static void pop_close(Population *p) { free(p->key); free(p->D); free(p->score); free(p->id); free(p->used); }
+
+static void pop_put(Population *p, int i, const void *x, double c) {
+    memcpy(pop_member(p, i), x, p->width);
+    p->held += p->cost[i] == INFINITY; p->cost[i] = c;
+    if (p->cnt) p->cnt[2*i] = p->cnt[2*i+1] = 0;
+}
+static void pop_offer(Population *p, const void *x, double c) {
+    int n = p->cap, m = n + 1;
+    double *d = p->D ? p->D + n*m : NULL;
+    for (int i = 0; i < n; i++) {
+        if (d && fabs(p->cost[i] - c) < 1e-9) return;
+        if (!d && p->cost[i] == c && !memcmp(pop_member(p, i), x, p->width)) return;
+    }
+    if (d) {
+        pop_encode(p, n, x);
+        for (int i = 0; i < n; i++) if (p->cost[i] < INFINITY)
+            p->D[i*m+n] = d[i] = p->distance(p->dim, pop_key(p, n), pop_key(p, i));
+    }
+    int slot = pop_slot(n, p->cost, c, d, p->D);
+    if (slot < 0) return;
+    pop_put(p, slot, x, c);
+    if (d) {
+        memcpy(pop_key(p, slot), pop_key(p, n), sizeof(int) * p->dim);
+        for (int i = 0; i < n; i++) if (i != slot && p->cost[i] < INFINITY) p->D[slot*m+i] = p->D[i*m+slot] = d[i];
+    }
+}
+
+static double pop_price(const Population *p, int i, double a, double b) {
+    double v = p->cost[i] + a * p->ex[i];
+    return p->warp ? v + b * p->warp[i] : v;
+}
+// The same prices as for the tournament, even if a new penalty is now due.
+static void pop_infeasible(Population *p, const Population *primary, const int *x, double c, double ex, double warp, double a, double b) {
+    for (int i = 0; i < p->cap; i++)
+        if (fabs(p->cost[i] - c) < 1e-9 && p->ex[i] == ex && (!p->warp || p->warp[i] == warp)) return;
+    int j = pop_slot(p->cap, primary->score + primary->cap, c + a * ex + (p->warp ? b * warp : 0), NULL, NULL);
+    if (j < 0) return;
+    pop_put(p, j, x, c); p->ex[j] = ex;
+    if (p->warp) p->warp[j] = warp;
+}
+
+// Open a restart only to parents once the primary pool has a member. Draw across both
+// pools at current prices. Save the initial scores to credit only members still present.
+static int pop_start(Population *p, const Population *other, double a, double b, uint64_t *rng, int *j, int *k) {
+    int n = p->cap, total = n + (other ? other->cap : 0), count = 0;
+    if (!p->score) { p->score = malloc(2 * sizeof(double) * total); p->id = malloc(sizeof(int) * total); }
+    double *score = p->score + total;   // compact draw order after the slot-indexed scores
+    memset(p->used, 0, n);
+    for (int i = 0; i < total; i++) {
+        double c = p->score[i] = i < n ? p->cost[i] : pop_price(other, i - n, a, b);
+        if (c < INFINITY) { p->id[count] = i; score[count++] = c; }
+    }
+    p->best = p->cost[pool_best(n, p->cost)];
+    PopPair pair = pop_parents(rng, p->held ? count : 0, rng_mod, 1, score);
+    *j = pair.a < 0 ? -1 : p->id[pair.a]; *k = pair.b < 0 ? -1 : p->id[pair.b];
+    return p->held;
+}
+static int pop_finish(Population *p, int j, int k) {
+    int n = p->cap, fell = p->cost[pool_best(n, p->cost)] < p->best - 1e-9;
+    for (int i = 0; i < n; i++) if ((i == j || i == k || p->used[i]) && p->cost[i] == p->score[i]) {
+        p->cnt[2*i]++; p->cnt[2*i+1] += fell;
+    }
+    return fell;
+}

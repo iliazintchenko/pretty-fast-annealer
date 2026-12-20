@@ -11,8 +11,8 @@ typedef struct {
     Perm P;                  // first: a Perm * is a Lop *
     const int *D, *AT;       // D[x n + y] = a[x][y] - a[y][x]; AT[x n + y] = a[y][x]
     int np, nc;              // the pool's size (0: no pool, the walk), children a generation
-    int *pool, *kid;         // np orders (lowest cost first), nc children
-    long *pc, *kc;           // their costs
+    int *pool;               // held orders (lowest cost first), followed by this generation's children
+    long *pc;                // their costs
     int held, still;         // orders in the pool; generations with the pool's mean unchanged
     double mean;
     unsigned char *mk, *in;  // the crossover's chosen positions and items
@@ -118,15 +118,19 @@ static long lop_fresh(Lop *L, int *seq) {
     return s;
 }
 
-// x (cost s) into the pool when it differs from every member and beats the last (or the pool is not full); kept sorted
+// The pool's size set before its first generation (a walk without a pool unchanged).
+void pfa_lop_pool(void *h, int np) {
+    Lop *L = h;
+    if (!L->np) return;
+    L->np = np;
+    size_t rows = (size_t)np + (L->nc > 0 ? L->nc : 1);
+    L->pool = realloc(L->pool, sizeof(int) * L->P.n * rows);
+    L->pc = realloc(L->pc, sizeof(long) * rows);
+}
+
 static void lop_offer(Lop *L, const int *x, long s) {
-    int n = L->P.n, k = L->held;
-    for (int i = 0; i < k; i++) if (L->pc[i] == s && !memcmp(L->pool + (long)i * n, x, sizeof(int) * n)) return;
-    if (k == L->np) { if (s >= L->pc[k - 1]) return; k--; } else L->held++;
-    while (k > 0 && L->pc[k - 1] > s) {
-        memcpy(L->pool + (long)k * n, L->pool + (long)(k - 1) * n, sizeof(int) * n); L->pc[k] = L->pc[k - 1]; k--;
-    }
-    memcpy(L->pool + (long)k * n, x, sizeof(int) * n); L->pc[k] = s;
+    PopColumn order = {L->pool, sizeof(int) * L->P.n};
+    if (pop_insert(order, L->pc, L->held, L->np, x, s, 0) && L->held < L->np) L->held++;
 }
 
 // the pool filled with random orders descended, up to np, the deadline, np descents in a row that each ended on a
@@ -153,22 +157,18 @@ static void lop_gen(Lop *L) {
     if (L->held < 2) return;
     int c = 0;
     for (; c < L->nc && !perm_late(P) && perm_fits(P, 2L * n); c++) {
-        int j = rng_below(&P->rng, L->held), k;
-        do k = rng_below(&P->rng, L->held); while (k == j);
-        int *kid = L->kid + (long)c * n;
-        lop_ob(L, L->pool + (long)k * n, L->pool + (long)j * n, kid);
+        PopPair pair = pop_parents(&P->rng, L->held, rng_below, 1, NULL);
+        int *kid = L->pool + (long)(L->held + c) * n;
+        lop_ob(L, L->pool + (long)pair.b * n, L->pool + (long)pair.a * n, kid);
         long s = lop_cost(P, kid, n);
         if (P->dl) memset(P->dl, 0, n);
         perm_descend(P, kid, &s);
         if (P->capped) break;
-        L->kc[c] = s;
+        L->pc[L->held + c] = s;
     }
-    for (int i = 0; i < c; i++) lop_offer(L, L->kid + (long)i * n, L->kc[i]);
-    double m = 0;
-    for (int i = 0; i < L->held; i++) m += L->pc[i];
-    m /= L->held;
-    if (fabs(m - L->mean) < 1e-6) L->still++; else L->mean = m;
-    if (L->still > 30) { L->still = 0; L->held = 1; lop_fill(L); }
+    PopColumn order = {L->pool, sizeof(int) * n};
+    if (c) L->held = pop_survive(L->np, L->held + c, 0, (PopColumn){L->pc, sizeof(long)}, &order, 1, 1);
+    if (pop_renew(L->pc, L->held, &L->mean, &L->still, 30)) { L->held = 1; lop_fill(L); }
     if (L->pc[0] < P->cc) perm_take(P, L->pool, L->pc[0]);
 }
 
@@ -215,8 +215,7 @@ void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, doub
     perm_start(P, P->rem, 0);
     if (np >= 2 && n >= 8) {
         L->np = np; L->nc = nc;
-        L->pool = malloc(sizeof(int) * n * np); L->kid = malloc(sizeof(int) * n * nc);
-        L->pc = malloc(sizeof(long) * np); L->kc = malloc(sizeof(long) * nc);
+        pfa_lop_pool(L, np);
         L->mk = malloc(n); L->in = malloc(n);
         lop_offer(L, P->best, P->bc);
     }
@@ -225,7 +224,7 @@ void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, doub
 
 void pfa_lop_free(void *h) {
     Lop *L = h;
-    free(L->pool); free(L->kid); free(L->pc); free(L->kc); free(L->mk); free(L->in);
+    free(L->pool); free(L->pc); free(L->mk); free(L->in);
     perm_release(&L->P);
     free(h);
 }
@@ -252,15 +251,6 @@ long pfa_lop_slice(void *h, long left) {
     long b = L->np ? lop_gens(L, left) : perm_slice(&L->P, left);
     perm_shut(&L->P);
     return b;
-}
-
-// the pool's size set to np >= 2 orders before its first generation (a walk without a pool unchanged)
-void pfa_lop_pool(void *h, int np) {
-    Lop *L = h;
-    if (!L->np) return;
-    L->np = np;
-    L->pool = realloc(L->pool, sizeof(int) * L->P.n * np);
-    L->pc = realloc(L->pc, sizeof(long) * np);
 }
 
 // the pool's generations with x (cost s) offered first, no step past the run's end; the best cost
