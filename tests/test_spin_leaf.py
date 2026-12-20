@@ -26,4 +26,12 @@ s = pfa.run(J, h, start=start, num_steps=1000)
 print("leaf", s, energy(s), energy(start))
 assert energy(s) <= energy(start) and list(s) == [1, -1, -1], s
 
+# A dominant field fixes the degree-two spin. Its two couplings each choose a leaf's sign
+# even though adding either one to the field would round away the entire contribution.
+J = np.array([[0, 0, -1], [0, 0, -1], [-1, -1, 0]])
+for side in (-1, 1):
+    start = [side] * 3
+    s = pfa.run(J, fields=[0, 0, -side * 2**54], start=start)
+    assert list(s) == start, s
+
 print("ok: every test passed")

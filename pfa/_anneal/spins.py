@@ -614,6 +614,12 @@ def _presolve(couplings, fields):
             m = min(abs(h[v]), abs(a))   # (|h_v - a| - |h_v + a|) / 2 exactly: no cancellation of a far larger a
             if m:
                 h[u] += -m if (h[v] > 0) == (a > 0) else m
+        elif (len(nb) == 2 and abs(h[v]) > sum(abs(a) for _, a in nb)
+              and min(abs(a) for _, a in nb) <= math.ulp(h[v])):
+            # A coupling at or below the field's spacing can disappear entirely in the four energies.
+            # The spin is fixed. Pass its interactions directly, keeping ordinary reductions unchanged.
+            for u, a in nb:
+                h[u] += -a if h[v] > 0 else a
         elif len(nb) == 2:
             (u, a), (w, b) = nb
             # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
