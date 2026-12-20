@@ -54,7 +54,7 @@ typedef struct {
     int starts;   // the pool's start types: grow's first 5, or all 8 with the round-robin growings (hypart()'s runs)
     double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
-    int nidle, pen; double cap;
+    int nidle, pen, shortnets, ordered; double cap;
     int *best; long bc;
     int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
     int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
@@ -68,14 +68,14 @@ typedef struct {
     double pend;   // the end of the current phase's share of the time (0: none)
     double fpin;   // the last flow pair's time per pin of its hypergraph
     int direct;    // the flow networks make a net of at most this many pins a graph on its ends, not Lawler's two
-                   // nodes: 3 at k <= HP_G23K (arc weights doubled), 2 in pfa_hp_flows, else 0
+                   // nodes: 3 at k <= HP_G23K or with only short nets, 2 in pfa_hp_flows, else 0
     int pierce;    // a flow pair whose alpha steps keep no split pierces its first region (0: pfa_hp_flows)
     double tf, t0;   // the last fresh cycle's time, the first cycle's start
     long end; int capped;   // the count a slice or fold may reach (LONG_MAX: none), a step refused there (hp_fits)
 } Hyp;
 
 #define HP_TICK 256
-#define HP_G23K 8   // the most blocks at which flow networks make nets of three pins triangles
+#define HP_G23K 8   // the most blocks for triangles in networks that also need Lawler nodes
 #define HP_IPW 10.0      // the coarsest's partition's work per pin and bisection depth, against a level's per pin
 #define HP_RESERVE 0.15  // the share of a cycle's time left to its finest level's restore, quench and flows
 #define HP_COMEND 4.0     // KaHyPar's coarsening's levels within the communities go on free when they end above this
@@ -84,6 +84,7 @@ typedef struct {
 #define LOUVAIN_EPS 1e-4  // a Louvain pass raising the modularity by less ends its level
 #define LOUVAIN_SHARE 0.15  // Louvain's share of the walk's time: given up past it, or when its first pass
 #define LOUVAIN_PASS 4.0    // takes more than 1 / this of it
+#define LOUVAIN_LONG 0.40   // maximum share for sustained moves on the star expansion
 #define HP_STALL 2.0     // at k = 2 and with pair 3, levels that stall above this many times the coarsest's size go on
                          // with pairs else clusters (pair 2)
 #define HP_BEAMK 8       // at k up to this, a fresh cycle's coarsest partitions carried down the levels together,
@@ -360,9 +361,10 @@ static void restore(Hyp *H, St *s, long lmax) {
 // lower (KaHyPar's pass, which runs to its contraction limit). A pair's rating reads each net as contracted so far,
 // as KaHyPar's single-pair contractions leave it: w(e) / (d - 1) for its d distinct clusters (a vertex not yet
 // clustered its own), each cluster on it credited once. Returns the coarse hypergraph's vertex of each vertex in map
-// and the coarse hypergraph in c; 0 when it shrinks too little or the walk must stop (hp_quit, read every 4096
+// and the coarse hypergraph in c. When requested, joins holds the attachments in order, then the surviving vertices.
+// Returns 0 when it shrinks too little or the walk must stop (hp_quit, read every 4096
 // vertices, or a step refused at the run's end).
-static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map, HG *c) {
+static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map, HG *c, int *joins) {
     if (H->capped) return 0;
     int n = g->n;
     int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
@@ -420,6 +422,7 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map
         if (bu < 0) continue;
         if (cl[bu] < 0) { cl[bu] = ncl; rep[ncl] = bu; cw[ncl] = g->vw[bu]; ncl++; }
         cl[v] = cl[bu]; cw[cl[v]] += g->vw[v];
+        if (joins) joins[n - left] = v;
         left--;
     }
     free(seen); free(dk);
@@ -427,6 +430,10 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map
     // coarse ids: clusters first, then the vertices left alone
     int nc = ncl;
     for (int v = 0; v < n; v++) map[v] = cl[v] >= 0 ? cl[v] : nc++;
+    if (joins) {
+        int j = n - nc;
+        for (int v = 0; v < n; v++) if (cl[v] < 0 || v == rep[cl[v]]) joins[j++] = v;
+    }
     c->n = nc;
     c->vw = calloc(nc, sizeof(long));
     for (int v = 0; v < n; v++) c->vw[map[v]] += g->vw[v];
@@ -506,9 +513,9 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map
 // communities of g's vertices by Louvain's modularity moves on its star expansion (a node per vertex and per net, a
 // net joined to each pin with weight w(e), or w(e) deg(pin) / |e| with deg): passes of single-node moves to the
 // neighbouring community of the largest modularity gain, in a random order, while a pass raises the modularity by
-// LOUVAIN_EPS (at most 32 passes); then each community contracted to a node, until a level moves nothing; their
-// modularity in q. Returns 0 when it gave up: at hp_quit or past end (CPU, 0: none), or when its first pass took over
-// end's span / LOUVAIN_PASS.
+// LOUVAIN_EPS (32 passes, up to 200 on the star expansion with sustained activity). Contract each community to
+// a node until a level moves nothing and return the modularity in q. Give up at hp_quit or past end (CPU, 0: none),
+// or when the first pass took over end's span / LOUVAIN_PASS.
 static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q) {
     double t0 = end ? cpu_now() : 0;
     int lvl = 0;
@@ -543,8 +550,8 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             tot[i] = k[i]; M2 += k[i];
         }
         if (M2 <= 0) break;
-        int any = 0;
-        for (int pass = 0, moved = 1; moved && pass < 32; pass++) {
+        int any = 0, early = 0, limit = 32;
+        for (int pass = 0, moved = 1; moved && pass < limit; pass++) {
             double dq = 0;
             moved = 0;
             rng_shuffle(&H->rng, ord, N);
@@ -572,6 +579,14 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             any |= moved > 0;
             if (end && !lvl && !pass && t0 + LOUVAIN_PASS * (cpu_now() - t0) > end) quit = 1;
             if (quit || 2 * dq < LOUVAIN_EPS * M2) break;
+            // On short nets changes can propagate for many passes. Extend the first level while it stays
+            // active and leave time to contract and optimize the coarser levels.
+            if (pass == 7) early = moved;
+            if (!lvl && pass == 31 && H->shortnets && H->k > 2 && H->k <= HP_BEAMK && 4L * moved >= 3L * early) {
+                limit = 200;
+                if (end) end = t0 + LOUVAIN_LONG * (H->cpu_end - H->t0);
+            }
+            if (limit > 32 && end && cpu_now() - t0 >= (1 - HP_RESERVE) * (end - t0)) break;
         }
         if (!any && !quit) {   // the communities are this level's nodes
             double in = 0, kk = 0;
@@ -1209,7 +1224,7 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     while (L < 63 && lv[L]->n > H->cmin) {
         HG *c = calloc(1, sizeof(HG));
         int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], NULL, cmax, 0, map, c)) { free(c); free(map); break; }
+        if (!coarsen(H, lv[L], NULL, cmax, 0, map, c, NULL)) { free(c); free(map); break; }
         maps[L] = map; lv[++L] = c;
     }
     int *p = malloc(sizeof(int) * lv[L]->n);
@@ -1238,6 +1253,10 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
     if (k == 1 || n < 2) { for (int v = 0; v < n; v++) part[v] = 0; return; }
     long W = 0, mw = 0;
     for (int v = 0; v < n; v++) { W += g->vw[v]; if (g->vw[v] > mw) mw = g->vw[v]; }
+    // In deep bisections without a beam, distribute the slack left by earlier splits over the remaining
+    // depths (KaHyPar's adaptive imbalance). A heavy half can already be above its share of the bound.
+    if (H->shortnets && H->k > HP_BEAMK && k < H->k)
+        eps1 = pow(fmax(1, H->lslack / ceil((double)W / k)), 1.0 / __builtin_ctz(k)) - 1;
     long lm = (long)((1 + eps1) * ceil(W / 2.0));
     if (lm < mw) lm = mw;
     int *p2 = malloc(sizeof(int) * n);
@@ -2071,7 +2090,13 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
         for (int v = 0; v < g->n; v++) X.coff[map[v] + 1]++;
         for (int c = 0; c < nc; c++) X.coff[c + 1] += X.coff[c];
         memcpy(at, X.coff, sizeof(int) * (nc + 1));
-        for (int v = 0; v < g->n; v++) { X.idx[v] = at[map[v]] - X.coff[map[v]]; X.ch[at[map[v]]++] = v; }
+        int *joins = k > 2 && H->ordered ? map + g->n : NULL;
+        int no = g->n - nc;
+        // The representative stays at the front. Peel the last attachment first, keeping early pairs together.
+        for (int i = 0; i < g->n; i++) {
+            int v = joins ? joins[i < nc ? no + i : i - nc] : i, c = map[v];
+            X.idx[v] = at[c] - X.coff[c]; X.ch[at[c]++] = v;
+        }
         for (int v = 0; v < g->n; v++) fp[v] = s->part[map[v]];
         st_free(s);
         st_init(s, g, k, fp, bound);
@@ -2089,12 +2114,15 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) X.cc[map[g->pins[p]]] = 0;
             X.mm[e] = most;
         }
-        int no = 0;
-        for (int c = 0; c < nc; c++) {
-            X.sp[c] = 0;
-            for (int j = 1; j < X.coff[c + 1] - X.coff[c]; j++) ord[no++] = c;
+        memset(X.sp, 0, sizeof(int) * nc);
+        if (joins) {
+            for (int t = 0; t < no; t++) ord[t] = map[joins[no - 1 - t]];
+        } else {
+            int t = 0;
+            for (int c = 0; c < nc; c++)
+                for (int j = 1; j < X.coff[c + 1] - X.coff[c]; j++) ord[t++] = c;
+            rng_shuffle(&H->rng, ord, no);
         }
-        rng_shuffle(&H->rng, ord, no);
         int idle = H->nidle;
         for (int t = 0; t < no && !hp_late(H); t++) {
             if (el && (t & 15) == 15) {   // idle halves while behind the share by over HP_LAG of it, back up on pace
@@ -2148,8 +2176,9 @@ static int levels(Hyp *H, HG **lv, int **maps, int **grp, int L, long stop, long
     *stall = 0;
     while (L < 63 && lv[L]->n > stop) {
         HG *c = calloc(1, sizeof(HG));
-        int *map = malloc(sizeof(int) * lv[L]->n);
-        if (!coarsen(H, lv[L], use ? grp[L] : NULL, cmax, stop, map, c)) { free(c); free(map); *stall = 1; break; }
+        int *map = malloc(sizeof(int) * lv[L]->n * (1 + H->ordered));
+        int *joins = H->ordered ? map + lv[L]->n : NULL;
+        if (!coarsen(H, lv[L], use ? grp[L] : NULL, cmax, stop, map, c, joins)) { free(c); free(map); *stall = 1; break; }
         maps[L] = map;
         lv[L + 1] = c;
         grp[L + 1] = NULL;
@@ -2171,7 +2200,7 @@ static void drop(HG **lv, int **maps, int **grp, int L) {
 }
 
 // the input's Louvain communities in H->com, returns their modularity (NULL and -1 when Louvain gave up past
-// LOUVAIN_SHARE of the walk's time from its first cycle)
+// its share of the walk's time from its first cycle)
 static double com_make(Hyp *H) {
     double now = H->cpu_end ? cpu_now() : 0, q;
     H->com = malloc(sizeof(int) * H->g0.n);
@@ -2454,6 +2483,20 @@ void pfa_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = 
 void pfa_hp_nlevel(void *h, int idle, double cap, int lcom) {
     Hyp *H = h;
     H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair; H->starts = 8;
+    int pairs = 0, maxnet = 0;
+    for (int e = 0; e < H->g0.m; e++) {
+        int d = H->g0.eptr[e + 1] - H->g0.eptr[e];
+        pairs += d == 2;
+        if (d > maxnet) maxnet = d;
+    }
+    H->shortnets = maxnet <= 3;
+    if (H->shortnets) H->direct = 3;   // contraction cannot introduce a longer net
+    // When Louvain uses net weights alone and all nets fit the gain profiles, include longer nets up to
+    // KaHyPar's cutoff. They can connect regions that otherwise never meet during matching.
+    if (H->k > 2 && H->g0.m >= LOUVAIN_DEG * H->g0.n && maxnet > H->rate && maxnet <= HP_PROF)
+        H->rate = HP_PROF;
+    // For the k-way beam, keep strong pairs intact among larger nets when the ratings see every net.
+    H->ordered = H->k > 2 && H->k <= HP_BEAMK && pairs > H->g0.m / 2 && !H->shortnets && maxnet <= H->rate;
 }
 
 // h's rating as h0's: KaHyPar's when h0 chose its coarsening

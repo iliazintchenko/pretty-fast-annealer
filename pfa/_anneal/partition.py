@@ -21,13 +21,69 @@ HP_B1 = 8.0
 HP_KICK = 1.0           # a V-cycle's (or a fold's) coarsest state is annealed from this beta
 HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost; 0: not
 HP_UNIT = 2e9           # counted work in the loop's nominal second
-HP_RATE = 200           # nets above this many pins are not read when rating pairs, pricing neighbours or growing flow regions;
-                        # vertices on more nets are not re-priced as neighbours (priced when drawn)
+HP_RATE = 200           # default net size limit for matching, pricing neighbours and growing flow regions
+                        # vertices of higher degree are priced when drawn
 HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
 HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
 HP_POOL = 4             # rounds of KaHyPar's flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
+
+
+def _hp_cost(net, pins, ew, k, part):
+    first = np.sort(net * np.int64(k) + part[pins])
+    lam = np.bincount(first[np.diff(first, prepend=-1) != 0] // k, minlength=len(ew))
+    return int((ew * np.maximum(lam - 1, 0)).sum())
+
+
+def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
+    """Sparsify by shared incidence, then score the expanded start on every net."""
+    n, m = len(vw), len(ew)
+    empty = (np.inf, None, 0)
+    # Use only the nets read in matching. A common pair of incident nets links two vertices.
+    # Bound the degree so enumerating these pairs is linear in the pin count.
+    net = np.repeat(np.arange(m), sizes)
+    keep = sizes <= HP_RATE
+    mask = keep[net]
+    v, e = np.divmod(np.sort(pins[mask].astype(np.int64) * m + net[mask]), m)
+    degree = np.bincount(v).max(initial=0)
+    if degree < 2 or degree > 16:
+        return empty
+    pairs, vertices = [], []
+    for d in range(1, degree):
+        j = np.flatnonzero(v[d:] == v[:-d])
+        pairs.append(e[j] * m + e[j + d])
+        vertices.append(v[j])
+    pair = np.concatenate(pairs)
+    order = np.argsort(pair)
+    offsets = np.r_[0, np.flatnonzero(np.diff(pair[order])) + 1, len(pair)]
+    lab = np.empty(n, dtype=np.int64)
+    _lib.pfa_hp_components(n, len(offsets) - 1, offsets, np.concatenate(vertices)[order], lab)
+    # Contract only the heaviest, nearly equal groups. Leave smaller groups free to fill the blocks.
+    weight = np.zeros(n, dtype=np.int64)
+    np.add.at(weight, lab, vw)
+    merge = weight * (1 + epsilon) >= weight.max()
+    _, group = np.unique(np.where(merge[lab], lab, n + np.arange(n)), return_inverse=True)
+    nc = int(group.max()) + 1
+    limit = end - time.process_time() if end else 0
+    if nc < k or nc > n // 2 or weight.max() > (1 + epsilon) * -(-int(vw.sum()) // k) or (end and limit <= 0):
+        return empty
+    coarse = np.zeros(nc, dtype=np.int64)
+    np.add.at(coarse, group, vw)
+    book = {}
+    try:
+        _, x = hypart(group[pins[mask]], np.r_[0, sizes[keep].cumsum()], k, epsilon,
+                      vertex_weights=coarse, net_weights=ew[keep], seed=seed, num_steps=steps,
+                      cpu_limit=limit, books=book)
+    except RuntimeError as exc:
+        if str(exc) != "no partition within the balance bound was found":
+            raise
+        x = None
+    walks.extend(book["walks"])
+    if x is None:
+        return np.inf, None, book["spent"]
+    part = x[group].astype(np.int32)
+    return _hp_cost(net, pins, ew, k, part), part, book["spent"]
 
 
 @_clocked
@@ -43,32 +99,42 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     pairs with the not yet clustered neighbour of the highest rating, the sum over shared nets of
     w(e) / (d - 1) over the weights' product for the d clusters on the net as contracted so far, each cluster on it
     credited once (the net as KaHyPar's single-pair contractions leave it); parallel nets merged; a level's pass goes
-    on past n / 2.5 to the levels' stop) to about max(HP_CMIN, HP_T k) vertices (the first lane's first fresh cycle
-    makes the input's Louvain communities, KaHyPar's community detection, given up past 15 % of the run's time; below
-    0.75 nets a vertex Louvain weighs its arcs by degree, KaHyPar's hybrid; at k > 2 KaHyPar's coarsening, on every
-    lane: within them from the finest until they stall, free from there when above 4 times it, a vertex joining the
+    on past n / 2.5 to the levels' stop) to about max(HP_CMIN, HP_T k) vertices. The first fresh cycle detects
+    Louvain communities with up to 15 % of the run's time. With 3 to 8 blocks and at most three pins per net, if at
+    least three quarters as many nodes move on pass 32 as on pass 8, the first level can take up to 200 passes
+    and Louvain gets 40 % of the run's time. Below 0.75 nets a vertex Louvain weighs its arcs by degree,
+    KaHyPar's hybrid. At k > 2 every lane uses KaHyPar's coarsening within communities from the finest level
+    until the levels stall, free from there when above 4 times the goal, a vertex joining the
     cluster of the highest rating, one not yet clustered on ties, the rating not divided; at k = 2 on an input of at
     least 0.75 nets a vertex the first fresh cycle makes both
     the plain levels and KaHyPar's coarsening, partitions both coarsest levels and goes on from the cheaper partition,
     the second cycle is fresh by the other coarsening (while the time left holds the first's), and later fresh cycles
     take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
-    that go on, a vertex with no free neighbour joining its best cluster), partitions the coarsest by recursive
+    that go on, a vertex with no free neighbour joining its best cluster. The cycle partitions the coarsest by recursive
     bisection (each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
     flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
     saved, the pins or the nets on the grown block, label propagation, and KaHyPar's round-robin growing (both blocks
     in turns from a vertex and the last one a breadth-first search from it reaches, by the FM gain, the nets or the
     pins on the block); otherwise and at k not a power of two HP_TRIES annealed tries; each brought back under its
     bound and descended by the cold move (a pool start's with each vertex's gain kept and a queue per target block,
-    KaHyPar's 2-way FM), then uncoarsened as below),
-    then uncoarsens: the clusters of each level split one at a time, a local search from the two halves after each
-    split (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost, undone after the
-    lowest). The levels run with slack (HP_SLACK, at least the heaviest vertex); the finest state is brought under the
-    bound by the cheapest moves out of each overloaded block (a moved vertex's neighbours re-priced), then quenched and
-    descended by the cold move (HP_IDLE: best moves even at a loss, each vertex once a pass, undone after the lowest).
-    After each level every
-    pair of blocks sharing cut nets takes the most balanced minimum cut on a region around them (at k <= 8 a net of two
-    or three pins is an arc pair or a triangle on its ends in the network, not Lawler's two nodes), the region
-    shrinking (alpha halves) while none fits; when that keeps no split, the first region is pierced (HyperFlowCutter's
+    KaHyPar's 2-way FM), then uncoarsened as below). Above eight blocks, when all nets have at most three pins,
+    each recursive split divides the remaining balance slack across the remaining depths as in KaHyPar.
+    At k > 2 with at least 0.75 nets per vertex, if the largest net exceeds HP_RATE but fits in 1000 pins,
+    the limit rises to 1000.
+    Above eight blocks with fewer than 0.75 nets per vertex and some nets above HP_RATE, try a sparse
+    start when contracting nearly equal groups linked by two shared nets at least halves the vertex
+    count. Give this start a sixteenth of the budget, then offer it to the full search at its full cost.
+    With 3 to 8 blocks, a majority of two-pin nets and largest net size between 4 and the limit, splits undo contractions
+    in reverse order as in KaHyPar. Otherwise clusters split in random order. Each split starts a local search from
+    the two halves (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost,
+    undone after the lowest). The levels run with slack (HP_SLACK, at least the heaviest vertex). The finest state
+    is brought under the bound by the cheapest moves out of each overloaded block (a moved vertex's neighbours
+    re-priced), then quenched and descended by the cold move (HP_IDLE: best moves even at a loss, each vertex
+    once a pass, undone after the lowest).
+    After each level every pair of blocks sharing cut nets takes the most balanced minimum cut on a region around
+    them (at k <= 8 or when every net has at most three pins, two- and three-pin nets become arc pairs and triangles
+    in the flow network). The region shrinks (alpha halves) while no split fits. When that keeps no split,
+    the first region is pierced (HyperFlowCutter's
     piercing: nodes of the side that stays too heavy made terminals up to the excess, its own block's farthest from the
     cut first, the flow augmented on) until a cut fits or the flow reaches the current cut. A cycle that lowers
     the walk's best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
@@ -174,11 +240,16 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         return [_Move(walk, take=take if j == 0 else None, cut=True, own=lambda: owns[i]),
                 _Move(fold, cut=True, own=lambda: owns[i])]
 
-    log = {}
+    log, walks = {}, []
+    first = (np.inf, None, 0)
+    if k > 8 and hm < 0.75 * hn and num_steps >= 16 and np.diff(eptr).max(initial=0) > HP_RATE:
+        first = _hp_sparse_start(pin32, np.diff(eptr), hvw, hew, int(k), epsilon, seed, int(num_steps) // 16,
+                                 t0 + cpu_limit / 16 if cpu_limit else 0, walks)
+    # If a failed coarse start spent the budget, the first full partition is still due.
+    budget = max(int(num_steps), first[2] + 1) if first[1] is None else int(num_steps)
     try:
-        e, x = _planned((np.inf, None, 0), lane(0), int(num_steps), None, target=None if target is None else float(target),
-                      books=log, lanes=lane, **_clock(HP_UNIT, cpu_limit, t0))
-        walks = []
+        e, x = _planned(first, lane(0), budget, None, target=None if target is None else float(target),
+                        books=log, lanes=lane, **_clock(HP_UNIT, cpu_limit, t0))
         for g in hs:
             b6 = np.zeros(8, dtype=np.int64); _lib.pfa_hp_books(g, b6)
             walks.append(dict(cycles=int(b6[0]), vcycles=int(b6[1]), vcycle_falls=int(b6[2]), folds=int(b6[3]),
@@ -186,6 +257,8 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     finally:
         for g in hs:
             _lib.pfa_hp_free(g)
+    if books is not None:
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     if x is None:
         raise RuntimeError("no partition within the balance bound was found")
     part = np.zeros(n, dtype=np.int64)
@@ -197,14 +270,9 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     part[~live] = to[lab[~live]]
     if part.min() < 0 or part.max() >= k or bw.max() > lmax:
         raise RuntimeError("the best partition breaks the balance bound")
-    pb = part[P]
-    first = np.sort(net * np.int64(k) + pb)
-    lam = np.bincount(first[np.diff(first, prepend=-1) != 0] // k, minlength=m)
-    cost = int((ew * np.maximum(lam - 1, 0)).sum())
+    cost = _hp_cost(net, P, ew, k, part)
     if cost != int(e):
         raise RuntimeError(f"the best partition's cost is {cost}, the search's best {int(e)}")
-    if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return cost, part
 
 

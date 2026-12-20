@@ -95,3 +95,47 @@ for bad in ((pins, offs, 1), (pins, offs, 65), (pins, offs[:-1], 2), (pins, offs
     except ValueError:
         pass
 print("determinism, validation: ok")
+
+# Several levels with two-pin matches and a net above the default rating limit. Relabel vertices so the order of
+# attachment within a cluster need not agree with vertex numbering.
+n = 4096
+order = rng.permutation(n)
+pairs = np.column_stack((order, np.roll(order, 1)))
+wide = rng.permutation(n).reshape(-1, 4)
+pins = np.r_[pairs.ravel(), wide.ravel(), order[:256]]
+offs = np.r_[np.arange(0, 2 * n, 2), np.arange(2 * n, 3 * n + 1, 4), len(pins)]
+x, y = [pfa.hypart(pins, offs, 4, num_steps=50_000_000, seed=7) for _ in range(2)]
+check(pins, offs, np.ones(len(offs) - 1, dtype=int), np.ones(n, dtype=int), 4, 0.03, *x)
+assert x[0] == y[0] and np.array_equal(x[1], y[1])
+print("multilevel splits: cost, balance and determinism ok")
+
+# Deep bisections and pair flows on short nets, with unequal vertex weights.
+pins = np.r_[pairs.ravel(), wide[:, :3].ravel()]
+offs = np.r_[np.arange(0, 2 * n, 2), np.arange(2 * n, len(pins) + 1, 3)]
+vw = rng.integers(1, 4, n)
+c, part = pfa.hypart(pins, offs, 16, vertex_weights=vw, num_steps=100_000_000, seed=3)
+check(pins, offs, np.ones(len(offs) - 1, dtype=int), vw, 16, 0.03, c, part)
+print("short nets k 16: cost and balance ok")
+
+# Two shared nets bind each group, and a long net charges all blocks on expansion.
+groups = rng.permutation(1024).reshape(32, -1)
+nets = list(groups) * 2 + list(np.column_stack((groups[:, 0], np.roll(groups[:, 1], 1)))) + [groups.ravel()]
+pins = np.concatenate(nets)
+offs = np.r_[0, np.cumsum([len(net) for net in nets])]
+ew = np.ones(len(nets), dtype=int)
+ew[-1] = 7
+books = {}
+c, part = pfa.hypart(pins, offs, 16, net_weights=ew, num_steps=100_000_000, seed=1, books=books)
+check(pins, offs, ew, np.ones(1024, dtype=int), 16, 0.03, c, part)
+assert len(books["walks"]) > 1 and books["spent"] == sum(w["work"] for w in books["walks"])
+print("sparse start: full cost, balance and work ok")
+
+# No block can hold three of the 33 groups. Even a tiny budget must allow a first full partition.
+groups = np.arange(33 * 32).reshape(33, 32)
+pins = np.tile(groups.ravel(), 3)
+offs = np.r_[np.arange(0, 2 * groups.size + 1, 32), len(pins)]
+books = {}
+c, part = pfa.hypart(pins, offs, 16, num_steps=16, seed=1, books=books)
+check(pins, offs, np.ones(len(offs) - 1, dtype=int), np.ones(groups.size, dtype=int), 16, 0.03, c, part)
+assert books["spent"] == sum(w["work"] for w in books["walks"])
+print("infeasible sparse start: full partition ok")
