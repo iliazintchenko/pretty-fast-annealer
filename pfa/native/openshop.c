@@ -62,7 +62,8 @@ static int osp_apply(Osp *O, int t, const FjMove *M) {
 
 // A start: a dense schedule (no operation waits while its job and machine are both free), built in time order: among
 // the unscheduled operations those that can start earliest, then (rule 1) the one whose job and machine have the most
-// work left, ties drawn, or (rule 0) one drawn. The orders are read off in start order.
+// work left, or (rule 0) one drawn. Rules 2 and 3 take the longest and shortest. Without a generator ties keep
+// the first operation. The orders are read off in start order.
 static void osp_construct(Osp *O, const int *p, uint64_t *rng, int rule, int *state) {
     const int n = O->n, m = O->m, N = O->N;
     int *jfree = calloc(n, sizeof(int)), *mfree = calloc(m, sizeof(int)), *jleft = calloc(n, sizeof(int)), *mleft = calloc(m, sizeof(int));
@@ -81,9 +82,10 @@ static void osp_construct(Osp *O, const int *p, uint64_t *rng, int rule, int *st
         int bs = 0x7fffffff, pick = -1, bv = -1, ties = 0;
         for (int o = 0; o < N; o++) {
             if (done[o]) continue;
-            const int j = o / m, k = o % m, s = jfree[j] > mfree[k] ? jfree[j] : mfree[k], v = rule ? jleft[j] + mleft[k] : 0;
+            const int j = o / m, k = o % m, s = jfree[j] > mfree[k] ? jfree[j] : mfree[k];
+            const int v = rule == 2 ? p[o] : rule == 3 ? -p[o] : rule ? jleft[j] + mleft[k] : 0;
             if (s < bs || (s == bs && v > bv)) { bs = s; bv = v; pick = o; ties = 1; }
-            else if (s == bs && v == bv && rng_below(rng, ++ties) == 0) pick = o;
+            else if (rng && s == bs && v == bv && rng_below(rng, ++ties) == 0) pick = o;
         }
         const int j = pick / m, k = pick % m;
         done[pick] = 1; jfree[j] = mfree[k] = bs + p[pick]; jleft[j] -= p[pick]; mleft[k] -= p[pick];
@@ -640,12 +642,14 @@ int pfa_openshop_schedule(int n, int m, const int *p, const int *state, int *sta
 // conflict whose clause is its head path's and tail path's arcs (each operation keeps the arc that last raised it); an
 // undecided pair at an operation whose head or tail rose, whose one order would close a path longer than T, is decided
 // the other way, its reason the first's head path and the second's tail path. A clause learned at T holds at every
-// lower T, so one solver serves the whole run; each call starts from the incumbent's orders as the phases and checks
+// lower T, so one solver serves each descent. A decision starts from the incumbent's orders as the phases and checks
 // every operation and pair against its T once. The clock: cd.c's count, OSP_LCG_UNIT shop.c units each.
 #define OSP_LCG_UNIT 40
+#define OSP_TRIAL_CONFLICTS 100000
 typedef struct { int o; int32_t L; int64_t v; } LcgUndo;   // o >= 0: head[o] was v with arc L; o < 0: tail[~o]
+typedef struct { int arc, prev, old; } LcgPath;   // arc extending path prev, replacing path old
 typedef struct { uint64_t dir[2]; } LcgMask;   // read arcs by adjacency slot, outgoing (0) and incoming (1)
-typedef struct {
+typedef struct OspLcg {
     CD *S; int n, m, N, D, np, recheck;   // recheck: T fell since the last call
     const int *p;
     int64_t *pe, TT, K, *head, *tail;   // durations and T in the theory's units (see pfa_openshop_lcg_new), heads, tails
@@ -658,6 +662,9 @@ typedef struct {
     int32_t *mine;               // mine[i]: the i-th literal read
     LcgUndo *log; int nlog, logcap;
     uint8_t *ph;
+    LcgPath *paths; int *last, *why;   // log links for lazy explanations, current endpoints, saved endpoints per pair
+    struct OspLcg *trial;
+    int round, *orders, cost, bound;   // trial's dense or improved orders, their makespan and next cutoff
 } OspLcg;
 
 static inline int lcg_from(const OspLcg *G, int32_t L) { return G->from[L]; }
@@ -692,7 +699,16 @@ static uint32_t lcg_long(OspLcg *G, CD *S, int o) {
 }
 
 static inline void lcg_set(OspLcg *G, int o, int tl, int64_t v, int32_t L) {   // a head (tl 0) or tail raised, logged
-    if (G->nlog == G->logcap) { G->logcap = 2 * G->logcap + 64; G->log = realloc(G->log, sizeof(LcgUndo) * (size_t)G->logcap); }
+    if (G->nlog == G->logcap) {
+        G->logcap = 2 * G->logcap + 64;
+        G->log = realloc(G->log, sizeof(LcgUndo) * (size_t)G->logcap);
+        if (G->last) G->paths = realloc(G->paths, sizeof(LcgPath) * (size_t)G->logcap);
+    }
+    if (G->last) {
+        int *last = G->last + tl * G->N;
+        G->paths[G->nlog] = (LcgPath){L, last[lcg_from(G, L ^ tl)], last[o]};
+        last[o] = G->nlog;
+    }
     if (tl) { G->log[G->nlog++] = (LcgUndo){~o, G->tv[o], G->tail[o]}; G->tail[o] = v; G->tv[o] = L; }
     else { G->log[G->nlog++] = (LcgUndo){o, G->hv[o], G->head[o]}; G->head[o] = v; G->hv[o] = L; }
     if (G->chg[o] != G->cst) { G->chg[o] = G->cst; G->touched[G->nch++] = o; }
@@ -700,6 +716,7 @@ static inline void lcg_set(OspLcg *G, int o, int tl, int64_t v, int32_t L) {   /
 static void lcg_undo(OspLcg *G, int to) {
     while (G->nlog > to) {
         const LcgUndo u = G->log[--G->nlog];
+        if (G->last) G->last[u.o >= 0 ? u.o : G->N + ~u.o] = G->paths[G->nlog].old;
         if (u.o >= 0) { G->head[u.o] = u.v; G->hv[u.o] = u.L; } else { G->tail[~u.o] = u.v; G->tv[~u.o] = u.L; }
     }
 }
@@ -744,6 +761,19 @@ static uint32_t lcg_arc(OspLcg *G, CD *S, int32_t L) {
     return c;
 }
 
+// Walk the paths as they stood at implication time. A later rise can replace either one, even at the same level.
+static uint32_t *lcg_reason(void *ctx, int32_t lit) {
+    OspLcg *G = ctx;
+    int k = 1;   // leave the header before the implied literal
+    G->stamp++;
+    lcg_add(G, &k, lit);
+    for (int t = 0; t < 2; t++)
+        for (int i = G->why[(lit & ~1) + t]; i >= 0; i = G->paths[i].prev)
+            lcg_add(G, &k, G->paths[i].arc ^ 1);
+    G->cl[0] = (k - 1) << CD_SHIFT;
+    return (uint32_t *)G->cl;
+}
+
 static uint32_t osp_lcg_theory(CD *S, void *ctx) {
     OspLcg *G = ctx;
     const uint8_t *val = S->val; const int N = G->N, D = G->D; const int64_t *pe = G->pe, TT = G->TT;
@@ -779,6 +809,12 @@ static uint32_t osp_lcg_theory(CD *S, void *ctx) {
                 if (val[L] != 2) continue;   // an implication in this scan has not entered the masks yet
                 const int a = G->from[L], b = G->from[L + 1], ab = G->head[a] + pe[a] + pe[b] + G->tail[b] > TT;
                 if (!ab && G->head[b] + pe[b] + pe[a] + G->tail[a] <= TT) continue;
+                if (G->last) {
+                    G->why[L] = G->last[ab ? a : b];
+                    G->why[L + 1] = G->last[N + (ab ? b : a)];
+                    cd_enqueue(S, L + ab, CD_LAZY | (L + ab), S->nlim);
+                    continue;
+                }
                 int k = 0;
                 G->stamp++;
                 lcg_add(G, &k, L + ab);
@@ -835,32 +871,42 @@ OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
     return G;
 }
 void pfa_openshop_lcg_free(OspLcg *G) {
+    if (G->trial) pfa_openshop_lcg_free(G->trial);
+    free(G->orders); free(G->paths); free(G->last); free(G->why);
     pfa_cd_free(G->S);
     free(G->from); free(G->adj); free(G->slot); free(G->mask); free(G->head); free(G->tail); free(G->pe); free(G->queue); free(G->inq); free(G->chg);
     free(G->touched); free(G->hv); free(G->tv); free(G->cl); free(G->mark); free(G->ph); free(G->vmark); free(G->vpos); free(G->ulim); free(G->mine); free(G->log); free(G);
 }
 uint64_t pfa_openshop_lcg_work(const OspLcg *G) { return OSP_LCG_UNIT * G->S->work; }
 
-// A schedule of makespan at most T searched from state's orders for about work of shop.c's units: its orders into out
-// and its makespan returned; -2 when there is none (the search is complete: no schedule below T + 1), -1 when the work
-// ran out first.
-int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int *out) {
+static int lcg_phases(OspLcg *G, const int *state) {
     const int n = G->n, m = G->m, N = G->N;
     int *pos = G->queue, *posJ = G->touched;
     for (int k = 0; k < m; k++) for (int i = 0; i < n; i++) pos[state[k * n + i]] = i;
     for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) posJ[state[N + j * m + i]] = i;
     for (int v = 0; v < G->np; v++) {
-        if (!(v & 4095) && cpu_expired()) return -1;
+        if (!(v & 4095) && cpu_expired()) return 0;
         int a = G->from[2 * v], b = G->from[2 * v + 1];
         G->ph[v] = a / m == b / m ? posJ[a] < posJ[b] : pos[a] < pos[b];
     }
-    pfa_cd_rephase(G->S, G->ph, G->np);
+    return 1;
+}
+
+static int lcg_decide(OspLcg *G, int T, const int *state, uint64_t end, int *out) {
     const int64_t bound = (int64_t)T * G->K + (G->K - 1);
     if (bound > G->TT) abort();   // learned clauses are valid only at equal or tighter bounds
-    G->TT = bound; G->recheck = 1;
-    const int r = pfa_cd_solve(G->S, NULL, 0, -1, G->S->work + work / OSP_LCG_UNIT + 1, cpu_deadline);
+    if (!G->S->pause || bound != G->TT) {
+        if (!lcg_phases(G, state)) return -1;
+        if (G->S->pause) pfa_cd_prefer(G->S, G->ph, G->np);
+        else pfa_cd_rephase(G->S, G->ph, G->np);
+        G->TT = bound; G->recheck = 1;
+    }
+    int64_t left = G->S->pause ? OSP_TRIAL_CONFLICTS - G->S->conflicts : -1;
+    const int r = pfa_cd_solve(G->S, NULL, 0, left, end, cpu_deadline);
     if (r != 1) return r ? -1 : -2;
     pfa_cd_model(G->S, G->ph);
+    const int n = G->n, m = G->m, N = G->N;
+    int *pos = G->queue, *posJ = G->touched;
     memset(pos, 0, sizeof(int) * N);   // an acyclic tournament is an order: a place is the count of those before
     memset(posJ, 0, sizeof(int) * N);
     for (int v = 0; v < G->np; v++) {
@@ -873,6 +919,73 @@ int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int 
     free(start);
     if (c < 0 || c > T) abort();   // the theory admits no cycle and no path over T
     return c;
+}
+
+// On small order models a few independent descents fit before a long proof. Keep each one's own bound and
+// guide every decision by its last solution. Imposing the global cutoff too early loses the path to it.
+static OspLcg *lcg_trial(OspLcg *G) {
+    const int n = G->n, m = G->m, N = G->N;
+    OspLcg *H = pfa_openshop_lcg_new(n, m, G->p);
+    if (!H) return NULL;
+    CD *S = H->S;
+    H->last = malloc(sizeof(int) * 2 * N);
+    for (int i = 0; i < 2 * N; i++) H->last[i] = -1;
+    H->why = malloc(sizeof(int) * 2 * G->np);
+    S->expand = lcg_reason;
+    S->pause = 1;
+    S->restart_k = 0;   // restart at reductions only, with a larger database on the last descent
+    S->reduce_inc = 0;
+    S->reduce_gap = S->next_reduce = G->round == 3 ? 2000 : 1000;
+    H->orders = malloc(sizeof(int) * 2 * N);
+    uint64_t setup = 0;
+    Osp *O = osp_new(n, m, G->p, &setup);
+    const int rule[] = {2, 1, 3, 2};   // longest, most remaining work, shortest, longest with symmetry broken
+    osp_construct(O, G->p, NULL, rule[G->round], H->orders);
+    osp_load(O, H->orders); fj_eval(O->F);
+    H->cost = H->bound = O->F->cmax;
+    osp_free(O);
+    S->work += (setup + OSP_LCG_UNIT - 1) / OSP_LCG_UNIT;
+    if (G->round >= 2 && lcg_phases(H, H->orders)) {
+        // Reversing every order preserves the longest path. Fix the heaviest pair as the start orders it.
+        int pick = 0, best = -1;
+        for (int v = 0; v < G->np; v++) {
+            int w = G->p[G->from[2 * v]] + G->p[G->from[2 * v + 1]];
+            if (w > best) { best = w; pick = v; }
+        }
+        int32_t lit = 2 * pick + !H->ph[pick];
+        pfa_cd_add(S, &lit, 1);
+    }
+    return H;
+}
+
+// Return a schedule at most T, -2 for a proof that none exists, or -1 at the slice's work limit.
+int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int *out) {
+    const uint64_t end = G->S->work + work / OSP_LCG_UNIT + 1;
+    while (G->np <= 512 && G->S->conflicts >= 5000 && G->round < 4) {
+        if (cpu_expired() || G->S->work >= end) return -1;
+        if (!G->trial) {
+            G->trial = lcg_trial(G);
+            if (!G->trial) return -1;
+            G->S->work += G->trial->S->work;
+        }
+        OspLcg *H = G->trial;
+        if (H->cost <= T) {   // A proof at a stronger cutoff would not refute T.
+            memcpy(out, H->orders, sizeof(int) * 2 * G->N);
+            return H->cost;
+        }
+        if (H->S->conflicts >= OSP_TRIAL_CONFLICTS) {
+            pfa_openshop_lcg_free(H); G->trial = NULL; G->round++;
+            continue;
+        }
+        if (G->S->work >= end) return -1;
+        uint64_t before = H->S->work;
+        int c = lcg_decide(H, H->bound, H->orders, before + (end - G->S->work), H->orders);
+        G->S->work += H->S->work - before;
+        if (c < 0) return c;
+        H->cost = c; H->bound = c - 1;
+        if (c <= T) { memcpy(out, H->orders, sizeof(int) * 2 * G->N); return c; }
+    }
+    return lcg_decide(G, T, state, end, out);
 }
 
 // The decision form's first schedule, before any lane has one: the best of SHOP_STARTS rule-1 dense schedules, its

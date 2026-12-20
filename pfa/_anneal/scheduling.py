@@ -237,7 +237,9 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     incrementally as the theory, conflicts and propagations explained by their arcs, clauses learned), down while it
     finds: its lowest joins the lane's pool and the lane's search in flight goes on from it, and a search that finds
     none proves the best optimal. Its share starts at OSP_LCG_SHARE and follows the two's recent gain per work
-    (OSP_LCG_DECAY, OSP_LCG_FLOOR). For the run's first OSP_LCG_LEAD nominal seconds it goes first in each slice
+    (OSP_LCG_DECAY, OSP_LCG_FLOOR). With at most 512 pairs, a stalled decision search tries independent descents
+    from dense schedules, explaining implied orders on demand. It keeps at least three quarters of the work after
+    the lead so a descent can catch up to the incumbent. For the run's first OSP_LCG_LEAD nominal seconds it goes first in each slice
     (before any schedule, from the best of SHOP_STARTS dense ones): a small instance is proven before the first tabu
     search ends. The run ends (a slice cut there) at target, the lower bound (the largest job or machine total) or
     that proof, after num_steps restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU.
@@ -324,6 +326,8 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
                     rt, rf = ad[0] / max(ad[1], 1), ad[2] / max(ad[3], 1)
                     if rt + rf > 0:
                         sh[0] = min(max(rf / (rt + rf), OSP_LCG_FLOOR), 1 - OSP_LCG_FLOOR)
+                    if N * (n + m - 2) // 2 <= 512:
+                        sh[0] = max(sh[0], 0.75)
             return (c, None, w) if c < e else (e, x, w)
 
         own = lambda: float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf

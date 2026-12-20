@@ -32,6 +32,7 @@
 #define CD_NONE UINT32_MAX
 #define CD_BIN 0x80000000u         // in a watch: a binary clause, the blocker is its other literal
 #define CD_THEORY 0x80000000u      // in a reason or conflict: offset in the theory arena
+#define CD_LAZY 0xc0000000u        // with expand: implied literal, explained from the theory's trail
 #define CD_LEARNT 1u               // header flags; the size is the header >> CD_SHIFT
 #define CD_DEAD 2u
 #define CD_KEEP 4u                 // its LBD fell since the last reduction: spared by the next one
@@ -107,6 +108,8 @@ typedef struct CD {
     int most;                      // the longest trail that propagated without conflict, never forgotten
     uint32_t (*theory)(struct CD *, void *); void *tctx;   // pfa_cd_theory's propagator and its context (NULL: none)
     uint32_t *reasons; uint64_t deadw, rcap;   // unwatched explanations, words used and allocated
+    uint32_t *(*expand)(void *, int32_t);   // returns scratch clause valid until the next reason read
+    int pause;                     // a cut leaves the trail for an identical assumption-free call
     int tlow;                      // the lowest trail place undone or moved since the theory last set it (an incremental theory's mark)
 } CD;
 
@@ -193,6 +196,7 @@ static void cd_cancel(CD *S, int lev, int save) {
         if (save) S->phase[p >> 1] = !(p & 1);
         cd_hpush(S, p >> 1);
     }
+    assert(!S->expand || !stay);
     if (stay) {
         int j = cut;
         for (int i = cut; i < S->ntrail; i++) if (S->val[S->trail[i]] == 1) S->trail[j++] = S->trail[i];
@@ -259,7 +263,7 @@ static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uin
 // still count towards the work and sweep threshold. A binary watch loses its tag before it becomes a reason.
 static uint32_t cd_explain(CD *S, const int32_t *lits, int n) {
     uint64_t need = S->deadw + 1 + n;
-    assert(need < CD_THEORY);
+    assert(need < (S->expand ? CD_LAZY - CD_THEORY : CD_THEORY));
     CD_FIT(S->reasons, S->rcap, need);
     uint32_t c = (uint32_t)S->deadw;
     S->reasons[c] = (uint32_t)n << CD_SHIFT;
@@ -380,6 +384,7 @@ static uint32_t cd_lbd(CD *S, const int32_t *l, uint32_t n) {
 // The reason of a propagated literal; of a binary clause with that literal first. A longer one has it first when
 // propagation made it the reason, anywhere when it was a false clause with one literal at its level.
 static inline uint32_t *cd_reason(CD *S, uint32_t c) {
+    if (c >= CD_LAZY && S->expand) return S->expand(S->tctx, c ^ CD_LAZY);
     uint32_t *h = cd_clause(S, c); int32_t *l = (int32_t *)(h + 1);
     if (h[0] >> CD_SHIFT == 2 && S->val[l[0]] == 0) { int32_t t = l[0]; l[0] = l[1]; l[1] = t; }
     return h;
@@ -458,8 +463,9 @@ static int cd_cmp(const void *a, const void *b) {
     uint64_t x = ((const CDKey *)a)->key, y = ((const CDKey *)b)->key;
     return x < y ? -1 : x > y;
 }
-// Half of the learned clauses marked dead, the greatest LBD first and within one LBD the least activity; binary
-// clauses, LBD ≤ 2 and the clauses whose LBD fell since the last reduction are not taken (the last extend the half).
+// Half of the learned clauses marked dead, the greatest LBD first and within one LBD the least activity. Spare binary
+// clauses and those whose LBD fell. With a growing interval also spare LBD ≤ 2. A fixed interval keeps the watch
+// lists short on small formulas where even low-LBD clauses can accumulate many watches per literal.
 // The next reduction is a longer interval away, longer still when the clauses are good.
 static void cd_reduce(CD *S) {
     uint32_t m = S->nlearnts, limit = m / 2; uint64_t round = (uint64_t)S->conflicts / S->reduce_gap + 1;
@@ -472,17 +478,17 @@ static void cd_reduce(CD *S) {
         }
         qsort(keys, m, sizeof *keys, cd_cmp);
         uint32_t *mid = S->arena + keys[m / 2].c, *last = S->arena + keys[m - 1].c;
-        if (mid[1 + (mid[0] >> CD_SHIFT)] <= 3) S->reduce_gap += 1000;
-        if (last[1 + (last[0] >> CD_SHIFT)] <= 5) S->reduce_gap += 1000;
+        if (S->reduce_inc && mid[1 + (mid[0] >> CD_SHIFT)] <= 3) S->reduce_gap += 1000;
+        if (S->reduce_inc && last[1 + (last[0] >> CD_SHIFT)] <= 5) S->reduce_gap += 1000;
         for (uint32_t i = 0; i < m; i++) {
             uint32_t *h = S->arena + keys[i].c, size = h[0] >> CD_SHIFT;
-            if (size > 2 && h[1 + size] > 2 && !(h[0] & CD_KEEP) && i < limit) h[0] |= CD_DEAD;
+            if (size > 2 && (!S->reduce_inc || h[1 + size] > 2) && !(h[0] & CD_KEEP) && i < limit) h[0] |= CD_DEAD;
             else { if (h[0] & CD_KEEP) limit++; h[0] &= ~CD_KEEP; }
         }
         free(keys);
     }
     S->reduce_gap += S->reduce_inc;
-    S->next_reduce = round * S->reduce_gap;
+    S->next_reduce = S->reduce_inc ? round * S->reduce_gap : S->conflicts + S->reduce_gap;
 }
 // The arena copied without the dead clauses, the clauses satisfied at level 0 and the literals false there, and the
 // watches rebuilt from the copy. At level 0 after propagation a clause not satisfied has no assigned literal left
@@ -711,15 +717,15 @@ static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
 // 1 with a model (pfa_cd_model), 0 if refuted under the assumptions (for good when there are none), -1 at a limit:
 // max_conflicts more conflicts (< 0: none), S->work at work_end (0: none), the deadline, a process CPU time (cpu_now; 0: none;
 // it ends the run, it decides nothing). The assumptions are the first decisions, one level each; one found false
-// there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0; the
-// learned clauses, activities and phases stay for the next call.
+// there refutes, and the assumptions that made it false are the call's core (pfa_cd_core). Ends at level 0 except
+// when paused at a limit. The learned clauses, activities and phases stay for the next call.
 // The run's end (S->run_end, set by the class): the call ends, as at its limit, once its count plus the undoing of
 // the trail (CD_UNDO0) would pass it; checked at the limit's check and after each conflict. work_end and the deadline
 // are checked there too (a run of conflicts with no decision between them can be long on a large formula), work_end
 // without the undo.
 #define CD_PAST(S) loop_past((S)->work, (S)->run_end, CD_UNDO0(S))
 int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflicts, uint64_t work_end, double deadline) {
-    assert(S->nlim == 0);
+    assert(S->pause ? !nassume : !S->nlim);
     if (!S->ok) return 0;
     int64_t stop = max_conflicts < 0 ? INT64_MAX : S->conflicts + max_conflicts;
     double t_end = deadline;
@@ -750,7 +756,9 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
                 S->target_len = len;
             }
             if (cnt == 1) {   // not a conflict: the clause implied its one literal of level cl at the level `below`
-                cd_cancel(S, cl - 1, 1);
+                // A lazy reason points into the theory log. Jump directly to the asserting level so
+                // backtracking always removes a suffix, including every pointer into the part undone.
+                cd_cancel(S, S->expand ? below : cl - 1, 1);
                 cd_enqueue(S, late, confl, below);
                 continue;
             }
@@ -769,16 +777,16 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             if (S->conflicts > 10000 && S->lqn == CD_LQ && ntrail > S->block_r * ((double)S->tqsum / S->tqn))
                 S->lqn = S->lqi = 0, S->lqsum = 0;
             int back; uint32_t lbd, n = cd_analyze(S, confl, &back, &lbd);
-            cd_cancel(S, cd_back(S, back), 1);
+            cd_cancel(S, S->expand ? back : cd_back(S, back), 1);
             if (n == 1) cd_enqueue(S, S->out[0], CD_NONE, 0);
             else { uint32_t c = cd_alloc(S, S->out, n, 1, lbd); cd_attach(S, c); cd_enqueue(S, S->out[0], c, back); }
             S->inc /= S->decay; S->cinc /= 0.999f;
             if (S->lqn == CD_LQ) S->lqsum -= S->lq[S->lqi]; else S->lqn++;
             S->lq[S->lqi] = lbd; S->lqsum += lbd; S->lqi = (S->lqi + 1) % CD_LQ; S->lbdsum += lbd;
-            if (CD_LATE()) return cd_home(S) ? -1 : 0;
+            if (CD_LATE()) return S->pause || cd_home(S) ? -1 : 0;
             continue;
         }
-        if (S->conflicts >= stop || CD_LATE()) return cd_home(S) ? -1 : 0;
+        if (S->conflicts >= stop || CD_LATE()) return S->pause || cd_home(S) ? -1 : 0;
         int due = (uint64_t)S->conflicts >= S->next_reduce, swept = S->deadw > S->na + CD_DEADW;
         if (due || swept || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
             S->lqn = S->lqi = 0; S->lqsum = 0;
