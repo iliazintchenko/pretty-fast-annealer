@@ -332,6 +332,8 @@ it uses Local-MIP moves or, for integral data on binary variables outside packin
   the best feasible point. A walk failing to beat the tree's point after `BINARY_PROBE` can yield the rest.
   Each RINS round gets at most 1/`BINARY_RINS_ROUNDS` of its allocation, with up to `BINARY_RINS_CUTS` rounds
   of cuts. `BINARY_RINS_FREE` adjusts the fraction fixed according to whether the search finished.
+  When presolve merges implications into at-most-one rows, the main tree tries one round of root cuts
+  before branching. RINS leaves the children free so the search can reconsider which ones to select.
 
 ### Facility location and p-median
 

@@ -418,6 +418,17 @@ for t in range(12):
 assert shrunk >= 3, shrunk
 print("the LP tree with and without bound flips and merged rows: the optimum proven on 12 small 0-1 programs")
 
+# The triangles give a fractional root. One further clique offers 160 children of a common parent.
+rows = [([i + a, i + b], [1, 1], "<=", 1) for i in range(0, 96, 3) for a, b in ((0, 1), (1, 2), (0, 2))]
+rows += [([j, 256], [1, -1], "<=", 0) for j in range(96, 256)]
+rows.append((list(range(96, 256)) + [257], [1] * 161, "<=", 1))
+c, books = [-1] * 256 + [0, 1], {}
+cost, x, _ = pfa.binary_program(c, rows, num_steps=10_000_000, seed=1, books=books)
+assert feasible(c, rows, x) == cost == -33
+assert books["lptree"]["cuts"] and books["lptree"]["root"] > books["lproot"]["root"]
+assert books["rins"] and all(fixed <= len(c) - 160 for fixed, *_ in books["rins"])
+print("merged implications tighten the root and leave child choices open in RINS")
+
 # a budget too small for the LP tree's root probe (a unit of its work or less) skips the pipeline: on 257 binaries (85
 # disjoint triangles, 2 x_i + 2 x_j >= 2, unit costs; a fractional LP optimum) num_steps 1-12 return at once, where a
 # search given no unit of work once ran unlimited; and lptree() refuses work below one unit

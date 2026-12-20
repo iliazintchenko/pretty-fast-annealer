@@ -472,7 +472,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method; on a 0-1 program first, with BINARY_MERGE, each
     implication row x_c <= x_p merged with the at-most-one rows holding other children of p into sum_S x_c <= x_p:
-    HiGHS's, an import), a bounded dual simplex on a sparse LU
+    HiGHS's, an import), one round of root cuts after the probe on programs with merged rows, a bounded dual simplex on a sparse LU
     of the basis (with BINARY_FLIPS, on 0-1 programs off packing structure, its ratio test passing the breakpoints whose
     variables' bound flips leave the leaving row infeasible: HiGHS's bound-flipping ratio test, an import), each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
     bound propagation over the rows (the same groups) and the cutoff, on packing structure reduced-cost fixing (the root
@@ -500,6 +500,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on
     the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they close a
     tenth of the gap to the best; imports of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
+    With merged rows, RINS leaves implication children to propagation and search.
     On 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
@@ -661,8 +662,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     if share and not expired():
         now = time.process_time() if end else 0.0
         left = end - now
+        # After the probe merges cliques, tighten the root used by branching and RINS.
+        cuts = int(problem.rins_children is not None)
         lp = problem.lptree(BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
-                            now + BINARY_LPTREE_CAP * left, share * left, seed)
+                            now + BINARY_LPTREE_CAP * left, share * left, seed, cuts=cuts)
         if books is not None:
             books.update(lptree=lp[2])
         if lp[2]["exhausted"]:   # its point optimal, or none exists
@@ -716,6 +719,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 fix = np.zeros(problem.n, dtype=bool); fix[np.argsort(-far, kind="stable")[:int(frac * (far >= 0).sum())]] = True
             else:
                 fix &= rng.random(problem.n) < frac
+                if problem.rins_children is not None:
+                    # A zero parent forces all its children off. Otherwise keep their alternatives open.
+                    fix[problem.rins_children] = False
             stop = min(end, time.process_time() + rins * cpu_limit / BINARY_RINS_ROUNDS) if end else 0.0
             sub = problem.lptree(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS), 0,
                                  stop, 0.0, seed + len(rounds), start=(cost, x), bounds=(np.where(fix, x, problem.lo), np.where(fix, x, problem.up)),
@@ -964,6 +970,7 @@ class _Binary:
         if len(rc) + n >= 2**31:
             raise ValueError("more than 2^31 terms")
         self.n, self.m, self.cost = n, m, cost
+        self.rins_children = None
         self.lin, self.Q, self.qwhole = cost, None, True
         if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs
             from scipy.sparse import csr_matrix
@@ -1218,6 +1225,7 @@ class _Binary:
                     rows.append((q, [c for c, _ in S])); drop.update(k for _, k in S)
         if not rows:
             return own
+        self.rins_children = np.fromiter(par, dtype=np.int32)
         keep = np.setdiff1d(np.arange(self.m), np.fromiter(drop, dtype=np.int64, count=len(drop)))
         rb, rc, rv = [0], [], []
         for r in keep:
