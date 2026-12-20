@@ -759,8 +759,8 @@ def _aggregate(c, rows, lo, up, cont):
             at[j].add(r)
     cost, off, subs, dead = np.asarray(c, dtype=np.float64).copy(), 0.0, [], np.zeros(n, dtype=bool)
     for r, d in enumerate(R):
-        if d is None or side[r][0] != side[r][1] or any(cont[j] for j in d):
-            continue
+        if not d or side[r][0] != side[r][1] or any(cont[j] for j in d):   # gone, or emptied by a substitution: the
+            continue                                                       # rows' pass below reads its side
         b, amin, amax = side[r][0], min(abs(v) for v in d.values()), max(abs(v) for v in d.values())
         q = b / amin   # a divisor of every coefficient and the side has the least magnitude
         if amax > 1e6 * amin or abs(q - round(q)) > 1e-9 * (1 + abs(q)) \
