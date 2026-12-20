@@ -10,112 +10,131 @@
 #include <string.h>
 #include "common.c"
 
-typedef struct { int *a; int len, cap; } DfVec;
-
-static void dfvec_push(DfVec *v, int x) {
-    if (v->len == v->cap) { v->cap = v->cap ? 2 * v->cap : 4; v->a = realloc(v->a, sizeof(int) * v->cap); }
-    v->a[v->len++] = x;
-}
-
+// Both feedback vertex sets. The marks returned to the caller also track the live graph. A vertex settled by
+// either set of rules needs only its mark for reconstruction, independently of all later choices.
+enum { FV_OUT, FV_FORCED, FV_LIVE };
 typedef struct {
-    int n;
-    DfVec *out, *in;
-    char *alive, *forced, *inq;
-    int *stamp, st, *q, qh, qn;
+    int n, *mark;
+    RedQueue q;
+    RedList *out, *in;       // in == NULL in fvs.c, with both directions in out
+    int *stamp, st;
     int *stamp2, st2;
-    int core;                // CORE on vertices of at most this many neighbours, all on 2-cycles; 0 off
+    int core, dome;          // degree caps on CORE and DOME, 0 off
     double end; int tick;    // the deadline in process CPU seconds (0: none), and reads skipped since the last
-} DfRed;
+} FvRed;
 
-static int dfred_late(DfRed *R, int every) {   // past the deadline, read on every `every`-th call (a power of two)
-    return R->end > 0 && !(++R->tick & (every - 1)) && cpu_now() >= R->end;
+static void fvred_add(FvRed *R, int a, int b) {
+    red_append(&R->out[a], b);
+    if (R->in) red_append(&R->in[b], a);
+    else if (a != b) red_append(&R->out[b], a);
 }
 
-static void dfred_push(DfRed *R, int v) {
-    if (!R->alive[v] || R->inq[v]) return;
-    R->inq[v] = 1; R->q[(R->qh + R->qn++) % R->n] = v;
+static FvRed fvred_open(int n, int m, const int *u, const int *v, int *mark, int directed) {
+    FvRed R = {.n = n, .mark = mark, .q = red_queue(n, RED_FIFO)};
+    R.out = calloc(n, sizeof(RedList)); R.stamp = calloc(n, sizeof(int));
+    if (directed) { R.in = calloc(n, sizeof(RedList)); R.stamp2 = calloc(n, sizeof(int)); }
+    for (int i = 0; i < m; i++) fvred_add(&R, u[i], v[i]);
+    for (int x = 0; x < n; x++) { mark[x] = FV_LIVE; red_push(&R.q, x); }
+    return R;
 }
 
-// L without dead vertices, repeats and v itself; returns whether v was in it
-static int dfred_compact(DfRed *R, DfVec *L, int v) {
-    int k = 0, self = 0;
-    R->st++;
+// Stable compaction. Stamps keep one copy per arc, counts up to two copies per undirected edge.
+// In both cases drop dead vertices and self-loops, reporting whether we saw a loop.
+static int fvred_compact(FvRed *R, RedList *L, int v) {
+    int k = 0, self = 0, limit = R->in ? ++R->st : 2;
     for (int i = 0; i < L->len; i++) {
         int w = L->a[i];
-        if (!R->alive[w]) continue;
+        if (R->mark[w] != FV_LIVE) continue;
         if (w == v) { self = 1; continue; }
-        if (R->stamp[w] == R->st) continue;
-        R->stamp[w] = R->st; L->a[k++] = w;
+        if (R->stamp[w] == limit) continue;
+        R->stamp[w] = R->in ? limit : R->stamp[w] + 1;
+        L->a[k++] = w;
     }
+    if (!R->in) for (int i = 0; i < k; i++) R->stamp[L->a[i]] = 0;
     L->len = k;
     return self;
 }
 
-static void dfred_kill(DfRed *R, int v) {
-    R->alive[v] = 0;
-    for (int i = 0; i < R->out[v].len; i++) dfred_push(R, R->out[v].a[i]);
-    for (int i = 0; i < R->in[v].len; i++) dfred_push(R, R->in[v].a[i]);
-    free(R->out[v].a); free(R->in[v].a);
-    memset(&R->out[v], 0, sizeof(DfVec)); memset(&R->in[v], 0, sizeof(DfVec));
+static void fvred_kill(FvRed *R, int v, int mark) {
+    R->mark[v] = mark;
+    for (int d = 0; d < (R->in ? 2 : 1); d++) {
+        RedList *L = d ? &R->in[v] : &R->out[v];
+        for (int i = 0; i < L->len; i++) if (R->mark[L->a[i]] == FV_LIVE) red_push(&R->q, L->a[i]);
+        free(L->a); *L = (RedList){0};
+    }
 }
 
-static void dfred_examine(DfRed *R, int v) {
-    if (!R->alive[v]) return;
-    int s1 = dfred_compact(R, &R->out[v], v), s2 = dfred_compact(R, &R->in[v], v);
-    if (s1 || s2) { R->forced[v] = 1; dfred_kill(R, v); return; }
-    DfVec *O = &R->out[v], *I = &R->in[v];
-    if (!O->len || !I->len) { dfred_kill(R, v); return; }
-    if (I->len == 1) {
-        int u = I->a[0];
-        for (int i = 0; i < O->len; i++) { dfvec_push(&R->out[u], O->a[i]); dfvec_push(&R->in[O->a[i]], u); }
-        dfred_push(R, u);
-        dfred_kill(R, v);
-    } else if (O->len == 1) {
-        int w = O->a[0];
-        for (int i = 0; i < I->len; i++) { dfvec_push(&R->in[w], I->a[i]); dfvec_push(&R->out[I->a[i]], w); }
-        dfred_push(R, w);
-        dfred_kill(R, v);
+static int fvred_export(FvRed *R, int *u, int *w) {
+    int k = 0;
+    for (int v = 0; v < R->n; v++) {
+        RedList *L = &R->out[v];
+        if (R->mark[v] == FV_LIVE) {
+            fvred_compact(R, L, v);
+            for (int i = 0; i < L->len; i++) if (R->in || v < L->a[i]) { u[k] = v; w[k++] = L->a[i]; }
+        }
+        free(L->a);
+        if (R->in) free(R->in[v].a);
+    }
+    free(R->out); free(R->in); free(R->stamp); free(R->stamp2);
+    return k;
+}
+
+static int dfred_late(FvRed *R, int every) {   // past the deadline, read on every `every`-th call (a power of two)
+    return R->end > 0 && !(++R->tick & (every - 1)) && cpu_now() >= R->end;
+}
+
+static void dfred_examine(void *state, int v) {
+    FvRed *R = state;
+    if (dfred_late(R, 1024)) { R->q.items.len = 0; return; }
+    if (R->mark[v] != FV_LIVE) return;
+    RedList *O = &R->out[v], *I = &R->in[v];
+    int loop = fvred_compact(R, O, v);
+    if (fvred_compact(R, I, v) || loop) { fvred_kill(R, v, FV_FORCED); return; }
+    if (!O->len || !I->len) { fvred_kill(R, v, FV_OUT); return; }
+    if (I->len == 1 || O->len == 1) {
+        for (int j = 0; j < I->len; j++) for (int i = 0; i < O->len; i++) fvred_add(R, I->a[j], O->a[i]);
+        red_push(&R->q, I->len == 1 ? I->a[0] : O->a[0]);
+        fvred_kill(R, v, FV_OUT);
     } else if (O->len == I->len && O->len <= R->core) {   // CORE: every arc on a 2-cycle, the neighbours a 2-cycle clique
         R->st2++;
         for (int i = 0; i < I->len; i++) R->stamp2[I->a[i]] = R->st2;
         for (int i = 0; i < O->len; i++) if (R->stamp2[O->a[i]] != R->st2) return;
-        for (int i = 0; i < O->len; i++) {
+        // First a cheap upper bound (repeats can overcount), then an exact check on compacted lists.
+        for (int exact = 0; exact <= 1; exact++) for (int i = 0; i < O->len; i++) {
             int a = O->a[i], c = 0;
-            R->st++;
-            for (int j = 0; j < R->out[a].len; j++) R->stamp[R->out[a].a[j]] = R->st;
-            for (int j = 0; j < R->in[a].len; j++) { int b = R->in[a].a[j]; c += R->alive[b] && R->stamp[b] == R->st && R->stamp2[b] == R->st2; }
-            if (c < O->len - 1) return;   // repeats among a's lists only overcount when a is not compacted
-        }
-        for (int i = 0; i < O->len; i++) {   // exact check, a's lists compacted
-            int a = O->a[i], c = 0;
-            if (dfred_compact(R, &R->out[a], a) | dfred_compact(R, &R->in[a], a)) { R->forced[a] = 1; dfred_kill(R, a); return; }
+            if (exact && (fvred_compact(R, &R->out[a], a) | fvred_compact(R, &R->in[a], a))) {
+                fvred_kill(R, a, FV_FORCED); return;
+            }
             R->st++;
             for (int j = 0; j < R->out[a].len; j++) R->stamp[R->out[a].a[j]] = R->st;
             for (int j = 0; j < R->in[a].len; j++) { int b = R->in[a].a[j]; c += R->stamp[b] == R->st && R->stamp2[b] == R->st2; }
             if (c < O->len - 1) return;
         }
-        int d = O->len, *nb = malloc(sizeof(int) * d);
-        memcpy(nb, O->a, sizeof(int) * d);
-        for (int i = 0; i < d; i++) if (R->alive[nb[i]]) { R->forced[nb[i]] = 1; dfred_kill(R, nb[i]); }
-        dfred_kill(R, v);
-        free(nb);
+        for (int i = 0; i < O->len; i++) fvred_kill(R, O->a[i], FV_FORCED);
+        fvred_kill(R, v, FV_OUT);
     }
 }
 
-static void dfvec_drop(DfVec *L, int x) {   // the first x out of L
+static void dfvec_drop(RedList *L, int x) {   // the first x out of L
     for (int i = 0; i < L->len; i++) if (L->a[i] == x) { L->a[i] = L->a[--L->len]; return; }
+}
+
+static void dfred_compact_all(FvRed *R) {
+    for (int v = 0; v < R->n; v++) if (R->mark[v] == FV_LIVE) {
+        fvred_compact(R, &R->out[v], v); fvred_compact(R, &R->in[v], v);
+    }
 }
 
 // DOME (Lin and Jou): an arc u -> v on no 2-cycle is dropped when every predecessor of u not on a 2-cycle with u is a
 // predecessor of v, or every successor of v not on a 2-cycle with v is a successor of u; one at a time, on the graph
 // as it stands, skipping pairs whose lists exceed cap. Returns the arcs dropped (none when past the deadline at the start).
-static long dfred_dome(DfRed *R, int cap) {
+static long dfred_dome(FvRed *R, int cap) {
     int n = R->n;
     if (dfred_late(R, 1)) return 0;
     long dropped = 0;
-    for (int v = 0; v < n; v++) if (R->alive[v]) { dfred_compact(R, &R->out[v], v); dfred_compact(R, &R->in[v], v); }
+    dfred_compact_all(R);
     for (int u = 0; u < n && !dfred_late(R, 1024); u++) {
-        if (!R->alive[u] || R->in[u].len + R->out[u].len > cap) continue;
+        if (R->mark[u] != FV_LIVE || R->in[u].len + R->out[u].len > cap) continue;
         for (int i = 0; i < R->out[u].len;) {
             int v = R->out[u].a[i];
             if (R->in[v].len + R->out[v].len > cap) { i++; continue; }
@@ -140,20 +159,12 @@ static long dfred_dome(DfRed *R, int cap) {
     return dropped;
 }
 
-static void dfred_run(DfRed *R) {
-    while (R->qn && !dfred_late(R, 1024)) {
-        int v = R->q[R->qh];
-        R->qh = (R->qh + 1) % R->n; R->qn--; R->inq[v] = 0;
-        dfred_examine(R, v);
-    }
-}
-
 // arcs between strongly connected components dropped (pie: of the graph without its 2-cycles, 2-cycle arcs kept);
 // returns the arcs dropped (none when the deadline cuts the search of components)
-static long dfred_scc(DfRed *R, int pie) {
+static long dfred_scc(FvRed *R, int pie) {
     int n = R->n;
     if (dfred_late(R, 1)) return 0;
-    for (int v = 0; v < n; v++) if (R->alive[v]) { dfred_compact(R, &R->out[v], v); dfred_compact(R, &R->in[v], v); }
+    dfred_compact_all(R);
     long m = 0;
     int *off = malloc(sizeof(int) * (n + 1));
     for (int v = 0; v < n; v++) { off[v] = (int)m; m += R->out[v].len; }
@@ -161,7 +172,7 @@ static long dfred_scc(DfRed *R, int pie) {
     char *bi = calloc(m ? m : 1, 1);
     if (pie)
         for (int v = 0; v < n; v++) {
-            if (!R->alive[v]) continue;
+            if (R->mark[v] != FV_LIVE) continue;
             R->st++;
             for (int i = 0; i < R->in[v].len; i++) R->stamp[R->in[v].a[i]] = R->st;
             for (int i = 0; i < R->out[v].len; i++) bi[off[v] + i] = R->stamp[R->out[v].a[i]] == R->st;
@@ -172,7 +183,7 @@ static long dfred_scc(DfRed *R, int pie) {
     for (int v = 0; v < n; v++) idx[v] = -1;
     int cnt = 0, nc = 0, sp = 0, cut = 0;
     for (int s = 0; s < n && !cut; s++) {
-        if (!R->alive[s] || idx[s] >= 0) continue;
+        if (R->mark[s] != FV_LIVE || idx[s] >= 0) continue;
         int cs = 0;
         idx[s] = low[s] = cnt++; stk[sp++] = s; on[s] = 1; it[s] = 0; call[cs++] = s;
         while (cs && !(cut = dfred_late(R, 1 << 16))) {
@@ -196,8 +207,8 @@ static long dfred_scc(DfRed *R, int pie) {
     }
     long dropped = 0;
     for (int v = 0; v < n && !cut; v++) {
-        if (!R->alive[v]) continue;
-        DfVec *O = &R->out[v];
+        if (R->mark[v] != FV_LIVE) continue;
+        RedList *O = &R->out[v];
         int k = 0;
         for (int i = 0; i < O->len; i++) {
             int w = O->a[i];
@@ -207,10 +218,25 @@ static long dfred_scc(DfRed *R, int pie) {
     }
     if (dropped) {   // in-lists rebuilt from the out-lists
         for (int v = 0; v < n; v++) R->in[v].len = 0;
-        for (int v = 0; v < n; v++) if (R->alive[v]) for (int i = 0; i < R->out[v].len; i++) dfvec_push(&R->in[R->out[v].a[i]], v);
+        for (int v = 0; v < n; v++) for (int i = 0; i < R->out[v].len; i++) red_append(&R->in[R->out[v].a[i]], v);
     }
     free(off); free(bi); free(idx); free(low); free(it); free(stk); free(call); free(comp); free(on);
     return dropped;
+}
+
+// Exhaust the component tests before DOME. A deletion in either pass restarts the vertex rules.
+static int dfred_pass(void *state, int round) {
+    FvRed *R = state;
+    (void)round;
+    long d = dfred_scc(R, 0);
+    d += dfred_scc(R, 1);
+    if (!d) {
+        if (!R->dome || !dfred_dome(R, R->dome)) return 0;
+        dfred_scc(R, 0); dfred_scc(R, 1);
+    }
+    if (dfred_late(R, 1)) return 0;
+    for (int v = 0; v < R->n; v++) if (R->mark[v] == FV_LIVE) red_push(&R->q, v);
+    return 1;
 }
 
 // the reductions on arcs src[i] -> dst[i]: mark[v] 0 out of the set, 1 in it, 2 left for the search; the arcs left
@@ -218,37 +244,14 @@ static long dfred_scc(DfRed *R, int pie) {
 // that process CPU time, a vertex then left on a loop put in the set
 int pfa_dfvs_reduce(int n, int m, const int *src, const int *dst, int core, int dome, double end, int *mark, int *osrc,
                     int *odst) {
-    DfRed R = {0};
-    R.n = n; R.core = core; R.end = end; R.stamp2 = calloc(n, sizeof(int));
-    R.out = calloc(n, sizeof(DfVec)); R.in = calloc(n, sizeof(DfVec));
-    R.alive = malloc(n); R.forced = calloc(n, 1); R.inq = calloc(n, 1);
-    R.stamp = calloc(n, sizeof(int)); R.q = malloc(sizeof(int) * n);
-    memset(R.alive, 1, n);
-    for (int i = 0; i < m; i++) { dfvec_push(&R.out[src[i]], dst[i]); dfvec_push(&R.in[dst[i]], src[i]); }
-    for (int v = 0; v < n; v++) dfred_push(&R, v);
-    for (;;) {
-        dfred_run(&R);
-        long d = dfred_scc(&R, 0);
-        d += dfred_scc(&R, 1);
-        if (!d && dome) { d = dfred_dome(&R, dome); if (d) d += dfred_scc(&R, 0) + dfred_scc(&R, 1); }
-        if (!d || dfred_late(&R, 1)) break;
-        for (int v = 0; v < n; v++) dfred_push(&R, v);
-    }
+    FvRed R = fvred_open(n, m, src, dst, mark, 1);
+    R.core = core; R.dome = dome; R.end = end;
+    red_fixpoint(&R, &R.q, dfred_examine, dfred_pass, 0);
     if (end > 0)   // a vertex the deadline left on a loop (on its own out-list) goes in the set
         for (int v = 0; v < n; v++)
-            for (int i = 0; R.alive[v] && i < R.out[v].len; i++)
-                if (R.out[v].a[i] == v) { R.forced[v] = 1; R.alive[v] = 0; }
-    int k = 0;
-    for (int v = 0; v < n; v++) {
-        mark[v] = R.alive[v] ? 2 : R.forced[v];
-        if (R.alive[v]) {
-            dfred_compact(&R, &R.out[v], v);
-            for (int i = 0; i < R.out[v].len; i++) { osrc[k] = v; odst[k] = R.out[v].a[i]; k++; }
-        }
-        free(R.out[v].a); free(R.in[v].a);
-    }
-    free(R.out); free(R.in); free(R.alive); free(R.forced); free(R.inq); free(R.stamp); free(R.stamp2); free(R.q);
-    return k;
+            for (int i = 0; mark[v] == FV_LIVE && i < R.out[v].len; i++)
+                if (R.out[v].a[i] == v) mark[v] = FV_FORCED;
+    return fvred_export(&R, osrc, odst);
 }
 
 // whether the graph (CSR) without the vertices with removed[v] is acyclic

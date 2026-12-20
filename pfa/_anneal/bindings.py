@@ -475,6 +475,7 @@ _lib.pfa_colour_patience.restype = ctypes.c_int
 _lib.pfa_cover_greedy.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32]
 # cover()'s presolve: reduce (V, E, the edges' ends, the counts out (11, the last the vertices the unconfined rule removed)) -> a run; the kernel's edges out (its ends);
 # the lift (the run, the kernel's cover, the cover out); close
+_lib.pfa_twins.argtypes = [ctypes.c_int, _i64, _i32, _i32]
 _lib.pfa_mis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64]
 _lib.pfa_mis_reduce.restype = ctypes.c_void_p
 _lib.pfa_mis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32]

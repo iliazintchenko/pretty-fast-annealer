@@ -34,20 +34,19 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
                           int32_t *keep, int32_t *best, int32_t *size) {
     int64_t *ub = malloc(sizeof(int64_t) * V), *active = calloc(V, sizeof(int64_t));
     int *order = malloc(sizeof(int) * V), *cand = malloc(sizeof(int) * V);
-    int *clq = malloc(sizeof(int) * V), *queue = malloc(sizeof(int) * V);
+    int *clq = malloc(sizeof(int) * V);
     uint32_t *mark = calloc(V, sizeof(uint32_t)), stamp = 0;
-    uint8_t *alive = malloc(V), *queued = calloc(V, 1);
     int64_t L = 0, spent = 0;
     int nb = 0;
     for (int v = 0; v < V; v++) {
-        alive[v] = 1;
+        keep[v] = 1;
         ub[v] = w[v];
         for (int64_t k = off[v]; k < off[v + 1]; k++) ub[v] += w[adj[k]];
     }
     int start = 0;   // the next start in the order of bounds
     for (int round = 0; round < 64; round++) {
         int n = 0;
-        for (int v = 0; v < V; v++) if (alive[v]) order[n++] = v;
+        for (int v = 0; v < V; v++) if (keep[v]) order[n++] = v;
         if (n == 0) break;
         clq_key = ub;
         qsort(order, n, sizeof(int), clq_by_key);
@@ -55,14 +54,14 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
         int64_t cap = spent + work / 4 + 1;   // a round's share of the growth
         for (int i = (round == 0 ? 0 : start % n); i < n && spent < cap; i++) {
             int v = order[i];
-            if (!alive[v] || ub[v] <= L) continue;
+            if (!keep[v] || ub[v] <= L) continue;
             int nc = 0, m = 1;
             int64_t cw = w[v], room = 0;
             clq[0] = v;
             // Weights outside the common neighbourhood are zero, so scoring a draw is a plain sum.
             for (int64_t k = off[v]; k < off[v + 1]; k++) {
                 int u = adj[k];
-                if (alive[u]) { cand[nc++] = u; active[u] = w[u]; room += w[u]; }
+                if (keep[u]) { cand[nc++] = u; active[u] = w[u]; room += w[u]; }
             }
             spent += off[v + 1] - off[v];
             while (nc > 0 && cw + room > L) {
@@ -98,23 +97,11 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
         }
         start += n / 4 + 1;
         // peel every vertex whose bound cannot beat L
-        int qh = 0, qt = 0;
-        for (int v = 0; v < V; v++) if (alive[v] && ub[v] <= L) { queue[qt++] = v; queued[v] = 1; }
-        while (qh < qt) {
-            int v = queue[qh++];
-            alive[v] = 0;
-            for (int64_t k = off[v]; k < off[v + 1]; k++) {
-                int u = adj[k];
-                if (!alive[u]) continue;
-                ub[u] -= w[v];
-                if (ub[u] <= L && !queued[u]) { queued[u] = 1; queue[qt++] = u; }
-            }
-        }
+        red_core(V, off, adj, w, ub, L, keep);
         if ((L == L0 && round > 0) || spent >= work) break;
     }
-    for (int v = 0; v < V; v++) keep[v] = alive[v];
     *size = nb;
-    free(ub); free(active); free(order); free(cand); free(clq); free(queue); free(mark); free(alive); free(queued);
+    free(ub); free(active); free(order); free(cand); free(clq); free(mark);
     return L;
 }
 

@@ -13,6 +13,7 @@ from .drive import _Move, _cap_count, _cap_fits
 from .core import PARTIAL, SCAN_THIN, W, _Slicer, _folded, _solve
 from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
 from .loop import CLOCK_PIECES, _drive, _report
+from .reduction import _kernel_index, _lift_vertices, _reduce_vertices
 from .run import _ends, _spin_form, _walk_over
 
 
@@ -375,13 +376,13 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     pre = _presolve(couplings, fields) if packed is None else None
     if pre is not None:
         keep, sub, subfields, order = pre
-        s = np.ones(len(fields), dtype=np.int8)
+        values = ()
         if len(keep):
-            s[keep] = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
-                                 None if start is None else start[keep], until)
-        for v, h, nb in reversed(order):   # each at its best side given its neighbours, in reverse order
-            s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
-        return s
+            values = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
+                                None if start is None else start[keep], until)
+        def side(s, h, nb):
+            return -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
+        return _lift_vertices(np.ones(len(fields), dtype=np.int8), keep, values, order, side)
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure, packed)
     if not problem.sparse and start is None and SPIN_RESTART:
         rng = np.random.default_rng(seed)
@@ -597,15 +598,14 @@ def _presolve(couplings, fields):
             adj[i][j] = w
     else:   # the eliminations' updates in place on a copy, its rows read as the dicts are (_DenseRows)
         adj = _DenseRows(couplings)
-    h, alive, order = [float(x) for x in fields], [True] * n, []
+    h, alive = [float(x) for x in fields], [True] * n
     free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
-    while queue:
-        v = queue.pop()
+
+    def eliminate(v):
         if not alive[v] or not free(v):
-            continue
+            return None
         nb = list(adj[v].items())
         alive[v] = False
-        order.append((v, h[v], nb))
         for u, _ in nb:
             del adj[u][v]
         adj[v].clear()
@@ -647,15 +647,17 @@ def _presolve(couplings, fields):
                     adj[y].pop(x, None)
                 else:
                     adj[x][y] = adj[y][x] = k
-        queue += [u for u, _ in nb]
+        queue.extend(u for u, _ in nb)
+        return v, h[v], nb
+
+    order = _reduce_vertices(queue, eliminate)
     keep = np.flatnonzero(alive)
     fields = np.array([h[v] for v in keep.tolist()])
     if not sparse:   # the rows left, compacted once (a -0.0 left by the input read as the dicts' absent entry)
         sub = adj.J[np.ix_(keep, keep)]
         sub[sub == 0.0] = 0.0
         return keep, sub, fields, order
-    at = np.full(n, -1)
-    at[keep] = np.arange(len(keep))
+    at = _kernel_index(n, keep)
     sub = sorted((at[u], at[v], w) for u in keep.tolist() for v, w in adj[u].items())
     entries = tuple(np.array([e[k] for e in sub], dtype=t) for k, t in ((0, np.int64), (1, np.int64), (2, np.float64)))
     return keep, entries, fields, order

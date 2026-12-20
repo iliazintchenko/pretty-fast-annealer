@@ -19,87 +19,23 @@
 #include <string.h>
 #include "common.c"
 
-typedef struct { int *a; int len, cap; } FvVec;
-
-static void fvvec_push(FvVec *v, int x) {
-    if (v->len == v->cap) { v->cap = v->cap ? 2 * v->cap : 4; v->a = realloc(v->a, sizeof(int) * v->cap); }
-    v->a[v->len++] = x;
-}
-
-typedef struct {
-    int n;
-    FvVec *adj;
-    char *alive, *forced, *inq;
-    int *cnt, *q, qh, qn;
-} FvRed;
-
-static void fvred_push(FvRed *R, int v) {
-    if (!R->alive[v] || R->inq[v]) return;
-    R->inq[v] = 1; R->q[(R->qh + R->qn++) % R->n] = v;
-}
-
-// v's list without dead vertices, each neighbour at most twice; returns whether v holds a self-loop
-static int fvred_compact(FvRed *R, int v) {
-    FvVec *L = &R->adj[v];
-    int k = 0, self = 0;
-    for (int i = 0; i < L->len; i++) {
-        int w = L->a[i];
-        if (!R->alive[w]) continue;
-        if (w == v) { self = 1; continue; }
-        if (R->cnt[w] < 2) { R->cnt[w]++; L->a[k++] = w; }
-    }
-    L->len = k;
-    for (int i = 0; i < k; i++) R->cnt[L->a[i]] = 0;
-    return self;
-}
-
-static void fvred_kill(FvRed *R, int v) {
-    R->alive[v] = 0;
-    for (int i = 0; i < R->adj[v].len; i++) fvred_push(R, R->adj[v].a[i]);
-    free(R->adj[v].a);
-    memset(&R->adj[v], 0, sizeof(FvVec));
-}
-
-static void fvred_examine(FvRed *R, int v) {
-    if (!R->alive[v]) return;
-    if (fvred_compact(R, v)) { R->forced[v] = 1; fvred_kill(R, v); return; }
-    FvVec *L = &R->adj[v];
-    if (L->len <= 1) { fvred_kill(R, v); return; }
-    if (L->len == 2) {
-        int a = L->a[0], b = L->a[1];
-        fvvec_push(&R->adj[a], b);   // a == b: a self-loop on a
-        if (a != b) fvvec_push(&R->adj[b], a);
-        fvred_kill(R, v);
-    }
+// On dfvs.c's reduction graph, retaining double edges and bypassing vertices of degree two.
+static void fvred_examine(void *state, int v) {
+    FvRed *R = state;
+    if (R->mark[v] != FV_LIVE) return;
+    RedList *L = &R->out[v];
+    if (fvred_compact(R, L, v)) { fvred_kill(R, v, FV_FORCED); return; }
+    if (L->len > 2) return;
+    if (L->len == 2) fvred_add(R, L->a[0], L->a[1]);   // equal neighbours give a self-loop
+    fvred_kill(R, v, FV_OUT);
 }
 
 // mark[v]: 1 in the set, 0 left out, 2 kept for the search; the kept graph's edges in ou, ov (u < v, a double edge
 // twice)
 int pfa_fvs_reduce(int n, int m, const int *u, const int *v, int *mark, int *ou, int *ov) {
-    FvRed R = {0};
-    R.n = n;
-    R.adj = calloc(n, sizeof(FvVec));
-    R.alive = malloc(n); R.forced = calloc(n, 1); R.inq = calloc(n, 1);
-    R.cnt = calloc(n, sizeof(int)); R.q = malloc(sizeof(int) * n);
-    memset(R.alive, 1, n);
-    for (int i = 0; i < m; i++) { fvvec_push(&R.adj[u[i]], v[i]); if (u[i] != v[i]) fvvec_push(&R.adj[v[i]], u[i]); }
-    for (int x = 0; x < n; x++) fvred_push(&R, x);
-    while (R.qn) {
-        int x = R.q[R.qh];
-        R.qh = (R.qh + 1) % R.n; R.qn--; R.inq[x] = 0;
-        fvred_examine(&R, x);
-    }
-    int k = 0;
-    for (int x = 0; x < n; x++) {
-        mark[x] = R.alive[x] ? 2 : R.forced[x];
-        if (R.alive[x]) {
-            fvred_compact(&R, x);
-            for (int i = 0; i < R.adj[x].len; i++) if (x < R.adj[x].a[i]) { ou[k] = x; ov[k] = R.adj[x].a[i]; k++; }
-        }
-        free(R.adj[x].a);
-    }
-    free(R.adj); free(R.alive); free(R.forced); free(R.inq); free(R.cnt); free(R.q);
-    return k;
+    FvRed R = fvred_open(n, m, u, v, mark, 0);
+    red_fixpoint(&R, &R.q, fvred_examine, NULL, 0);
+    return fvred_export(&R, ou, ov);
 }
 
 // whether the multigraph (edges u, v) without the vertices with removed[v] is a forest

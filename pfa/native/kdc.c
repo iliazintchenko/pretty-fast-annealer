@@ -467,8 +467,7 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb,
 // `starts` vertices peeled last (each grown by the addable vertex of most neighbours in S), then peeling to the
 // core of kd_need(L) (the (L - k)-core at a fixed k). keep out (0/1), the best greedy set in best (its size returned).
 int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
-    int *deg = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
-    for (int v = 0; v < V; v++) deg[v] = (int)(off[v + 1] - off[v]);
+    int *ord = malloc(sizeof(int) * V);
     int L = kd_peel(V, off, adj, kb, ord, best, 0);   // ord: the peeling order, best: the suffix
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
     {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
@@ -519,12 +518,9 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
     }
     pfa_kd_close(R);
     int64_t need = kd_need(kb, L, V);
-    int *queue = malloc(sizeof(int) * V), nq = 0;
-    for (int v = 0; v < V; v++) { keep[v] = 1; if (deg[v] < need) { keep[v] = 0; queue[nq++] = v; } }
-    for (int i = 0; i < nq; i++) {
-        int v = queue[i];
-        for (int64_t q = off[v]; q < off[v + 1]; q++) { int u = adj[q]; if (keep[u] && --deg[u] < need) { keep[u] = 0; queue[nq++] = u; } }
-    }
-    free(queue); free(deg); free(ord);
+    int64_t *deg = malloc(sizeof(int64_t) * V);
+    for (int v = 0; v < V; v++) { keep[v] = 1; deg[v] = off[v + 1] - off[v]; }
+    red_core(V, off, adj, NULL, deg, need - 1, keep);
+    free(deg); free(ord);
     return L;
 }

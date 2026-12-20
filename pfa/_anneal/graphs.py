@@ -9,6 +9,7 @@ from .bindings import _lib
 from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
+from .reduction import _kernel_index, _spans
 from .run import _Subset, _deadline, _ends, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
@@ -112,33 +113,6 @@ def _cover_tree_step(V, E):
     return _lib.pfa_cover_step(V, E, V)
 
 
-def _wcover(V, eu, ev, weights, num_steps, seed, target, books, until=0.0):
-    """cover() with vertex weights: the weighted presolve (pfa_wmis_reduce: neighbourhood removal, folds of degree 1 and 2,
-    simplicial vertices with weight transfer, and domination), then _search on the kernel with its weights. A kernel
-    cover of weight c lifts to one of c plus the weight settled outside the kernel (the graph's, less the set's settled
-    part and the kernel's), so target > 0 reaches the kernel's search less that weight (no kernel cover meets it at or
-    below 0: none). until > 0: the process CPU at which the search ends. Returns (weight, cover)."""
-    vw = np.ascontiguousarray(weights, dtype=np.int64)
-    if vw.shape != (V,) or (vw <= 0).any():
-        raise ValueError("weights must give one positive int per vertex")
-    counts = np.zeros(9, dtype=np.int64)
-    run = _lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts)
-    try:
-        k, ke = int(counts[0]), int(counts[1])
-        ku, kv, kw, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.empty(k, dtype=np.int64), np.zeros(k, dtype=np.int32)
-        _lib.pfa_wmis_kernel(run, ku, kv, kw)
-        if books is not None:
-            books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
-        if ke > 0:
-            kt = int(target) - (int(vw.sum()) - int(counts[5]) - int(kw.sum())) if target > 0 else 0
-            _, kx = _search(k, ke, num_steps, True, until)(k, ku, kv, num_steps, seed, max(kt, 0), books, vw=kw)
-        x = np.empty(V, dtype=np.int32)
-        _lib.pfa_wmis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
-    finally:
-        _lib.pfa_wmis_close(run)
-    return int(vw[x != 0].sum()), x
-
-
 def _search(V, E, num_steps, weighted=False, until=0.0):
     """cover()'s search for a graph of V vertices and E edges: without weights, on a graph of mean degree 2E / V above
     COVER_DENSE, the exchange alone in one run (_cover, alone); else the tree (_cover_pool) when COVER_POOL > 0 and both
@@ -200,7 +174,7 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
     vertex.
     weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
-    independent set), by _wcover: the weighted presolve, then the same loop and tree with the weighted exchange, the
+    independent set), by the weighted presolve, then the same loop and tree with the weighted exchange, the
     weighted region move (re-solved by a minimum cut) and HILS's local search (CHILS's, an import: (w, 1) and (1, 2)
     swaps, alternating paths, perturbation, undo) as the moves and the crossover by minimum cut; returns (weight,
     cover).
@@ -215,25 +189,39 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
         raise ValueError("vertices must exceed every index")
     e = _edges(edges)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
-    if weights is not None:
-        return _wcover(V, eu, ev, weights, num_steps, seed, target, books, until)
+    weighted = weights is not None
+    if weighted:
+        vw = np.ascontiguousarray(weights, dtype=np.int64)
+        if vw.shape != (V,) or (vw <= 0).any():
+            raise ValueError("weights must give one positive int per vertex")
     counts = np.zeros(11, dtype=np.int64)
-    run = _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts)
+    run = (_lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts) if weighted else
+           _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts))
     try:
         k, ke = int(counts[0]), int(counts[1])
-        ku, kv, kx = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32), np.zeros(k, dtype=np.int32)
-        _lib.pfa_mis_kernel(run, ku, kv)
-        settled = V - int(counts[2]) - int(counts[3]) - k   # the cover: these and the kernel's cover
-        if books is not None:
-            books["presolve"] = (k, ke, settled)
-        if ke > 0:
-            _, kx = _search(k, ke, num_steps, until=until)(k, ku, kv, num_steps, seed,
-                                                           max(int(target) - settled, 0) if target > 0 else 0, books)
+        ku, kv = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
+        if weighted:
+            kw = np.empty(k, dtype=np.int64)
+            _lib.pfa_wmis_kernel(run, ku, kv, kw)
+            settled = int(vw.sum()) - int(counts[5]) - int(kw.sum())
+            if books is not None:
+                books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
         else:
-            _report(0)
+            kw = None
+            _lib.pfa_mis_kernel(run, ku, kv)
+            settled = V - int(counts[2]) - int(counts[3]) - k
+            if books is not None:
+                books["presolve"] = (k, ke, settled)
+        if ke:
+            kt = max(int(target) - settled, 0) if target > 0 else 0
+            _, kx = _search(k, ke, num_steps, weighted, until)(k, ku, kv, num_steps, seed, kt, books, vw=kw)
+        else:
+            kx = np.zeros(k, dtype=np.int32)
+            if not weighted:
+                _report(0)
         x = np.empty(V, dtype=np.int32)
         _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
-        return int(x.sum()), x
+        return int(vw[x != 0].sum() if weighted else x.sum()), x
     finally:
         _lib.pfa_mis_close(run)
 
@@ -286,11 +274,8 @@ def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int 
         books["clique"] = (V, k, L)
     if k == 0:
         return L, x
-    pos = np.full(V, -1, dtype=np.int64)
-    pos[K] = np.arange(k)
-    pu, pv = pos[e[:, 0]], pos[e[:, 1]]
-    inner = (pu >= 0) & (pv >= 0)
-    pu, pv, wk = pu[inner], pv[inner], w[K]
+    pu, pv = _induced_edges(V, e, K)
+    wk = w[K]
     if k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
         koff, kadj = _clique_csr(k, pu, pv)
         c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until)
@@ -417,13 +402,12 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     return _relaxed_clique("qclique", edges, gamma, vertices, num_steps, seed, cpu_limit, books)
 
 
-def _induced_csr(V, e, K):
+def _induced_edges(V, e, K):
     """Renumber the retained vertices in increasing order to preserve the walk's neighbour order."""
-    pos = np.full(V, -1, dtype=np.int32)
-    pos[K] = np.arange(len(K), dtype=np.int32)
+    pos = _kernel_index(V, K)
     u, v = pos[e[:, 0]], pos[e[:, 1]]
     inner = (u >= 0) & (v >= 0)
-    return _clique_csr(len(K), u[inner], v[inner])
+    return u[inner], v[inner]
 
 
 def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, books):
@@ -470,7 +454,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     if books is not None:
         books[name] = (V, nk, L)
     if nk > L:
-        koff, kadj = (off, adj) if nk == V else _induced_csr(V, e, K)
+        koff, kadj = (off, adj) if nk == V else _clique_csr(nk, *_induced_edges(V, e, K))
         c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, end)
         xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
         if xb is not None and -c.result > L:
@@ -1228,13 +1212,8 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     _, lab = connected_components(coo_matrix((np.ones(m), (u0[kept], v0[kept])), shape=(n, n)), directed=False)
     if len(np.unique(lab[T])) > 1:
         raise ValueError("the terminals are not all joined in the graph")
-    vmap, ru, rv = np.zeros(n, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32)
-    rw, coff, cids, mm = np.zeros(max(m, 1), dtype=np.int64), np.zeros(m + 1, dtype=np.int32), np.zeros(max(m, 1), dtype=np.int32), ctypes.c_int()
-    nn = _lib.pfa_steiner_reduce(n, m, np.ascontiguousarray(u0[kept], dtype=np.int32), np.ascontiguousarray(v0[kept], dtype=np.int32),
-                                 np.ascontiguousarray(W[kept], dtype=np.int64), term, int(STEINER_PROBE), int(STEINER_ROUNDS),
-                                 _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw, coff, cids, ctypes.byref(mm))
-    mm = mm.value
-    ru, rv, rw = ru[:mm].copy(), rv[:mm].copy(), rw[:mm].astype(np.float64)
+    nn, mm, vmap, ru, rv, rw, coff, cids = _steiner_kernel(n, u0, v0, W, kept, term, _steiner_presolve_end(cpu_limit, t0))
+    rw = rw.astype(np.float64)
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
     new = lambda s: _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, s, float(STEINER_SIGMA))
     e, out, _, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0)
@@ -1254,9 +1233,23 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     return cost, chosen.astype(np.int64)
 
 
-def _spans(off, ids, rows):   # ids[off[r]:off[r + 1]] for each r of rows, concatenated in order
-    lo, ln = off[rows], off[rows + 1] - off[rows]
-    return ids[np.repeat(lo - np.cumsum(ln) + ln, ln) + np.arange(int(ln.sum()))]
+def _steiner_kernel(n, u, v, W, kept, values, end):
+    """Reduce a simple graph. Edge spans lift the tree. Prizes add vertex spans and a best detached part."""
+    m, i32 = len(kept), np.int32
+    m1, mc = max(1, m), ctypes.c_int()
+    vmap, ru, rv, rw = np.zeros(n, i32), np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
+    coff, cids = np.zeros(m + 1, i32), np.zeros(m1, i32)
+    reduce, extra = _lib.pfa_steiner_reduce, ()
+    if values.dtype != np.uint8:
+        reduce = _lib.pfa_steiner_reduce_pc
+        extra = (np.zeros(n, np.int64), np.zeros(n + 1, i32), np.zeros(m1, i32), np.zeros(3, np.int64), np.zeros(m1, i32))
+    nn = reduce(n, m, np.ascontiguousarray(u[kept], i32), np.ascontiguousarray(v[kept], i32),
+                np.ascontiguousarray(W[kept], np.int64), values, int(STEINER_PROBE), int(STEINER_ROUNDS), end,
+                vmap, ru, rv, rw, coff, cids, ctypes.byref(mc), *extra)
+    mm = mc.value
+    if extra:
+        extra = (extra[0][:nn].copy(), *extra[1:])
+    return nn, mm, vmap, ru[:mm].copy(), rv[:mm].copy(), rw[:mm].copy(), coff, cids, *extra
 
 
 def _steiner_presolve_end(cpu_limit, t0):   # the presolve's deadline: STEINER_PRESOLVE of the limit (0: none)
@@ -1620,21 +1613,9 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
         return single
     from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
     u0, v0, kept = _simple_edges(E, W)
-    i32 = np.int32
 
-    def presolve(kept, Pw):   # the presolve on the input edges kept, prizes Pw
-        m = len(kept); m1, mc = max(m, 1), ctypes.c_int()
-        vmap, ru, rv, rw = np.zeros(n, i32), np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
-        coff, cids, aoff, aids = np.zeros(m + 1, i32), np.zeros(m1, i32), np.zeros(n + 1, i32), np.zeros(m1, i32)
-        rpz, lost, lids = np.zeros(n, np.int64), np.zeros(3, np.int64), np.zeros(m1, i32)
-        nn = _lib.pfa_steiner_reduce_pc(n, m, np.ascontiguousarray(u0[kept], dtype=i32),
-                                        np.ascontiguousarray(v0[kept], dtype=i32),
-                                        np.ascontiguousarray(W[kept], dtype=np.int64), Pw, int(STEINER_PROBE),
-                                        int(STEINER_ROUNDS), _steiner_presolve_end(cpu_limit, t0), vmap, ru, rv, rw,
-                                        coff, cids, ctypes.byref(mc), rpz, aoff, aids, lost, lids)
-        mm = mc.value
-        return (nn, mm, vmap, ru[:mm].copy(), rv[:mm].copy(), rw[:mm].copy(), coff, cids, rpz[:nn].copy(), aoff,
-                aids, lost, lids)
+    def presolve(kept, Pw):
+        return _steiner_kernel(n, u0, v0, W, kept, Pw, _steiner_presolve_end(cpu_limit, t0))
 
     nn, mm, vmap, ru, rv, rw, coff, cids, rpz, aoff, aids, lost, lids = presolve(kept, P)
     m = len(kept)

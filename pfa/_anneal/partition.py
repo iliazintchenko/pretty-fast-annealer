@@ -7,6 +7,7 @@ from .bindings import _lib
 from .drive import _CALL
 from .labels import _run_labels
 from .loop import _clock, _clocked, _lane, _report
+from .reduction import _twins
 from .run import _planned
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
@@ -297,22 +298,16 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     key = np.sort(np.minimum(E[:, 0], E[:, 1]) * n + np.maximum(E[:, 0], E[:, 1]), kind="stable")
     key = key[np.diff(key, prepend=-1) != 0]
     E = np.stack([key // n, key % n], axis=1)
-    G = csr_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), shape=(n, n))
-    # a vertex's class: its closed neighbourhood and its degree, hashed by sums of random 64-bit keys
-    key = np.random.default_rng(0).integers(0, 2**63, n, dtype=np.uint64)
-    deg = np.diff(G.indptr)
-    h = np.add.reduceat(np.r_[key[G.indices], np.uint64(0)], np.minimum(G.indptr[:-1], len(G.indices)))
-    h = np.where(deg > 0, h, np.uint64(0)) + key + deg.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
-    _, first, cls = np.unique(h, return_index=True, return_inverse=True)
-    cls = np.argsort(np.argsort(first))[cls.ravel()]   # classes in the order of their first vertex
-    k = int(cls.max()) + 1
-    size = np.bincount(cls, minlength=k).astype(np.float64)
-    P = csr_matrix((np.ones(n), (np.arange(n), cls)), shape=(n, k))
-    A = (P.T @ G @ P).tocsr()
+    # Identical closed rows form a clique. Between classes the graph is complete or empty, so one
+    # representative per class gives the exact quotient and cls expands the labels in one gather.
+    v = np.arange(n)
+    G = csr_matrix((np.ones(2 * len(E) + n), (np.r_[E[:, 0], E[:, 1], v], np.r_[E[:, 1], E[:, 0], v])), shape=(n, n))
+    cls, first, size = _twins(G.indptr, G.indices)
+    k, size = len(first), size.astype(np.float64)
+    A = G[first][:, first]
     A.setdiag(0.0)
     A.eliminate_zeros()
-    # No edge crosses classes. Verify the internal edge count too, since the classes came from hashes.
-    if not A.nnz and size @ (size - 1) == 2 * len(E):
+    if not A.nnz:
         _CALL.current.label_log = []
         _report(0, why="target")
         return 0, cls

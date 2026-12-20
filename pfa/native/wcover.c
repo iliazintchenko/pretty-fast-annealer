@@ -204,199 +204,76 @@ uint64_t pfa_wcover_counted(const WCovRun *R) { return R->work; }
 // numbered from V.
 #define WRED_SIMP 16
 #define WRED_DOM 64
-typedef struct {
-    int V, n, *pool; int64_t np, pcap, *st; int *ln, *cp;
-    int *deg, *q, nq, *fold, nf, *taken, nt, k, *ids, *at, *mark, stamp, *buf; int64_t ke, *w, *wn;
-    char *alive, *inq; int *ku, *kv, *aux; int64_t naux, caux;   // aux: the transfers' neighbours
-} WRed;
 
-static void wred_push(WRed *M, int v) { if (M->alive[v] && !M->inq[v]) { M->inq[v] = 1; M->q[M->nq++] = v; } }
-static void wred_kill(WRed *M, int v) {
+// A leaf and a simplicial transfer both subtract v's weight from the remaining neighbours.
+// Update their neighbourhood sums and wake their neighbours before queueing each changed vertex.
+static void wred_transfer(Mis *M, int v, int *nb, int n) {
+    int kept = 0;
+    int64_t d = M->w[v];
     M->alive[v] = 0;
-    for (int64_t i = M->st[v], e = i + M->ln[v]; i < e; i++) {
-        int y = M->pool[i];
-        if (M->alive[y]) { M->deg[y]--; M->wn[y] -= M->w[v]; wred_push(M, y); }
+    for (int t = 0; t < n; t++) {
+        int y = nb[t];
+        if (!M->alive[y]) continue;
+        nb[kept++] = y; M->deg[y]--; M->wn[y] -= d; M->w[y] -= d;
+        for (int64_t i = M->st[y], e = i + M->ln[y]; i < e; i++) {
+            int z = M->pool[i];
+            if (M->alive[z]) { M->wn[z] -= d; red_push(&M->todo, z); }
+        }
+        red_push(&M->todo, y);
     }
-}
-static void wred_take(WRed *M, int v) {
-    M->taken[M->nt++] = v; M->alive[v] = 0;
-    for (int64_t i = M->st[v], e = i + M->ln[v]; i < e; i++) if (M->alive[M->pool[i]]) wred_kill(M, M->pool[i]);
-}
-static int64_t wred_block(WRed *M, int64_t c) {
-    if (M->np + c > M->pcap) { while (M->np + c > M->pcap) M->pcap *= 2; M->pool = realloc(M->pool, M->pcap * sizeof(int)); }
-    int64_t s = M->np; M->np += c;
-    return s;
-}
-static void wred_append(WRed *M, int x, int y) {
-    if (M->ln[x] == M->cp[x]) {
-        int c = 2 * M->deg[x] + 4, live = 0;
-        int64_t s = wred_block(M, c), o = M->st[x];
-        for (int64_t i = o; i < o + M->ln[x]; i++) if (M->alive[M->pool[i]]) M->pool[s + live++] = M->pool[i];
-        M->st[x] = s; M->ln[x] = live; M->cp[x] = c;
-    }
-    M->pool[M->st[x] + M->ln[x]++] = y;
+    mis_record(M, v, nb, kept);
 }
 
-// Whether the j live neighbours nb of v (marked s) are pairwise adjacent.
-static int c_ok_clique(WRed *M, int v, const int *nb, int j, int s) {
-    (void)v;
-    for (int t = 0; t < j; t++) {
+static int wred_clique(Mis *M, const int *nb, int n) {
+    int s = ++M->stamp;
+    for (int i = 0; i < n; i++) M->mark[nb[i]] = s;
+    for (int t = 0; t < n; t++) {
         int y = nb[t], c = 0;
-        for (int64_t i = M->st[y], e = i + M->ln[y]; i < e; i++) c += M->alive[M->pool[i]] && M->mark[M->pool[i]] == s;
-        if (c != j - 1) return 0;
+        for (int64_t i = M->st[y], e = i + M->ln[y]; i < e; i++) c += M->mark[M->pool[i]] == s;
+        if (c != n - 1) return 0;
     }
     return 1;
+}
+
+static void wred_rule(void *state, int v) {
+    Mis *M = state;
+    if (!M->alive[v]) return;
+    if (M->w[v] >= M->wn[v]) { mis_take(M, v); return; }
+    int n = M->deg[v];
+    if (n <= WRED_SIMP) {
+        int nb[WRED_SIMP];
+        mis_neighbours(M, v, nb);
+        if (n == 1) { M->f1++; wred_transfer(M, v, nb, n); return; }
+        if (n == 2 && mis_pair(M, v, nb[0], nb[1])) return;
+        if (wred_clique(M, nb, n)) {
+            int heavier = 0;
+            for (int t = 0; t < n; t++) heavier |= M->w[nb[t]] > M->w[v];
+            if (!heavier) { M->simp++; mis_take(M, v); return; }
+            for (int t = 0; t < n; t++) if (M->w[nb[t]] <= M->w[v]) { M->c_dom++; mis_kill(M, nb[t]); }
+            M->tr++; wred_transfer(M, v, nb, n);
+            return;
+        }
+    }
+    if (n <= WRED_DOM) mis_dominate(M, v);
 }
 
 // counts (9): kernel vertices, kernel edges, taken, folds of degree 1, simplicial takes, weight settled (taken and
 // folded), dominated, folds of degree 2, simplicial weight transfers
 void *pfa_wmis_reduce(int V, int E, const int *eu, const int *ev, const int64_t *vw, int64_t *counts) {
-    WRed *M = calloc(1, sizeof *M);
-    int nmax = V + V / 2 + 2;
-    M->V = V; M->n = V;
-    M->st = malloc(nmax * sizeof(int64_t)); M->ln = calloc(nmax, sizeof(int)); M->cp = calloc(nmax, sizeof(int));
-    M->deg = calloc(nmax, sizeof(int)); M->w = calloc(nmax, sizeof(int64_t)); M->wn = calloc(nmax, sizeof(int64_t));
-    M->alive = calloc(nmax, 1); M->inq = calloc(nmax, 1); M->q = malloc(nmax * sizeof(int));
-    M->fold = malloc(4L * nmax * sizeof(int)); M->taken = malloc(nmax * sizeof(int)); M->mark = calloc(nmax, sizeof(int));
-    M->buf = malloc(nmax * sizeof(int));
-    for (int e = 0; e < E; e++) { M->deg[eu[e]]++; M->deg[ev[e]]++; }
-    M->pcap = 2 * (int64_t)E + 16; M->pool = malloc(M->pcap * sizeof(int));
-    for (int v = 0; v < V; v++) { M->st[v] = M->np; M->cp[v] = M->deg[v]; M->np += M->deg[v]; M->alive[v] = 1; M->w[v] = vw[v]; }
-    for (int e = 0; e < E; e++) { int a = eu[e], b = ev[e]; M->pool[M->st[a] + M->ln[a]++] = b; M->pool[M->st[b] + M->ln[b]++] = a; }
-    for (int v = 0; v < V; v++) for (int64_t i = M->st[v], e = i + M->ln[v]; i < e; i++) M->wn[v] += vw[M->pool[i]];
-    for (int v = V - 1; v >= 0; v--) wred_push(M, v);
-    int64_t simp = 0, settled = 0, dom = 0, f1 = 0, f2 = 0, tr = 0;
-    while (M->nq > 0) {
-        int v = M->q[--M->nq]; M->inq[v] = 0;
-        if (!M->alive[v]) continue;
-        if (M->w[v] >= M->wn[v]) { settled += M->w[v]; wred_take(M, v); continue; }
-        if (M->deg[v] <= 2) {
-            int nb[2], j = 0;
-            for (int64_t i = M->st[v], e = i + M->ln[v]; i < e && j < 2; i++) if (M->alive[M->pool[i]]) nb[j++] = M->pool[i];
-            if (M->deg[v] == 1) {   // the fold of degree 1
-                int u = nb[0]; int64_t d = M->w[v];
-                int *f = M->fold + 4L * M->nf++; f[0] = v; f[1] = u; f[2] = -1; f[3] = -1;
-                f1++; settled += d;
-                M->alive[v] = 0; M->deg[u]--; M->wn[u] -= d; M->w[u] -= d;
-                for (int64_t i = M->st[u], e = i + M->ln[u]; i < e; i++) { int y = M->pool[i]; if (M->alive[y]) { M->wn[y] -= d; wred_push(M, y); } }
-                wred_push(M, u);
-                continue;
-            }
-            int u = nb[0], x = nb[1], adj = 0;
-            int a = M->ln[u] <= M->ln[x] ? u : x, b = a == u ? x : u;
-            for (int64_t i = M->st[a], e = i + M->ln[a]; i < e && !adj; i++) adj = M->pool[i] == b && M->alive[b];
-            if (!adj && M->w[v] >= M->w[u] && M->w[v] >= M->w[x]) {   // the fold of degree 2
-                int s = ++M->stamp, nj = 0;
-                M->mark[v] = M->mark[u] = M->mark[x] = s;
-                for (int t = 0; t < 2; t++) {
-                    int z = t ? x : u;
-                    for (int64_t i = M->st[z], e = i + M->ln[z]; i < e; i++) {
-                        int y = M->pool[i];
-                        if (M->alive[y] && M->mark[y] != s) { M->mark[y] = s; M->buf[nj++] = y; }
-                    }
-                }
-                int nv = M->n++;
-                int *f = M->fold + 4L * M->nf++; f[0] = v; f[1] = u; f[2] = x; f[3] = nv;
-                f2++; settled += M->w[v];
-                int64_t nw = M->w[u] + M->w[x] - M->w[v];
-                M->alive[v] = 0; wred_kill(M, u); wred_kill(M, x);
-                M->alive[nv] = 1; M->w[nv] = nw; M->deg[nv] = nj; M->cp[nv] = nj + 4; M->ln[nv] = nj; M->st[nv] = wred_block(M, nj + 4);
-                memcpy(M->pool + M->st[nv], M->buf, nj * sizeof(int));
-                for (int t = 0; t < nj; t++) { int y = M->buf[t]; wred_append(M, y, nv); M->deg[y]++; M->wn[y] += nw; M->wn[nv] += M->w[y]; wred_push(M, y); }
-                wred_push(M, nv);
-                continue;
-            }
-        }
-        if (M->deg[v] <= WRED_SIMP) {
-            int ok = 1, s = ++M->stamp, nb[WRED_SIMP], j = 0;
-            for (int64_t i = M->st[v], e = i + M->ln[v]; i < e; i++) {
-                int y = M->pool[i];
-                if (!M->alive[y]) continue;
-                if (M->w[y] > M->w[v]) ok = 0;
-                M->mark[y] = s; nb[j++] = y;
-            }
-            ok = ok && c_ok_clique(M, v, nb, j, s);
-            if (ok) { simp++; settled += M->w[v]; wred_take(M, v); continue; }
-            if (c_ok_clique(M, v, nb, j, s)) {   // simplicial, lighter than a neighbour: the lighter neighbours are dominated
-                int64_t d = M->w[v];               // and leave; v's weight moves off the others, v leaves
-                int64_t a0 = M->naux;
-                for (int t = 0; t < j; t++) if (M->w[nb[t]] <= d) { dom++; wred_kill(M, nb[t]); }
-                if (M->naux + j > M->caux) { M->caux = 2 * (M->naux + j) + 64; M->aux = realloc(M->aux, M->caux * sizeof(int)); }
-                M->alive[v] = 0;
-                for (int t = 0; t < j; t++) {
-                    int y = nb[t];
-                    if (!M->alive[y]) continue;
-                    M->aux[M->naux++] = y; M->deg[y]--; M->wn[y] -= d; M->w[y] -= d;
-                    for (int64_t i = M->st[y], e = i + M->ln[y]; i < e; i++) { int z = M->pool[i]; if (M->alive[z]) { M->wn[z] -= d; wred_push(M, z); } }
-                    wred_push(M, y);
-                }
-                int *f = M->fold + 4L * M->nf++; f[0] = v; f[1] = -1; f[2] = (int)a0; f[3] = (int)(M->naux - a0);
-                tr++; settled += d;
-                continue;
-            }
-        }
-        if (M->deg[v] <= WRED_DOM) {   // domination
-            int s = ++M->stamp, gone = 0;
-            M->mark[v] = s;
-            for (int64_t i = M->st[v], e = i + M->ln[v]; i < e; i++) if (M->alive[M->pool[i]]) M->mark[M->pool[i]] = s;
-            for (int64_t i = M->st[v], e = i + M->ln[v]; i < e && !gone; i++) {
-                int u = M->pool[i], in = 1;
-                if (!M->alive[u] || M->deg[u] > M->deg[v] || M->w[u] < M->w[v]) continue;
-                for (int64_t j = M->st[u], f = j + M->ln[u]; j < f && in; j++) in = !M->alive[M->pool[j]] || M->mark[M->pool[j]] == s;
-                gone = in;
-            }
-            if (gone) { dom++; wred_kill(M, v); }
-        }
-    }
-    int *at = M->buf; M->at = NULL; M->ids = malloc((M->n + 1) * sizeof(int));
-    for (int v = 0; v < M->n; v++) if (M->alive[v]) { at[v] = M->k; M->ids[M->k++] = v; }
-    for (int i = 0; i < M->k; i++) M->ke += M->deg[M->ids[i]];
-    M->ke /= 2;
-    M->ku = malloc((M->ke + 1) * sizeof(int)); M->kv = malloc((M->ke + 1) * sizeof(int));
-    int64_t q = 0;
-    for (int i = 0; i < M->k; i++) {
-        int v = M->ids[i], *row = M->kv + q, nr = 0;
-        for (int64_t j = M->st[v], e = j + M->ln[v]; j < e; j++) { int y = M->pool[j]; if (M->alive[y] && at[y] > i) row[nr++] = at[y]; }
-        qsort(row, nr, sizeof(int), mis_cmp);
-        for (int t = 0; t < nr; t++) M->ku[q + t] = i;
-        q += nr;
-    }
-    int64_t c[9] = {M->k, M->ke, M->nt, f1, simp, settled, dom, f2, tr};
+    Mis *M = mis_reduce(V, E, eu, ev, vw, wred_rule, NULL);
+    int64_t c[9] = {M->k, M->ke, M->nt, M->f1, M->simp, M->settled, M->c_dom, M->nf, M->tr};
     memcpy(counts, c, sizeof c);
     return M;
 }
 
-// The kernel: its edges (ku < kv, in order) and its vertices' weights (after the folds).
 void pfa_wmis_kernel(void *h, int *ku, int *kv, int64_t *kw) {
-    WRed *M = h;
-    memcpy(ku, M->ku, M->ke * sizeof(int)); memcpy(kv, M->kv, M->ke * sizeof(int));
+    Mis *M = h;
+    pfa_mis_kernel(h, ku, kv);
     for (int i = 0; i < M->k; i++) kw[i] = M->w[M->ids[i]];
 }
 
-// A cover of the kernel to one of the graph: the kernel's set, the taken vertices, each fold undone last first (degree
-// 1: v in the set exactly when u is not; degree 2: the new vertex in the set, u and x; else v; a transfer: v in the set
-// when none of its neighbours is).
-void pfa_wmis_lift(void *h, const int *kcover, int *cover) {
-    WRed *M = h;
-    char *in = calloc(M->n + 1, 1);
-    for (int i = 0; i < M->k; i++) in[M->ids[i]] = !kcover[i];
-    for (int t = 0; t < M->nt; t++) in[M->taken[t]] = 1;
-    for (int f = M->nf - 1; f >= 0; f--) {
-        const int *r = M->fold + 4L * f;
-        if (r[1] < 0) { int any = 0; for (int t = 0; t < r[3]; t++) any |= in[M->aux[r[2] + t]]; if (!any) in[r[0]] = 1; }
-        else if (r[2] < 0) { if (!in[r[1]]) in[r[0]] = 1; }
-        else if (in[r[3]]) { in[r[3]] = 0; in[r[1]] = in[r[2]] = 1; }
-        else in[r[0]] = 1;
-    }
-    for (int v = 0; v < M->V; v++) cover[v] = !in[v];
-    free(in);
-}
-
-void pfa_wmis_close(void *h) {
-    WRed *M = h;
-    free(M->pool); free(M->st); free(M->ln); free(M->cp); free(M->deg); free(M->q); free(M->fold); free(M->taken); free(M->ids);
-    free(M->buf); free(M->mark); free(M->w); free(M->wn); free(M->alive); free(M->inq); free(M->ku); free(M->kv); free(M->aux); free(M);
-}
+void pfa_wmis_lift(void *h, const int *kcover, int *cover) { pfa_mis_lift(h, kcover, cover); }
+void pfa_wmis_close(void *h) { pfa_mis_close(h); }
 
 // The weighted exact crossover: of two independent sets A and B (given as covers), the common part C and a maximum
 // weight independent set of the bipartite G[A ^ B] (A \ B on the left, B \ A on the right), by a minimum cut: source to

@@ -1351,235 +1351,6 @@ int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
     return W->nte;
 }
 
-// ---- the presolve ----
-// On a simple graph (no loops, no parallel edges): a non-terminal of degree 0 or 1 is deleted; one of degree 2 is
-// replaced by an edge joining its neighbours (the lighter of it and an edge already there is kept); an edge with a
-// path no longer than it between its ends that avoids it (a bounded Dijkstra of at most `probe` settled vertices) is
-// deleted. Rounds until nothing changes, or until cpu_end (process CPU, 0: none), read every 64 edges of the long-edge
-// test: the graph as reduced then is kept. Each edge left keeps the list of input edges it stands for.
-// With prizes (pz0, the terminals the prized vertices): a prized vertex of degree 1 whose edge is lighter than its
-// prize joins its neighbour, which takes the prize less the edge and keeps the edge's list (a vertex's list: the
-// input edges that come with it); a prized vertex of degree 0 stays. A tree within a joined part, without the
-// vertex it joined, is then out of reach: the best of those (a part whole, of value its prize when it joined) is
-// kept aside.
-// Out: vmap (n: the new index, -1 deleted), the edges left (ru, rv, rw) and their lists (coff, m + 1; cids); returns
-// the number of vertices left and puts the number of edges left in *mout. With prizes also each vertex's prize (rpz)
-// and list (aoff, n + 1; aids), and the part kept aside: lost = (its value, its vertex, its list's length), its list
-// lids.
-static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term0,
-                     const int64_t *pz0, const uint8_t *fixed0, int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv,
-                     int64_t *rw, int *coff, int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost,
-                     int *lids) {
-    // edges: a pool of m + merges; each with ends, weight, alive, its list as a linked list of input ids
-    int cap = m + n + 2;
-    int *eu = malloc(sizeof(int) * cap), *ev = malloc(sizeof(int) * cap), *hd = malloc(sizeof(int) * cap), *tl = malloc(sizeof(int) * cap);
-    int64_t *w = malloc(sizeof(int64_t) * cap); uint8_t *al = calloc(cap, 1);
-    int *nx = malloc(sizeof(int) * (m + 1));
-    int ne = m;
-    uint8_t *term = malloc(n + 1); memcpy(term, term0, n);
-    uint8_t *fx = NULL; if (fixed0) { fx = malloc(n + 1); memcpy(fx, fixed0, n); }
-    int64_t *pz = NULL, lbest = -1; int *ah = NULL, *at = NULL, lv = -1, lh = -1, lt = -1;
-    if (pz0) { pz = malloc(sizeof(int64_t) * n); ah = malloc(sizeof(int) * n); at = malloc(sizeof(int) * n);
-               for (int v = 0; v < n; v++) { pz[v] = pz0[v]; ah[v] = at[v] = -1; } }
-    #define ATTACH(u, h, t) do { if (ah[u] < 0) ah[u] = (h); else nx[at[u]] = (h); at[u] = (t); } while (0)
-    #define RQ(v) ((!term[v] && dg[v] <= 2) || (pz && term[v] && dg[v] == 1))
-    for (int e = 0; e < m; e++) { eu[e] = eu0[e]; ev[e] = ev0[e]; w[e] = w0[e]; al[e] = 1; hd[e] = tl[e] = e; nx[e] = -1; }
-    // adjacency as growable lists of edge ids (dead ones skipped lazily)
-    int *dg = calloc(n, sizeof(int)), *ac = calloc(n, sizeof(int)), *an = calloc(n, sizeof(int)); int **al_ = calloc(n, sizeof(int *));
-    uint8_t *va = malloc(n); memset(va, 1, n);
-    for (int e = 0; e < m; e++) { ac[eu[e]]++; ac[ev[e]]++; }
-    for (int v = 0; v < n; v++) { ac[v] = ac[v] < 4 ? 4 : ac[v]; al_[v] = malloc(sizeof(int) * ac[v]); }
-    #define ADDE(v, e) do { if (an[v] == ac[v]) { ac[v] *= 2; al_[v] = realloc(al_[v], sizeof(int) * ac[v]); } al_[v][an[v]++] = (e); dg[v]++; } while (0)
-    for (int e = 0; e < m; e++) { ADDE(eu[e], e); ADDE(ev[e], e); }
-    int *q = malloc(sizeof(int) * ((size_t)n * 3 + 3)), qn;
-    // Dijkstra scratch
-    int64_t *dist = malloc(sizeof(int64_t) * n); int *st = calloc(n, sizeof(int)), stamp = 0;
-    int hcap = 1024; struct { int64_t d; int v; } *hp = malloc(sizeof(*hp) * hcap); int hn;
-    int late = 0;
-    for (int round = 0; round < rounds && !late; round++) {
-        int changed = 0;
-        // degree tests to a fixed point
-        qn = 0; for (int v = 0; v < n; v++) if (va[v] && RQ(v)) q[qn++] = v;
-        while (qn) {
-            int v = q[--qn];
-            if (!va[v] || !RQ(v)) continue;
-            int es[2], ne2 = 0;
-            for (int i = 0; i < an[v]; i++) { int e = al_[v][i]; if (al[e]) es[ne2++] = e; }
-            if (ne2 != dg[v]) abort();
-            if (term[v]) {   // a prized leaf: joins its neighbour when its edge is lighter than its prize
-                int e = es[0], u = eu[e] == v ? ev[e] : eu[e];
-                if (w[e] >= pz[v]) continue;
-                if (pz[v] > lbest) { lbest = pz[v]; lv = v; lh = ah[v]; lt = at[v]; }
-                al[e] = 0; dg[u]--; dg[v] = 0; va[v] = 0; changed = 1;
-                pz[u] += pz[v] - w[e]; term[u] = 1;
-                ATTACH(u, hd[e], tl[e]);
-                if (ah[v] >= 0) ATTACH(u, ah[v], at[v]);
-                if (RQ(u)) q[qn++] = u;
-                continue;
-            }
-            if (ne2 <= 1) {
-                va[v] = 0; changed = 1;
-                if (ne2 == 1) {
-                    int e = es[0], u = eu[e] == v ? ev[e] : eu[e];
-                    al[e] = 0; dg[u]--; dg[v]--; if (RQ(u)) q[qn++] = u;
-                }
-                continue;
-            }
-            int e1 = es[0], e2 = es[1], a = eu[e1] == v ? ev[e1] : eu[e1], b = eu[e2] == v ? ev[e2] : eu[e2];
-            al[e1] = al[e2] = 0; dg[a]--; dg[b]--; dg[v] = 0; va[v] = 0; changed = 1;
-            if (a == b) { if (RQ(a)) q[qn++] = a; continue; }
-            int64_t nw = w[e1] + w[e2];
-            // an edge a-b already there: keep the lighter
-            int x = dg[a] <= dg[b] ? a : b, y = x == a ? b : a, old = -1;
-            for (int i = 0; i < an[x]; i++) { int e = al_[x][i]; if (al[e] && (eu[e] == y || ev[e] == y)) { old = e; break; } }
-            if (old >= 0 && w[old] <= nw) {
-                // the old edge stays; drop the merged lists
-            } else {
-                if (old >= 0) { al[old] = 0; dg[a]--; dg[b]--; }
-                if (ne == cap) abort();
-                int e = ne++; eu[e] = a; ev[e] = b; w[e] = nw; al[e] = 1;
-                hd[e] = hd[e1]; nx[tl[e1]] = hd[e2]; tl[e] = tl[e2];
-                ADDE(a, e); ADDE(b, e);
-            }
-            if (RQ(a)) q[qn++] = a;
-            if (RQ(b)) q[qn++] = b;
-            // compact a list grown long with dead entries
-            for (int z = 0; z < 2; z++) { int u = z ? b : a; if (an[u] > 2 * dg[u] + 8) { int c = 0; for (int i = 0; i < an[u]; i++) if (al[al_[u][i]]) al_[u][c++] = al_[u][i]; an[u] = c; } }
-        }
-        // with fixed vertices (in every tree below the bound), the nearest-vertex test: a fixed t's lightest edge
-        // t-u (c1, the next lightest c2) is in some optimal tree when u is fixed or a path from u avoiding t reaches
-        // another fixed vertex within c2 - c1; t then joins u (u takes t's other edges, the lighter of two parallel
-        // ones kept, and t's prize less the edge)
-        for (int t = 0; fx && t < n; t++) {
-            if (!va[t] || !fx[t] || dg[t] < 2) continue;
-            int e1 = -1; int64_t c1 = INT64_MAX, c2 = INT64_MAX;
-            for (int i = 0; i < an[t]; i++) { int e = al_[t][i]; if (!al[e]) continue;
-                if (w[e] < c1) { c2 = c1; c1 = w[e]; e1 = e; } else if (w[e] < c2) c2 = w[e]; }
-            int u = eu[e1] == t ? ev[e1] : eu[e1], ok = fx[u];
-            if (!ok) {   // a bounded Dijkstra from u, not through t, to a fixed vertex
-                int64_t bound = c2 - c1; int sm = ++stamp, settled = 0; hn = 0; dist[u] = 0; st[u] = sm; hp[hn].d = 0; hp[hn++].v = u;
-                st[t] = sm; dist[t] = -1;
-                while (hn && settled < probe && !ok) {
-                    int64_t d = hp[0].d; int v = hp[0].v; hn--;
-                    { int i = 0; while (1) { int c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && hp[c + 1].d < hp[c].d) c++; if (hp[c].d >= hp[hn].d) break; hp[i] = hp[c]; i = c; } hp[i] = hp[hn]; }
-                    if (d > dist[v] || v == t) continue;
-                    if (d > bound) break;
-                    if (fx[v] && v != u) { ok = 1; break; }
-                    settled++;
-                    for (int i = 0; i < an[v]; i++) {
-                        int f = al_[v][i]; if (!al[f]) continue;
-                        int y = eu[f] == v ? ev[f] : eu[f]; int64_t nd = d + w[f];
-                        if (y == t || nd > bound) continue;
-                        if (st[y] != sm || nd < dist[y]) {
-                            st[y] = sm; dist[y] = nd;
-                            if (hn == hcap) { hcap *= 2; hp = realloc(hp, sizeof(*hp) * hcap); }
-                            int j = hn++; while (j > 0 && hp[(j - 1) >> 1].d > nd) { hp[j] = hp[(j - 1) >> 1]; j = (j - 1) >> 1; } hp[j].d = nd; hp[j].v = y;
-                        }
-                    }
-                }
-            }
-            if (!ok) continue;
-            al[e1] = 0; dg[t]--; dg[u]--; changed = 1;
-            pz[u] += pz[t] - w[e1]; term[u] = 1; fx[u] = 1;
-            ATTACH(u, hd[e1], tl[e1]);
-            if (ah[t] >= 0) ATTACH(u, ah[t], at[t]);
-            for (int i = 0; i < an[t]; i++) {   // t's other edges to u
-                int e = al_[t][i]; if (!al[e]) continue;
-                int y = eu[e] == t ? ev[e] : eu[e], old = -1;
-                for (int k = 0; k < an[u]; k++) { int f = al_[u][k]; if (al[f] && (eu[f] == y || ev[f] == y)) { old = f; break; } }
-                if (old >= 0 && w[old] <= w[e]) { al[e] = 0; dg[y]--; continue; }
-                if (old >= 0) { al[old] = 0; dg[u]--; dg[y]--; }
-                if (eu[e] == t) eu[e] = u; else ev[e] = u;
-                ADDE(u, e);
-            }
-            dg[t] = 0; va[t] = 0;
-        }
-        if (round == rounds - 1) break;
-        // the long-edge test
-        int removed = 0;
-        for (int e = 0; e < ne && probe > 0; e++) {
-            if (cpu_end > 0 && (e & 63) == 0 && cpu_now() >= cpu_end) { late = 1; break; }
-            if (!al[e]) continue;
-            int s = eu[e], t = ev[e]; int64_t bound = w[e];
-            int sm = ++stamp; hn = 0; dist[s] = 0; st[s] = sm;
-            hp[hn].d = 0; hp[hn++].v = s;
-            int settled = 0, found = 0;
-            while (hn && settled < probe) {
-                // pop min
-                int64_t d = hp[0].d; int v = hp[0].v; hn--;
-                { int i = 0; while (1) { int c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && hp[c + 1].d < hp[c].d) c++; if (hp[c].d >= hp[hn].d) break; hp[i] = hp[c]; i = c; } hp[i] = hp[hn]; }
-                if (d > dist[v]) continue;
-                if (d > bound) break;
-                if (v == t) { found = 1; break; }
-                settled++;
-                for (int i = 0; i < an[v]; i++) {
-                    int f = al_[v][i]; if (!al[f] || f == e) continue;
-                    int u = eu[f] == v ? ev[f] : eu[f]; int64_t nd = d + w[f];
-                    if (nd > bound) continue;
-                    if (st[u] != sm || nd < dist[u]) {
-                        st[u] = sm; dist[u] = nd;
-                        if (hn == hcap) { hcap *= 2; hp = realloc(hp, sizeof(*hp) * hcap); }
-                        int j = hn++; while (j > 0 && hp[(j - 1) >> 1].d > nd) { hp[j] = hp[(j - 1) >> 1]; j = (j - 1) >> 1; } hp[j].d = nd; hp[j].v = u;
-                    }
-                }
-            }
-            if (found) { al[e] = 0; dg[s]--; dg[t]--; removed++; }
-        }
-        if (removed) changed = 1;
-        if (!changed) break;
-    }
-    // the reduced graph: vertices with an edge, or terminals
-    int nn = 0;
-    for (int v = 0; v < n; v++) vmap[v] = va[v] && (dg[v] > 0 || term[v]) ? nn++ : -1;
-    int mm = 0, nc = 0; coff[0] = 0;
-    for (int e = 0; e < ne; e++) {
-        if (!al[e]) continue;
-        ru[mm] = vmap[eu[e]]; rv[mm] = vmap[ev[e]]; rw[mm] = w[e];
-        for (int i = hd[e]; ; i = nx[i]) { cids[nc++] = i; if (i == tl[e]) break; }
-        coff[++mm] = nc;
-    }
-    *mout = mm;
-    if (pz) {
-        int na = 0; aoff[0] = 0;
-        for (int v = 0; v < n; v++) {
-            if (vmap[v] < 0) continue;
-            rpz[vmap[v]] = pz[v];
-            if (ah[v] >= 0) for (int i = ah[v]; ; i = nx[i]) { aids[na++] = i; if (i == at[v]) break; }
-            aoff[vmap[v] + 1] = na;
-        }
-        int nl = 0;
-        if (lh >= 0) for (int i = lh; ; i = nx[i]) { lids[nl++] = i; if (i == lt) break; }
-        lost[0] = lbest; lost[1] = lv; lost[2] = nl;
-        free(pz); free(ah); free(at);
-    }
-    free(term); free(fx);
-    for (int v = 0; v < n; v++) free(al_[v]);
-    free(al_); free(dg); free(ac); free(an); free(va); free(q); free(dist); free(st); free(hp);
-    free(eu); free(ev); free(hd); free(tl); free(w); free(al); free(nx);
-    #undef ADDE
-    #undef ATTACH
-    #undef RQ
-    return nn;
-}
-
-int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term,
-                       int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
-                       int *cids, int *mout) {
-    return st_reduce(n, m, eu0, ev0, w0, term, NULL, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, NULL,
-                     NULL, NULL, NULL, NULL);
-}
-// The presolve with prizes: terminals are the prized vertices.
-int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const int64_t *pz,
-                          int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
-                          int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
-    uint8_t *term = malloc(n + 1); for (int v = 0; v < n; v++) term[v] = pz[v] > 0;
-    int nn = st_reduce(n, m, eu0, ev0, w0, term, pz, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, rpz, aoff,
-                       aids, lost, lids);
-    free(term);
-    return nn;
-}
-
-// ---- reductions by dual ascent (with prizes) ----
 typedef struct { int64_t d; int v; } StHI;   // a binary heap of integer keys, the least first
 typedef struct { StHI *h; int n, cap; } StHeapI;
 static void sth_push(StHeapI *H, int64_t d, int v) {
@@ -1594,6 +1365,220 @@ static StHI sth_pop(StHeapI *H) {
     if (n) h[i] = x;
     return top;
 }
+
+// ---- the presolve ----
+// Simple graph, live edges in insertion order. A dead edge has u = -1, a deleted vertex degree -1.
+typedef struct { int u, v; int64_t w; } StEdge;
+typedef struct { RedList row; int d; uint8_t term, fixed; int64_t prize; } StNode;
+typedef struct { int len, end; } StSpan;
+typedef struct {
+    int n, ne, prizes, fixed, rounds, probe, changed, lv;
+    double cpu_end;
+    StNode *V; StEdge *E;
+    RedQueue todo; RedUndo undo; StSpan *span;
+    StHeapI heap; int *seen, stamp; int64_t *dist;
+} StRed;
+
+// A merge appends the lists a then b to x. Edge e has list e, vertex v list ~v. For reconstruction
+// give each surviving list its output interval, then undo merges last first, peeling off b before a.
+// A discarded list has end 0. A joined vertex's end finishes at the START of its list in the survivor.
+static void str_merge(StRed *S, int x, int a, int b) {
+    int *r = red_record(&S->undo, 3);
+    r[0] = x; r[1] = a; r[2] = b;
+    S->span[x].len += S->span[a].len + S->span[b].len;
+}
+static void str_split(void *p, const int *r) {
+    StSpan *s = p, *x = &s[r[0]];
+    if (x->end) for (int i = 2; i; i--) { s[r[i]].end = x->end; x->end -= s[r[i]].len; }
+}
+
+static int str_other(StEdge e, int v) { return e.u == v ? e.v : e.u; }
+static void str_add(StNode *v, int e) { red_append(&v->row, e); v->d++; }
+static void str_drop(StNode *V, StEdge *e) { V[e->u].d--; V[e->v].d--; e->u = -1; }
+static int str_parallel(StEdge *E, RedList row, int y) {
+    for (int i = 0; i < row.len; i++) {
+        int e = row.a[i];
+        if (E[e].u >= 0 && (E[e].u == y || E[e].v == y)) return e;
+    }
+    return -1;
+}
+
+// Dijkstra from s. Avoid edge omit and seek t, or (omit < 0) avoid t and seek a fixed vertex.
+static int str_path(StRed *S, int s, int t, int omit, int64_t bound) {
+    int sm = ++S->stamp, settled = 0;
+    S->heap.n = 0; S->dist[s] = 0; S->seen[s] = sm; sth_push(&S->heap, 0, s);
+    while (S->heap.n && settled < S->probe) {
+        StHI x = sth_pop(&S->heap);
+        if (x.d > S->dist[x.v]) continue;
+        if (omit < 0 ? S->V[x.v].fixed : x.v == t) return 1;
+        settled++;
+        RedList row = S->V[x.v].row;
+        for (int i = 0; i < row.len; i++) {
+            int e = row.a[i]; StEdge f = S->E[e];
+            if (f.u < 0 || e == omit) continue;
+            int y = str_other(f, x.v); int64_t d = x.d + f.w;
+            if ((omit < 0 && y == t) || d > bound) continue;
+            if (S->seen[y] != sm || d < S->dist[y]) {
+                S->seen[y] = sm; S->dist[y] = d; sth_push(&S->heap, d, y);
+            }
+        }
+    }
+    return 0;
+}
+
+static void str_join(StRed *S, int v, int e, int u) {
+    S->V[u].prize += S->V[v].prize - S->E[e].w; S->V[u].term = 1;
+    str_merge(S, ~u, e, ~v);
+}
+static int str_ready(StRed *S, int v) {
+    StNode *x = &S->V[v];
+    return x->d >= 0 && (x->term ? S->prizes && x->d == 1 : x->d <= 2);
+}
+static void str_queue(StRed *S, int v) { if (str_ready(S, v)) red_push(&S->todo, v); }
+
+static void str_degree(void *p, int v) {
+    StRed *S = p; StNode *V = S->V; StEdge *E = S->E;
+    if (!str_ready(S, v)) return;
+    int es[2], k = 0; RedList row = V[v].row;
+    for (int i = 0; i < row.len; i++) if (E[row.a[i]].u >= 0) es[k++] = row.a[i];
+    if (k != V[v].d) abort();
+    if (V[v].term && E[es[0]].w >= V[v].prize) return;
+    S->changed = 1;
+    int a = k ? str_other(E[es[0]], v) : -1, b = k == 2 ? str_other(E[es[1]], v) : -1;
+    for (int i = 0; i < k; i++) str_drop(V, &E[es[i]]);
+    V[v].d = -1;
+    if (!k) return;
+    if (k == 1) {
+        if (V[v].term) {   // a prized leaf joins its neighbour. Keep the best part taken alone.
+            if (S->lv < 0 || V[v].prize > V[S->lv].prize) S->lv = v;
+            str_join(S, v, es[0], a);
+        }
+        str_queue(S, a);
+        return;
+    }
+    if (a == b) { str_queue(S, a); return; }
+    // Bypass v, keeping a parallel edge on ties.
+    int x = V[a].d <= V[b].d ? a : b, old = str_parallel(E, V[x].row, x == a ? b : a);
+    int64_t w = E[es[0]].w + E[es[1]].w;
+    if (old < 0 || E[old].w > w) {
+        if (old >= 0) str_drop(V, &E[old]);
+        int e = S->ne++; E[e] = (StEdge){a, b, w};
+        str_merge(S, e, es[0], es[1]);
+        str_add(&V[a], e); str_add(&V[b], e);
+    }
+    str_queue(S, a); str_queue(S, b);
+    for (int j = 0; j < 2; j++) {   // compact lists grown long with dead entries
+        StNode *u = &V[j ? b : a];
+        if (u->row.len <= 2 * u->d + 8) continue;
+        int n = 0, *r = u->row.a;
+        for (int i = 0; i < u->row.len; i++) if (E[r[i]].u >= 0) r[n++] = r[i];
+        u->row.len = n;
+    }
+}
+
+static int str_pass(void *p, int round) {
+    StRed *S = p; StNode *V = S->V; StEdge *E = S->E;
+    // Nearest-vertex test. A fixed t's lightest edge t-u (c1, next lightest c2) is in some optimum
+    // if u is fixed or reaches a fixed vertex within c2 - c1 avoiding t. Join t to u.
+    for (int t = 0; S->fixed && t < S->n; t++) {
+        if (!V[t].fixed || V[t].d < 2) continue;
+        int e1 = -1; int64_t c1 = INT64_MAX, c2 = INT64_MAX;
+        RedList row = V[t].row;
+        for (int i = 0; i < row.len; i++) {
+            int e = row.a[i]; if (E[e].u < 0) continue;
+            if (E[e].w < c1) { c2 = c1; c1 = E[e].w; e1 = e; } else if (E[e].w < c2) c2 = E[e].w;
+        }
+        int u = str_other(E[e1], t);
+        if (!V[u].fixed && !str_path(S, u, t, -1, c2 - c1)) continue;
+        str_drop(V, &E[e1]); str_join(S, t, e1, u); V[u].fixed = 1;
+        for (int i = 0; i < row.len; i++) {   // t's other edges to u
+            int e = row.a[i]; if (E[e].u < 0) continue;
+            int y = str_other(E[e], t), old = str_parallel(E, V[u].row, y);
+            if (old >= 0 && E[old].w <= E[e].w) { str_drop(V, &E[e]); continue; }
+            if (old >= 0) str_drop(V, &E[old]);
+            if (E[e].u == t) E[e].u = u; else E[e].v = u;
+            str_add(&V[u], e);
+        }
+        V[t].d = -1; S->changed = 1;
+    }
+    if (round + 1 == S->rounds) return 0;
+    // Drop edges with an alternative path no longer. A deadline keeps the graph as it stands.
+    for (int e = 0; S->probe > 0 && e < S->ne; e++) {
+        if (S->cpu_end > 0 && !(e & 63) && cpu_now() >= S->cpu_end) return 0;
+        if (E[e].u >= 0 && str_path(S, E[e].u, E[e].v, e, E[e].w)) { str_drop(V, &E[e]); S->changed = 1; }
+    }
+    if (!S->changed) return 0;
+    S->changed = 0;
+    for (int v = 0; v < S->n; v++) str_queue(S, v);
+    return 1;
+}
+
+// Out: vmap (new index, -1 deleted), edges ru, rv, rw with input lists coff, cids. With prizes also
+// each vertex's prize rpz and list aoff, aids, and the best part alone (value, vertex, length) and its list lids.
+static int st_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term0,
+                     const int64_t *pz0, const uint8_t *fixed0, int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv,
+                     int64_t *rw, int *coff, int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost,
+                     int *lids) {
+    size_t cap = (size_t)m + n + 1;   // at most one new edge per removed vertex
+    StNode *V = calloc(n, sizeof *V); StEdge *E = malloc(cap * sizeof *E);
+    StSpan *lists = calloc(cap + n, sizeof *lists);   // vertices before span[0], edges from span[0]
+    StRed S = {.n = n, .ne = m, .V = V, .E = E, .prizes = pz0 != NULL, .fixed = fixed0 != NULL, .lv = -1,
+               .probe = probe, .rounds = rounds, .cpu_end = cpu_end, .span = lists + n,
+               .seen = calloc(n, sizeof(int)), .dist = malloc(sizeof(int64_t) * n)};
+    for (int e = 0; e < m; e++) {
+        E[e] = (StEdge){eu0[e], ev0[e], w0[e]}; S.span[e].len = 1;
+        str_add(&V[eu0[e]], e); str_add(&V[ev0[e]], e);
+    }
+    if (rounds > 0) S.todo = red_queue(n, RED_STACK);
+    for (int v = 0; v < n; v++) {
+        V[v].term = pz0 ? pz0[v] > 0 : term0[v]; V[v].fixed = fixed0 && fixed0[v]; V[v].prize = pz0 ? pz0[v] : 0;
+        if (rounds > 0) str_queue(&S, v);
+    }
+    if (rounds > 0) red_fixpoint(&S, &S.todo, str_degree, str_pass, rounds);
+    int nn = 0, mm = 0, nc = 0; coff[0] = 0;
+    for (int v = 0; v < n; v++) vmap[v] = V[v].d > 0 || (!V[v].d && V[v].term) ? nn++ : -1;
+    for (int e = 0; e < S.ne; e++) if (E[e].u >= 0) {
+        ru[mm] = vmap[E[e].u]; rv[mm] = vmap[E[e].v]; rw[mm] = E[e].w;
+        S.span[e].end = coff[++mm] = (nc += S.span[e].len);
+    }
+    *mout = mm;
+    if (pz0) aoff[0] = 0;
+    for (int v = 0; pz0 && v < n; v++) if (vmap[v] >= 0) {
+        int i = vmap[v]; rpz[i] = V[v].prize;
+        aoff[i + 1] = aoff[i] + S.span[~v].len;
+        S.span[~v].end = nc + aoff[i + 1];
+    }
+    red_lift(&S.undo, S.span, str_split);
+    for (int e = 0; e < m; e++) {
+        int i = S.span[e].end - 1;
+        if (i >= nc) aids[i - nc] = e;
+        else if (i >= 0) cids[i] = e;
+    }
+    if (pz0) {
+        int v = S.lv;
+        lost[0] = v < 0 ? -1 : V[v].prize; lost[1] = v; lost[2] = v < 0 ? 0 : S.span[~v].len;
+        if (lost[2]) memcpy(lids, aids + (S.span[~v].end - nc), lost[2] * sizeof(int));
+    }
+    for (int v = 0; v < n; v++) free(V[v].row.a);
+    free(V); free(E); free(lists); free(S.undo.a); free(S.dist); free(S.seen); free(S.heap.h);
+    return nn;
+}
+
+int pfa_steiner_reduce(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const uint8_t *term,
+                       int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
+                       int *cids, int *mout) {
+    return st_reduce(n, m, eu0, ev0, w0, term, NULL, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, NULL,
+                     NULL, NULL, NULL, NULL);
+}
+// The presolve with prizes: terminals are the prized vertices.
+int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const int64_t *w0, const int64_t *pz,
+                          int probe, int rounds, double cpu_end, int *vmap, int *ru, int *rv, int64_t *rw, int *coff,
+                          int *cids, int *mout, int64_t *rpz, int *aoff, int *aids, int64_t *lost, int *lids) {
+    return st_reduce(n, m, eu0, ev0, w0, NULL, pz, NULL, probe, rounds, cpu_end, vmap, ru, rv, rw, coff, cids, mout, rpz,
+                     aoff, aids, lost, lids);
+}
+
+// ---- reductions by dual ascent (with prizes) ----
 // The vertices in every optimal tree: a prized vertex whose prize exceeds its distance to every vertex (tried in
 // order of prize, at most `tries`), then any prized vertex whose prize exceeds its distance to a vertex so fixed
 // (strict; one Dijkstra from the fixed set, each vertex fixed when settled becoming a source). Out: fixed (n, 1 if
@@ -1876,7 +1861,7 @@ typedef struct {   // the branch and bound's graph, best, primal handle and node
     int n, m; const int *eu, *ev; const int64_t *w, *pz;
     StW *H; int64_t best; uint8_t *x, *gm; int *prio; int64_t spent; const uint8_t *pool; int np;
     int *cid, *cv, *ce, *cu, *cvv, *vmap, *ru, *rv, *coff, *cids, *aoff, *aids, *lids, *zdeg, *orig;
-    int64_t *cpz, *cw, *rw, *rpz; uint8_t *tm, *tm2, *term, *fxr, *vk, *ek, *sat, *cg, *mark;
+    int64_t *cpz, *cw, *rw, *rpz; uint8_t *fixed, *term, *fxr, *vk, *ek, *sat, *cg, *mark;
 } StBB;
 // the state of H if lower than the best: the best, its vertices x and its tree's edges gm
 static void st_bb_take(StBB *B) {
@@ -1904,9 +1889,9 @@ static int st_bb_node(StBB *B, StBN *b, int *bv) {
             if (b->eon[e] && cid[B->eu[e]] >= 0 && cid[B->ev[e]] >= 0) {
                 B->ce[cm] = e; B->cu[cm] = cid[B->eu[e]]; B->cvv[cm] = cid[B->ev[e]]; B->cw[cm] = B->w[e]; big += B->w[e]; cm++;
             }
-        for (int i = 0; i < cn; i++) { int v = B->cv[i]; B->cpz[i] = b->fx[v] ? big : B->pz[v]; tot += B->cpz[i]; B->tm[i] = B->cpz[i] > 0; B->tm2[i] = b->fx[v]; }
+        for (int i = 0; i < cn; i++) { int v = B->cv[i]; B->cpz[i] = b->fx[v] ? big : B->pz[v]; tot += B->cpz[i]; B->fixed[i] = b->fx[v]; }
         int mm = 0; int64_t lost[3];
-        int nn = st_reduce(cn, cm, B->cu, B->cvv, B->cw, B->tm, B->cpz, B->tm2, ST_PROBE_BB, 4, 0.0, B->vmap, B->ru, B->rv, B->rw,
+        int nn = st_reduce(cn, cm, B->cu, B->cvv, B->cw, NULL, B->cpz, B->fixed, ST_PROBE_BB, 4, 0.0, B->vmap, B->ru, B->rv, B->rw,
                            B->coff, B->cids, &mm, B->rpz, B->aoff, B->aids, lost, B->lids);
         B->spent += cm;
         int64_t sr = 0; int root = -1;
@@ -2017,7 +2002,7 @@ int64_t pfa_steiner_bb_pc(int n, int m, const int *eu, const int *ev, const int6
     for (size_t i = 0; i < sizeof ip / sizeof *ip; i++) *ip[i] = malloc(sizeof(int) * (N + 1));
     for (size_t i = 0; i < sizeof ipm / sizeof *ipm; i++) *ipm[i] = malloc(sizeof(int) * (M + 1));
     B.cpz = malloc(sizeof(int64_t) * N); B.rpz = malloc(sizeof(int64_t) * N); B.cw = malloc(sizeof(int64_t) * M); B.rw = malloc(sizeof(int64_t) * M);
-    B.term = malloc(M + N); B.tm = malloc(N); B.tm2 = malloc(N); B.fxr = malloc(N); B.vk = malloc(N); B.ek = malloc(M); B.sat = malloc(N); B.cg = malloc(M); B.mark = malloc(N);
+    B.term = malloc(M + N); B.fixed = malloc(N); B.fxr = malloc(N); B.vk = malloc(N); B.ek = malloc(M); B.sat = malloc(N); B.cg = malloc(M); B.mark = malloc(N);
     int any = 0; for (int v = 0; v < n; v++) any |= x[v];
     if (any) {   // the best tree's edges
         int *te = malloc(sizeof(int) * N), k = pfa_steiner_tree(B.H, x, te);
@@ -2070,7 +2055,7 @@ int64_t pfa_steiner_bb_pc(int n, int m, const int *eu, const int *ev, const int6
     out[0] = proved; out[1] = nodes; out[2] = B.spent;
     for (size_t i = 0; i < sizeof ip / sizeof *ip; i++) free(*ip[i]);
     for (size_t i = 0; i < sizeof ipm / sizeof *ipm; i++) free(*ipm[i]);
-    void *f[] = {B.cpz, B.rpz, B.cw, B.rw, B.term, B.tm, B.tm2, B.fxr, B.vk, B.ek, B.sat, B.cg, B.mark, B.gm, B.prio, ord, stk, wd, pd};
+    void *f[] = {B.cpz, B.rpz, B.cw, B.rw, B.term, B.fixed, B.fxr, B.vk, B.ek, B.sat, B.cg, B.mark, B.gm, B.prio, ord, stk, wd, pd};
     for (size_t i = 0; i < sizeof f / sizeof *f; i++) free(f[i]);
     pfa_steiner_free(B.H);
     return B.best;

@@ -985,83 +985,82 @@ static void ks_two(Kp *P, Ks *s, int *a, int *b) {
 // degree-2 vertex's chain walked first toward its smaller neighbour, its two tips pushed in that order): a leaf peeled
 // while its tree keeps a vertex, a chain of degree-2 vertices between two others taken out and its ends joined (an edge
 // already there lowers both degrees), a cycle of degree-2 vertices kept.
+typedef struct {
+    Kp *pool;
+    const int *off, *adj;
+    unsigned char *out, *cyc;
+    RedQueue todo;
+    RedList chain;
+    int nout;
+} TdRed;
+
+static void td_reduce(void *state, int v) {
+    TdRed *r = state;
+    if (r->out[v] || r->cyc[v]) return;
+    Kp *P = r->pool;
+    Ks *s = ks_of(P, r->off, r->adj, v);
+    if (s->used < 1 || s->used > 2) return;
+    if (s->used == 1) {   // a leaf: its one neighbour loses it
+        int u = -1, *t = P->pool + s->at;
+        for (int i = 0; u < 0; i++) if (t[i] >= 0) { u = t[i]; t[i] = KS_DUMMY; }
+        s->used = 0;
+        ks_discard(P, ks_of(P, r->off, r->adj, u), v);
+        r->out[v] = 1; r->nout++;
+        red_push(&r->todo, u);
+        return;
+    }
+    RedList *chain = &r->chain;
+    chain->len = 0; red_append(chain, v);
+    int tips[2], w[2];
+    ks_two(P, s, &w[0], &w[1]);
+    for (int k = 0; k < 2; k++) {
+        int prev = v, cur = w[k];
+        for (;;) {
+            Ks *c = ks_of(P, r->off, r->adj, cur);
+            if (c->used != 2 || cur == v) break;
+            red_append(chain, cur);
+            int x, y;
+            ks_two(P, c, &x, &y);
+            int nx = x == prev ? y : x;
+            prev = cur; cur = nx;
+        }
+        if (cur == v) {
+            for (int i = 0; i < chain->len; i++) r->cyc[chain->a[i]] = 1;
+            return;
+        }
+        tips[k] = cur;
+    }
+    red_push(&r->todo, tips[0]); red_push(&r->todo, tips[1]);
+    if (P->s[tips[0]].used == 1 || P->s[tips[1]].used == 1) return;   // peeled from its leaf
+    for (int i = 0; i < chain->len; i++) {
+        int u = chain->a[i];
+        Ks *c = &P->s[u];
+        r->out[u] = 1; r->nout++;
+        for (int j = 0; j <= c->mask; j++) {
+            int x = P->pool[c->at + j];
+            if (x == tips[0] || x == tips[1]) ks_discard(P, &P->s[x], u);
+        }
+        c->used = 0;
+    }
+    if (tips[0] != tips[1]) {
+        ks_add(P, &P->s[tips[0]], tips[1]);
+        ks_add(P, &P->s[tips[1]], tips[0]);
+    }
+}
+
 // out[v] = 1 for the vertices taken out; ke gets the kernel's edges (each once, at most off[n] ints). Returns the number
 // of kernel edges, -1 when no vertex is out.
 long pfa_td_kernel(int n, const int *off, const int *adj, unsigned char *out, int *ke) {
     Kp P = {malloc(sizeof(int) * 1024), 0, 1024, malloc(sizeof(Ks) * (n + 1))};
-    unsigned char *cyc = calloc(n + 1, 1);
-    long sc = 1024, sp = 0, cc = 1024, nout = 0;
-    int *stk = malloc(sizeof(int) * sc), *chain = malloc(sizeof(int) * cc);
+    TdRed r = {&P, off, adj, out, calloc(n + 1, 1), red_queue(1024, RED_STACK), {0}, 0};
     for (int v = 0; v < n; v++) {
         P.s[v].at = -1;
         int d = off[v + 1] - off[v];
-        if (d >= 1 && d <= 2) {
-            if (sp == sc) stk = realloc(stk, sizeof(int) * (sc *= 2));
-            stk[sp++] = v;
-        }
+        if (d >= 1 && d <= 2) red_push(&r.todo, v);
     }
-#define TDK_PUSH(u) do { if (sp == sc) stk = realloc(stk, sizeof(int) * (sc *= 2)); stk[sp++] = (u); } while (0)
-    while (sp) {
-        int v = stk[--sp];
-        if (out[v] || cyc[v]) continue;
-        Ks *s = ks_of(&P, off, adj, v);
-        if (s->used < 1 || s->used > 2) continue;
-        if (s->used == 1) {   // a leaf: its one neighbour loses it
-            int u = -1, *t = P.pool + s->at;
-            for (int i = 0; u < 0; i++) if (t[i] >= 0) { u = t[i]; t[i] = KS_DUMMY; }
-            s->used = 0;
-            ks_discard(&P, ks_of(&P, off, adj, u), v);
-            out[v] = 1; nout++;
-            TDK_PUSH(u);
-            continue;
-        }
-        long len = 0;
-        int tips[2], w[2];
-        chain[len++] = v;
-        ks_two(&P, s, &w[0], &w[1]);
-        for (int k = 0; k < 2; k++) {
-            int prev = v, cur = w[k];
-            for (;;) {
-                Ks *c = ks_of(&P, off, adj, cur);
-                if (c->used != 2 || cur == v) break;
-                if (len == cc) chain = realloc(chain, sizeof(int) * (cc *= 2));
-                chain[len++] = cur;
-                int x, y;
-                ks_two(&P, c, &x, &y);
-                int nx = x == prev ? y : x;
-                prev = cur; cur = nx;
-            }
-            tips[k] = cur;
-            if (k == 0 && cur == v) break;   // a cycle of degree-2 vertices: the walk came back
-        }
-        if (tips[0] == v) {
-            for (long i = 0; i < len; i++) cyc[chain[i]] = 1;
-            continue;
-        }
-        if (P.s[tips[0]].used == 1 || P.s[tips[1]].used == 1) {   // a dangling path: peeled from its leaf
-            TDK_PUSH(tips[0]); TDK_PUSH(tips[1]);
-            continue;
-        }
-        for (long i = 0; i < len; i++) {
-            int u = chain[i], *t;
-            Ks *c = &P.s[u];
-            out[u] = 1; nout++;
-            for (int j = 0; j <= c->mask; j++) {
-                t = P.pool + c->at;
-                int x = t[j];
-                if (x >= 0 && (x == tips[0] || x == tips[1])) ks_discard(&P, &P.s[x], u);
-            }
-            c->used = 0;
-        }
-        if (tips[0] != tips[1]) {
-            ks_add(&P, &P.s[tips[0]], tips[1]);
-            ks_add(&P, &P.s[tips[1]], tips[0]);
-        }
-        TDK_PUSH(tips[0]); TDK_PUSH(tips[1]);
-    }
-#undef TDK_PUSH
+    red_fixpoint(&r, &r.todo, td_reduce, NULL, 0);
     long m = -1;
-    if (nout) {
+    if (r.nout) {
         m = 0;
         for (int v = 0; v < n; v++) {
             if (out[v]) continue;
@@ -1074,6 +1073,6 @@ long pfa_td_kernel(int n, const int *off, const int *adj, unsigned char *out, in
                     if (adj[i] > v && P.s[adj[i]].at < 0) { ke[2 * m] = v; ke[2 * m + 1] = adj[i]; m++; }
         }
     }
-    free(P.pool); free(P.s); free(cyc); free(stk); free(chain);
+    free(P.pool); free(P.s); free(r.cyc); free(r.chain.a);
     return m;
 }

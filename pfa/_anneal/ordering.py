@@ -6,6 +6,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _Move, _cap_count, _cap_fits
 from .loop import _check_budget, _clock, _clocked, _report
+from .reduction import _spans, _twins
 from .run import _Order, _planned, _run
 
 LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
@@ -157,18 +158,14 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
     st = np.zeros(n_free + 1, dtype=np.int64); np.add.at(st, fr + 1, 1); st = np.cumsum(st)
     st32, adj32 = np.ascontiguousarray(st, dtype=np.int32), np.ascontiguousarray(fx, dtype=np.int32)
     deg = np.diff(st)
-    keys = {}
-    for v in np.flatnonzero(deg):   # groups of free vertices with the same neighbours
-        keys.setdefault(adj32[st[v]:st[v + 1]].tobytes(), []).append(int(v))
-    groups = list(keys.values())
-    n = len(groups)
-    rep = np.array([g[0] for g in groups], dtype=np.int64)
-    w = np.ascontiguousarray([len(g) for g in groups], dtype=np.int64)
-    inner = sum(len(g) * (len(g) - 1) // 2 * int(deg[g[0]]) * (int(deg[g[0]]) - 1) // 2 for g in groups)
-    sub_st = np.zeros(n + 1, dtype=np.int64); sub_st[1:] = np.cumsum(deg[rep])
-    sub_adj = np.ascontiguousarray(np.concatenate([fx[st[v]:st[v + 1]] for v in rep]) if n else np.zeros(0), dtype=np.int32)
-    sub_st = np.ascontiguousarray(sub_st, dtype=np.int32)
-    last = np.flatnonzero(deg == 0).tolist()
+    cls, rep, w = _twins(st, adj32)
+    n = len(rep)
+    inner = sum(int(c) * (int(c) - 1) // 2 * int(d) * (int(d) - 1) // 2 for c, d in zip(w, deg[rep]))
+    sub_st = np.cumsum(np.r_[0, deg[rep]], dtype=np.int32)
+    sub_adj = _spans(st, adj32, rep)
+    members = np.argsort(cls, kind="stable")
+    last = members[:n_free - w.sum()]
+    groups = np.cumsum(np.r_[0, w]), members[len(last):]
     log = dict(spent=0, log=[], lanes=None, walks=None) if books is not None else None
     if n >= 2:
         c = _OcmOrder(n, int(n_fixed), sub_st, sub_adj, w, n_free, st32, adj32, groups, last, inner,
@@ -176,7 +173,7 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int 
         _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, books=log)
         crossings, order = c.result
     else:
-        order = np.array([v for g in groups for v in g] + last, dtype=np.int64)
+        order = np.concatenate([groups[1], last])
         crossings = int(_lib.pfa_ocm_count(n_free, int(n_fixed), st32, adj32, np.ascontiguousarray(order, dtype=np.int32)))
         if sorted(order.tolist()) != list(range(n_free)) or crossings != inner:
             raise RuntimeError(f"the order has {crossings} crossings, its groups {inner}")
@@ -222,7 +219,7 @@ class _OcmOrder(_Order):
         return OCM_RENEW, lambda: self.walk(k, int(self.rngs[k].integers(2**63))), _lib.pfa_ocm_free, self.unit
 
     def full(self, x):   # the free vertices in sequence: each group's in turn, then those without edges
-        return np.array([v for i in np.asarray(x) for v in self.groups[i]] + self.last, dtype=np.int64)
+        return np.concatenate([_spans(*self.groups, np.asarray(x)), self.last])
 
     def check(self, x, e):   # the crossings recounted on the whole graph: the search's best and the groups' own
         order = self.full(x)

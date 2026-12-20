@@ -48,6 +48,7 @@
 //   decision.c             fixed-target feasibility walks, their incumbents and target changes
 //   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh()
 //   fw.c                   failure weights with NuMVC's forgetting (cover and Max-SAT hard clauses)
+//   reduction.c            graph reductions to a fixed point and reverse reconstruction
 //   cover.c                minimum vertex cover: two-stage exchange with edge weights, pfa_cover_*()
 //   arw.c                  vertex cover: Andrade-Resende-Werneck iterated local search, pfa_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, pfa_region_*()
@@ -263,6 +264,7 @@ uint64_t pfa_route_tries(void) { return route_tries; }
 #include "colour.c"
 #include "colour_loop.c"
 #include "decision.c"
+#include "reduction.c"
 #include "cover.c"
 #include "arw.c"
 #include "cover_region.c"

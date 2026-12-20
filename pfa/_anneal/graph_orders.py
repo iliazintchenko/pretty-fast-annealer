@@ -6,6 +6,7 @@ import numpy as np
 
 from .bindings import _lib
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
+from .reduction import _kernel_index, _lift_vertices, _spans
 from .run import _Order, _Subset, _planned, _run
 
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
@@ -309,7 +310,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     limit = cpu_limit   # the whole graph's walk's: less the lifted forest's check's CPU (the final check costs as much)
     if out.any():   # the kernel's walk, its forest lifted: each piece taken out built alone, under its deepest neighbour
         keep, rid = np.flatnonzero(~out), np.flatnonzero(out)
-        loc = np.empty(n, dtype=np.int64); loc[keep] = np.arange(len(keep)); loc[rid] = np.arange(len(rid))
+        loc = _kernel_index(n, keep); loc[rid] = np.arange(len(rid))
         _, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
                           cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (1 + TD_LIFT) * (time.process_time() - t0))
                           if cpu_limit > 0 else 0.0)
@@ -322,8 +323,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)
         px = np.empty(len(rid), dtype=np.int32); _lib.pfa_tdp_best(h, px); _lib.pfa_tdp_free(h)
         deg = np.diff(off)[rid]   # each piece's root hangs under its deepest kernel neighbour, the first in rid's lists
-        at = np.repeat(off[rid] - np.cumsum(deg) + deg, deg) + np.arange(int(deg.sum()))
-        u = adj[at].astype(np.int64)
+        u = _spans(off, adj, rid).astype(np.int64)
         r, lu = _td_levels(px)[1][np.repeat(np.arange(len(rid)), deg)], lev[u]
         o = np.lexsort((-lu, r))   # by root, deepest first, then in list order
         o = o[lu[o] > 0]
@@ -419,47 +419,54 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     books, a dict when given, gets "spent", "log" ((work, size) at each fall), "lanes", "walks" (closings tried and made,
     work per walk), "reduced" (vertices and arcs left for the search) and "forced" (vertices put in the set by reductions).
     """
-    t0 = _entry_t0()   # the setup counts against cpu_limit
-    A = np.asarray(arcs)
+    return _feedback(n, arcs, num_steps, seed, cpu_limit, target, books, directed=True)
+
+
+def _feedback(n, edges, num_steps, seed, cpu_limit, target, books, directed):
+    """The mark vector is the complete lift. Replace each live mark with its kernel decision."""
+    t0 = _entry_t0()
+    kind = "arc" if directed else "edge"
+    A = np.asarray(edges)
     if A.size == 0:
         A = np.zeros((0, 2), dtype=np.int64)
     if A.ndim != 2 or A.shape[1] != 2 or A.dtype.kind not in "iu":
-        raise ValueError("arcs must be an m x 2 integer array")
+        raise ValueError(f"{kind}s must be an m x 2 integer array")
     n = int(n)
-    if n < 1 or n >= 2**30 or len(A) >= 2**31 or (len(A) and (A.min() < 0 or A.max() >= n)):
-        raise ValueError("n must be in 1 .. 2^30 - 1 and every arc's ends in 0 .. n - 1")
+    if n < 1 or n >= 2**30 or len(A) >= (2**31 if directed else 2**30) or (len(A) and (A.min() < 0 or A.max() >= n)):
+        raise ValueError(f"n must be in 1 .. 2^30 - 1 and every {kind}'s ends in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    src = np.ascontiguousarray(A[:, 0], dtype=np.int32)
-    dst = np.ascontiguousarray(A[:, 1], dtype=np.int32)
+    src, dst = np.ascontiguousarray(A[:, 0], dtype=np.int32), np.ascontiguousarray(A[:, 1], dtype=np.int32)
     m = len(A)
-    c = time.process_time()
-    o_off, o_adj = _csr(n, src.astype(np.int64), dst)   # the check's CSR, first: 5x its CPU is left for what follows the reductions
-    end = max(t0, t0 + cpu_limit - 5 * (time.process_time() - c)) if cpu_limit > 0 else 0.0
     mark = np.empty(n, dtype=np.int32)
     rs, rd = np.empty(max(m, 1), dtype=np.int32), np.empty(max(m, 1), dtype=np.int32)
-    k = int(_lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, end, mark, rs, rd))
-    forced = np.flatnonzero(mark == 1)
+    if directed:
+        c = time.process_time()
+        o_off, o_adj = _csr(n, src.astype(np.int64), dst)   # reserve five times its CPU after the reductions
+        end = max(t0, t0 + cpu_limit - 5 * (time.process_time() - c)) if cpu_limit > 0 else 0.0
+        k = _lib.pfa_dfvs_reduce(n, m, src, dst, DFVS_CORE, DFVS_DOME, end, mark, rs, rd)
+    else:
+        k = _lib.pfa_fvs_reduce(n, m, src, dst, mark, rs, rd)
+    forced = int(np.count_nonzero(mark == 1))
     keep = np.flatnonzero(mark == 2)
+    N = len(keep)
     log = dict(spent=0, log=[], lanes=None, walks=[]) if books is not None else None
-    chosen = forced
-    if keep.size:
-        N = keep.size
-        idx = np.full(n, -1, dtype=np.int64)
-        idx[keep] = np.arange(N)
+    if N:
+        idx = _kernel_index(n, keep)
         u, v = idx[rs[:k]], idx[rd[:k]]
-        off, adj = _csr(N, u, v)
-        ioff, iadj = _csr(N, v, u)
-        x = _run(subset=N, cost=_DfvsSubset(N, off, adj, ioff, iadj, t0), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
-                 target=None if target is None else float(max(0, int(target) - forced.size)), books=log)
-        chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
-    removed = np.zeros(n, dtype=np.int32)
-    removed[chosen] = 1
-    if not _lib.pfa_dfvs_acyclic(n, o_off, o_adj, removed):
+        if directed:
+            cost = _DfvsSubset(N, *_csr(N, u, v), *_csr(N, v, u), t0)
+        else:
+            cost = _FvsSubset(N, *_csr(N, np.concatenate([u, v]), np.concatenate([v, u])))
+        x = _run(subset=N, cost=cost, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+                 target=None if target is None else float(max(0, int(target) - forced)), books=log)
+        _lift_vertices(mark, keep, x)
+    if not (_lib.pfa_dfvs_acyclic(n, o_off, o_adj, mark) if directed else _lib.pfa_fvs_forest(n, m, src, dst, mark)):
         raise RuntimeError("the set found leaves a cycle")
     if books is not None:
-        books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
-                     walks=log["walks"], reduced=(int(keep.size), k), forced=int(forced.size))
-    return int(chosen.size), chosen.astype(np.int64)
+        books.update(spent=log["spent"], log=[(w, c + forced) for w, c in log["log"]], lanes=log.get("lanes"),
+                     walks=log["walks"], reduced=(N, k), forced=forced)
+    chosen = np.flatnonzero(mark)
+    return len(chosen), chosen.astype(np.int64, copy=False)
 
 
 class _DfvsSubset(_Subset):
@@ -759,42 +766,7 @@ def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     restarts, work, decimations per walk), "reduced" (vertices and edges left for the search) and "forced" (vertices put
     in the set by reductions).
     """
-    A = np.asarray(edges)
-    if A.size == 0:
-        A = np.zeros((0, 2), dtype=np.int64)
-    if A.ndim != 2 or A.shape[1] != 2 or A.dtype.kind not in "iu":
-        raise ValueError("edges must be an m x 2 integer array")
-    n = int(n)
-    if n < 1 or n >= 2**30 or len(A) >= 2**30 or (len(A) and (A.min() < 0 or A.max() >= n)):
-        raise ValueError("n must be in 1 .. 2^30 - 1 and every edge's ends in 0 .. n - 1")
-    _check_budget(num_steps, seed, cpu_limit)
-    eu = np.ascontiguousarray(A[:, 0], dtype=np.int32)
-    ev = np.ascontiguousarray(A[:, 1], dtype=np.int32)
-    m = len(A)
-    mark = np.empty(n, dtype=np.int32)
-    ru, rv = np.empty(max(m, 1), dtype=np.int32), np.empty(max(m, 1), dtype=np.int32)
-    k = int(_lib.pfa_fvs_reduce(n, m, eu, ev, mark, ru, rv))
-    forced = np.flatnonzero(mark == 1)
-    keep = np.flatnonzero(mark == 2)
-    log = dict(spent=0, log=[], lanes=None, walks=[]) if books is not None else None
-    chosen = forced
-    if keep.size:
-        N = keep.size
-        idx = np.full(n, -1, dtype=np.int64)
-        idx[keep] = np.arange(N)
-        u, v = idx[ru[:k]], idx[rv[:k]]
-        off, adj = _csr(N, np.concatenate([u, v]), np.concatenate([v, u]))
-        x = _run(subset=N, cost=_FvsSubset(N, off, adj), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
-                 target=None if target is None else float(max(0, int(target) - forced.size)), books=log)
-        chosen = np.sort(np.concatenate([forced, keep[x == 1]]))
-    removed = np.zeros(n, dtype=np.int32)
-    removed[chosen] = 1
-    if not _lib.pfa_fvs_forest(n, m, eu, ev, removed):
-        raise RuntimeError("the set found leaves a cycle")
-    if books is not None:
-        books.update(spent=log["spent"], log=[(w, c + forced.size) for w, c in log["log"]], lanes=log.get("lanes"),
-                     walks=log["walks"], reduced=(int(keep.size), k), forced=int(forced.size))
-    return int(chosen.size), chosen.astype(np.int64)
+    return _feedback(n, edges, num_steps, seed, cpu_limit, target, books, directed=False)
 
 
 class _FvsSubset(_Subset):
