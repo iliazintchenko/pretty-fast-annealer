@@ -402,6 +402,30 @@ static double ang_of(const GSet *G, int r, const double *x, const double *y, int
     for (int q = 0; q < G->len[r]; q++) { cx += x[G->seq[G->start[r] + q]]; cy += y[G->seq[G->start[r] + q]]; }
     return atan2(cy / G->len[r] - y[nc], cx / G->len[r] - x[nc]);
 }
+static void route_angles(const GSet *G, const double *x, const double *y, int nc, int *ord, double *ang) {
+    for (int r = 0; r < G->nr; r++) {
+        ang[r] = ang_of(G, r, x, y, nc);
+        int j = r;
+        while (j && ang[ord[j - 1]] > ang[r]) { ord[j] = ord[j - 1]; j--; }
+        ord[j] = r;
+    }
+}
+
+// HGS-CVRP's giant tour: neighbouring routes stay together across a cut, irrespective of the vehicle slots.
+static void route_sweep(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, int *out) {
+    GSet G;
+    gf_read(&G, nc, m, x, y, round_mode, dist, t, NULL, 0);
+    double *ang = malloc(sizeof(double) * G.nr);
+    route_angles(&G, x, y, nc, G.rof, ang);
+    for (int j = 0; j < G.nr; j++) {
+        const int r = G.rof[j];
+        memcpy(out, G.seq + G.start[r], sizeof(int) * G.len[r]);
+        out += G.len[r];
+    }
+    free(ang);
+    gf_free(&G);
+}
+
 static void route_srex(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b,
                        int *child, uint64_t *rng, const double *tw, double mu) {
     GSet A, B;
@@ -409,10 +433,8 @@ static void route_srex(int nc, int m, const double *x, const double *y, int roun
     const int lo = A.nr < B.nr ? A.nr : B.nr;
     int *oa = malloc(sizeof(int) * (A.nr + B.nr)), *ob = oa + A.nr;
     double *aa = malloc(sizeof(double) * (A.nr + B.nr)), *ab = aa + A.nr;
-    for (int r = 0; r < A.nr; r++) { aa[r] = ang_of(&A, r, x, y, nc); oa[r] = r; }
-    for (int r = 0; r < B.nr; r++) { ab[r] = ang_of(&B, r, x, y, nc); ob[r] = r; }
-    for (int i = 1; i < A.nr; i++) for (int j = i; j > 0 && aa[oa[j]] < aa[oa[j - 1]]; j--) { int t = oa[j]; oa[j] = oa[j - 1]; oa[j - 1] = t; }
-    for (int i = 1; i < B.nr; i++) for (int j = i; j > 0 && ab[ob[j]] < ab[ob[j - 1]]; j--) { int t = ob[j]; ob[j] = ob[j - 1]; ob[j - 1] = t; }
+    route_angles(&A, x, y, nc, oa, aa);
+    route_angles(&B, x, y, nc, ob, ab);
     const int k = 1 + rng_mod(rng, lo / 2 > 1 ? lo / 2 : 1);
     const int sa = rng_mod(rng, A.nr);
     int sb = 0;
@@ -560,6 +582,16 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         if (el) { if (j2 >= 0 && j2 < PT && PCOST(j2) < PCOST(j)) j = j2; j2 = -1; }   // the better parent, alone
         if (el) route_elim(nc, m, x, y, round_mode, dist, PMEM(j), t, &rng, tw, mu, demand, Q, lam);
         else if (rx) route_srex(nc, m, x, y, round_mode, dist, PMEM(j), PMEM(j2), t, &rng, tw, mu);
+        else if (crossed && !tw && !md && !arcs && filled == PT) {
+            // Once the pool is full, preserve sectors by crossing two sweeps at the same circular cut.
+            route_sweep(nc, m, x, y, round_mode, dist, PMEM(j), order);
+            route_sweep(nc, m, x, y, round_mode, dist, PMEM(j2), child);
+            const int i = rng_mod(&rng, nc), end = (i + 1 + rng_mod(&rng, nc - 1)) % nc;
+            memset(taken, 0, nc);
+            for (int q = i; q != end; q = (q + 1) % nc) taken[order[q]] = 1;
+            for (int q = end, pos = end; pos != i; q = (q + 1) % nc)
+                if (!taken[child[q]]) { order[pos] = child[q]; pos = (pos + 1) % nc; }
+        }
         else if (crossed) pool_ox(nc, m, PMEM(j), PMEM(j2), order, &rng, taken);
         else pfa_route_walk(nc, x, y, K, nn, j >= 0 ? bn : NULL, share, rng_next(&rng), order);
 #undef PMEM

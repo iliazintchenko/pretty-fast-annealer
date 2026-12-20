@@ -115,6 +115,8 @@
 #define route_elim RS_(route_elim)
 #define route_gfold RS_(route_gfold)
 #define route_srex RS_(route_srex)
+#define route_angles RS_(route_angles)
+#define route_sweep RS_(route_sweep)
 #define rx_reinsert RS_(rx_reinsert)
 #define sg_add RS_(sg_add)
 #define sg_c RS_(sg_c)
