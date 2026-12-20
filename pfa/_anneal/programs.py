@@ -1174,15 +1174,21 @@ class _Binary:
         lo = np.append(np.where(self.sense == 0, -np.inf, self.rhs), -np.inf)
         hi = np.append(np.where(self.sense == 1, np.inf, self.rhs), np.inf)
         whole = bool(np.all(self.cost == np.floor(self.cost)))
-        best, work, x = ctypes.c_double(), ctypes.c_uint64(), np.zeros(self.n)
+        best, work, x = ctypes.c_double(), ctypes.c_uint64(), np.full(self.n, -1.0)
         done = _lib.pfa_tree01(self.n, self.m, rb, np.ascontiguousarray(rc[o], dtype=np.int32), np.ascontiguousarray(rv[o]), lo, hi,
                                self.cost, 1.0 if whole else BINARY_TREE_DELTA, max(1, budget), cpu_end, ctypes.byref(best), x, ctypes.byref(work)) == 2
-        if best.value == np.inf:
+        if x[0] < 0:   # even a valid integer objective may overflow double
             return done, None, work.value
         x = np.rint(x).astype(np.int64)
-        self.check(x)
-        cost = self.cost @ x
-        return done, (int(cost) if whole else float(cost), x), work.value
+        self.check(x, tree=True)
+        if whole:
+            cost = sum(map(int, self.cost[x != 0]))
+        elif np.max(np.abs(self.cost)) >= 1e-6 * 2**52 / self.n**2:   # summation error can exceed the tolerance
+            from fractions import Fraction
+            cost = float(sum(map(Fraction, self.cost[x != 0])))
+        else:
+            cost = float(self.cost @ x)
+        return done, (cost, x), work.value
 
     def merged(self):
         """the LP tree's rows: on a 0-1 program, each implication row (two terms a x_c - a x_p, "<=" 0, or its negation)
@@ -1374,7 +1380,7 @@ class _Binary:
         whole = self.qwhole and np.all(self.cost == np.floor(self.cost))
         return (int(best) if whole else best), np.rint(x).astype(np.int64), bound, info
 
-    def check(self, x):
+    def check(self, x, *, tree=False):
         """every bound and every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
         out = np.flatnonzero((x < self.lo - 1e-6) | (x > self.up + 1e-6))
         if len(out):
@@ -1383,5 +1389,11 @@ class _Binary:
             return
         a = np.add.reduceat(self.rv * x[self.rc], self.rb[:-1]) - self.rhs   # every row has two terms or more
         bad = np.flatnonzero(((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0)))
-        if len(bad):
-            raise RuntimeError(f"row {bad[0]} is violated by {a[bad[0]]:g} at the best point")
+        for r in bad:
+            if tree:   # cancellation in the reduction can reject a point checked exactly by tree01
+                from fractions import Fraction
+                s = slice(self.rb[r], self.rb[r + 1])
+                gap = sum(map(Fraction, self.rv[s][x[self.rc[s]] != 0])) - Fraction(self.rhs[r])
+                if (self.sense[r] == 1 or gap <= 1e-6) and (self.sense[r] == 0 or gap >= -1e-6):
+                    continue
+            raise RuntimeError(f"row {r} is violated by {a[r]:g} at the best point")
