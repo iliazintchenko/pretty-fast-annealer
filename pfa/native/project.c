@@ -559,6 +559,110 @@ static int pj_pack(PjGA *g, const int *start, int size, int *list) {
     return 1;
 }
 
+// For small profiles, keep one byte per resource. Bias each byte so bit 7 flags
+// overload. Even adding the largest request to a feasible profile cannot carry.
+#define PJ_OVER UINT64_C(0x8080808080808080)
+#define PJ_NODES 40
+typedef struct {
+    uint64_t empty, req[256], *fixed, *use;
+    int top, m, jobs[256], weight[256], priority[256], nodes;
+} PjRepair;
+
+// Propagate both ends of the start windows to a fixed point. Even an unplaced
+// activity consumes its requests throughout [latest start, earliest finish).
+// A conflict outside this compulsory part can rule out a whole range of starts.
+static int pj_place(PjP *p, PjRepair *r, int *lo) {
+    if (!r->nodes || pj_late(p)) return 0;
+    r->nodes--;
+    int n = p->n, *hi = lo + n, pick, changed;
+    uint64_t *u = r->use;
+    do {
+        changed = 0;
+        for (int j = 0; j < r->m; j++) {
+            int a = r->jobs[j];
+            for (int e = p->ps[a]; e < p->ps[a + 1]; e++) {
+                int b = p->pl[e], t = lo[b] + p->dur[b];
+                if (t > lo[a]) lo[a] = t;
+            }
+            p->work += 1 + p->ps[a + 1] - p->ps[a];
+            if (lo[a] > hi[a]) return 0;
+        }
+        for (int j = r->m - 1; j >= 0; j--) {
+            int a = r->jobs[j], t = hi[a] + p->dur[a];
+            for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (hi[p->sl[e]] < t) t = hi[p->sl[e]];
+            p->work += 1 + p->ss[a + 1] - p->ss[a];
+            hi[a] = t - p->dur[a];
+            if (hi[a] < lo[a]) return 0;
+        }
+        memcpy(u, r->fixed, sizeof(*u) * r->top);
+        p->work += r->top;
+        for (int j = 0; j < r->m; j++) {
+            int a = r->jobs[j], end = lo[a] + p->dur[a];
+            for (int t = hi[a]; t < end; t++) {
+                p->work++;
+                if ((u[t] += r->req[a]) & PJ_OVER) return 0;
+            }
+        }
+        pick = -1;
+        for (int j = 0; j < r->m; j++) {
+            int a = r->jobs[j], l = lo[a], h = hi[a], d = p->dur[a];
+            if (l == h) continue;
+            for (int t = (l + d < h ? l + d : h) - 1; t >= l; t--) {
+                p->work++;
+                if ((u[t] + r->req[a]) & PJ_OVER) { lo[a] = t + 1; changed = 1; break; }
+            }
+            for (int t = l + d > h ? l + d : h; t < h + d; t++) {
+                p->work++;
+                if ((u[t] + r->req[a]) & PJ_OVER) { hi[a] = t - d; changed = 1; break; }
+            }
+            if (lo[a] > hi[a]) return 0;
+            if (!changed && (pick < 0 || (long)r->priority[a] * (1 + hi[pick] - lo[pick]) >
+                                         (long)r->priority[pick] * (1 + h - l))) pick = a;
+        }
+    } while (changed && !pj_late(p));
+    if (changed) return 0;
+    if (pick < 0) return 1;
+    // High demand per possible start first. Alternate ends to leave room in the middle.
+    int l = lo[pick], h = hi[pick], late = pj_below(p, 2), *next = hi + n;
+    while (l <= h && r->nodes && !pj_late(p)) {
+        memcpy(next, lo, sizeof(int) * 2 * n);
+        next[pick] = next[n + pick] = late ? h-- : l++;
+        p->work += 2 * n;
+        if (pj_place(p, r, next)) { memcpy(lo, next, sizeof(int) * n); return 1; }
+        late = !late;
+    }
+    return 0;
+}
+
+// Join the left and right justifications at a random time, sometimes removing
+// one time unit there. Release nearby activities and a few more elsewhere so
+// that a change of packing can also move work across the join.
+static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo, int *list) {
+    PjP *p = &g->p; int n = p->n, *hi = lo + n, end = s[n - 1], first = p->dur[0];
+    int cut = end > first && !pj_below(p, 3), t = first + pj_below(p, end - first + 1 - cut);
+    int width = pj_below(p, 1 + 2 * (p->H / n)), out = pj_below(p, 8);
+    r->top = end - cut; r->m = 0; r->nodes = PJ_NODES;
+    for (int i = 0; i < r->top; i++) r->fixed[i] = r->empty;
+    lo[0] = hi[0] = 0;
+    lo[n - 1] = hi[n - 1] = r->top;
+    p->work += n + r->top;
+    for (int a = 1; a < n - 1; a++) {
+        int d = p->dur[a], early = s[a] + d <= t - width;
+        if ((early || s[a] - t >= width + cut) && pj_below(p, 100) >= out)
+            lo[a] = hi[a] = early ? s[a] : right[a] - cut;
+        else {
+            r->jobs[r->m++] = a; lo[a] = first; hi[a] = r->top - d;
+            r->priority[a] = (10 + r->weight[a]) * (3 + pj_below(p, 10));
+            continue;
+        }
+        for (int i = lo[a]; i < lo[a] + d; i++) r->fixed[i] += r->req[a];
+        p->work += d;
+    }
+    if (!pj_place(p, r, lo)) return 0;
+    pj_start_order(g, lo, list);
+    return 1;
+}
+
 // Finish the last slice from the best list across lanes. One count per attempted block,
 // including a failed repair, plus each backward pass, mutation decode and justification.
 int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list) {
@@ -566,14 +670,31 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
     long cap = p->count + count, tabu[24] = {0};
     int *cur = malloc(5L * n * sizeof(int)), *ch = cur + n, *mut = ch + n, *saved = mut + n, *right = saved + n;
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
-    g->weight = calloc(n, sizeof(double));
-    for (int k = 0; k < K; k++) {   // price each unit by the resource's total work per unit of capacity
-        double w = 0;
-        for (int a = 0; a < n; a++) w += (double)p->dur[a] * p->req[(long)a * K + k] / p->cap[k];
-        for (int a = 0; a < n; a++) g->weight[a] += w * p->req[(long)a * K + k] / p->cap[k];
+    int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
+    PjRepair r = {0};
+    int *bounds = NULL, compact = n <= 256 && K <= 8 && best > 0;
+    for (int k = 0; k < K; k++) if (p->cap[k] >= 128) compact = 0;
+    g->weight = NULL;
+    if (compact) {
+        r.fixed = malloc(2L * best * sizeof(uint64_t)); r.use = r.fixed + best;
+        bounds = malloc(PJ_NODES * 2 * n * sizeof(int));
+        for (int k = 0; k < K; k++) {
+            r.empty |= (uint64_t)(127 - p->cap[k]) << (8 * k);
+            for (int a = 0; a < n; a++) {
+                int v = p->req[a * K + k];
+                r.req[a] |= (uint64_t)v << (8 * k);
+                r.weight[a] += 100 * v / p->cap[k];
+            }
+        }
+    } else {
+        g->weight = calloc(n, sizeof(double));
+        for (int k = 0; k < K; k++) {   // price each unit by the resource's total work per unit of capacity
+            double w = 0;
+            for (int a = 0; a < n; a++) w += (double)p->dur[a] * p->req[(long)a * K + k] / p->cap[k];
+            for (int a = 0; a < n; a++) g->weight[a] += w * p->req[(long)a * K + k] / p->cap[k];
+        }
     }
     p->work += 2L * n * K;
-    int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
     int size = 2 + n / 12, tries = 0, valid = 0, stall = 0, accepted = 0, fresh = 1;
     int limit = n - 2 < 24 ? n - 2 : 24;
     while (p->count < cap && best > target && !pj_late(p)) {
@@ -584,6 +705,16 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
             for (int a = 0; a < n; a++) right[a] = best - right[a];
             fresh = 0;
             if (p->count >= cap) break;
+        }
+        if (bounds) {
+            // Charge failed placements too, and reserve the final serial pass on success.
+            p->count++;
+            if (!pj_join(g, &r, cur, right, bounds, ch) || p->count == cap) continue;
+            int v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+            if (v > best || !memcmp(cur, g->st, sizeof(int) * n)) continue;
+            if (v < best) { best = v; memcpy(list, ch, sizeof(int) * n); }
+            memcpy(cur, g->st, sizeof(int) * n); fresh = 1;
+            continue;
         }
         if (size > limit) size = limit;
         int m = 1 + size / 2 + pj_below(p, size);
@@ -618,7 +749,7 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
         memcpy(cur, g->st, n * sizeof(int)); fresh = 1;
         tabu[accepted++ % 24] = sum;
     }
-    free(g->weight); free(cur);
+    free(bounds); free(r.fixed); free(g->weight); free(cur);
     return best;
 }
 

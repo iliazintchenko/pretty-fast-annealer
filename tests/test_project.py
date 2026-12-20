@@ -105,6 +105,23 @@ for budget in (*range(1, 32), 5001, 20_000, 20_001):
     assert m == 8 and psplib.check(*fork, Q.starts(y)) == m
     assert info["schedules"] == budget == 1 + sum(ln["schedules"] for ln in info["lanes"])
 
+# The last resource blocks the start of a long chain. Moving the short branch
+# past it reaches the bound, including a nonempty source and sink and a zero-time join.
+req8 = np.zeros((6, 8), dtype=int)
+req8[1, 7], req8[2, 7] = 127, 1
+branches = ([1, 3, 1, 6, 0, 2], req8, [127] * 8, [[1, 2], [4], [3], [4], [5], []])
+B = anneal._Project(*branches)
+h = L.pfa_project_new(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, B.ss, B.sl, 7, 2, 0., 0, 0., 0., 0.,
+                      None, None, None, None, None, 0, None, None, None, None)
+try:
+    order, start = np.arange(B.n, dtype=np.int32), np.empty(B.n, dtype=np.int32)
+    assert L.pfa_project_blocks(h, 100, 7, B.cp, order) == B.cp == 10
+    assert 2 < L.pfa_project_count(h) <= 100
+    assert L.pfa_project_decode(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, None, None, None, order, start, None) == B.cp
+    assert psplib.check(*branches, start) == B.cp
+finally:
+    L.pfa_project_free(h)
+
 # activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)
 pi = rng.permutation(n)                   # activity a is called pi[a]

@@ -394,9 +394,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     first's, at most PROJECT_MAXPOP and PROJECT_POP per PROJECT_FIT schedules of a lane's share (1 / the loop's 16 lane
     slots) of those left (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import): a budget of
     16 PROJECT_FIT schedules or less keeps the first population size in every lane.
-    With at least 200 schedules per population member, a final search from the best list reschedules
-    blocks in time windows or packs them by resource use
-    (Goncharov's GANS). The larger the initial list's gap to the critical path, the larger this search's share.
+    With at least 200 schedules per population member, a final search from the best list joins left-
+    and right-justified schedules at a random time, propagating precedence and compulsory resource use.
+    For larger projects or resource profiles it reschedules blocks in time windows or packs them by
+    resource use (Goncharov's GANS).
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
@@ -749,7 +750,10 @@ class _Project:
         # Fit the population to the whole budget. Reserve part of the last slice for the best across lanes.
         blocks = 0
         if alt is None and modes is None and lag is None and n >= 4 and mk0 > self.cp and num_steps >= 200 * pop:
-            blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
+            if n <= 256 and self.K <= 8 and self.cap.max() < 128:
+                blocks = min(75_000, 3 * num_steps // 10)
+            else:
+                blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
