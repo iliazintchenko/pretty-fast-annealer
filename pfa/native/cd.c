@@ -159,9 +159,7 @@ static void cd_bumpclause(CD *S, uint32_t *h) {
 }
 
 // ---- assignment -------------------------------------------------------------------------------------------------
-// Prefetch along the trail: a literal's list header when it is enqueued, its list when the literal before it on the
-// trail is taken, a blocker's value CD_AHEAD watches before its watch is read. Nothing read or counted changes.
-#define CD_AHEAD 4
+// Prefetch a list header at enqueue and the list itself one step ahead on the trail.
 #define CD_FETCH(a) __builtin_prefetch((a), 0, 1)
 static inline void cd_enqueue(CD *S, int32_t p, uint32_t from, int lv) {
     S->val[p] = 1; S->val[p ^ 1] = 0;
@@ -280,63 +278,84 @@ static uint32_t cd_settle(CD *S) {
     }
 }
 
-// Unit propagation of the trail from qhead. Returns the clause found false, CD_NONE if none. An implied literal's
-// level is the highest among the false literals of its clause: the current one when the literal propagated is of the
-// current level, else found by reading them.
-static uint32_t cd_propagate(CD *S) {
+// Each two-bit field holds one literal's value. Its first set bit identifies the first non-false literal
+// in clause order, with four independent loads per test. A partial scan reads only up to its stop.
+static inline uint32_t cd_replacement(const uint8_t *val, const int32_t *l, uint32_t stop) {
+    uint32_t k = 2;
+    for (; k + 4 <= stop; k += 4) {
+        unsigned mask = val[l[k]] | (val[l[k + 1]] << 2) | (val[l[k + 2]] << 4) | (val[l[k + 3]] << 6);
+        if (mask) return k + (__builtin_ctz(mask) >> 1);
+    }
+    while (k < stop && !val[l[k]]) k++;
+    return k;
+}
+
+// Visit the clauses watching the now false literal np. Specialize the loop so a list known to fit
+// incurs one clock update. Only a list that can exhaust the budget needs the individual charges.
+static inline __attribute__((always_inline)) uint32_t cd_visit(CD *S, int32_t p, int limited) {
     uint8_t *val = S->val; uint32_t confl = CD_NONE;
-    while (S->qhead < S->ntrail) {
-        CD_WORK(S, PROP, 1);
-        int32_t p = S->trail[S->qhead++], np = p ^ 1; int pl = S->level[p >> 1];
-        CDWatch *ws = cd_ws(&S->W[p]), *i = ws, *j = ws, *end = ws + S->W[p].n;
-        S->props++;
-        if (S->qhead < S->ntrail) CD_FETCH(cd_ws(&S->W[S->trail[S->qhead]]));
-        while (i < end) {
-            if (i + CD_AHEAD < end) {
-                CD_FETCH(&val[i[CD_AHEAD].blk]);
-            }
-            CD_WORK(S, WATCH, 1);
-            CDWatch w = *i++;
-            uint8_t bv = val[w.blk];
-            if (bv == 1) { *j++ = w; continue; }
-            if (w.c & CD_BIN) {
-                *j++ = w;
-                if (bv == 0) { confl = w.c ^ CD_BIN; break; }
-                cd_enqueue(S, w.blk, w.c ^ CD_BIN, pl);
-                continue;
-            }
-            CD_WORK(S, CLAUSE, 1);
-            uint32_t *h = S->arena + w.c, size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
-            if (l[0] == np) { l[0] = l[1]; l[1] = np; }   // the false literal second
-            int32_t first = l[0]; uint32_t k;
-            w.blk = first;
-            if (val[first] == 1) { *j++ = w; continue; }
-            uint32_t stop = size;
-            if (S->clock && S->clock->limit.end - S->clock->work < size)
-                stop = S->clock->limit.end - S->clock->work;
-            for (k = 2; k < stop; k++)
-                if (val[l[k]] != 0) break;
+    uint64_t cost = 0;
+    int32_t np = p ^ 1; int pl = S->level[p >> 1];
+    CDWatch *ws = cd_ws(&S->W[p]), *i = ws, *j = ws, *end = ws + S->W[p].n;
+    while (i < end) {
+        if (limited) CD_WORK(S, WATCH, 1);
+        CDWatch w = *i++;
+        uint8_t bv = val[w.blk];
+        if (bv == 1) { *j++ = w; continue; }
+        if (w.c & CD_BIN) {
+            *j++ = w;
+            if (bv == 0) { confl = w.c ^ CD_BIN; break; }
+            cd_enqueue(S, w.blk, w.c ^ CD_BIN, pl);
+            continue;
+        }
+        if (limited) CD_WORK(S, CLAUSE, 1); else cost += CD_W_CLAUSE;
+        uint32_t *h = S->arena + w.c, size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
+        int32_t first = l[0] ^ l[1] ^ np;   // exactly one watch is np
+        l[0] = first; l[1] = np;   // the false literal second
+        w.blk = first;
+        if (val[first] == 1) { *j++ = w; continue; }
+        uint32_t stop = size;
+        if (limited && S->clock->limit.end - S->clock->work < size)
+            stop = S->clock->limit.end - S->clock->work;
+        uint32_t k = cd_replacement(val, l, stop);
+        if (limited) {
             CD_WORK(S, LIT, k);
             if (k == stop && stop < size) CD_WORK(S, LIT, 1);
-            if (k < size) {   // another literal to watch
-                l[1] = l[k]; l[k] = np;
-                cd_watch(S, l[1] ^ 1, w.c, first);
-                continue;
-            }
-            *j++ = w;
-            if (val[first] == 0) { confl = w.c; break; }
-            int lv = pl;
-            if (pl < S->nlim)
-                for (k = 2; k < size; k++) { int u = S->level[l[k] >> 1]; if (u > lv) lv = u; }
-            cd_enqueue(S, first, w.c, lv);
+        } else cost += CD_W_LIT * k;
+        if (k < size) {   // another literal to watch
+            l[1] = l[k]; l[k] = np;
+            cd_watch(S, l[1] ^ 1, w.c, first);
+            continue;
         }
-        if (confl != CD_NONE) {
-            while (i < end) *j++ = *i++;
-            S->qhead = S->ntrail;
-        }
-        S->W[p].n = (uint32_t)(j - ws);
+        *j++ = w;
+        if (val[first] == 0) { confl = w.c; break; }
+        int lv = pl;   // the maximum level of the other literals, known when p is at the current level
+        if (pl < S->nlim)
+            for (k = 2; k < size; k++) { int u = S->level[l[k] >> 1]; if (u > lv) lv = u; }
+        cd_enqueue(S, first, w.c, lv);
     }
+    if (!limited) sat_charge(S->clock, &S->work, cost + CD_W_WATCH * (uint64_t)(i - ws));
+    if (confl != CD_NONE) {
+        while (i < end) *j++ = *i++;
+        S->qhead = S->ntrail;
+    }
+    S->W[p].n = (uint32_t)(j - ws);
     return confl;
+}
+// Unit propagation from qhead. Return the first false clause or CD_NONE.
+static uint32_t cd_propagate(CD *S) {
+    while (S->qhead < S->ntrail) {
+        CD_WORK(S, PROP, 1);
+        int32_t p = S->trail[S->qhead++];
+        S->props++;
+        if (S->qhead < S->ntrail) CD_FETCH(cd_ws(&S->W[S->trail[S->qhead]]));
+        // Each clause can occur only once in this list, so scanning the entire arena bounds the literal charges.
+        const uint64_t bound = (CD_W_WATCH + CD_W_CLAUSE) * (uint64_t)S->W[p].n + CD_W_LIT * S->na;
+        uint32_t confl = S->clock && S->clock->limit.end - S->clock->work < bound ?
+                         cd_visit(S, p, 1) : cd_visit(S, p, 0);
+        if (confl != CD_NONE) return confl;
+    }
+    return CD_NONE;
 }
 
 // ---- learning ---------------------------------------------------------------------------------------------------
