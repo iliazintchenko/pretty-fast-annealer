@@ -734,6 +734,7 @@ def _bind(pre, *entries):
             f.restype = r[0]
 
 
+_bind("choice", ("rows", [_I, _i32, _f64, _i32], None))
 # the walks of a class under the loop's lanes: new -> a handle; free, work, books (int64s out), best (the state out)
 _WALK = (("free", [_V]), ("work", [_V], _L), ("books", [_V, _i64]))
 # the permutation flow shop (flowshop.c), with or without blocking, makespan or flowtime: a walk of NEH, the insertion

@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .choice import _check_choices
 from .drive import _Move
 from .graphs import _KernelSubset
 from .loop import _check_budget, _clocked, _end, _entry_t0, _idle, _lp_tree, _report, _tree_move
@@ -139,31 +140,27 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     n = len(w)
     wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
-    if rotation:
-        _check_budget(num_steps, seed, cpu_limit)
-        pl = _bp2_grid(wi, hi, int(W), int(H), lb)
-        if pl is not None:
-            _bp2_check(pl, wi, hi, W, H, True)
-            if books is not None:
-                books.update(spent=0, log=[], walks=[], lanes=None)
-            _report(0, why="target")
-            return lb, pl
     ffr = -1.0 if rotation or n > BP2_SKY_N else BP2_FF
     if ffr >= 0:   # the items over half the bin in both sides, a bin each
         lb = max(lb, int(((2 * w > int(W)) & (2 * h > int(H))).sum()))
     c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb, ffr)
-    if ffr >= 0 and num_steps >= 20 * n * n and (not cpu_limit or cpu_limit >= 1):
+    exact = None
+    if rotation:
+        _check_budget(num_steps, seed, cpu_limit)
+        grid = _bp2_grid(wi, hi, int(W), int(H), lb)
+        if grid is not None:
+            exact = lb, grid
+    elif ffr >= 0 and num_steps >= 20 * n * n and (not cpu_limit or cpu_limit >= 1):
         _check_budget(num_steps, seed, cpu_limit)
         exact, c.setup = _bp2_columns(wi, hi, int(W), int(H), lb, int(num_steps) // 10, seed, cpu_limit / 10)
-        if exact is not None:
-            bins, pl = exact
-            _bp2_check(pl, wi.astype(np.int64), hi.astype(np.int64), int(W), int(H), False)
-            if books is not None:
-                books.update(spent=c.setup, log=[], walks=[], lanes=None)
-            _report(c.setup, why="target")
-            return bins, pl
-    _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
-    bins, pl = c.result
+    if exact is None:
+        _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
+        bins, pl = c.result
+    else:
+        bins, pl = exact
+        if books is not None:
+            books.update(spent=c.setup, log=[], walks=[], lanes=None)
+        _report(c.setup, why="target")
     _bp2_check(pl, w.astype(np.int64), h.astype(np.int64), int(W), int(H), bool(rotation))
     return bins, pl
 
@@ -218,8 +215,7 @@ def _bp2_join(h, e, x, left):
 
 def _bp2_check(pl, w, h, W, H, rotation):
     """every item inside its bin and no two items of a bin overlapping"""
-    if pl[:, 3].any() and not rotation:
-        raise RuntimeError("an item turned without rotation")
+    _check_choices(pl[:, 3], len(w), 1 + int(rotation))
     ww, hh = np.where(pl[:, 3] == 1, h, w), np.where(pl[:, 3] == 1, w, h)
     x0, y0, x1, y1 = pl[:, 1], pl[:, 2], pl[:, 1] + ww, pl[:, 2] + hh
     if (x0 < 0).any() or (y0 < 0).any() or (x1 > W).any() or (y1 > H).any():
@@ -227,7 +223,6 @@ def _bp2_check(pl, w, h, W, H, rotation):
     # a sweep over x per bin: the items an x crosses hold disjoint y intervals, kept sorted by their lower ends, so an
     # item entering overlaps one of them only if it overlaps the one below or above its lower end (an item leaving at
     # an x leaves before those entering there: touching sides do not overlap)
-    import bisect
     n = len(pl)
     ev = np.concatenate([np.stack([pl[:, 0], x1, np.zeros(n, dtype=np.int64), np.arange(n)], 1),
                          np.stack([pl[:, 0], x0, np.ones(n, dtype=np.int64), np.arange(n)], 1)])

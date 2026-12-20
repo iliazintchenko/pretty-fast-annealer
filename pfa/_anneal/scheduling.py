@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib, _native
+from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _LOOP_SLOTS, _Move
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
     _report, _within)
@@ -172,45 +173,33 @@ def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, boo
     in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
-    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
-    _check_seed(seed)
-    if len(jobs) < 1 or any(len(ops) < 1 for ops in jobs) or any(len(alt) < 1 for ops in jobs for alt in ops):
+    _check_budget(num_steps, seed, cpu_limit)
+    alt = [a for ops in jobs for a in ops]
+    if not alt or not all(map(len, jobs)) or not all(map(len, alt)):
         raise ValueError("every job needs an operation and every operation a machine")
-    m = 1 + max(int(k) for ops in jobs for alt in ops for k, _ in alt)
-    n = len(jobs)
-    jfirst = np.zeros(n + 1, dtype=np.int32)
-    for j, ops in enumerate(jobs):
-        jfirst[j + 1] = jfirst[j] + len(ops)
-    N = int(jfirst[-1])
-    pd = np.zeros(N * m, dtype=np.int32)
-    o = 0
-    for ops in jobs:
-        for alt in ops:
-            for k, p in alt:
-                if int(k) < 0 or int(p) <= 0 or int(p) != p or pd[o * m + int(k)]:
-                    raise ValueError("machines must be >= 0 and once per operation, durations positive integers")
-                pd[o * m + int(k)] = int(p)
-            o += 1
-    if pd.astype(np.int64).reshape(N, m).max(1).sum() >= 2**30:
+    n, N, m = len(jobs), len(alt), 1 + max(int(k) for row in alt for k, _ in row)
+    jfirst, pd = _offsets(jobs), np.zeros(N * m, dtype=np.int32)
+    for o, row in enumerate(alt):
+        for k, p in row:
+            if int(k) < 0 or int(p) <= 0 or int(p) != p or pd[o * m + int(k)]:
+                raise ValueError("machines must be >= 0 and once per operation, durations positive integers")
+            pd[o * m + int(k)] = int(p)
+    if pd.reshape(N, m).max(1).sum(dtype=np.int64) >= 2**30:
         raise ValueError("durations too large")
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
     pool, cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
     R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost)
-    rng = np.random.default_rng(seed)
     rl = _Relink()
     rl.cost = cost
-    rl.relink(R, n, rng, num_steps, cpu_limit, t0, books)
+    rl.relink(R, n, np.random.default_rng(seed), num_steps, cpu_limit, t0, books)
     i = int(np.argmin(cost))
-    state = pool[i * 2 * N:(i + 1) * 2 * N]
-    mk = _lib.pfa_fjsp_makespan(n, m, jfirst, pd, np.ascontiguousarray(state))
+    state = pool.reshape(P, 2 * N)[i]
+    _check_choices(state[:N], N, m)
+    mk = _lib.pfa_fjsp_makespan(n, m, jfirst, pd, state)
     assert mk == int(cost[i]), "the pool's makespan is not its state's"
-    job = np.repeat(np.arange(n), np.diff(jfirst))
-    orders, s = [], N
-    for k in range(m):
-        c = int((state[:N] == k).sum())
-        orders.append([(int(job[x]), int(x - jfirst[job[x]])) for x in state[s:s + c]])
-        s += c
-    return mk, orders
+    ops = [(j, i) for j, job in enumerate(jobs) for i in range(len(job))]
+    cuts = np.bincount(state[:N], minlength=m).cumsum()[:-1]
+    return mk, [[ops[o] for o in row] for row in np.split(state[N:], cuts)]
 
 OSP_CUTOFF = SHOP_CUTOFF   # the relink's long search's cutoff, iterations without a new best; the short one a 25th of it
 OSP_LCG = 2500             # instances of at most this many operations share every slice with the decision form,
@@ -529,52 +518,44 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     if any(len(d) == 0 or (d < 0).any() for d in D) or any((q < 0).any() for q in Q) or any((c < 0).any() for c in C) \
             or (cap <= 0).any() or (stk < 0).any():
         raise ValueError("every activity needs a mode; values must be non-negative, capacities positive")
-    least = np.array([c.min(axis=0) for c in C]).reshape(n, Kn)
-    keep = [np.flatnonzero((Q[a] <= cap).all(axis=1) & (C[a] + least.sum(axis=0) - least[a] <= stk).all(axis=1))
-            for a in range(n)]
-    if any(len(k) == 0 for k in keep):
-        a = next(a for a in range(n) if len(keep[a]) == 0)
+    least = np.array([c.min(axis=0) for c in C])
+    room = stk - least.sum(0) + least
+    keep = [np.flatnonzero((q <= cap).all(1) & (c <= r).all(1)) for q, c, r in zip(Q, C, room)]
+    if not all(map(len, keep)):
+        a = next(i for i, row in enumerate(keep) if not len(row))
         raise ValueError(f"activity {a} has no mode within the capacities and the stock: no schedule exists")
-    sc = np.maximum(stk, 1).astype(float)
-    m = [int(keep[a][np.argmin((C[a][keep[a]] / sc).sum(axis=1))]) for a in range(n)]
-    rng, use = np.random.default_rng(seed), sum(C[a][m[a]] for a in range(n)).astype(np.int64) if Kn else np.zeros(0)
-    A = np.array([a for a in range(n) for q in keep[a]]); M = np.array([q for a in range(n) for q in keep[a]])
-    CA, last = np.array([C[a][q] for a, q in zip(A, M)]).reshape(len(A), Kn), np.full(n, -6)
-    for it in range(50 * n):   # the walk: each step the change of least excess, an activity changed in the last 5 steps left
-        if not Kn or (use <= stk).all():
-            break
-        cur = np.array(m)[A]
-        ex = (np.maximum(use - np.array([C[a][q] for a, q in zip(A, cur)]).reshape(len(A), Kn) + CA - stk, 0) / sc).sum(axis=1)
-        ex[(M == cur) | (last[A] >= it - 5)] = np.inf
-        if not np.isfinite(ex.min()):
-            break
-        j = int(rng.choice(np.flatnonzero(ex == ex.min())))
-        use += CA[j] - C[A[j]][m[A[j]]]; m[A[j]] = int(M[j]); last[A[j]] = it
-    if Kn and (use > stk).any():
+    d, q, c = (np.concatenate([x[k] for x, k in zip(X, keep)]) for X in (D, Q, C))
+    off, sc = _offsets(keep), np.maximum(stk, 1).astype(float)
+
+    def changes(m, owner):
+        excess = c[m].sum(0) - stk
+        if (excess > 0).any():
+            return (np.maximum(excess - c[m[owner]] + c, 0) / sc).sum(1)
+
+    m = _choice_rows(off, (c / sc).sum(1), changes, steps=50 * n, tenure=5, rng=np.random.default_rng(seed))
+    if (c[m].sum(0) > stk).any():
         raise ValueError("no modes within the stock found")
-    problem = _Project(np.array([int(D[a][m[a]]) for a in range(n)]), np.array([Q[a][m[a]] for a in range(n)]).reshape(n, K),
-                       cap, successors)
+    problem = _Project(d[m], q[m], cap, successors)
     inner = problem.lab[problem.o:problem.o + n]
-    tabs = [[(0, np.zeros(K, dtype=np.int64), np.zeros(Kn, dtype=np.int64))] for _ in range(problem.n)]   # added source, sink
-    for a in range(n):
-        tabs[inner[a]] = [(int(D[a][q]), Q[a][q], C[a][q]) for q in keep[a]]
-    ms = np.cumsum([0] + [len(t) for t in tabs])
-    mdur = np.array([d for t in tabs for d, _, _ in t])
-    mreq = np.array([r for t in tabs for _, r, _ in t]).reshape(-1, K)
-    mnr = np.array([c for t in tabs for _, _, c in t]).reshape(len(mdur), Kn)   # N may be 0: the rows by the modes
+    # Relabel complete rows together. Added source and sink select the appended zero row.
+    rows = [[-1]] * problem.n
+    for a, b in enumerate(inner):
+        rows[b] = np.arange(off[a], off[a + 1])
+    ms, order = _offsets(rows), np.concatenate(rows)
+    mdur, mreq, mnr = (np.concatenate((x, np.zeros_like(x[:1])))[order] for x in (d, q, c))
     m0 = ms[:-1].copy()
-    for a in range(n):
-        m0[inner[a]] += int(np.flatnonzero(keep[a] == m[a])[0])
-    short = np.array([min(d for d, _, _ in t) for t in tabs])
+    m0[inner] += m - off[:-1]
+    short = np.minimum.reduceat(mdur, ms[:-1])
     ef = np.zeros(problem.n, dtype=np.int64)   # the critical path of the shortest modes
     for b in range(problem.n):
-        ef[b] = max([ef[x] for x in problem.pl[problem.ps[b]:problem.ps[b + 1]]] if problem.ps[b + 1] > problem.ps[b] else [0]) + short[b]
+        ef[b] = ef[problem.pl[problem.ps[b]:problem.ps[b + 1]]].max(initial=0) + short[b]
     lb = int(ef.max())
     t = lb if target is None else max(lb, int(target))
     mk, start, info = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, modes=(ms, mdur, mreq, mnr, stk, m0), grow=1, t0=t0 if cpu_limit > 0 else None)
-    gm = info["modes"][inner]
-    modes = np.array([int(keep[a][gm[a] - ms[inner[a]]]) for a in range(n)], dtype=np.int64)
-    if Kn and (sum(C[a][modes[a]] for a in range(n)) > stk).any():
+    local = info["modes"][inner] - ms[inner]
+    _check_choices(local, n, np.diff(off))
+    modes = np.concatenate(keep)[off[:-1] + local]
+    if (sum(c[i] for c, i in zip(C, modes)) > stk).any():
         raise RuntimeError("the modes exceed the stock")
     return mk, problem.starts(start), modes
 

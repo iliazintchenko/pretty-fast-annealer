@@ -57,21 +57,19 @@ static Bp2Rect *bp2_room(Bp2 *B, int b, int need) {
     return B->fr[b];
 }
 
-// Lowest then leftmost fitting corner. A tie, even across rectangles, favours the unturned item.
-// Return 1 for turned, 0 for unturned, -1 for no fit. Work counts each allowed orientation.
-static int bp2_mr_fit(Bp2 *B, int b, int w, int h, int *ox, int *oy) {
-    const Bp2Rect *f = B->fr[b];
-    int nf = B->nf[b], rot = B->rot && w != h, by = B->H, bx = 0, best = -1;
-    for (int i = 0; i < nf; i++, f++) {
-        int turn = f->w < w || f->h < h;
-        if (turn && (!rot || f->w < h || f->h < w)) continue;
-        if (f->y < by || (f->y == by && (f->x < bx || (f->x == bx && turn < best)))) {
-            by = f->y; bx = f->x; best = turn;
-        }
+// Each bin offers its free corners in (y, x, turned) order of preference.
+// At the same corner unturned dominates turned. Count both allowed orientations.
+static void bp2_corners(void *ctx, int i, int b, Choice *c) {
+    Bp2 *B = ctx;
+    if (B->used[b] + B->area[i] > B->abin) return;
+    int w = B->iw[i], h = B->ih[i], rot = B->rot && w != h;
+    B->P.work += (B->nf[b] + 1L) * (1 + rot);
+    for (int j = 0; j < B->nf[b]; j++) {
+        Bp2Rect f = B->fr[b][j];
+        int turn = f.w < w || f.h < h;
+        if (!turn || (rot && f.w >= h && f.h >= w))
+            choice_rank(c, turn, j, 2L * (f.y * B->W + f.x) + turn);
     }
-    B->P.work += (nf + 1L) * (1 + rot);
-    *ox = bx; *oy = by;
-    return best;
 }
 // w x h placed at (x, y) in bin b: every free rectangle it meets split into the parts beside it, those inside another
 // dropped. The bin's rectangles are maximal and distinct before the put, so a rectangle the item misses stays (a part
@@ -435,18 +433,17 @@ static long bp2_decode(Bp2 *B, const int *seq, int k, int *out) {
     long c = 0;
     for (int b = 0; b < K; b++) { B->used[b] = 0; *bp2_room(B, b, 1) = (Bp2Rect){0, 0, B->W, B->H}; B->nf[b] = 1; }
     for (int q = 0; q < k; q++) {
-        int i = seq[q], w = B->iw[i], h = B->ih[i], placed = 0;
+        int i = seq[q];
         long before = B->P.work;
         while (first < K && B->used[first] == B->abin) first++;
-        for (int b = first; b < K && !placed; b++) {
-            if (B->used[b] + B->area[i] > B->abin) continue;
-            int x, y, r = bp2_mr_fit(B, b, w, h, &x, &y);
-            if (r < 0) continue;
-            bp2_mr_put(B, b, x, y, r ? h : w, r ? w : h);
-            B->used[b] += B->area[i]; placed = 1;
-            if (out) { out[4 * i] = b; out[4 * i + 1] = x; out[4 * i + 2] = y; out[4 * i + 3] = r; }
-        }
-        if (!placed) {
+        Choice fit = choice_complete(B, i, first, K, bp2_corners, NULL);
+        if (fit.value >= 0) {
+            int b = fit.pass, r = fit.value, w = B->iw[i], h = B->ih[i];
+            Bp2Rect f = B->fr[b][fit.detail];
+            bp2_mr_put(B, b, f.x, f.y, r ? h : w, r ? w : h);
+            B->used[b] += B->area[i];
+            if (out) { out[4 * i] = b; out[4 * i + 1] = f.x; out[4 * i + 2] = f.y; out[4 * i + 3] = r; }
+        } else {
             c += B->wt[i] * B->area[i];
             if (out) { out[4 * i] = -1; B->miss[i] = B->P.work - before + 1; }
         }
@@ -462,18 +459,14 @@ static inline int bp2_late(Bp2 *B) {
     return B->P.late = B->P.late || cpu_now() >= perm_cpu_end;
 }
 
-static int bp2_pos(Perm *P, const int *seq, int k, int x, long *val) {
-    Bp2 *B = (Bp2 *)P;
-    int bp = 0;
-    long bc = -1;
+static Choice bp2_pos(Bp2 *B, const int *seq, int k, int x) {
+    Choice best = CHOICE_EMPTY;
     for (int t = 0; t < BP2_DRAW && t <= k && !(t && bp2_late(B)); t++) {   // past the deadline: the positions read
-        int p = t == 0 ? 0 : rng_below(&P->rng, k + 1);
+        int p = t == 0 ? 0 : rng_below(&B->P.rng, k + 1);
         memcpy(B->seq2, seq, sizeof(int) * p); B->seq2[p] = x; memcpy(B->seq2 + p + 1, seq + p, sizeof(int) * (k - p));
-        long c = bp2_decode(B, B->seq2, k + 1, NULL);
-        if (bc < 0 || c < bc) { bc = c; bp = p; }
+        choice_rank(&best, p, 0, bp2_decode(B, B->seq2, k + 1, NULL));
     }
-    *val = bc;
-    return bp;
+    return best;
 }
 
 static void bp2_restart(Bp2 *B) {   // the weights back to 1, the costs re-read at the new K
@@ -854,16 +847,15 @@ static int bp2_attempt(void *h, double target, long until, double *value) {
     for (int q = 0; q < n; q++) if (B->pl[4 * P->cur[q]] < 0) P->rem[leftout++] = q;
     int at = leftout && (rng_next(&P->rng) & 1) ? P->rem[rng_below(&P->rng, leftout)] : rng_below(&P->rng, n);
     int x = P->tmp[at];
-    long c;
     memmove(P->tmp + at, P->tmp + at + 1, sizeof(int) * (n - 1 - at));
     // Removing an omitted item preserves every placement of the maximal-rectangles decode and saves exactly its
     // failed fit in the work model; the sky decode's choices read every remaining item, so it decodes again
     if (B->ffr < 0 && B->pl[4 * x] < 0) P->work += P->work - B->before - B->miss[x];
     else bp2_decode(B, P->tmp, n - 1, NULL);
-    int pos = bp2_pos(P, P->tmp, n - 1, x, &c);
-    perm_put(P->tmp, n - 1, pos, x);
+    Choice pos = bp2_pos(B, P->tmp, n - 1, x);
+    perm_put(P->tmp, n - 1, pos.value, x);
     P->kicks++;
-    perm_accept(P, c);
+    perm_accept(P, pos.key);
     if (P->bc == 0) {   // the best order's placement (not counted: the decode is the one that priced it)
         long w = P->work, end = P->end;
         P->end = LONG_MAX;

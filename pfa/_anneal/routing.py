@@ -8,6 +8,7 @@ from scipy.optimize import linprog as _linprog   # irp()'s, loaded with the libr
 from scipy.spatial import cKDTree as _cKDTree
 
 from .bindings import _lib, _native
+from .choice import _check_choices
 from .drive import _Move
 from .location import _NoAssignment, cflp
 from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
@@ -1072,6 +1073,7 @@ class _Routes:
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
     ih = None   # the iterated local search's kernel state (pfa_route_ils_open), ils_low the pool's best after its last call
     cdep = None   # with depots (_Depots): per copy its depot
+    nt, restart_clock = 0, True   # number of depots or types, and whether restarts poll the CPU clock
     slots = full = ca = None   # expandable copies per group, groups using the last copy, optional per-copy rates
     adapt = None   # the iterated local search's adaptive mode (pfa_route_adapt): its state, its first entry the budget's
     # share spent (share(left)); None: the plain mode
@@ -1115,20 +1117,23 @@ class _Routes:
         else:
             for k in ("pick", "m", "tw", "x", "y", "demand", "D", "D16", "long", "K", "nn", "lam", "trip"):
                 setattr(self, k, getattr(like, k))
-        m = self.m
+        self._pool(restarts, ROUTE_SREX)
+
+    def _pool(self, restarts, exchange):
+        nc, m = self.nc, self.m
         self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
-        if ROUTE_FIT and windows is None and restarts is not None:   # the pool fitted to the budget
+        if ROUTE_FIT and self.tw is None and restarts is not None:   # the pool fitted to the budget
             self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
             PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)   # per member: the restarts it served in, those after which the best fell
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, ROUTE_SREX, 0, 0], dtype=np.float64)
+        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, exchange, 0, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0])   # the loop's penalty, its count of feasible descents, of descents
         PI = max(PI, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
         self.itw = None
-        if windows is not None:   # then also the time-warp penalty (one unit of length per unit of time) and its count
-            self.st = np.array([self.lam, 0.0, 0.0, 1.0 if pickups is None else self.lam, 0.0])
+        if self.tw is not None:   # then also the time-warp penalty and its count
+            self.st = np.array([self.lam, 0.0, 0.0, 1.0 if self.pick is None else self.lam, 0.0])
             self.itw = np.zeros(PI)
 
     def _slots(self, counts, limit):
@@ -1228,19 +1233,21 @@ class _Routes:
             self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / size[1:].max(), 0.1), 1000.0))   # the penalty per unit of excess load
 
-    def routes_of(self, i):
-        """Member i's routes as lists of customers (0-based)."""
-        n = self.nc + self.m
-        t = self.pool[i * n:(i + 1) * n]
+    def _assigned(self, i, offset):
+        """Nonempty routes of member i, each with the copy that serves it."""
+        t = self.pool.reshape(self.P, -1)[i]
         first = int(np.flatnonzero(t >= self.nc)[0])
-        routes, cur = [], []
-        for c in np.roll(t, -first):
+        copy, route = -1, []
+        for c in np.roll(t, -first).tolist() + [self.nc]:
             if c >= self.nc:
-                if cur: routes.append(cur); cur = []
+                if route:
+                    yield copy, route
+                copy, route = c - self.nc, []
             else:
-                cur.append(int(c))
-        if cur: routes.append(cur)
-        return routes
+                route.append(c + offset)
+
+    def routes_of(self, i):
+        return [r for _, r in self._assigned(i, 0)]
 
     def region(self, rng, left):
         """The region move on the pool's best: routes taken in the order of their centres' angle about the depot from a
@@ -1314,8 +1321,8 @@ class _Routes:
         return getattr(_lib, name + ("_sp" if self.pick is not None else "_mt" if self.trip is not None else
                                      "_cc" if getattr(self, "cum", False) else ""))
 
-    def pickups(self, on):
-        """the kernel's pickups (pfa_route_pickups) or trips (pfa_route_trips) set for the next calls, or cleared"""
+    def _resources(self, on):
+        """Install the route model's resources for a native call, or clear them."""
         if self.trip is not None:
             _lib.pfa_route_trips(self.trip[0], self.trip[1], self.lam, self.trip[2].ctypes.data if on else None,
                                  self.trip[3], self.trip[4])
@@ -1324,17 +1331,17 @@ class _Routes:
 
     def loop(self, restarts, rng, elim=False):
         self.par[4] = float(elim)   # the route elimination's restarts (with time windows)
-        self.pickups(True)
-        _lib.pfa_route_deadline(self.cpu_end)
+        self._resources(True)
+        _lib.pfa_route_deadline(self.cpu_end if self.restart_clock else 0.0)
         try:
+            ptr = lambda a: None if a is None else a.ctypes.data
+            st = self.st if self.cdep is None else self.restart_st
             return self._k("pfa_route_loop")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
-                                       restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None if self.D is None else self.D.ctypes.data,
-                                       ROUTE_REPAIR, None if self.D16 is None else self.D16.ctypes.data,
-                                       self.par, self.st, self.ipool, self.ilen, self.iex,
-                                       None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data,
-                                       None, 0, None if self.full is None else self.full.ctypes.data)
+                                       restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, ptr(self.D),
+                                       ROUTE_REPAIR, ptr(self.D16), self.par, st, self.ipool, self.ilen, self.iex,
+                                       ptr(self.tw), ptr(self.itw), ptr(self.cdep), self.nt, ptr(self.full))
         finally:
-            self.pickups(False)
+            self._resources(False)
             _lib.pfa_route_deadline(0.0)
 
     def ils(self, iters, rng, strict=False, start=None):
@@ -1344,23 +1351,23 @@ class _Routes:
         opened from it), its first result within the constraints offered there."""
         if self.ih is not None and self.plen.min() < self.ils_low:
             self._close()
-        self.pickups(True)
-        if self.ih is None:
-            self.ih = ctypes.c_void_p(self._k("pfa_route_ils_open")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.K, self.nn,
-                                                                None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
-                                                                None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict),
-                                                                int(self.cdep is not None)))
-        ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
-        if self.cdep is not None and self.nc <= ROUTE_MD_ILS:
-            ipar[0] = self.par[0]   # match the restarts' feasibility target
-        P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
-        _lib.pfa_route_deadline(self.cpu_end)
-        _lib.pfa_route_adapt(None if self.adapt is None else self.adapt.ctypes.data)
+        self._resources(True)
         try:
+            if self.ih is None:
+                self.ih = ctypes.c_void_p(self._k("pfa_route_ils_open")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.K, self.nn,
+                                                                    None if self.D is None else self.D.ctypes.data, None if self.D16 is None else self.D16.ctypes.data,
+                                                                    None if self.tw is None else self.tw.ctypes.data, ROUTE_ILS_H, ROUTE_ILS_K, int(strict),
+                                                                    int(self.cdep is not None)))
+            ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
+            if self.cdep is not None and self.nc <= ROUTE_MD_ILS:
+                ipar[0] = self.par[0]   # match the restarts' feasibility target
+            P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
+            _lib.pfa_route_deadline(self.cpu_end)
+            _lib.pfa_route_adapt(None if self.adapt is None else self.adapt.ctypes.data)
             return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), P, pool, plen, cnt, ipar, self.st)
         finally:
             self.ils_low = float(self.plen.min())
-            self.pickups(False)
+            self._resources(False)
             _lib.pfa_route_deadline(0.0)
             _lib.pfa_route_adapt(None)
 
@@ -1371,17 +1378,7 @@ class _Routes:
     __del__ = _close
 
     def best_routes(self):
-        n = self.nc + self.m
-        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
-        first = int(np.flatnonzero(t >= self.nc)[0])
-        routes, cur = [], []
-        for c in np.roll(t, -first):
-            if c >= self.nc:
-                if cur: routes.append(cur); cur = []
-            else:
-                cur.append(int(c) + 1)
-        if cur: routes.append(cur)
-        return routes
+        return [r for _, r in self._assigned(self.plen.argmin(), 1)]
 
 
 class _Trips(_Routes):
@@ -1402,48 +1399,31 @@ class _Trips(_Routes):
         self.st = np.array([self.lam, 0.0, 0.0, 1.0, 0.0])   # and the overtime's penalty (a unit of length a unit) and count
         self.itw = np.zeros(len(self.ilen))   # the infeasible members' overtime
 
-    def _vehicles(self, on):
+    def _resources(self, on):
         _lib.pfa_route_vehicles(self.nv if on else 0, self.begin.ctypes.data if on else None,
                                 self.owner.ctypes.data if on else None, self.T, self.vs.ctypes.data if on else None)
-
-    def loop(self, restarts, rng, elim=False):
-        self._vehicles(True)
-        try:
-            return super().loop(restarts, rng, elim)
-        finally:
-            self._vehicles(False)
 
     def ils(self, iters, rng, strict=False, start=None):
         """route()'s search (_Routes.ils); while the pool holds no answer, opened from the infeasible pool's member of
         least penalised cost, its first answer into the pool (a tight duration searched at the search's speed)."""
-        self._vehicles(True)
-        try:
-            if start is not None or np.isfinite(self.plen).any():
-                return super().ils(iters, rng, strict, start)
-            n = self.nc + self.m
-            if self.ih is None:
-                b = int(np.argmin(self.ilen + self.st[0] * self.iex + self.st[3] * self.itw))
-                self.one = (self.ipool[b * n:(b + 1) * n].copy(), np.full(1, 1e300), np.ones(2, dtype=np.int32))
-            self.one[1][0] = 1e300   # above any answer, so the first is taken
-            r = super().ils(iters, rng, strict, self.one)
-            if self.one[1][0] < 1e300:
-                self.pool[:n] = self.one[0]; self.plen[0] = self.one[1][0]
-            return r
-        finally:
-            self._vehicles(False)
+        if start is not None or np.isfinite(self.plen).any():
+            return super().ils(iters, rng, strict, start)
+        n = self.nc + self.m
+        if self.ih is None:
+            b = int(np.argmin(self.ilen + self.st[0] * self.iex + self.st[3] * self.itw))
+            self.one = (self.ipool[b * n:(b + 1) * n].copy(), np.full(1, 1e300), np.ones(2, dtype=np.int32))
+        self.one[1][0] = 1e300   # above any answer, so the first is taken
+        r = super().ils(iters, rng, strict, self.one)
+        if self.one[1][0] < 1e300:
+            self.pool[:n] = self.one[0]; self.plen[0] = self.one[1][0]
+        return r
 
     def best_routes(self):
         """The best member's trips per vehicle (the kernel's cycles hold the slots in order)."""
-        n = self.nc + self.m
-        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
         out = [[] for _ in range(self.nv)]
-        for c in t:
-            if c >= self.nc:
-                trips = out[self.owner[c - self.nc]]
-                trips.append([])
-            else:
-                trips[-1].append(int(c) + 1)
-        return [[r for r in v if r] for v in out]
+        for slot, r in self._assigned(self.plen.argmin(), 1):
+            out[self.owner[slot]].append(r)
+        return out
 
 
 @_clocked
@@ -1482,6 +1462,7 @@ class _Depots(_Routes):
     depot (cdep), each at its depot's coordinates; distances from the coordinates; with a duration limit a window per
     city, the copies' rows after the customers' (nc + 1 + r)."""
     perturb_types = False
+    restart_clock = False
 
     def plan(self, num_steps, cpu_limit, t0, rng):
         self.flags, self.carry = dict(region=True), int(5 < self.nc <= ROUTE_MD_ILS)
@@ -1518,39 +1499,12 @@ class _Depots(_Routes):
         q = _cKDTree(points[k:]).query(points[k:], k=self.K + 1)[1]
         self.nn = np.ascontiguousarray(np.array([[c for c in row if c != i][:self.K] for i, row in enumerate(q)]).astype(np.int32).reshape(-1))
         self.lam = float(min(max(maxd / demands[k:].max(), 0.1), 1000.0))
-        self.P, PI = ROUTE_POOL, ROUTE_INFEASIBLE
-        if ROUTE_FIT and self.tw is None and restarts is not None:
-            self.P = int(min(ROUTE_POOL, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT)))
-            PI = int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
-        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
-        self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, 0.0, 0, 0], dtype=np.float64)
-        self.st = np.array([self.lam, 0.0, 0.0]) if self.tw is None else np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
+        self._pool(restarts, 0.0)
+        self.nt = k
         self.restart_st = self.st.copy()   # only offspring steer the penalties for Split and repair
-        PI = max(PI, 1)
-        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
-        if self.tw is not None:
-            self.itw = np.zeros(PI)
-
-    def loop(self, restarts, rng, elim=False):
-        return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
-                                   restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
-                                   ROUTE_REPAIR, None, self.par, self.restart_st, self.ipool, self.ilen, self.iex,
-                                   None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data,
-                                   self.cdep.ctypes.data, self.k, None)
 
     def best_routes(self):
-        n = self.nc + self.m
-        t = self.pool[int(np.argmin(self.plen)) * n:][:n]
-        first = int(np.flatnonzero(t >= self.nc)[0])
-        routes, cur, dep = [], [], -1
-        for c in np.roll(t, -first).tolist() + [self.nc]:
-            if c >= self.nc:
-                if cur: routes.append((dep, cur))
-                cur, dep = [], int(self.cdep[c - self.nc])
-            else:
-                cur.append(int(c) + self.k)
-        return routes
+        return [(int(self.cdep[q]), r) for q, r in self._assigned(self.plen.argmin(), self.k)]
 
     def region(self, rng, left):
         """Reoptimise whole routes near a sampled midpoint. Spare vehicles
@@ -1629,6 +1583,11 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000,
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None:
         raise RuntimeError("no routes within the capacities were found in num_steps restarts")
+    types = np.array([t for t, r in routes], dtype=np.int64)
+    _check_choices(types, len(routes), problem.nt, problem.limit)
+    if sorted(c for _, r in routes for c in r) != list(range(1, problem.nc + 1)) or any(
+            problem.demand[np.asarray(r) - 1].sum() > problem.cq[problem.begin[t]] for t, r in routes):
+        raise RuntimeError("incomplete or overloaded routes")
     return routes
 
 
@@ -1636,6 +1595,7 @@ class _Fleet(_Depots):
     """hfvrp()'s problem: _Depots's with one depot place, the copies grouped by vehicle type (cdep), per copy its
     capacity and fixed cost (set in the kernel for each loop call); the kernel's Q the largest capacity."""
     region_move = False   # slots represent vehicle types, not depots
+    restart_clock = True
 
     def __init__(self, points, demands, fleet, restarts=None):
         points = np.ascontiguousarray(points, dtype=np.float64)
@@ -1667,32 +1627,18 @@ class _Fleet(_Depots):
         self.cq = np.ascontiguousarray(caps[self.cdep].astype(np.int32))
         self.cf = np.ascontiguousarray(fixed[self.cdep].astype(np.float64))
         self.ca = None if (rate == 1.0).all() else np.ascontiguousarray(rate[self.cdep].astype(np.float64))
-        self.nt = len(caps)
+        self.nt, self.restart_st = len(caps), self.st   # types share the descent's penalties
         # When one unlimited type is cheapest per unit on a full trip and per extra mile, changing vehicles
         # often just undoes the packing. Keep improving type swaps in the descent in either case.
         trip = 2 * np.hypot(*(points[1:] - points[0]).T).mean()
         unit = (fixed + trip * rate) / caps
         self.perturb_types = not np.any((avail == 0) & (caps == self.Q) & (rate == rate.min()) & (unit == unit.min()))
 
-    def loop(self, restarts, rng, elim=False):
-        self._grow()
-        _lib.pfa_route_types(self.cq.ctypes.data, self.cf.ctypes.data, None if self.ca is None else self.ca.ctypes.data)
-        _lib.pfa_route_deadline(self.cpu_end)
-        try:
-            return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
-                                       restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
-                                       ROUTE_REPAIR, None, self.par, self.st, self.ipool, self.ilen, self.iex,
-                                       None, None, self.cdep.ctypes.data, self.nt, None if self.full is None else self.full.ctypes.data)
-        finally:
-            _lib.pfa_route_types(None, None, None)
-            _lib.pfa_route_deadline(0.0)
-
-    def ils(self, iters, rng, strict=False):
-        self._grow()
-        _lib.pfa_route_types(self.cq.ctypes.data, self.cf.ctypes.data, None if self.ca is None else self.ca.ctypes.data)
-        try:
-            return super().ils(iters, rng, strict)
-        finally:
+    def _resources(self, on):
+        if on:
+            self._grow()
+            _lib.pfa_route_types(self.cq.ctypes.data, self.cf.ctypes.data, None if self.ca is None else self.ca.ctypes.data)
+        else:
             _lib.pfa_route_types(None, None, None)
 
 
@@ -2736,13 +2682,8 @@ class _Arcs(_Routes):
         oriented = self.D[2:, 2:].reshape(nc, 2, nc, 2)
         self.nn = _route_near(oriented, K, None, stable=True).ravel()
         self.lam = float(min(max(self.D.max() / demands[req].max(), 0.1), 1000.0))
-        self.P = ROUTE_POOL
-        self.pool, self.plen = np.zeros(self.P * (nc + m), dtype=np.int32), np.full(self.P, np.inf)
-        self.cnt = np.zeros(2 * self.P, dtype=np.int32)
-        self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, ROUTE_INFEASIBLE, ROUTE_SREX, 0, 1], dtype=np.float64)
-        self.st = np.array([self.lam, 0.0, 0.0])
-        PI = max(ROUTE_INFEASIBLE, 1)
-        self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
+        self._pool(None, ROUTE_SREX)
+        self.par[5] = 1   # customers with two orientations
 
     def best_cost(self):
         return float(np.min(self.plen)) + self.service

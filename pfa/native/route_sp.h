@@ -99,6 +99,8 @@
 #define ls_try RS_(ls_try)
 #define ls_try_ RS_(ls_try_)
 #define ls_update RS_(ls_update)
+#define MdSplit RS_(MdSplit)
+#define mds_append RS_(mds_append)
 #define mds_cost RS_(mds_cost)
 #define pfa_route_ils RS_(pfa_route_ils)
 #define pfa_route_ils_close RS_(pfa_route_ils_close)

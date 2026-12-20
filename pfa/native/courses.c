@@ -308,8 +308,9 @@ static int cs_carry(CS *S, int s, int k, int b, int *np) {
     for (int h = h0; h < *np; h++) {
         int a = S->scl[S->pk[h]], nb = S->pc[h];
         for (int x = k0; x < k1; x++) {
-            int j = S->scl[x], best = -1; long bv = 0;
+            int j = S->scl[x];
             if (S->par[j] != a) continue;
+            Choice best = CHOICE_EMPTY;
             for (int y = S->choff[nb]; y < S->choff[nb + 1]; y++) {
                 int c = S->ch[y], tc = S->ct[c];
                 if (S->sub[c] != S->sub[j] || S->cnt[c] >= S->lim[c]) continue;
@@ -319,10 +320,10 @@ static int cs_carry(CS *S, int s, int k, int b, int *np) {
                     if (z != x && tc >= 0 && to >= 0) v += 64 * cs_viol(S, D_SAMEATT, tc, cs_room(S, c), to, cs_room(S, o), 0, 0, 0);
                 }
                 S->c.work += k1 - k0;
-                if (best < 0 || v < bv) { best = c; bv = v; }
+                choice_rank(&best, c, 0, v);
             }
-            if (best < 0 || *np == S->pcap) return 0;
-            S->pk[*np] = x; S->pc[(*np)++] = best;
+            if (best.value < 0 || *np == S->pcap) return 0;
+            S->pk[*np] = x; S->pc[(*np)++] = best.value;
         }
     }
     return 1;
@@ -390,22 +391,27 @@ static void cs_step(void *h) {
 static int cs_freeroom(CS *S, int i, int t) {
     int n = S->roff[i + 1] - S->roff[i];
     if (n == 0) return -2;
-    int best = -1, r0 = rng_below(&S->c.rng, n);
+    Choice best = CHOICE_EMPTY;
+    int r0 = rng_below(&S->c.rng, n);
     for (int k = 0; k < n; k++) {
         int r = S->roff[i] + (r0 + k) % n;
-        if ((best < 0 || S->rpen[r] < S->rpen[best]) && cs_fits(S, i, t, r, -1)) best = r;
+        if (S->rpen[r] < best.key && cs_fits(S, i, t, r, -1)) choice_rank(&best, r, 0, S->rpen[r]);
     }
-    return best;
+    return best.value;
 }
 
-// the classes of room option r in the way of time t lifted (logged); 0 when the room is unavailable then
-static int cs_clear(CS *S, int t, int r) {
+// Lift conflicts in reverse room order. Only a logged move checks and charges the room here.
+enum { CS_LOG, CS_EJECT, CS_CROSS };
+static int cs_clear(CS *S, int t, int r, int mode) {
     int q = S->rid[r];
-    if (cs_unavail(S, q, t)) return 0;
-    S->c.work += S->rmn[q];
+    if (mode == CS_LOG && cs_unavail(S, q, t)) return 0;
+    if (mode == CS_LOG) S->c.work += S->rmn[q];
     for (int k = S->rmn[q] - 1; k >= 0; k--) {
         int o = S->rm[S->rmoff[q] + k];
-        if (cs_ovl(S, S->ct[o], t)) { tc_lift_log(&S->c, o); if (k > S->rmn[q]) k = S->rmn[q]; }
+        if (o >= S->n || !cs_ovl(S, S->ct[o], t)) continue;
+        int to = S->ct[o];
+        if (mode == CS_LOG) tc_lift_log(&S->c, o); else cs_lift(S, o);
+        if (mode == CS_EJECT) S->c.tabu[(long)o * S->maxt + to - S->toff[o]] = S->c.moves + 10 + rng_below(&S->c.rng, 10);
     }
     return 1;
 }
@@ -489,7 +495,7 @@ static void cs_move(void *h) {
     if (r2 >= 0 && !cs_fits(S, i, t2, r2, -1)) {
         int r3 = r2 == r ? cs_freeroom(S, i, t2) : -1;
         if (r3 >= 0) r2 = r3;
-        else if (!cs_clear(S, t2, r2)) { tc_undo(&S->c); return; }
+        else if (!cs_clear(S, t2, r2, CS_LOG)) { tc_undo(&S->c); return; }
     }
     int nl = S->c.nlog;
     tc_put_log(&S->c, i, t2, r2);
@@ -532,59 +538,45 @@ static void cs_swap(void *h) {
     else tc_undo(&S->c);
 }
 
-// the place of i (unassigned) of least price among those that fit, of a drawn sample of its times; 0 when none
-static int cs_place(CS *S, int i) {
-    int nt = S->toff[i + 1] - S->toff[i], bt = -1, br = -1, dec = cs_dec(S); long be = 0;
-    int samp = nt < 32 ? nt : 32;
+// First try free rooms at sampled times. On failure, repair considers every non-tabu time
+// and ejects the fewest classes in the way, making their old times tabu.
+static void cs_places(void *h, int i, int eject, Choice *best) {
+    CS *S = h;
+    int nt = S->toff[i + 1] - S->toff[i], dec = cs_dec(S), samp = eject || nt < 32 ? nt : 32;
     for (int s = 0; s < samp; s++) {
         int t = S->toff[i] + (samp == nt ? s : rng_below(&S->c.rng, nt));
-        int r = cs_freeroom(S, i, t);
-        if (r == -1) continue;
-        if (r == -2) r = -1;
-        cs_put(S, i, t, r);
-        long e = cs_price(S, dec) * 64 + rng_below(&S->c.rng, 64);
-        cs_lift(S, i);
-        if (bt < 0 || e < be) { bt = t; br = r; be = e; }
-    }
-    if (bt < 0) return 0;
-    cs_put(S, i, bt, br);
-    return 1;
-}
-
-// insert-and-eject: an unassigned class into the (time, room) with the fewest classes in the way, which leave, tabu
-// at their times for a while; `iters` rounds, none left, the deadline (read every 64 rounds) or a round not fitting
-static void cs_eject(void *h, long iters) {
-    CS *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->c.most_round); it++) {
-        int i = S->c.un[rng_below(&S->c.rng, S->c.nun)];
-        if (cs_place(S, i)) continue;
-        int bt = -1, br = -1; long bd = 0;
-        for (int t = S->toff[i]; t < S->toff[i + 1]; t++) {
-            if (S->c.tabu[(long)i * S->maxt + t - S->toff[i]] > S->c.moves) continue;
+        if (!eject) {
+            int r = cs_freeroom(S, i, t);
+            if (r == -1) continue;
+            if (r == -2) r = -1;
+            cs_put(S, i, t, r);
+            choice_rank(best, t, r, cs_price(S, dec) * 64 + rng_below(&S->c.rng, 64));
+            cs_lift(S, i);
+        } else if (S->c.tabu[(long)i * S->maxt + s] <= S->c.moves) {
             for (int r = S->roff[i]; r < S->roff[i + 1]; r++) {
                 int q = S->rid[r], nc = 0;
                 if (cs_unavail(S, q, t)) continue;
                 const int *L = S->rm + S->rmoff[q];
                 for (int k = 0; k < S->rmn[q]; k++) nc += cs_ovl(S, S->ct[L[k]], t);
                 S->c.work += 1 + S->rmn[q];
-                long d = nc * 64L + rng_below(&S->c.rng, 64);
-                if (bt < 0 || d < bd) { bt = t; br = r; bd = d; }
+                choice_rank(best, t, r, nc * 64L + rng_below(&S->c.rng, 64));
             }
         }
-        S->c.moves++;
-        if (bt < 0) continue;
-        int q = S->rid[br];
-        for (int k = S->rmn[q] - 1; k >= 0; k--) {
-            int o = S->rm[S->rmoff[q] + k];
-            if (o < S->n && cs_ovl(S, S->ct[o], bt)) {
-                int to = S->ct[o] - S->toff[o];
-                cs_lift(S, o);
-                S->c.tabu[(long)o * S->maxt + to] = S->c.moves + 10 + rng_below(&S->c.rng, 10);
-                if (k > S->rmn[q]) k = S->rmn[q];
-            }
-        }
-        cs_put(S, i, bt, br);
     }
+    if (eject) S->c.moves++;
+}
+
+static void cs_place(CS *S, int i, int repair) {
+    Choice best = choice_complete(S, i, 0, 1 + repair, cs_places, NULL);
+    if (best.value < 0) return;
+    if (best.pass) cs_clear(S, best.value, best.detail, CS_EJECT);
+    cs_put(S, i, best.value, best.detail);
+}
+
+static void cs_eject(void *h, long iters) {
+    CS *S = h;
+    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->c.most_round); it++)
+        cs_place(S, S->c.un[rng_below(&S->c.rng, S->c.nun)], 1);
 }
 
 static void cs_set(CS *S, const int *T, const int *Rm) {   // the timetable becomes (T, Rm); places that do not fit stay unassigned
@@ -709,30 +701,29 @@ static void cs_ifs(CS *S) {
     for (long it = 0; it < (long)CS_IFS * n && S->c.nun && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->ifsr); it++) {
         int i = -1;
         for (int d = 0; d < 8; d++) { int j = S->c.un[rng_below(&S->c.rng, S->c.nun)]; if (i < 0 || S->hd[j] < S->hd[i]) i = j; }
-        int nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i], bt = -1, br = -1;
-        long be = 0;
+        int nt = S->toff[i + 1] - S->toff[i], nr = S->roff[i + 1] - S->roff[i];
+        Choice best = CHOICE_EMPTY;
         if (rng_unit(&S->c.rng) < CS_WALK) {
-            bt = S->toff[i] + rng_below(&S->c.rng, nt);
-            br = nr ? S->roff[i] + rng_below(&S->c.rng, nr) : -1;
-            if (br >= 0 && cs_unavail(S, S->rid[br], bt)) bt = -1;
+            int t = S->toff[i] + rng_below(&S->c.rng, nt);
+            int r = nr ? S->roff[i] + rng_below(&S->c.rng, nr) : -1;
+            if (r < 0 || !cs_unavail(S, S->rid[r], t)) choice_rank(&best, t, r, 0);
         } else
             for (int t = S->toff[i]; t < S->toff[i + 1]; t++) {
                 int nq = 0;
                 cs_hits(S, i, t, -1, 1, &nq);
                 long w1 = cs_qw(S, t, 0, nq);
-                if (bt >= 0 && (w1 << 24) > be) continue;
+                if (best.value >= 0 && (w1 << 24) > best.key) continue;
                 for (int r = nr ? S->roff[i] : -1; r < (nr ? S->roff[i + 1] : 0); r++) {
                     if (r >= 0 && cs_unavail(S, S->rid[r], t)) continue;
                     int nq2 = nq;
                     cs_hits(S, i, t, r, 2, &nq2);
                     long soft = S->wt * S->tpen[t] + (r >= 0 ? S->wr * S->rpen[r] : 0);
                     if (soft >= 1 << 19) soft = (1 << 19) - 1;
-                    long e = ((w1 + cs_qw(S, t, nq, nq2)) << 24) + (soft << 4) + rng_below(&S->c.rng, 16);
-                    if (bt < 0 || e < be) { bt = t; br = r; be = e; }
+                    choice_rank(&best, t, r, ((w1 + cs_qw(S, t, nq, nq2)) << 24) + (soft << 4) + rng_below(&S->c.rng, 16));
                 }
             }
         S->c.moves++;
-        if (bt >= 0) cs_take(S, i, bt, br);
+        if (best.value >= 0) cs_take(S, i, best.value, best.detail);
     }
     cs_keep(S);
 }
@@ -748,13 +739,7 @@ static void cs_cross(void *h) {
     for (int i = 0; i < S->n; i++) {
         if (T[i] < 0 || (T[i] == S->ct[i] && Rm[i] == S->cr[i]) || !rng_below(&S->c.rng, 2)) continue;
         if (S->ct[i] >= 0) cs_lift(S, i);
-        if (Rm[i] >= 0) {
-            int q = S->rid[Rm[i]];
-            for (int k = S->rmn[q] - 1; k >= 0; k--) {
-                int o = S->rm[S->rmoff[q] + k];
-                if (cs_ovl(S, S->ct[o], T[i])) { cs_lift(S, o); if (k > S->rmn[q]) k = S->rmn[q]; }
-            }
-        }
+        if (Rm[i] >= 0) cs_clear(S, T[i], Rm[i], CS_CROSS);
         if (cs_fits(S, i, T[i], Rm[i], -1)) cs_put(S, i, T[i], Rm[i]);
     }
     S->c.work += S->n;
@@ -942,7 +927,7 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
         while (j > 0 && (long)(toff[ord[j - 1] + 1] - toff[ord[j - 1]]) * (roff[ord[j - 1] + 1] - roff[ord[j - 1]] + 1) > kx) { ord[j] = ord[j - 1]; j--; }
         ord[j] = x;
     }
-    for (int k = 0; k < n && ((k & 63) || !tc_late()); k++) cs_place(S, ord[k]);   // to the deadline
+    for (int k = 0; k < n && ((k & 63) || !tc_late()); k++) cs_place(S, ord[k], 0);   // to the deadline
     free(ord);
     S->c.beste = CS_U * (n + 1);
     cs_eject(S, 200L * n);

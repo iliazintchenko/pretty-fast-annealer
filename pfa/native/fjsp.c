@@ -149,14 +149,14 @@ static int fj_insert_best(const Fj *F, int x, int k, int *p_out) {
     const int rm = fj_end(F, F->jp[x]), qm = fj_tail(F, F->js[x]);
     int lo, hi;
     fj_range(F, x, k, &lo, &hi);
-    int best = -1;
+    Choice best = CHOICE_EMPTY;
     *F->work += SHOP_C_OK * (uint64_t)(hi - lo + 1);
     for (int p = lo; p <= hi; p++) {
         int a = fj_end(F, p ? s[p - 1] : -1), b = fj_tail(F, p < c ? s[p] : -1);
-        int len = (a > rm ? a : rm) + px + (b > qm ? b : qm);
-        if (best < 0 || len < best) { best = len; *p_out = p; }
+        choice_rank(&best, p, 0, (a > rm ? a : rm) + px + (b > qm ? b : qm));
     }
-    return best;
+    *p_out = best.value;
+    return best.key;
 }
 
 // N7 within critical blocks, plus reassignments when operations have machine choices.
@@ -290,7 +290,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
         if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
         const long now = *X->itg;
         for (;;) {
-            int pick = -1, bestest = 0, ties = 0, admissible = 0;
+            Choice pick = CHOICE_EMPTY;
             for (int i = 0; i < nm; i++) {
                 FjMove *M = &X->moves[i];
                 if (M->est == 0x7fffffff) continue;   // refused: it closed a cycle
@@ -304,16 +304,14 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
                         if (fj_tabu_get(X->tab, fj_tab(F, F->seq[k][M->p], k)) > now) continue;
                     }
                 }
-                admissible++;
-                if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
-                else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
+                choice_offer(&pick, i, 0, M->est, &X->rng);
             }
-            if (!admissible || (X->since > 0 && X->since % SHOP_KICK == 0)) {
+            if (pick.value < 0 || (X->since > 0 && X->since % SHOP_KICK == 0)) {
                 int live = 0;
-                for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick = i;
+                for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick.value = i;
                 if (!live) return 1;
             }
-            FjMove *M = &X->moves[pick];
+            FjMove *M = &X->moves[pick.value];
             const int x = M->x, k0 = F->mach[x];
             const int p0 = fj_apply(F, M);
             if (fj_eval(F)) {
@@ -377,6 +375,16 @@ static void fj_winner(uint64_t *end, size_t i, const FjMachine *M) {
     while ((i >>= 1)) end[i] = end[2 * i] < end[2 * i + 1] ? end[2 * i] : end[2 * i + 1];
 }
 
+typedef struct { Fj *F; uint64_t *rng; int mode; } FjStart;
+static void fj_machines(void *ctx, int o, int pass, Choice *best) {
+    FjStart *s = ctx;
+    Fj *F = s->F;
+    for (int k = 0; k < F->m; k++) {
+        int p = F->pd[(size_t)o * F->m + k];
+        if (p) choice_offer(best, k, p, s->mode == 0 ? F->cnt[k] + p : s->mode == 1 ? p : 0, s->rng);
+    }
+}
+
 // Draw machines (mode 0: least load plus duration over jobs in random order, 1: shortest duration,
 // 2: uniform), then schedule by Giffler and Thompson (rule 1: earliest starters only).
 static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
@@ -385,18 +393,12 @@ static void fj_construct(Fj *F, uint64_t *rng, int mode, int rule, int *state) {
     memset(load, 0, sizeof(int) * m);
     for (int j = 0; j < n; j++) ord[j] = j;
     rng_shuffle(rng, ord, n);
+    FjStart start = {F, rng, mode};
     for (int jj = 0; jj < n; jj++) {
         const int j = ord[jj];
         for (int o = F->jfirst[j]; o < F->jfirst[j + 1]; o++) {
-            int bk = -1, bv = 0, ties = 0;
-            for (int k = 0; k < m; k++) {
-                int p = F->pd[(size_t)o * m + k];
-                if (!p) continue;
-                int v = mode == 0 ? load[k] + p : mode == 1 ? p : 0;
-                if (bk < 0 || v < bv) { bk = k; bv = v; ties = 1; }
-                else if (v == bv && rng_below(rng, ++ties) == 0) bk = k;
-            }
-            mach[o] = bk; F->dur[o] = F->pd[(size_t)o * m + bk]; load[bk] += F->dur[o];
+            Choice c = choice_complete(&start, o, 0, 1, fj_machines, NULL);
+            mach[o] = c.value; F->dur[o] = c.detail; load[c.value] += c.detail;
         }
     }
 

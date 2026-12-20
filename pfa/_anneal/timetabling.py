@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _u64
+from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _Move
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books
 from .run import _Assign, _planned, _run
@@ -169,24 +170,13 @@ _bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L, _L], _V), *
       ("load", [_V, _i32, _i32], None), ("sections", [_V, _i32], _L))
 
 
-def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None, end=0.0):
+def _cs_section(order, owner, parent, limit, enrol, rng, conf=None, prev=None, end=0.0):
     """Each student's courses sectioned in a random order of students: per course and configuration a beam of CS_BEAM
     class choices built subpart by subpart (parents first; a class only under its parent when one is taken), priced by
     their conflicts (conf, a class x class table) with the student's other classes and among themselves, 1000 a full
     class, ties to the most seats left; the configuration of the cheapest. With prev (the sections before) each
     student's seats are freed and the new sections kept only when they conflict less; the students not reached when the
     process CPU passes end (> 0) keep theirs."""
-    n = len(parent)
-    depth = np.zeros(n, dtype=np.int64)
-    for i in range(n):
-        j = parent[i]
-        while j >= 0:
-            depth[i] += 1; j = parent[j]
-    owner = np.zeros(n, dtype=np.int64)
-    for c, cfgs in enumerate(courses):
-        for cf in cfgs:
-            for sp in cf: owner[sp] = c
-    order = [[sorted(cf, key=lambda sp: int(depth[sp].min())) for cf in cfgs] for cfgs in courses]
     left = np.asarray(limit, dtype=np.int64).copy()
     seats = 0.1 / (left.max(initial=0) + 1)
     out = [np.zeros(0, dtype=np.int64)] * len(enrol) if prev is None else list(prev)
@@ -201,7 +191,7 @@ def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None, end=0.
         for c in enrol[s]:
             base = [x for x in base if owner[x] != c]
             on = np.array(base, dtype=np.int64)
-            best = None
+            options, prices = [], []
             for cf in order[c]:
                 rows, sc = np.zeros((1, 0), dtype=np.int64), np.zeros(1)
                 for sp in cf:
@@ -216,8 +206,9 @@ def _cs_section(courses, parent, limit, enrol, rng, conf=None, prev=None, end=0.
                     top = np.argsort(key, axis=None)[:min(CS_BEAM, int(ok.sum()))]
                     r, x = np.unravel_index(top, key.shape)
                     rows, sc = np.concatenate((rows[r], sp[x][:, None]), 1), key.ravel()[top]
-                if best is None or sc[0] < best[0]: best = (sc[0], list(rows[0]))
-            base += best[1]
+                options.append(rows[0]); prices.append(sc[0])
+            pick = 0 if len(options) == 1 else _choice_rows(None, np.asarray(prices))[0]
+            base.extend(options[pick])
         new = np.array(sorted(base), dtype=np.int64)
         out[s] = new if prev is None or cost(new) < cost(old) else old
         left[out[s]] -= 1
@@ -238,11 +229,14 @@ def _cs_conflicts(T, Rm, travel, t, r):
     return c
 
 
-def _cs_expected(courses, parent, limit, enrol, K):
+def _cs_expected(courses, anc, limit, enrol, K):
     """Student pairs at their expected counts times K (rounded, zeros dropped) when each student of a course takes a
     configuration and a class of each subpart in proportion to the seats: a pair of classes of two courses N p_i p_j
     for N students taking both, a class and its ancestor N p_i, other classes of one configuration N p_i p_j / q."""
-    n = len(parent)
+    from collections import Counter
+    from itertools import combinations
+    from scipy.sparse import csr_matrix
+    n = len(anc)
     lim = np.maximum(np.asarray(limit, dtype=np.float64), 1e-9)
     p, cls, qs = np.zeros(n), [], []
     for cfgs in courses:
@@ -251,40 +245,25 @@ def _cs_expected(courses, parent, limit, enrol, K):
         for k, cf in enumerate(cfgs):
             for sp in cf: p[sp] = q[k] * lim[sp] / lim[sp].sum()
         cls.append(np.concatenate([np.concatenate(cf) for cf in cfgs]).astype(np.int64)); qs.append(q)
-    anc = [set() for _ in range(n)]
-    for i in range(n):
-        j = parent[i]
-        while j >= 0:
-            anc[i].add(j); j = parent[j]
-    both, one = {}, {}
-    for cs in enrol:
-        cs = sorted(set(cs))
-        for a in range(len(cs)):
-            one[cs[a]] = one.get(cs[a], 0) + 1
-            for b in range(a + 1, len(cs)): both[(cs[a], cs[b])] = both.get((cs[a], cs[b]), 0) + 1
+    selected = [sorted(set(cs)) for cs in enrol]
+    one = Counter(c for cs in selected for c in cs)
+    both = Counter(pair for cs in selected for pair in combinations(cs, 2))
     I, J, Wt = [], [], []
     for (a, b), N in both.items():
         x, y = cls[a], cls[b]
         I.append(np.repeat(x, len(y))); J.append(np.tile(y, len(x))); Wt.append(N * np.outer(p[x], p[y]).ravel())
     for c, N in one.items():
         for k, cf in enumerate(courses[c]):
-            for s1 in range(len(cf)):
-                for s2 in range(s1 + 1, len(cf)):
-                    for i in cf[s1]:
-                        for j in cf[s2]:
-                            w = p[i] if j in anc[i] else p[j] if i in anc[j] else p[i] * p[j] / qs[c][k]
-                            I.append(np.array([i])); J.append(np.array([j])); Wt.append(np.array([N * w]))
+            for left, right in combinations(cf, 2):
+                for i in left:
+                    for j in right:
+                        w = p[i] if j in anc[i] else p[j] if i in anc[j] else p[i] * p[j] / qs[c][k]
+                        I.append(np.array([i])); J.append(np.array([j])); Wt.append(np.array([N * w]))
     I, J, Wt = (np.concatenate(v) if v else np.zeros(0) for v in (I, J, Wt))
     w = np.rint(Wt * K).astype(np.int64)
     keep = w > 0
-    I, J, w = np.concatenate((I[keep], J[keep])), np.concatenate((J[keep], I[keep])), np.concatenate((w[keep], w[keep]))
-    o = np.lexsort((J, I))
-    I, J, w = I[o].astype(np.int64), J[o].astype(np.int64), w[o]
-    k = np.ones(len(I), dtype=bool); k[1:] = (I[1:] != I[:-1]) | (J[1:] != J[:-1])
-    g = np.cumsum(k) - 1
-    s = np.zeros(int(k.sum()), dtype=np.int64); np.add.at(s, g, w)
-    I, J = I[k], J[k]
-    return [np.stack((J[I == i], s[I == i]), axis=1) for i in range(n)]
+    pairs = csr_matrix((w[keep], (I[keep], J[keep])), shape=(n, n))
+    return pairs + pairs.T
 
 
 @_clocked
@@ -339,16 +318,24 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         raise ValueError(f"distribution kinds are {_CS_KINDS}")
     rng = np.random.default_rng(seed)
     par = np.asarray(parent, dtype=np.int64)
-    secs = _cs_section(courses_, par, limit, enrolment, rng)
-    gid, grp = np.zeros(n, dtype=np.int64), []   # sibling groups: the classes of a subpart under one parent
-    sub = np.zeros(n, dtype=np.int64)            # each class's subpart: its first group
-    for cfgs in courses_:
+    anc = [set() for _ in range(n)]
+    for i, j in enumerate(par):
+        while j >= 0:
+            anc[i].add(j); j = par[j]
+    depth = np.array(list(map(len, anc)))
+    order = [[sorted(cf, key=lambda sp: depth[sp].min()) for cf in cfgs] for cfgs in courses_]
+    owner, sub, gid = np.zeros((3, n), dtype=np.int64)
+    grp = []   # sibling groups share a subpart and a parent
+    for c, cfgs in enumerate(courses_):
         for cf in cfgs:
             for sp in cf:
-                sub[sp] = len(grp)
-                for p_ in sorted({int(par[x]) for x in sp}):
-                    g = [int(x) for x in sp if par[x] == p_]; gid[g] = len(grp); grp.append(np.array(g, dtype=np.int64))
-    off = lambda parts: np.ascontiguousarray(np.concatenate(([0], np.cumsum([len(p) for p in parts]))), dtype=np.int32)
+                owner[sp], sub[sp] = c, len(grp)
+                for p_ in np.unique(par[sp]):
+                    g = np.asarray(sp)[par[sp] == p_]
+                    gid[g] = len(grp); grp.append(g)
+    section = (order, owner, par, limit, enrolment, rng)
+    secs = _cs_section(*section)
+    off = _offsets
     cat = lambda parts, col, dt=np.int32: np.ascontiguousarray(np.concatenate([p[:, col] for p in parts] + [np.zeros(0, np.int64)]).astype(dt))
     kinds = {k: i for i, k in enumerate(_CS_KINDS)}
     dist = [d for d in distributions if len(d[3]) > 1 or kinds[d[0]] >= kinds["MaxDays"]]
@@ -366,22 +353,19 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     tail = (i32(gid), off(grp), i32(np.concatenate(grp + [np.zeros(0, np.int64)])), i32(par), i32(limit), i32(sub))
     none = (0, np.zeros(1, np.int32), np.zeros(1, np.int32))
 
-    def expected():   # the first phase's student pairs at their expected counts, the other weights in that unit
-        S = _cs_expected(courses_, par, limit, enrolment, CS_EXPECT)
-        w = np.asarray(weights, dtype=np.int64) * np.array([CS_EXPECT] * 3 + [1])
-        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(w)) + none + tail
-
-    def students(secs):   # the student pairs' CSR and counts, then the weights
-        pairs = {}
-        for cl in secs:
-            for a in range(len(cl)):
-                for b in range(a + 1, len(cl)):
-                    k = (int(cl[a]), int(cl[b])); pairs[k] = pairs.get(k, 0) + 1
-        adj = [[] for _ in range(n)]
-        for (a, b), w in pairs.items():
-            adj[a].append((b, w)); adj[b].append((a, w))
-        S = [np.array(sorted(x), dtype=np.int64).reshape(-1, 2) for x in adj]
-        return fixed + (off(S), cat(S, 0), cat(S, 1), i32(weights), len(secs), off(secs), i32(np.concatenate(list(secs) + [np.zeros(0, np.int64)]))) + tail
+    def students(secs=None):
+        from scipy.sparse import csr_matrix
+        if secs is None:   # expected pairs, the other weights in the same units
+            pairs = _cs_expected(courses_, anc, limit, enrolment, CS_EXPECT)
+            w, slots = np.asarray(weights, dtype=np.int64) * ([CS_EXPECT] * 3 + [1]), none
+        else:
+            ptr, ids = off(secs), i32(np.concatenate(secs) if secs else [])
+            seats = csr_matrix((np.ones(len(ids), np.int64), ids, ptr), shape=(len(secs), n))
+            pairs = (seats.T @ seats).tocsr()
+            pairs.setdiag(0); pairs.eliminate_zeros()
+            w, slots = weights, (len(secs), ptr, ids)
+        pairs.sort_indices()
+        return fixed + (i32(pairs.indptr), i32(pairs.indices), i32(pairs.data), i32(w)) + slots + tail
 
     _check_budget(num_steps, seed, cpu_limit)
     horizon = min(int(num_steps), int(cpu_limit * CS_UNIT)) if cpu_limit > 0 else int(num_steps)
@@ -392,7 +376,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     for frac in CS_PHASES:   # walks on fixed sections, the students sectioned again against each phase's best
         if x is not None and over():
             break
-        data, hs, owns = students(secs) if x is not None else expected(), [], []
+        data, hs, owns = students(secs if x is not None else None), [], []
 
         def lane(k, data=data, hs=hs, owns=owns, x0=x):
             h = _lib.pfa_cs_new(*data, int(seed) + (int(k) << 32), CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)),
@@ -422,7 +406,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             break
         conf, t1 = _cs_conflicts(Tall, Rall, trav, x[0], x[1]), time.process_time()
         for _ in range(CS_PASSES):
-            secs = _cs_section(courses_, par, limit, enrolment, rng, conf, secs, stop)
+            secs = _cs_section(*section, conf, secs, stop)
         late = time.process_time() - t1
     bt, br = x
     data = students(secs)[:-9] + none + tail   # held while the walk reads it
@@ -435,6 +419,22 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         raise RuntimeError(f"no feasible timetable found: {chk[2]} classes unplaced, {chk[1]} hard violations, {chk[3]} clashes")
     tidx = bt.astype(np.int64) - off(T)[:-1]
     ridx = np.where(br >= 0, br.astype(np.int64) - off(Rm)[:-1], -1)
+    nr = np.diff(off(Rm))
+    _check_choices(tidx, n, np.diff(off(T)))
+    _check_choices(ridx + (nr == 0), n, np.maximum(nr, 1))
+    if secs:
+        _check_choices(np.concatenate(secs), sum(map(len, secs)), n, limit)
+        configs = [[{sub[sp[0]] for sp in cf} for cf in cfgs] for cfgs in order]
+        for chosen, enrolled in zip(secs, enrolment):
+            classes = set(chosen)
+            if len(classes) != len(chosen) or any(not anc[i] <= classes for i in chosen):
+                raise RuntimeError("duplicate section or missing parent")
+            parts = {c: set() for c in enrolled}
+            for i in chosen:
+                parts.setdefault(owner[i], set()).add(sub[i])
+            if len(parts) != len(enrolled) or sum(map(len, parts.values())) != len(chosen) or any(
+                    parts[c] not in configs[c] for c in enrolled):
+                raise RuntimeError("sections do not match the requested courses")
     if books is not None:
         books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
     return int(chk[0]), tidx, ridx, secs
