@@ -442,6 +442,8 @@ def _spin_coarse(problem, rng):
     row, col, data = problem.couplings
     off = row != col
     row, col, data = row[off], col[off], data[off]   # row by row, as _entries() gives them
+    if not len(row):   # all couplings may have cancelled in the preceding projection
+        return None
     lo, hi = np.minimum(row, col).astype(np.uint64), np.maximum(row, col).astype(np.uint64)
     draw = ((lo * np.uint64(n) + hi + np.uint64(rng.integers(1 << 32))) * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(40)
     key = np.abs(data) * (1.0 + 1e-9 * draw.astype(np.float64))
