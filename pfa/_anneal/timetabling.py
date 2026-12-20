@@ -15,8 +15,6 @@ def _tt_best(pre, n):
     def best(h):
         bp, br = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32)
         e = getattr(_lib, f"pfa_{pre}_best")(h, bp, br)
-        if pre == "tt":
-            return e, (bp, br)
         # Embed the hard flag above the entire signed long range for the scalar loop. A feasible cost stays exact.
         return e + (_lib.pfa_tc_partial(h) << 64), (bp, br, h) if pre == "cs" else (bp, br)
     return best
@@ -41,8 +39,8 @@ class _TtAssign(_Assign):
     keys = ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy")
     settle = True
 
-    def __init__(self, pre, unit, n, data, params, unplaced, co=None):   # unplaced: the walks' price of an entry left out
-        self.pre, self.unit, self.n, self.data, self.params, self.unplaced, self.co = pre, unit, n, data, params, unplaced, co
+    def __init__(self, pre, unit, n, data, params, co=None):
+        self.pre, self.unit, self.n, self.data, self.params, self.co = pre, unit, n, data, params, co
         self.best, self.fold = _tt_best(pre, n), _tt_fold(pre)
 
     held = None   # a walk made before the run (lane 0's first)
@@ -62,14 +60,14 @@ class _TtAssign(_Assign):
 
     def first(self, hs):
         e, x = self.best(hs[0])
-        return (float(e) if self.pre == "tt" else e), x, int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
+        return e, x, int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
 
     def check(self, x, e):
         bp, br = x
-        incomplete = e >= self.unplaced if self.co is None else (bp < 0).any()
-        if incomplete:
-            raise RuntimeError("no complete timetable found: " + (f"{int(e) // self.unplaced} lectures unplaced" if self.co is None
-                                                                  else f"exams {np.flatnonzero(bp < 0).tolist()} unplaced"))
+        missing = np.flatnonzero((bp < 0) | (br < 0))
+        if missing.size:
+            what = f"{missing.size} lectures" if self.co is None else f"exams {missing.tolist()}"
+            raise RuntimeError(f"no complete timetable found: {what} unplaced")
         pen = int(getattr(_lib, f"pfa_{self.pre}_check")(*self.data, bp, br))
         co = self.co
         if pen != int(e) or (co is not None and len(co) and (bp[co[:, 0]] != bp[co[:, 1]]).any()):
@@ -145,13 +143,13 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     _check_budget(num_steps, seed, cpu_limit)
     L = int(nl.sum())
     data = (C, R, D, H, len(qs), tid, nl, mwd, st, cap, q_off, q_c, avail)
-    goal = 0 if target is None else int(target)
+    goal = 0 if target is None else min(int(target), 2**63 - 1)   # only a complete state can meet a target
     kempe = TT_KEMPE if P > 1 else 0.0   # a chain needs two distinct periods
-    c = _TtAssign("tt", TT_UNIT, L, data, (TT_T0, TT_T1, TT_TR, kempe, TT_CYCLE), 100000)
+    c = _TtAssign("tt", TT_UNIT, L, data, (TT_T0, TT_T1, TT_TR, kempe, TT_CYCLE))
     c.clock, c.deadline = "tc", True   # a walk's greedy start and ejections stop at the CPU limit
     if cpu_limit > 0:   # one timed walk: no lanes, no fold
         c.timed, c.lanes, c.fold = TT_TIMED, False, None
-    bp, br = _run(assign=L, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
+    bp, br = _run(assign=L, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=books)
     return c.result, bp.astype(np.int64), br.astype(np.int64)
 
 
@@ -581,7 +579,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     c = None
     if cpu_limit > 0:   # the timed walk, kept when its first slice's rate says the budget is not many moves an exam
         mv = np.array([EX_SWAP, EX_SHAKE, EX_ROOMS, EX_RATIO, EX_REHEAT], dtype=np.float64)
-        c = _TtAssign("ex", EX_UNIT, E, data + (mv,), (EX_T0, EX_T1, EX_TR, EX_TKEMPE, EX_CYCLE), 1000000, co)
+        c = _TtAssign("ex", EX_UNIT, E, data + (mv,), (EX_T0, EX_T1, EX_TR, EX_TKEMPE, EX_CYCLE), co)
         c.timed, c.lanes, c.fold = (EX_TT0, EX_TT1), False, None
         h = c.new(0, seed, num_steps, cpu_limit)
         t1 = time.process_time()
@@ -598,7 +596,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
             _lib.pfa_ex_free(h)
             c = None
     if c is None:   # cycles, lanes and the fold of group, room and Kempe moves
-        c = _TtAssign("ex", EX_UNIT, E, data + (np.zeros(5),), (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), 1000000, co)
+        c = _TtAssign("ex", EX_UNIT, E, data + (np.zeros(5),), (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), co)
     bp, br = _run(assign=E, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
     return c.result, bp.astype(np.int64), br.astype(np.int64)
 

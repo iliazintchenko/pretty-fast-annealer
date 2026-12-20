@@ -90,7 +90,7 @@ static void tt_lift(void *h, int l) {
     S->c.work += 4 + S->cq_off[c + 1] - S->cq_off[c];
 }
 
-static void tt_keep(void *h) { TT *S = h; tc_keep(&S->c, 1, tt_energy(S)); }
+static void tt_keep(void *h) { TT *S = h; tc_keep(&S->c, S->c.nun == 0, tt_energy(S)); }
 
 // the free room of period p that costs a lecture of c least (seats short, a new room for the course), from a random start
 static int tt_room(TT *S, int c, int p) {
@@ -481,7 +481,7 @@ void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const in
         if (bl < 0) break;   // no lecture left fits anywhere: insert-and-eject places them
         tt_place(S, bl);
     }
-    S->c.beste = TT_W * (L + 1);
+    S->c.partial = 1; S->c.beste = LONG_MAX;
     tt_eject(S, 200L * L);
     tt_keep(S);
     return S;
