@@ -821,6 +821,17 @@ static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
     return S->ori ? arc_swapstar_pair_(S, r1, r2, I1, I2) : ls_swapstar_pair_(S, r1, r2, I1, I2);
 }
 
+// Exchange the customers, leaving each vehicle on its own slot. Updating both routes also stamps them for undo.
+static void ls_exchange(LS *S, int a, int b) {
+    Route *A = &S->R[a], *B = &S->R[b];
+    const int la = A->len;
+    ls_room(A, B->len); ls_room(B, la);
+    memcpy(S->buf, A->seq, sizeof(int) * la);
+    memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
+    memcpy(B->seq, S->buf, sizeof(int) * la); B->len = la;
+    ls_update(S, a); ls_update(S, b);
+}
+
 // Vehicle types: two routes' customers exchanged whole (their ends the same depot), priced by their loads, fixed costs
 // and rates alone; the best such exchange per route applied. Returns 1 when one was.
 static int ls_retype(LS *S) {
@@ -838,12 +849,7 @@ static int ls_retype(LS *S) {
             if (g < best) { best = g; b = r2; }
         }
         if (b < 0) continue;
-        Route *B = &S->R[b];
-        int *t = S->buf, la = A->len;
-        ls_room(A, B->len); ls_room(B, la);
-        memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
-        memcpy(B->seq, t, sizeof(int) * la); B->len = la;
-        ls_update(S, r1); ls_update(S, b); S->moves++; any = 1;
+        ls_exchange(S, r1, b); S->moves++; any = 1;
     }
     return any;
 }

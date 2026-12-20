@@ -1,5 +1,5 @@
 """hfvrp(): on small random instances (8 customers, three vehicle types with capacities, fixed costs and costs per unit
-of length, the fleet unlimited or limited) the routes serve every customer once, each within its type's capacity and
+of length, the fleet unlimited, limited or mixed) the routes serve every customer once, each within its type's capacity and
 the types' counts, and their cost (length at the type's rate plus fixed costs) is the optimum found by enumeration
 (each subset's shortest route, the subsets partitioned at least cost with per-type route counts); a seed gives the
 same routes.
@@ -74,11 +74,21 @@ fleet = [(10, 0, 0), (11, 100, 0)]
 routes = pfa.hfvrp(pts, dem, fleet, num_steps=80, seed=1)
 assert check(routes, np.abs(pts[:, None, 0] - pts[None, :, 0]), dem, fleet) == 31 * 20 + 100
 
+# Each cluster needs two small vehicles or the one large vehicle. Its higher mileage rate
+# still pays on the farther cluster because that saves the longer round trip.
+pts = np.array([[0, 0]] + [[10, 10]] * 3 + [[-5, -5]] * 3)
+dem = np.array([0, 5, 5, 1, 5, 5, 1])
+fleet = [(10, 0, 2, 1.0), (11, 0, 1, 1.5)]
+D = np.linalg.norm(pts[:, None] - pts[None, :], axis=2)
+routes = pfa.hfvrp(pts, dem, fleet)
+assert abs(check(routes, D, dem, fleet) - optimum(D, dem, fleet)) < 1e-6
+
 FLEETS = [[(10, 20.0, 0), (20, 60.0, 0), (35, 140.0, 0)], [(12, 10.0, 2), (18, 50.0, 1), (40, 200.0, 1)],
           [(10, 0.0, 0, 1.0), (20, 0.0, 0, 1.4), (40, 0.0, 0, 2.1)], [(12, 30.0, 3, 1.0), (25, 60.0, 1, 1.3), (40, 0.0, 1, 1.9)]]
-for seed in range(8):
+# In a mixed fleet the adaptive search can reuse an idle vehicle but must respect the scarce type's limit.
+mixed = [(12, 20.0, 0, 1.0), (25, 25.0, 1, 1.1), (40, 100.0, 0, 1.6)]
+for seed, fleet in enumerate(FLEETS * 2 + [mixed]):
     pts, dem, D = instance(seed)
-    fleet = FLEETS[seed % 4]
     opt = optimum(D, dem, fleet)
     routes = pfa.hfvrp(pts, dem, fleet, num_steps=200, seed=seed)
     got = check(routes, D, dem, fleet)

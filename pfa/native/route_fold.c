@@ -670,7 +670,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // 30) above it. Each ruin's omega is rescaled every 30 of its uses by d over the mean count of customers whose route
 // neighbours the result changed against the current (AILS-II's distance); d falls from 30 to 15 and eta from 1 to 0.01
 // geometrically with the budget's share spent. State entries in order are the share spent, omega per ruin, their mean
-// distances and uses, the results' mean and count, the least of this window and of the last, the iterations.
+// distances and uses, the results' mean and count, the least of this window and of the last, the iterations and
+// the fleet's distance target (positive for AILS-HFVRP's vehicle perturbations and constant acceptance fraction).
 typedef struct { LS S; PairSt *pair; int *mark, *save, *slen, *soff, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, const double *tw, int H, int kmax, int strict, int md) {
@@ -708,10 +709,29 @@ static void ils_ref(RIls *I, int r) {
     for (int i = 0; i < R->len; i++) { const int c = R->seq[i]; I->rp[c] = i ? R->seq[i - 1] : 0; I->rn[c] = i + 1 < R->len ? R->seq[i + 1] : 0; }
 }
 // the adaptive mode's ruin: omega customers out (into out, their count returned), concentric (type 0) or sequential
-static int ils_ruin(RIls *I, int type, double om, uint64_t *rng, int *out) {
+static int ils_ruin(RIls *I, int type, double om, uint64_t *rng, int *out, int fleet) {
     LS *S = &I->S;
     const int nc = S->nc, K = S->K;
     int no = 0;
+    // AILS-HFVRP's two vehicle changes or route removal before descent. Draw the serving route by customer
+    // so a fleet with many idle copies still changes a used vehicle. The other vehicle may be idle.
+    if (fleet && rng_mod(rng, 5) < 2) {
+        for (int z = 0; z < 2; z++) {
+            const int a = S->rof[1 + rng_mod(rng, nc)], b = rng_mod(rng, S->m);
+            if (S->ecl[a] == S->ecl[b]) continue;
+            ls_exchange(S, a, b);
+            for (int i = 0; i < S->R[a].len; i++) S->prom[S->R[a].seq[i]] = 1;
+            for (int i = 0; i < S->R[b].len; i++) S->prom[S->R[b].seq[i]] = 1;
+        }
+        return 0;
+    }
+    if (fleet && rng_mod(rng, 5) < 2) {
+        const int r = S->rof[1 + rng_mod(rng, nc)];
+        Route *R = &S->R[r];
+        for (int i = 0; i < R->len; i++) { out[no++] = R->seq[i]; S->rof[R->seq[i]] = -1; }
+        R->len = 0; ls_update(S, r);
+        return no;
+    }
     if (type == 0) {   // a random customer and its nearest: its candidates, then theirs, while more are wanted
         const int want = (int)ceil(om);
         int c = 1 + rng_mod(rng, nc);
@@ -742,6 +762,11 @@ static int ils_ruin(RIls *I, int type, double om, uint64_t *rng, int *out) {
     }
     return no;
 }
+// Inserting c between a and b on route r. The cheapest detour depends on the vehicle serving the route.
+static inline double ils_detour(const LS *S, int r, int a, int c, int b) {
+    const double d = ls_d(S, a, c) + ls_d(S, c, b) - ls_d(S, a, b);
+    return S->ra ? S->ra[r] * d : d;
+}
 // the adaptive mode's recreate: c after its nearest routed candidate (near) or at the best place beside up to K of them,
 // before or after the one found, whichever is shorter (the capacity not read: the descent prices it)
 static void ils_put(LS *S, int c, int near) {
@@ -753,7 +778,7 @@ static void ils_put(LS *S, int c, int near) {
         seen++;
         const Route *R = &S->R[S->rof[v]];
         const int nx = ls_city(R, S->pof[v] + 1);
-        const double g = ls_d(S, v, c) + ls_d(S, c, nx) - ls_d(S, v, nx);
+        const double g = ils_detour(S, S->rof[v], v, c, nx);
         if (g < best) { best = g; bv = v; }
     }
     if (bv < 0)   // no candidate on a route: the best place after any routed customer
@@ -761,7 +786,7 @@ static void ils_put(LS *S, int c, int near) {
             if (S->rof[v] < 0) continue;
             const Route *R = &S->R[S->rof[v]];
             const int nx = ls_city(R, S->pof[v] + 1);
-            const double g = ls_d(S, v, c) + ls_d(S, c, nx) - ls_d(S, v, nx);
+            const double g = ils_detour(S, S->rof[v], v, c, nx);
             if (g < best) { best = g; bv = v; }
         }
     int r = 0, j = 0;
@@ -769,7 +794,7 @@ static void ils_put(LS *S, int c, int near) {
         r = S->rof[bv];
         const Route *R = &S->R[r];
         const int pv = ls_city(R, S->pof[bv] - 1);
-        j = best < ls_d(S, pv, c) + ls_d(S, c, bv) - ls_d(S, pv, bv) ? S->pof[bv] + 1 : S->pof[bv];
+        j = best < ils_detour(S, r, pv, c, bv) ? S->pof[bv] + 1 : S->pof[bv];
     } else {   // no customer routed: the first route
         while (S->R[r].len == 0 && r + 1 < S->m) r++;
     }
@@ -797,7 +822,8 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     }
     double *A = route_adapt;
     const double share = A ? (A[0] < 0 ? 0.0 : A[0] > 1 ? 1.0 : A[0]) : 0.0;
-    const double ideal = 30.0 * pow(0.5, share), eta = pow(0.01, share);
+    const double fleet = A && S->rq ? A[12] : 0.0;
+    const double ideal = fleet ? fleet : 30.0 * pow(0.5, share), eta = fleet ? 0.2 : pow(0.01, share);
     DivPool V;
     div_open(&V, P, nc, m, pool, plen);
     uint64_t rng = seed | 1;
@@ -818,7 +844,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
             const int near = rng_mod(&rng, 2);
             double om = A[1 + type];
             om = om > nc - 2 ? nc - 2 : om; om = om < 1 ? 1 : om;
-            no = ils_ruin(I, type, om, &rng, out);
+            no = ils_ruin(I, type, om, &rng, out, fleet > 0.0);
             for (int q = no - 1; q > 0; q--) { const int r = rng_mod(&rng, q + 1), w = out[q]; out[q] = out[r]; out[r] = w; }
             for (int q = 0; q < no; q++) ils_put(S, out[q], near);
         } else {
