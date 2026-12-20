@@ -507,6 +507,9 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     C = [np.asarray(c).reshape(len(D[a]), Kn) for a, c in enumerate(consumption)]
     if any(x.dtype.kind not in "iu" for x in D + Q + C + [cap, stk] if x.size):
         raise ValueError("durations, requests, consumption, capacities and stock must be integers")
+    # wide before any sum or difference (a narrow type's wraps; uint64 past int64 turns negative and is refused below)
+    D, Q, C = ([x.astype(np.int64) for x in X] for X in (D, Q, C))
+    cap, stk = cap.astype(np.int64), stk.astype(np.int64)
     if any(len(d) == 0 or (d < 0).any() for d in D) or any((q < 0).any() for q in Q) or any((c < 0).any() for c in C) \
             or (cap <= 0).any() or (stk < 0).any():
         raise ValueError("every activity needs a mode; values must be non-negative, capacities positive")
