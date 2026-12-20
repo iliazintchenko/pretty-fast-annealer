@@ -374,7 +374,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     pair's coupling over the two variables' coupling weights less it) until a level would hold under LEVEL_MIN
     variables at some value (with regions, on a problem of LEVEL_DENSE couplings a
     variable or more, LEVEL_MIN (q / 2)^LEVEL_GROW at q values held), solves the coarsest as run() solves a problem
-    (_solve) on LEVEL_SHARE of the cycle's budget (LEVEL_SHARE_ALT with alt on a problem under LEVEL_DENSE couplings a
+    (_solve) on the whole cycle if it is the only level, else LEVEL_SHARE of the cycle's budget (LEVEL_SHARE_ALT with alt on a problem under LEVEL_DENSE couplings a
     variable; with regions, _bisected's state when lower; at two values held on
     LEVEL_BIG variables or more, _bisected's alone: cheaper cycles, more of them), then level by level
     projects the state (a pair's members at the pair's value, the singles at theirs), refines it (_refine) and moves its fragments (_mended), the levels sharing the rest in proportion to their
@@ -461,7 +461,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
             if levels[-1].fields_of(y)[1] > LEVEL_LOSS * problem.fields_of(best)[1]:
                 z = _halved(problem, max(0, budget - done * cycle), rng.spawn(1)[0], until)
                 return z if problem.fields_of(z)[1] < problem.fields_of(best)[1] else best
-        if capped:
+        if not maps:   # no finer level to spend a refinement share
+            first = cycle
+        elif capped:
             first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
         if vee:
             x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
@@ -474,7 +476,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
             x = _solve(levels[-1], first, rng, end=end)
         if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
             y = _bisected(levels[-1], rng, until)
-            if (skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
+            if (maps and skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
                     and levels[-1].fields_of(y)[1] > (1.0 + LEVEL_SKIP * np.sign(ex := levels[-1].fields_of(x)[1])) * ex):
                 skipped, share, scanned = True, LEVEL_SKIP_SHARE, first
                 first = int(cycle * share)
