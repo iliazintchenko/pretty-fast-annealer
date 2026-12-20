@@ -123,13 +123,14 @@ finally:
     L.pfa_project_free(h)
 
 # Several jobs must share each resource. Exercise backtracking with nonempty
-# compulsory parts and zero-duration joins, including a cut during a repair.
+# compulsory parts and zero-duration joins, including a cut during a repair
+# and both sides of the threshold for wider windows.
 parallel = ([1, 3, 5, 4, 6, 2, 0, 0, 4, 5, 3, 1],
             [[0, 0], [3, 1], [1, 4], [2, 2], [4, 1], [1, 3], [0, 0], [0, 0],
              [2, 3], [3, 2], [1, 2], [0, 0]], [4, 4],
             [[1, 2, 3, 4, 5], [6], [6], [7], [7], [10], [8], [9], [11], [11], [11], []])
 Pj = anneal._Project(*parallel)
-for count in (3, 17, 501):
+for count in (3, 17, 501, 200 * Pj.n - 1, 200 * Pj.n):
     h = L.pfa_project_new(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, Pj.ss, Pj.sl, 9, 2, 0., 0, 0., 0., 0.,
                           None, None, None, None, None, 0, None, None, None, None)
     try:
