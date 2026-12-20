@@ -581,8 +581,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if par is False:
             return None, None, None
         problem.check(par)
-        cost = problem.cost @ par
-        return (int(cost) if np.all(problem.cost == np.floor(problem.cost)) else float(cost)), par, None
+        if np.all(problem.cost == np.floor(problem.cost)):
+            # Only binary columns have nonzero prices. Preserve the low bits in the returned cost too.
+            return sum(map(int, problem.cost[par != 0])), par, None
+        return float(problem.cost @ par), par, None
     if expired():
         return late_setup()
     scale = problem.partition()
@@ -932,6 +934,12 @@ def _parity_solve(problem, late):
         for p, pr in piv.items():
             basis[k, p] = pr >> f & 1
     cx = problem.cost[xs]
+    whole = np.all(cx == np.floor(cx))
+    if whole:
+        # Every partial sum and flip delta is bounded by the sum of absolute prices.
+        # Use Python integers when a fixed-width dot product could overflow.
+        prices = list(map(int, cx))
+        cx = np.array(prices, dtype=np.int64 if sum(map(abs, prices)) < 2**63 else object)
     ycols = [np.searchsorted(v, y) for (v, _), y in zip(rows, ys)]
     yco = np.array([a[i] for (_, a), i in zip(rows, ycols)])
 
@@ -939,7 +947,7 @@ def _parity_solve(problem, late):
         full = np.zeros(problem.n); full[xs] = x
         return (problem.rhs - np.array([a @ full[v] for v, a in rows])) / yco
 
-    best, bx, x, cost = np.inf, None, x0.copy(), float(cx @ x0)
+    best, bx, x, cost = np.inf, None, x0.copy(), cx @ x0
     for g in range(1 << len(free)):
         if g & 255 == 0 and g and late():
             if bx is None:
@@ -948,8 +956,8 @@ def _parity_solve(problem, late):
         if g:
             k = (g & -g).bit_length() - 1   # Gray code: basis vector k flips
             m = basis[k] == 1
-            cost += float(cx[m] @ (1 - 2 * x[m])); x[m] ^= 1
-        if cost < best - 1e-9:
+            cost += cx[m] @ (1 - 2 * x[m]); x[m] ^= 1
+        if cost < (best if whole else best - 1e-9):
             y = slacks(x)
             if np.all(y >= problem.lo[ys] - 1e-9) and np.all(y <= problem.up[ys] + 1e-9):
                 best, bx = cost, (x.copy(), y)
