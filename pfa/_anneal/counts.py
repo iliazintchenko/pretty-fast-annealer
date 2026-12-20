@@ -88,7 +88,8 @@ def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, ta
     end = (lambda: time.process_time() >= until) if until else None
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
-    A = couplings if isinstance(couplings, np.ndarray) else couplings.tocsr()
+    # Coarsening sums submatrices before the native kernels see them. Match the sparse path's precision.
+    A = couplings.astype(np.float64, copy=False) if isinstance(couplings, np.ndarray) else couplings.tocsr()
     problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
     # The two-value cold move only needs the dense couplings. Its scan is priced at the array rate.
     cold = False
