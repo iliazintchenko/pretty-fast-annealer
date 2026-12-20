@@ -591,8 +591,12 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     from scipy.sparse.csgraph import NegativeCycleError, shortest_path
     loop = arcs[:, 0] == arcs[:, 1]
     a, b, l = arcs[~loop].T
-    o = np.lexsort((l, a * n + b))   # each pair's largest lag
-    o = o[np.append((a * n + b)[o][1:] != (a * n + b)[o][:-1], True)]
+    # Keep each pair's largest lag. A packed key a * n + b can overflow the input dtype.
+    o = np.lexsort((l, b, a))
+    left, right = o[:-1], o[1:]
+    last = np.ones(o.size, dtype=bool)
+    last[:-1] = (a[left] != a[right]) | (b[left] != b[right])
+    o = o[last]
     try:   # the longest paths: Johnson's shortest paths on the negated lags (exact on integers, as Floyd-Warshall's)
         D = -shortest_path(csr_matrix((-l[o].astype(float), (a[o], b[o])), shape=(n, n)), method="J")
     except NegativeCycleError:
