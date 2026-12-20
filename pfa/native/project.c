@@ -361,10 +361,266 @@ typedef struct {
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
     double drop;                                // a child's first decode above the worst by this share: dropped before FBI
     int worst;                                  // the population's largest makespan (the drop's reference)
+    double *weight;                             // each activity's resource price in the block search
     int *M, *D, *R, *tM, *tD, *tR, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
     double cut; int *hd, *tl, *cheap, *m2, *fh, *fn, *ft, *fq, *seen; long *fc, *u2; unsigned char *fx;   // pj_cut's
     int cbest, cbound, walked, cfail; long copp, cnext;   // pj_bound's cache; pj_cut_due's and pj_cut_kept's count
 } PjGA;
+
+// The two block moves of Goncharov's GANS. Sort by start with topological ties, including
+// zero-duration activities. The last serial pass both left-justifies and prices the list.
+static void pj_start_order(PjGA *g, const int *s, int *list) {
+    PjP *p = &g->p; int n = p->n, *rank = p->use, top = s[n - 1];
+    memset(rank, 0, sizeof(int) * (top + 1));
+    for (int a = 0; a < n; a++) rank[s[a]]++;
+    for (int t = 1; t <= top; t++) rank[t] += rank[t - 1];
+    for (int a = n - 1; a >= 0; a--) list[g->pos[a] = --rank[s[a]]] = a;
+    p->work += 2L * (top + n);
+}
+
+// A time-major profile of fixed activities. Returning a placement also restores its capacity.
+static void pj_hold(PjP *p, int a, int t, int sign) {
+    int K = p->K, d = p->dur[a];
+    for (int u = t; u < t + d; u++)
+        for (int k = 0; k < K; k++) p->use[(long)u * K + k] += sign * p->req[(long)a * K + k];
+    p->work += (long)d * K;
+}
+
+// Scan against the direction of travel so the first conflict skips the most starts.
+static int pj_slot(PjP *p, int a, int lo, int hi, int late) {
+    int K = p->K, d = p->dur[a];
+    while (lo <= hi) {
+        int t = late ? hi : lo, bad = -1;
+        for (int i = 0; i < d && bad < 0; i++) {
+            int u = late ? t + i : t + d - 1 - i;
+            for (int k = 0; k < K; k++) {
+                p->work++;
+                if (p->use[(long)u * K + k] + p->req[(long)a * K + k] > p->cap[k]) { bad = u; break; }
+            }
+        }
+        if (bad < 0) return t;
+        if (late) hi = bad - d; else lo = bad + 1;
+    }
+    return -1;
+}
+
+// Propagate earliest and latest starts through the free activities in topological order.
+// Prefer heavy requests with narrow windows. Try both ends before interior starts, backing
+// up on an empty window. Only the first complete placement reaches the decoder.
+static int pj_fill(PjGA *g, int m, int top, int *left) {
+    PjP *p = &g->p; int *s = g->st, *lo = g->tmp, *hi = g->S2, *block = g->fi;
+    if (--*left < 0 || pj_late(p)) return 0;
+    for (int i = 0; i < m; i++) {
+        int a = block[i]; if (s[a] >= 0) continue;
+        int t = 0;
+        for (int e = p->ps[a]; e < p->ps[a + 1]; e++) {
+            int b = p->pl[e]; if (lo[b] + p->dur[b] > t) t = lo[b] + p->dur[b];
+        }
+        p->work += 1 + p->ps[a + 1] - p->ps[a];
+        lo[a] = pj_slot(p, a, t, top - p->dur[a], 0);
+        if (lo[a] < 0) return 0;
+    }
+    int pick = -1; double best = -1;
+    for (int i = m - 1; i >= 0; i--) {
+        int a = block[i]; if (s[a] >= 0) continue;
+        int t = top;
+        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) {
+            int b = p->sl[e]; if (hi[b] < t) t = hi[b];
+        }
+        p->work += 1 + p->ss[a + 1] - p->ss[a];
+        hi[a] = pj_slot(p, a, lo[a], t - p->dur[a], 1);
+        if (hi[a] < 0) return 0;
+        double score = (1 + g->weight[a]) * (0.25 + rng_unit(p->rs)) / (1 + hi[a] - lo[a]);
+        if (score > best) { pick = a; best = score; }
+    }
+    if (pick < 0) return 1;
+    int a = pick, l = lo[a], r = hi[a], late = pj_below(p, 2);
+    while (l <= r && *left > 0) {
+        int t = pj_slot(p, a, l, r, late);
+        if (t < 0) break;
+        lo[a] = hi[a] = s[a] = t; pj_hold(p, a, t, 1);
+        if (pj_fill(g, m, top, left)) return 1;
+        pj_hold(p, a, t, -1); s[a] = -1;
+        if (late) r = t - 1; else l = t + 1;
+        late = !late;
+    }
+    return 0;
+}
+
+// Release the activities nearest the core interval. Keep the early prefix and the
+// right-justified suffix, leaving their intervening slack available to the block.
+static int pj_window(PjGA *g, const int *start, const int *right, int size, int *list) {
+    PjP *p = &g->p; int n = p->n, *gap = g->pos, *s = g->st;
+    int core = 1 + pj_below(p, n - 2), cut = start[core], m = 0, top = start[n - 1];
+    for (int a = 1; a < n - 1; a++) {
+        int l = cut - start[a] - p->dur[a], r = start[a] - cut - p->dur[core];
+        gap[a] = l > r ? l : r;
+        if (gap[a] < 0) gap[a] = 0;
+        if (a == core || (start[a] <= cut && start[a] + p->dur[a] > cut)) { gap[a] = -1; m++; }
+    }
+    if (m > 24) return 0;
+    for (; m < size; m++) {
+        int b = -1;
+        for (int a = 1; a < n - 1; a++) if (gap[a] >= 0 && (b < 0 || gap[a] < gap[b])) b = a;
+        gap[b] = -1; p->work += n;
+    }
+    memset(p->use, 0, sizeof(int) * p->K * (top + 1));
+    m = 0; p->work += 2L * n + (long)p->K * (top + 1);
+    for (int a = 0; a < n; a++) {
+        if (a && a < n - 1 && gap[a] < 0) {
+            g->fi[m++] = a; s[a] = -1;
+        } else {
+            s[a] = g->tmp[a] = g->S2[a] = start[a] > cut ? right[a] : start[a];
+            if (a != n - 1) pj_hold(p, a, s[a], 1);   // the sink starts where the windows end
+        }
+    }
+    int left = 80;
+    if (!pj_fill(g, m, top, &left)) return 0;
+    pj_start_order(g, s, list);
+    return 1;
+}
+
+// Whether a fits the free capacities, optionally giving back b's requests.
+static int pj_pack_fit(PjP *p, const int *room, int a, int b) {
+    int K = p->K;
+    for (int k = 0; k < K; k++) {
+        p->work++;
+        if (p->req[a * K + k] > room[k] + (b < 0 ? 0 : p->req[b * K + k])) return 0;
+    }
+    return 1;
+}
+
+// Grow a contiguous block around the core in start order. Ties by topological label ensure
+// that neither the prefix nor the block depends on anything to its right.
+static int pj_pack(PjGA *g, const int *start, int size, int *list) {
+    PjP *p = &g->p; int n = p->n, K = p->K, *room = p->use, *pos = g->pos, *fi = g->fi;
+    int *el = g->tmp, *pool = g->S2; unsigned char *take = g->used; const double *w = g->weight;
+    pj_start_order(g, start, list);
+    int lo = 1 + pj_below(p, n - 2), hi = lo + 1, core = list[lo], s = start[core];
+    while (hi - lo < size) {
+        if (hi == n - 1 || (lo > 1 && s - start[list[lo - 1]] < start[list[hi]] - s)) lo--;
+        else hi++;
+    }
+    p->work += size + p->ps[core + 1] - p->ps[core];
+    for (int e = p->ps[core]; e < p->ps[core + 1]; e++) if (pos[p->pl[e]] >= lo) return 0;
+    int t = start[list[lo]];
+    for (int i = 0; i < hi; i++) { int a = list[i]; fi[a] = i < lo ? start[a] + p->dur[a] : -1; }
+    while (lo < hi) {
+        // No fixed activity starts after t, so capacity at t suffices until the next decision.
+        memcpy(room, p->cap, sizeof(int) * K);
+        int next = INT_MAX, m = 0;
+        for (int i = 0; i < lo; i++) {
+            int a = list[i]; if (fi[a] <= t) continue;
+            if (fi[a] < next) next = fi[a];
+            for (int k = 0; k < K; k++) room[k] -= p->req[a * K + k];
+            p->work += K;
+        }
+        p->work += hi + K;
+        for (int i = lo; i < hi; i++) {
+            int a = list[i], e = p->ps[a];
+            for (; e < p->ps[a + 1]; e++) {
+                int f = fi[p->pl[e]]; p->work++;
+                if (f < 0 || f > t) break;
+            }
+            if (e < p->ps[a + 1] || (p->dur[a] && !pj_pack_fit(p, room, a, -1))) continue;
+            el[m++] = a; take[a] = !p->dur[a];
+        }
+        if (!m) { if (next == INT_MAX) return 0; t = next; continue; }
+        // GRASP for the multidimensional knapsack. Draw near the heaviest remaining fit,
+        // then improve the pack by profitable one-for-one exchanges.
+        for (;;) {
+            int r = 0; double best = 0;
+            for (int j = 0; j < m; j++) {
+                int a = el[j]; if (take[a] || !pj_pack_fit(p, room, a, -1)) continue;
+                pool[r++] = a; if (w[a] > best) best = w[a];
+            }
+            if (!r) break;
+            int q = 0;
+            for (int j = 0; j < r; j++) if (w[pool[j]] >= 0.7 * best) pool[q++] = pool[j];
+            int a = pool[pj_below(p, q)]; take[a] = 1;
+            for (int k = 0; k < K; k++) room[k] -= p->req[a * K + k];
+            p->work += m + r + K;
+        }
+        for (int j = 0; j < m; j++) if (!take[el[j]]) {
+            int a = el[j];
+            for (int i = 0; i < m; i++) {
+                int b = el[i]; p->work++;
+                if (!take[b] || !p->dur[b] || w[b] >= w[a] || !pj_pack_fit(p, room, a, b)) continue;
+                for (int k = 0; k < K; k++) room[k] += p->req[b * K + k] - p->req[a * K + k];
+                take[b] = 0; take[a] = 1; p->work += K; break;
+            }
+        }
+        for (int j = 0; j < m; j++) if (take[el[j]]) {
+            int a = el[j], b = list[lo];
+            list[pos[b] = pos[a]] = b; list[pos[a] = lo++] = a;
+            fi[a] = t + p->dur[a];
+        }
+    }
+    return 1;
+}
+
+// Finish the last slice from the best list across lanes. One count per attempted block,
+// including a failed repair, plus each backward pass, mutation decode and justification.
+int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list) {
+    PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
+    long cap = p->count + count, tabu[24] = {0};
+    int *cur = malloc(5L * n * sizeof(int)), *ch = cur + n, *mut = ch + n, *saved = mut + n, *right = saved + n;
+    g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
+    g->weight = calloc(n, sizeof(double));
+    for (int k = 0; k < K; k++) {   // price each unit by the resource's total work per unit of capacity
+        double w = 0;
+        for (int a = 0; a < n; a++) w += (double)p->dur[a] * p->req[(long)a * K + k] / p->cap[k];
+        for (int a = 0; a < n; a++) g->weight[a] += w * p->req[(long)a * K + k] / p->cap[k];
+    }
+    p->work += 2L * n * K;
+    int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
+    int size = 2 + n / 12, tries = 0, valid = 0, stall = 0, accepted = 0, fresh = 1;
+    int limit = n - 2 < 24 ? n - 2 : 24;
+    while (p->count < cap && best > target && !pj_late(p)) {
+        if (fresh) {
+            for (int a = 0; a < n; a++) { ch[a] = g->pos[a] = a; g->fi[a] = cur[a] + p->dur[a]; }
+            pj_k1 = g->fi; pj_k2 = cur; pj_k3 = g->pos; qsort(ch, n, sizeof(int), pj_desc);
+            pj_ssgs(p, ch, p->ss, p->sl, g->st, right);
+            for (int a = 0; a < n; a++) right[a] = best - right[a];
+            fresh = 0;
+            if (p->count >= cap) break;
+        }
+        if (size > limit) size = limit;
+        int m = 1 + size / 2 + pj_below(p, size);
+        if (m > limit) m = limit;
+        int ok = pj_below(p, 2) ? pj_pack(g, cur, m, ch) : pj_window(g, cur, right, m, ch);
+        valid += ok;
+        if (++tries == 16) {   // grow while most blocks can be filled, restart small on a plateau
+            size += valid >= 11 ? 1 : -1;
+            if (++stall == 32) { size = 1; stall = 0; }
+            if (size < 1) size = 1;
+            tries = valid = 0;
+        }
+        if (!ok) { p->count++; continue; }
+        int v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+        if (p->count + 2 <= cap && v > best && v <= best * 1.03) v = pj_fbi(p, ch, g->st, g->fi, v);
+        if (p->count + 3 <= cap && !pj_below(p, 5)) {   // cancel a worsening mutation, including its start times
+            memcpy(saved, g->st, n * sizeof(int)); memcpy(mut, ch, n * sizeof(int));
+            for (int i = 0; i < n; i++) g->pos[mut[i]] = i;
+            pj_shift(p, mut, g->pos);
+            int u = pj_ssgs(p, mut, p->ps, p->pl, g->st, g->fi);
+            u = pj_fbi(p, mut, g->st, g->fi, u);
+            if (u <= v) { memcpy(ch, mut, n * sizeof(int)); v = u; }
+            else memcpy(g->st, saved, n * sizeof(int));
+        }
+        if (v > best) continue;
+        long sum = 0;
+        for (int a = 0; a < n; a++) sum += g->st[a];
+        int seen = 0;
+        for (int i = 0; i < 24; i++) seen |= sum == tabu[i];
+        if (seen && v == best) continue;
+        if (v < best) { best = v; memcpy(list, ch, n * sizeof(int)); stall = 0; }
+        memcpy(cur, g->st, n * sizeof(int)); fresh = 1;
+        tabu[accepted++ % 24] = sum;
+    }
+    free(g->weight); free(cur);
+    return best;
+}
 
 // list i's durations and requests from its modes, made the decoders' own
 static void pj_on(PjGA *g, int i) {
@@ -770,8 +1026,9 @@ static int pj_back_child(PjGA *g, const int *rev, int *out, int relax) {
 // deadline no further list is begun.
 int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n; long until = p->work + left;
-    // With lags the forward schedule can stand alone. Reserve both decodes before a backward pass.
-    long back_cap = cap - (p->lag != NULL);
+    // Reserve both passes of a justification. A relaxed forward pass alone can leave an overload.
+    int plain = !p->lag && !p->ms && !p->as;
+    long back_cap = cap - (plain || p->lag != NULL);
     PjP pr = *p; pr.ps = p->ss; pr.pl = p->sl; pr.ss = p->ps; pr.sl = p->pl;   // the reversed project, for the moves' windows
     int *rm = malloc(sizeof(int) * n), *rf = malloc(sizeof(int) * n), *rc = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n);
     if (!g->started) {
@@ -798,7 +1055,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         pj_worst(g);   // the initial population is not ranked
     }
     while (p->work < until && p->count < cap && !pj_late(p)) {
-        int nc = 0, back = g->gen & 1;
+        int nc = 0, back = (g->gen & 1) && (!plain || p->count < back_cap);
         long child_cap = back ? back_cap : cap;
         if (p->count >= child_cap) { pfa_cap_refuse(); break; }
         for (int c = 0; c < g->pop && p->work < until && p->count < child_cap && !pj_late(p); c++) {
@@ -819,7 +1076,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 if (g->slack > 0) {   // relaxed; an overloaded schedule the budget cannot repair is no child
                     double ov; v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, &ov);
                     g->nrel++; g->nfeas += ov == 0;
-                    if (ov > 0 && p->count >= cap) continue;
+                    if (ov > 0 && p->count >= back_cap) continue;
                 } else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
             } else {
                 if (!peak) {

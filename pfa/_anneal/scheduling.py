@@ -393,7 +393,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     reach its last one; a new lane does not take the best. Lane k's population is up to PROJECT_GROW^k times the
     first's, at most PROJECT_MAXPOP and PROJECT_POP per PROJECT_FIT schedules of a lane's share (1 / the loop's 16 lane
     slots) of those left (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import): a budget of
-    16 PROJECT_FIT schedules or less runs as before.
+    16 PROJECT_FIT schedules or less keeps the first population size in every lane.
+    With at least 200 schedules per population member, a final search from the best list reschedules
+    blocks in time windows or packs them by resource use
+    (Goncharov's GANS). The larger the initial list's gap to the critical path, the larger this search's share.
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
@@ -743,6 +746,10 @@ class _Project:
         gr = PROJECT_GROW if grow is None else grow
         pops = []   # each lane's population
         pop = PROJECT_POP if not PROJECT_FIT or num_steps >= PROJECT_FIT else max(2, round(PROJECT_POP * (num_steps / PROJECT_FIT) ** 0.5))
+        # Fit the population to the whole budget. Reserve part of the last slice for the best across lanes.
+        blocks = 0
+        if alt is None and modes is None and lag is None and n >= 4 and mk0 > self.cp and num_steps >= 200 * pop:
+            blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
@@ -766,15 +773,22 @@ class _Project:
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
                 bl = np.zeros(len(first), dtype=np.int32); w0 = _lib.pfa_project_work(h)
-                cap = int(_lib.pfa_project_count(h)) + max(0, num_steps - 1 - total())
+                before = int(_lib.pfa_project_count(h))
+                remaining = num_steps - 1 - total()
+                cap = before + max(0, remaining - blocks)
                 m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
+                remaining -= int(_lib.pfa_project_count(h)) - before
+                if 0 < remaining <= blocks and (target is None or min(m, e) > target):
+                    if e <= m:
+                        bl[:] = x
+                    m = _lib.pfa_project_blocks(h, remaining, int(seed), int(target or 0), bl)
                 work = int(_lib.pfa_project_work(h) - w0)
                 if m < (1 << 30) and m < owns[i]:   # 2^30: the GA's best before its population exists
                     owns[i] = float(m)
                 return (float(m), bl, work) if m < e else (e, x, work)
 
             def take(e, x, rng):   # the loop's best into this lane's population in place of its worst, if lower
-                if x is None:
+                if x is None or total() >= num_steps - 1:
                     return False, 0
                 w0 = _lib.pfa_project_work(h)
                 t = _lib.pfa_project_take(h, np.ascontiguousarray(x, dtype=np.int32))

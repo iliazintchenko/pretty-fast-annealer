@@ -96,6 +96,15 @@ finally:
     L.pfa_project_free(h)
 print("the drop's reference: the population's largest makespan after the initial population, slices and hand-overs")
 
+# The two parallel activities use the whole resource. The critical path is unreachable,
+# so even a budget ending halfway through a justification must be spent exactly.
+fork = ([1, 2, 3, 2], [[0], [1], [1], [1]], [1], [[1, 2], [3], [3], []])
+Q = anneal._Project(*fork)
+for budget in (*range(1, 32), 5001, 20_000, 20_001):
+    m, y, info = Q.run(budget, 7, Q.cp)
+    assert m == 8 and psplib.check(*fork, Q.starts(y)) == m
+    assert info["schedules"] == budget == 1 + sum(ln["schedules"] for ln in info["lanes"])
+
 # activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)
 pi = rng.permutation(n)                   # activity a is called pi[a]
