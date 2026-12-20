@@ -33,12 +33,7 @@ typedef struct {
 } Fas;
 
 // whether `most` more counted work fits under the call's end; a refusal marks the walk capped, after which nothing fits
-static inline int fa_fits(Fas *F, long most) {
-    if (F->capped) return 0;
-    if (cap_fits(F->work, most, F->wend)) return 1;
-    F->capped = 1;
-    return 0;
-}
+static inline int fa_fits(Fas *F, long most) { return cap_try(F->work, most, F->wend, &F->capped); }
 
 static void fa_spread(Fas *F) {   // every key respaced
     long k = 0;
@@ -278,27 +273,34 @@ long pfa_fas_best(void *h, int *out) {
 static void fa_open(Fas *F) { F->w0 = F->work; F->wend = cap_open(F->work); F->capped = 0; }
 static void fa_shut(Fas *F) { cap_close(F->work - F->w0); F->wend = LONG_MAX; F->capped = 0; }
 
-// kicks (1 .. d drawn items each put after a drawn item or first, held through the descent that follows, then
-// free for a second descent; an import: the flywire-mfas ILS's kick), kept when not worse, else undone; until `left`
-// more counted work or a step refused at the call's end (the kick then kept as it stands: its order and cost whole).
-// Returns the best cost
+// Place immediately after the drawn predecessor (slot zero means first).
+// Hold the moved items through one descent, then release them in draw order.
+static int fa_hold(void *model, int x, int slot) {
+    Fas *F = model;
+    int p = slot - 1;
+    if (p == x || p == F->pv[x] || F->held[x]) return RUIN_SKIP;
+    if (!fa_fits(F, F->off[x + 1] - F->off[x] + (fa_spreads(F, x, p) ? F->n : 0))) return RUIN_STOP;
+    F->cc += fa_delta(F, x, p); fa_move(F, x, p); F->held[x] = 1;
+    for (int e = F->off[x]; e < F->off[x + 1]; e++) fa_push(F, F->adj[e]);
+    return x;
+}
+static int fa_release(void *model, int x, int site) {
+    Fas *F = model;
+    F->held[x] = 0; fa_push(F, x);
+    return 1;
+}
+
+// The flywire-mfas ILS kick. Even after a refusal release all held items.
 static long fa_slice(Fas *F, long left) {
     long until = F->work + (left > 0 ? left : 1);
     int kk[64];
     while (F->work < until && !fa_late(F, 64) && !F->capped) {
         long c0 = F->cc;
         F->nu = 0; F->logging = 1; F->spread = 0;
-        int K = 1 + rng_below(&F->rng, F->d < 64 ? F->d : 64), nk = 0;
-        for (int r = 0; r < K; r++) {
-            int x = rng_below(&F->rng, F->n), p = rng_below(&F->rng, F->n + 1) - 1;
-            if (p == x || p == F->pv[x] || F->held[x]) continue;
-            if (!fa_fits(F, F->off[x + 1] - F->off[x] + (fa_spreads(F, x, p) ? F->n : 0))) break;
-            F->cc += fa_delta(F, x, p); fa_move(F, x, p);
-            F->held[x] = 1; kk[nk++] = x;
-            for (int e = F->off[x]; e < F->off[x + 1]; e++) fa_push(F, F->adj[e]);
-        }
+        int K = 1 + rng_below(&F->rng, F->d < 64 ? F->d : 64);
+        Ruin q = ruin_draw((Ruin){kk}, K, F->n, F->n + 1, &F->rng, F, fa_hold);
         fa_descend(F);
-        for (int r = 0; r < nk; r++) { F->held[kk[r]] = 0; fa_push(F, kk[r]); }
+        ruin_rebuild(q, F, fa_release, NULL);
         fa_descend(F);
         F->logging = 0; F->kicks++;
         if (F->cc <= c0) {

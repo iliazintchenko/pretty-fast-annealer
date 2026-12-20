@@ -205,22 +205,26 @@ static void perm_put(int *seq, int k, int pos, int x) {   // x into seq[0 .. k) 
     seq[pos] = x;
 }
 
-// the items of add[0 .. r) put one by one at their best positions into seq[0 .. k) of cost *c; past the deadline the
-// rest but the last go last, the last to its best position (a class's pos may price the whole sequence, its cost not).
-// Refused at the walk's end, seq is left short (the caller drops it)
-static void perm_build(Perm *P, int *seq, int k, const int *add, int r, long *c) {
-    for (int i = 0; i < r; i++) {
-        if (i < r - 1 && perm_late(P)) {
-            memcpy(seq + k, add + i, sizeof(int) * (r - 1 - i));
-            k += r - 1 - i; i = r - 1;
-            *c = P->cost(P, seq, k);
-            if (P->capped) return;
-        }
-        int pos = P->pos(P, seq, k, add[i], *c, c);
-        if (P->capped) return;
-        perm_put(seq, k, pos, add[i]);
-        k++;
+typedef struct { Perm *P; int *seq, k; long *cost; } PermBuild;
+
+// Complete the sequence. Past the deadline append all but the last item, then
+// price that one normally (the model may need it to price a whole sequence).
+static int perm_insert(void *model, int x, int site) {
+    PermBuild *b = model;
+    Perm *P = b->P;
+    int k = b->k++;
+    if (k < P->n - 1 && perm_late(P)) {
+        b->seq[k] = x;
+        if (k == P->n - 2) *b->cost = P->cost(P, b->seq, k + 1);
+    } else {
+        int pos = P->pos(P, b->seq, k, x, *b->cost, b->cost);
+        if (!P->capped) perm_put(b->seq, k, pos, x);
     }
+    return !P->capped;
+}
+
+static void perm_build(Perm *P, int *seq, int k, int *add, int r, long *c) {
+    ruin_rebuild((Ruin){add, r}, &(PermBuild){P, seq, k, c}, perm_insert, NULL);
 }
 
 // the don't-look bits of the items at positions lo - dl_reach .. hi + dl_reach of seq[0 .. k) cleared
@@ -229,66 +233,33 @@ static void perm_lookk(Perm *P, const int *seq, int k, int lo, int hi) {
     for (int t = lo; t <= hi; t++) P->dl[seq[t]] = 0;
 }
 
-// perm_lookk on a whole sequence
-static void perm_look(Perm *P, const int *seq, int lo, int hi) { perm_lookk(P, seq, P->n, lo, hi); }
-
-// the descent of the partial sequence seq[0 .. k) (cost *c) by the class's kmove with don't-look bits, every item looked
-// at first: passes in a random order of its items until one gains nothing, the deadline passes or a step is refused at
-// the walk's end
-static void perm_kdescend(Perm *P, int *seq, int k, long *c) {
-    int *ord = P->ord;
-    memset(P->dl, 0, P->n);
-    for (int gain = 1; gain;) {
-        gain = 0;
-        memcpy(ord, seq, sizeof(int) * k);
-        rng_shuffle(&P->rng, ord, k);
-        for (int i = 0; i < k; i++) {
-            int x = ord[i], at = 0, to;
-            if (perm_late(P)) return;
-            if (P->dl[x] || x >= P->mov) continue;
-            while (seq[at] != x) at++;
-            long dl = P->kmove(P, seq, k, at, &to);
-            if (P->capped) return;
-            if (dl < 0) {
-                if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
-                else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
-                seq[to] = x; *c += dl; gain = 1;
-                perm_lookk(P, seq, k, at < to ? at : to, at < to ? to : at);
-            } else {
-                P->dl[x] = 1;
-            }
-        }
-    }
-}
-
-// the insertion descent on seq (n items) of cost *c: passes in a random order of items until one gains nothing, the
-// deadline passes or a step is refused at the walk's end (seq and *c then as the last move left them); the class's vnd
-// instead where given
-static void perm_descend(Perm *P, int *seq, long *c) {
-    int n = P->n, *ord = P->ord, mov = P->mov;
-    if (P->vnd) { P->vnd(P, seq, c); return; }
+// Insertion passes on a whole order or a kick's partial sequence. Only the
+// latter shuffles the remaining items instead of the movable item numbers.
+static void perm_passes(Perm *P, int *seq, int n, long *c, int partial) {
+    int *ord = P->ord, mov = partial ? n : P->mov;
+    if (partial) memset(P->dl, 0, P->n);
+    else if (P->vnd) { P->vnd(P, seq, c); return; }
     for (int gain = 1; gain;) {
         gain = 0;
         if (P->capped) return;
-        for (int i = 0; i < mov; i++) ord[i] = i;
+        if (partial) memcpy(ord, seq, sizeof(int) * n);
+        else for (int i = 0; i < mov; i++) ord[i] = i;
         rng_shuffle(&P->rng, ord, mov);
         for (int i = 0; i < mov; i++) {
             int x = ord[i], at = 0;
             if (perm_late(P)) return;
-            if (P->move && P->dl && P->dl[x]) continue;
+            if (x >= P->mov || ((partial || P->move) && P->dl && P->dl[x])) continue;
             while (seq[at] != x) at++;
-            if (P->move) {
+            if (partial || P->move) {
                 int to;
-                long dl = P->move(P, seq, at, &to);
+                long dl = partial ? P->kmove(P, seq, n, at, &to) : P->move(P, seq, at, &to);
                 if (P->capped) return;
                 if (dl < 0) {
-                    if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
-                    else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
-                    seq[to] = x; *c += dl; gain = 1;
-                    if (P->dl) perm_look(P, seq, at < to ? at : to, at < to ? to : at);
-                } else if (P->dl) {
-                    P->dl[x] = 1;
-                }
+                    int lo = at < to ? at : to, hi = at < to ? to : at;
+                    perm_block(seq, lo, hi, at < to ? 1 : 2);
+                    *c += dl; gain = 1;
+                    if (P->dl) perm_lookk(P, seq, n, lo, hi);
+                } else if (P->dl) P->dl[x] = 1;
                 continue;
             }
             long base = P->out(P, seq, n, at, *c), s;
@@ -299,13 +270,15 @@ static void perm_descend(Perm *P, int *seq, long *c) {
             perm_put(seq, n - 1, pos, x);
             if (s < *c) { *c = s; gain = 1; }
         }
-        if (!gain && P->more) {
+        if (!gain && !partial && P->more) {
             gain = P->more(P, seq, c);
             if (P->capped) return;
             if (gain && P->dl) memset(P->dl, 0, n);   // the second neighbourhood moved: every item looked at again
         }
     }
 }
+
+static void perm_descend(Perm *P, int *seq, long *c) { perm_passes(P, seq, P->n, c, 0); }
 
 static inline void perm_keep(Perm *P) {
     if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
@@ -331,7 +304,7 @@ static void perm_accept(Perm *P, long s) {
 
 // cur <- the first keep items of order as they stand, the rest put one by one at their best positions, then the
 // descent; best <- cur
-static void perm_start(Perm *P, const int *order, int keep) {
+static void perm_start(Perm *P, int *order, int keep) {
     memcpy(P->cur, order, sizeof(int) * keep);
     long s = P->cost(P, P->cur, keep);
     perm_build(P, P->cur, keep, order + keep, P->n - keep, &s);
@@ -341,58 +314,58 @@ static void perm_start(Perm *P, const int *order, int keep) {
     memcpy(P->best, P->cur, sizeof(int) * P->n);
 }
 
-// kicks (d items out at random, with kmove the partial sequence descended, put back one by one at their best positions),
-// each followed by the descent and the acceptance, until `left` more counted work, the deadline, or a step refused at the walk's end (a kick cut before its
-// descent is dropped; one cut in its descent is accepted as it stands); returns the best cost
+// A drawn position leaves the sequence, or exchanges with a drawn destination.
+static int perm_remove(void *model, int i, int j) {
+    PermBuild *b = model;
+    Perm *P = b->P;
+    int *seq = b->seq;
+    if (j >= 0) {
+        if (P->swap && i != j) *b->cost += i < j ? P->swap(P, seq, i, j) : P->swap(P, seq, j, i);
+        if (P->capped) return RUIN_STOP;
+        perm_block(seq, i, j, 0);
+        return i;
+    }
+    if (i < 0) i = P->pick(P, seq, b->k);
+    if (P->capped) return RUIN_STOP;
+    while (seq[i] >= P->mov) i = rng_below(&P->rng, b->k);
+    *b->cost = P->out(P, seq, b->k, i, *b->cost);
+    if (P->capped) return RUIN_STOP;
+    int x = seq[i];
+    b->k--;
+    memmove(seq + i, seq + i + 1, sizeof(int) * (b->k - i));
+    return x;
+}
+
+// After all exchanges, look near both ends in the final order.
+static int perm_wake(void *model, int i, int j) {
+    Perm *P = model;
+    perm_lookk(P, P->tmp, P->n, i, i); perm_lookk(P, P->tmp, P->n, j, j);
+    return 1;
+}
+
+// Drop a kick refused before descent. Once descent starts the order is whole.
 static long perm_slice(Perm *P, long left) {
     int n = P->n;
     long until = P->work + (left > 0 ? left : 1);
     while (P->work < until && !perm_late(P) && !P->capped) {
         memcpy(P->tmp, P->cur, sizeof(int) * n);
-        if (P->swap_kick) {
-            long s = P->cc;
-            for (int r = 0; r < P->d; r++) {
-                int i = rng_below(&P->rng, n), j = rng_below(&P->rng, n), t = P->tmp[i];
-                if (P->swap && i != j) s += i < j ? P->swap(P, P->tmp, i, j) : P->swap(P, P->tmp, j, i);
-                if (P->capped) return P->bc;
-                P->tmp[i] = P->tmp[j]; P->tmp[j] = t;
-                P->rem[r] = i; P->ord[r] = j;
-            }
-            if (!P->swap) s = P->cost(P, P->tmp, n);
-            if (P->capped) return P->bc;
-            if (P->dl) {   // the descent looks first near the exchanged positions
-                memset(P->dl, 1, P->n);
-                for (int r = 0; r < P->d; r++) {
-                    perm_look(P, P->tmp, P->rem[r], P->rem[r]); perm_look(P, P->tmp, P->ord[r], P->ord[r]);
-                }
-            }
-            perm_descend(P, P->tmp, &s);
-            P->kicks++;
-            perm_accept(P, s);
-            continue;
-        }
-        int k = n;
         long s = P->cc;
-        for (int r = 0; r < P->d; r++) {
-            int at = P->pick ? P->pick(P, P->tmp, k) : rng_below(&P->rng, k);
-            if (P->capped) return P->bc;
-            while (P->tmp[at] >= P->mov) at = rng_below(&P->rng, k);
-            s = P->out(P, P->tmp, k, at, s);
-            if (P->capped) return P->bc;
-            P->rem[r] = P->tmp[at];
-            memmove(P->tmp + at, P->tmp + at + 1, sizeof(int) * (k - 1 - at));
-            k--;
+        PermBuild b = {P, P->tmp, n, &s};
+        Ruin q = {P->rem, 0, P->swap_kick ? P->ord : NULL};
+        q = ruin_draw(q, P->d, P->pick && !P->swap_kick ? 0 : n, P->swap_kick ? n : 0, &P->rng, &b, perm_remove);
+        if (P->capped) break;
+        if (P->swap_kick) {
+            if (!P->swap) s = P->cost(P, P->tmp, n);
+        } else {
+            if (P->kmove) perm_passes(P, P->tmp, b.k, &s, 1);
+            if (!P->capped) ruin_rebuild(q, &b, perm_insert, NULL);
         }
-        if (P->kmove) {
-            perm_kdescend(P, P->tmp, k, &s);
-            if (P->capped) return P->bc;
-        }
-        perm_build(P, P->tmp, k, P->rem, P->d, &s);
-        if (P->capped) return P->bc;
-        if (P->dl) {   // the descent looks first near the items put back
-            memset(P->dl, 1, P->n);
-            for (int t = 0; t < n; t++)
-                for (int r = 0; r < P->d; r++) if (P->tmp[t] == P->rem[r]) perm_look(P, P->tmp, t, t);
+        if (P->capped) break;
+        if (P->dl) {
+            memset(P->dl, 1, n);
+            if (P->swap_kick) ruin_rebuild(q, P, perm_wake, NULL);
+            else for (int t = 0; t < n; t++)
+                for (int r = 0; r < q.n; r++) if (P->tmp[t] == q.item[r]) perm_lookk(P, P->tmp, n, t, t);
         }
         perm_descend(P, P->tmp, &s);
         P->kicks++;

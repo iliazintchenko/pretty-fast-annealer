@@ -154,6 +154,30 @@ static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
             if (!s->len[r]) sd_insert(s, r, 0, v, s->un[v] < s->Q ? s->un[v] : s->Q);
 }
 
+typedef struct { Sd *s; Ruin batch; int *seen; double *ca; int *sp, *ps, *pick; } SdRepair;
+
+static int sd_row(void *model, int v, int *r, int *pos) {
+    Sd *s = ((SdRepair *)model)->s;
+    for (; *r < s->M; (*r)++)
+        if (s->stamp[*r] != s->it && (*pos = sd_find(s, *r, v)) >= 0) return s->len[*r];
+    return 0;
+}
+
+// Remove backwards, repairing a split customer just once, in first-seen order on ties.
+static void sd_cut(void *model, int r, int start, int n) {
+    SdRepair *a = model;
+    for (int j = start + n - 1; j >= start; j--) {
+        int v = sd_at(a->s, r, j);
+        if (!a->seen[v]) { a->batch.item[a->batch.n++] = v; a->seen[v] = 1; }
+        sd_remove(a->s, r, j);
+    }
+}
+static int sd_put(void *model, int v, int site) {
+    SdRepair *a = model;
+    sd_recreate(a->s, v, a->ca, a->sp, a->ps, a->pick);
+    return !a->s->oom;
+}
+
 // Free up to x units of route r by moving amounts of its other split customers (not v) to their other routes' spare
 // (a visit left empty leaves the route).
 static int sd_free(Sd *s, int r, int v, int x) {
@@ -533,40 +557,22 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
         if (N >= 128 && sd_expired(&s)) break;
         double T = t0 * pow(tf / t0, frac), c0 = s.cost;
         s.it++; s.nt = 0;
-        int v0 = 1 + rng_below(&rng, N - 1), m = 1 + rng_below(&rng, ruin_max), nu = 0;
-        if (rng_unit(&rng) >= strings) {   // ruin: a seed customer and its nearest, every visit of each
-            U[nu++] = v0; inU[v0] = 1;
-            for (int k = 0; k < K && nu < m; k++) { int v = nn[(size_t)v0 * K + k]; if (!inU[v]) { U[nu++] = v; inU[v] = 1; } }
+        int v0 = 1 + rng_below(&rng, N - 1), m = 1 + rng_below(&rng, ruin_max);
+        SdRepair a = {&s, {U}, inU, ca, sp, ps, pick};
+        if (rng_unit(&rng) >= strings) {   // remove every visit of the selected customers
+            a.batch = ruin_near(U, inU, v0, m, nn + K, K, 0);
             for (int r = 0; r < M; r++)
                 for (int i = s.len[r] - 1; i >= 0; i--) if (inU[s.row[r].a[i].v]) sd_remove(&s, r, i);
-        } else {   // ruin: strings of visits through the seed and its nearest, on routes not yet cut, m visits in all
-            int cut = 0;
-            for (int k = -1; k < K && cut < m; k++) {
-                int v = k < 0 ? v0 : nn[(size_t)v0 * K + k];
-                for (int r = 0; r < M && cut < m; r++) {
-                    if (s.len[r] == 0 || s.stamp[r] == s.it) continue;
-                    int i = sd_find(&s, r, v);
-                    if (i < 0) continue;
-                    int l = 1 + rng_below(&rng, s.len[r] < m - cut ? s.len[r] : m - cut), a = i - rng_below(&rng, l);
-                    if (a < 0) a = 0;
-                    if (a + l > s.len[r]) a = s.len[r] - l;
-                    for (int j = a + l - 1; j >= a; j--) {
-                        int c = s.row[r].a[j].v;
-                        if (!inU[c]) { U[nu++] = c; inU[c] = 1; }
-                        sd_remove(&s, r, j);
-                    }
-                    cut += l;
-                }
-            }
-        }
+        } else ruin_strings(v0, nn + (size_t)v0 * K, K, m, 0, &rng, rng_below, &a, sd_row, sd_cut);
+        int nu = a.batch.n;
         // recreate in one of four orders: random, demand, far from the depot, near it
         int rule = rng_below(&rng, 4);
         for (int k = 0; k < nu; k++) {
             int v = U[k];
-            key[v] = rule == 0 ? rng_unit(&rng) : rule == 1 ? -dem[v] : rule == 2 ? -SDD(&s, 0, v) : SDD(&s, 0, v);
+            key[k] = rule == 0 ? rng_unit(&rng) : rule == 1 ? -dem[v] : rule == 2 ? -SDD(&s, 0, v) : SDD(&s, 0, v);
         }
-        for (int a = 1; a < nu; a++) for (int b = a; b > 0 && key[U[b]] < key[U[b - 1]]; b--) { int t = U[b]; U[b] = U[b - 1]; U[b - 1] = t; }
-        for (int k = 0; k < nu; k++) sd_recreate(&s, U[k], ca, sp, ps, pick);
+        ruin_rank(U, key, nu, nu, 1);
+        if (!ruin_rebuild(a.batch, &a, sd_put, NULL)) break;
         for (int k = 0; k < nu; k++) sd_drop(&s, U[k], rs, sv);
         int nt = s.nt;
         for (int t = 0; t < nt; t++) if (s.len[s.tl[t]]) sd_two_opt(&s, s.tl[t]);

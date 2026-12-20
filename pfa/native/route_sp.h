@@ -2,6 +2,7 @@
 #define GCtx RS_(GCtx)
 #define GSet RS_(GSet)
 #define Ins3 RS_(Ins3)
+#define IlsRepair RS_(IlsRepair)
 #define LS RS_(LS)
 #define RIls RS_(RIls)
 #define Route RS_(Route)
