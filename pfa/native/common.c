@@ -55,6 +55,12 @@ long pfa_cap_refused(void) { return cap_refused; }
 static inline long cap_open(long work) { return cap_left < 0 || work > LONG_MAX - cap_left ? LONG_MAX : work + cap_left; }   // the count a call may reach
 static inline void cap_close(long counted) { if (cap_left >= 0) cap_left = counted < cap_left ? cap_left - counted : 0; }
 static inline int cap_fits(long work, long cost, long end) { if (cost <= end - work) return 1; cap_refused++; return 0; }   // `cost` more fits under end
+// A refused part ends the attempt. Later checks in the same call cannot spend more work.
+static inline int cap_try(long work, long cost, long end, int *capped) {
+    if (!*capped && !cap_fits(work, cost, end)) *capped = 1;
+    return !*capped;
+}
+
 static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
 // the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)
 int pfa_cap_fits(long cost) { return cap_fits(0, cost, cap_left < 0 ? LONG_MAX : cap_left); }

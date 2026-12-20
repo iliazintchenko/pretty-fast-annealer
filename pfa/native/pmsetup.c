@@ -31,7 +31,7 @@ typedef struct {
     long W, T;               // the overflow's weight; the target
     long *L;                 // m loads
     long *w, wsum;           // per machine its overflow's weight (1 with setups); their sum
-    int *mach, *bseq;        // per position its machine; the best sequence
+    int *mach;               // per position its machine
     int *pj, *tq;            // without setups: the pair's jobs; a sequence rebuilt
     long *f, fcap, chcap;    // without setups: the pair's least second load per first load; capacities
     unsigned char *ch;       // without setups: per job and first load, whether the job is on the first machine
@@ -39,8 +39,7 @@ typedef struct {
     uint64_t *hm, *memo;     // without setups: per machine its job set's hash; the pair splits that gained nothing
     int *cj, *cs;            // without setups: the jobs machine by machine, machine i's from cs[i] to cs[i + 1]
     long *cl;                // without setups: the chain's room per machine and largest closing time per machine
-    long bestC;              // the best makespan
-    long improved;
+    Decision goal;
 } Pms;
 
 // the setup on machine i from a to b (a < 0: b first; b < 0: none)
@@ -381,41 +380,37 @@ static long pms_span(Pms *M, const int *seq) {
     return mx;
 }
 
-// after a step: a current makespan below the best is recorded; in the decision form the target drops below it and the
-// costs of cur and best are read again (when that fits under the walk's end)
-static void pms_check(Pms *M) {
-    Perm *P = &M->P;
-    long c = pms_span(M, P->cur);
-    if (P->capped || c >= M->bestC) return;
-    M->bestC = c; M->improved++;
-    memcpy(M->bseq, P->cur, sizeof(int) * P->n);
-    if (perm_fits(P, 2L * P->n)) {
-        M->T = c - 1;
-        for (int i = 0; i < M->m; i++) M->w[i] = 1;
-        M->wsum = M->m;
-        P->cc = pms_cost(P, P->cur, P->n);
-        P->bc = pms_cost(P, P->best, P->n);
-        if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
-    }
+static void pms_rescore(Perm *P) {
+    P->cc = pms_cost(P, P->cur, P->n);
+    P->bc = pms_cost(P, P->best, P->n);
+    perm_keep(P);
+}
+
+static void pms_rebuild(void *h, double target) {
+    Pms *M = h;
+    if (!perm_fits(&M->P, 2L * M->P.n)) return;
+    M->T = target;
+    M->wsum = decision_reset(M->w, M->m);
+    pms_rescore(&M->P);
+}
+
+static void pms_check(Pms *M) {   // a fold or an outside offer
+    long c = pms_span(M, M->P.cur);
+    if (!M->P.capped && decision_record(&M->goal, c, M->P.cur)) pms_rebuild(M, decision_target(&M->goal));
 }
 
 // without setups, after a kick: the machines over the target in the kick's local optimum gain weight 1 each (all
 // halved when the sum passes PMS_WMAX per machine); the costs of cur and best are read again
-static void pms_weigh(Pms *M) {
-    Perm *P = &M->P;
+static void pms_weigh(void *h) {
+    Pms *M = h; Perm *P = &M->P;
     pms_loads(M, P->tmp, P->n);
     if (P->capped) return;
     int up = 0;
     for (int i = 0; i < M->m; i++) up |= M->L[i] > M->T;
     if (!up || !perm_fits(P, 2L * P->n)) return;
     for (int i = 0; i < M->m; i++) if (M->L[i] > M->T) { M->w[i]++; M->wsum++; }
-    if (M->wsum > PMS_WMAX * M->m) {
-        M->wsum = 0;
-        for (int i = 0; i < M->m; i++) { M->w[i] = (M->w[i] + 1) / 2; M->wsum += M->w[i]; }
-    }
-    P->cc = pms_cost(P, P->cur, P->n);
-    P->bc = pms_cost(P, P->best, P->n);
-    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
+    if (M->wsum > PMS_WMAX * M->m) M->wsum = decision_halve(M->w, M->m);
+    pms_rescore(P);
 }
 
 // a walk: jobs in a random order (shuffle) or by decreasing least processing time, each at its best position (read
@@ -429,9 +424,8 @@ void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint
     P->mov = nj;
     P->pos = pms_pos; P->out = pms_out; P->cost = pms_cost; P->more = pms_swap; P->pick = pms_pick;
     M->nj = nj; M->m = m; M->p = p; M->s = s; M->s0 = s0; M->lex = 1;
-    M->w = malloc(sizeof(long) * m); M->wsum = m;
-    for (int i = 0; i < m; i++) M->w[i] = 1;
-    M->L = malloc(sizeof(long) * m); M->mach = malloc(sizeof(int) * (n + 1)); M->bseq = malloc(sizeof(int) * n);
+    M->w = malloc(sizeof(long) * m); M->wsum = decision_reset(M->w, m);
+    M->L = malloc(sizeof(long) * m); M->mach = malloc(sizeof(int) * (n + 1));
     if (!s) {
         M->pj = malloc(sizeof(int) * n); M->tq = malloc(sizeof(int) * n);
         M->hm = malloc(sizeof(uint64_t) * m); M->memo = calloc(PMS_MEMO, sizeof(uint64_t));
@@ -472,9 +466,9 @@ void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint
         M->lex = 0; M->T = pms_span(M, P->cur) - 1; c = pms_cost(P, P->cur, n);
     }
     perm_descend(P, P->cur, &c);
-    M->bestC = pms_span(M, P->cur);
-    memcpy(M->bseq, P->cur, sizeof(int) * n);
-    M->lex = 0; M->T = M->bestC - 1; c = pms_cost(P, P->cur, n);
+    M->goal = (Decision){INFINITY, -1, 1, malloc(sizeof(int) * n), P->cur, n};
+    decision_record(&M->goal, pms_span(M, P->cur), P->cur);
+    M->lex = 0; M->T = decision_target(&M->goal); c = pms_cost(P, P->cur, n);
     P->cc = P->bc = c;
     memcpy(P->best, P->cur, sizeof(int) * n);
     return M;
@@ -487,39 +481,36 @@ void *pfa_pms_flat(int nj, int m, const int *p, uint64_t seed, int d, double Tp,
 
 void pfa_pms_free(void *h) {
     Pms *M = h;
-    free(M->L); free(M->w); free(M->mach); free(M->bseq); free(M->pj); free(M->tq); free(M->f); free(M->ch); free(M->jm);
+    free(M->L); free(M->w); free(M->mach); free(M->goal.saved); free(M->pj); free(M->tq); free(M->f); free(M->ch); free(M->jm);
     free(M->spos); free(M->hm); free(M->memo); free(M->cj); free(M->cs); free(M->cl); perm_release(&M->P);
     free(M);
 }
 
 long pfa_pms_work(void *h) { return ((Pms *)h)->P.work; }
 
-// books: kicks, folds, folds that lowered the current, new bests, work
+// books: kicks, folds, folds that lowered the current, new bests after the start, work
 void pfa_pms_books(void *h, int64_t *out) {
     Pms *M = h;
-    out[0] = M->P.kicks; out[1] = M->P.folds; out[2] = M->P.fold_falls; out[3] = M->improved; out[4] = M->P.work;
+    out[0] = M->P.kicks; out[1] = M->P.folds; out[2] = M->P.fold_falls; out[3] = M->goal.records - 1; out[4] = M->P.work;
 }
 
 // the best sequence (jobs and separators) into out; returns its makespan
-long pfa_pms_best(void *h, int *out) {
-    Pms *M = h;
-    memcpy(out, M->bseq, sizeof(int) * M->P.n);
-    return M->bestC;
+long pfa_pms_best(void *h, int *out) { return decision_best(&((Pms *)h)->goal, out); }
+
+static int pms_attempt(void *h, double target, long until, double *value) {
+    Pms *M = h; Perm *P = &M->P;
+    if (P->work >= until || perm_late(P) || P->capped) return 0;
+    perm_slice(P, 1);
+    *value = pms_span(M, P->cur);
+    return !P->capped;
 }
 
-// kicks, each followed by the descent and the acceptance, until `left` more counted work, no step past the run's end
-// (common.c's cap); returns the best makespan
 long pfa_pms_slice(void *h, long left) {
     Pms *M = h;
-    long until = M->P.work + (left > 0 ? left : 1);
     perm_open(&M->P);
-    while (M->P.work < until && !perm_late(&M->P) && !M->P.capped) {
-        perm_slice(&M->P, 1);
-        pms_check(M);
-        if (!M->s) pms_weigh(M);
-    }
+    decision_search(&M->goal, M, M->P.work + (left > 0 ? left : 1), pms_attempt, pms_rebuild, M->s ? NULL : pms_weigh);
     perm_shut(&M->P);
-    return M->bestC;
+    return M->goal.best;
 }
 
 // the fold of the walk's sequence with other, no step past the run's end; the jobs taken out (0: nothing done)
@@ -537,11 +528,11 @@ int pfa_pms_fold(void *h, const int *other) {
 int pfa_pms_take(void *h, const int *x, long s) {
     Pms *M = h;
     Perm *P = &M->P;
-    if (s >= M->bestC) return 0;
+    if (s >= M->goal.best) return 0;
     memcpy(P->cur, x, sizeof(int) * P->n);
     P->cc = pms_cost(P, P->cur, P->n);
     pms_check(M);
-    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
+    perm_keep(P);
     return 1;
 }
 
@@ -557,7 +548,7 @@ long pfa_pms_load(void *h, const int *x) {
     P->cc = c;
     pms_check(M);
     P->cc = pms_cost(P, P->cur, P->n);
-    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
+    perm_keep(P);
     return pms_span(M, P->cur);
 }
 

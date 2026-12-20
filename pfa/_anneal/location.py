@@ -7,7 +7,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .drive import _Move, _cap_count, _cap_fits
+from .drive import _Move, _cap_count, _cap_fits, _decision_search
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _walk_books
 from .run import _Assign, _planned, _run
 
@@ -500,17 +500,19 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
     vals = None if ints else srt[np.concatenate([[True], srt[1:] != srt[:-1]])]
     rank = int if ints else lambda v: int(np.searchsorted(vals, v))
     tot = int(np.searchsorted(srt, top, side="right"))   # the pairs a walk can reach
-    eu, ev, rs = np.empty(tot, dtype=np.int32), np.empty(tot, dtype=np.int32), np.empty(tot, dtype=np.int64)
-    have = [0, None]   # the pairs sorted so far, each by (key, row-major index), and the key they reach
+    eu, ev = np.empty((2, tot), dtype=np.int32)
+    have = 0
 
-    def sort_to(key):   # the prefix of the pairs' order through key, extended to twice its count at least
-        if have[1] is not None and key <= have[1]:
-            return
-        hi = srt[min(tot, max(int(np.searchsorted(srt, key, side="right")), 2 * have[0])) - 1]
-        iu, ju = np.nonzero(up & (W <= hi) if have[1] is None else up & (W <= hi) & (W > have[1]))
-        kv = W[iu, ju]; o = np.argsort(kv, kind="stable"); a, b = have[0], have[0] + len(o)
-        eu[a:b], ev[a:b], rs[a:b] = iu[o], ju[o], kv[o] if ints else np.searchsorted(vals, kv[o])
-        have[:] = b, hi
+    def prefix(r):   # all edges through rank r. Extend in chunks, always including a whole tie.
+        nonlocal have
+        count = int(np.searchsorted(srt, r if ints else vals[r], side="right"))
+        if count > have:
+            hi = srt[min(tot, max(count, 2 * have)) - 1]
+            iu, ju = np.nonzero(up & (W <= hi) if not have else up & (W <= hi) & (W > srt[have - 1]))
+            o = np.argsort(W[iu, ju], kind="stable")
+            eu[have:have + len(o)], ev[have:have + len(o)] = iu[o], ju[o]
+            have += len(o)
+        return count
 
     ub = rank(top)
     if target is None:
@@ -528,51 +530,53 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
             v = int(np.argmax(near)); S.append(v)
             near = np.minimum(near, W[v])   # the chosen stay at the diagonal's low
         S = np.array(S)
-        st = dict(r=least(S), inc=np.ones(n, dtype=np.int32), w=np.ones(0, dtype=np.uint64), best=np.empty(n, dtype=np.int32),
-                  low=np.empty(n, dtype=np.int32), h=None, told=0, covers=0, steps=0, seed=int(g.integers(1, 2**63)), done=False)
-        st["inc"][S] = 0; st["x"] = (st["inc"] == 0).astype(np.uint8)
-        own, first = [-st["r"]], [True]
+        inc = np.ones(n, dtype=np.int32); inc[S] = 0
+        candidate, low = np.empty_like(inc), np.empty_like(inc)
+        start = int(g.integers(1, 2**63))
+        st = dict(covers=0, steps=0)
         walks.append(st)
+        own, chosen, first = -least(S), (inc == 0).astype(np.uint8), True
+        h, weights, told = None, np.ones(0, dtype=np.uint64), 0
+        out = np.zeros(10)
 
-        def go(e, x, rng, left):   # no step past the run's end (pfa_cap): the exchange's own, and the opening and rank here
-            work, out, refused = 0, np.zeros(10), _lib.pfa_cap_refused()
-            if first[0]:   # the walk's start is a state of its own
-                first[0] = False
-                if -st["r"] < e:
-                    if e == np.inf or _cap_fits(n * m):   # with a best held, a later walk's start fits too
-                        return -st["r"], st["x"], n * m
-                    return e, x, 0
-            while not st["done"] and work < left:
-                if st["h"] is None:   # the exchange at the walk's rank: the prefix of pairs at it or below
-                    if st["r"] >= stop:
-                        st["done"] = True; break
-                    sort_to(st["r"] if ints else vals[st["r"]])
-                    E = int(np.searchsorted(rs[:have[0]], st["r"], side="right"))
-                    st["w"] = np.concatenate([st["w"], np.ones(E - len(st["w"]), dtype=np.uint64)])   # new pairs at weight 1
-                    st["h"] = _lib.pfa_cover_open(n, E, eu, ev, st["inc"], st["w"], n - m, st["seed"] + st["covers"], st["best"], st["low"])
-                    hs.append(st["h"]); st["told"] = 0   # its opening is counted with its first slice
-                ahead = int(_lib.pfa_cover_counted(st["h"])) - st["told"] + m * m   # the opening untold, and a cover's rank
+        def go(e, x, rng, left):
+            nonlocal first, own
+            if first:   # the walk's start is a state of its own
+                first = False
+                if own < e:
+                    return (own, chosen, n * m) if e == np.inf or _cap_fits(n * m) else (e, x, 0)
+            work, refused = 0, _lib.pfa_cap_refused()
+
+            def attempt(target, until):
+                nonlocal h, weights, told, work, chosen
+                if work >= until:
+                    return
+                if h is None:   # conflicts strictly below the required separation, old weights kept
+                    E = prefix(-target - 1)
+                    weights = np.concatenate([weights, np.ones(E - len(weights), dtype=np.uint64)])
+                    h = _lib.pfa_cover_open(n, E, eu, ev, inc, weights, n - m, start + st["covers"], candidate, low)
+                    hs.append(h); told = 0
+                ahead = _lib.pfa_cover_counted(h) - told + m * m   # reserve the opening and a cover's rank
                 if not _cap_fits(ahead):
-                    break
+                    return
                 _cap_count(ahead)
-                b = int(_lib.pfa_cover_slice(st["h"], 1 << 62, max(1, int(left) - work), out))
-                c = int(_lib.pfa_cover_counted(st["h"]))
-                work += c - st["told"]; st["told"] = c
-                if b > n - m:   # no cover yet: the slice spent its share
-                    break
+                b = _lib.pfa_cover_slice(h, 1 << 62, until - work, out)
+                c = _lib.pfa_cover_counted(h)
+                work += c - told; told = c
+                if b > n - m:
+                    return
                 st["steps"] += int(out[0]); st["covers"] += 1
-                st["inc"][:] = st["best"]; st["x"] = (st["best"] == 0).astype(np.uint8)
-                st["r"] = least(np.flatnonzero(st["x"]))
+                chosen = (candidate == 0).astype(np.uint8)
                 work += m * m
-                _lib.pfa_cover_close(st["h"]); hs.remove(st["h"]); st["h"] = None
-                own[0] = -st["r"]
-            if _lib.pfa_cap_refused() > refused:   # a step refused: no unit past what was made
-                return (own[0], st["x"], work) if own[0] < e else (e, x, work)
-            if own[0] < e:
-                return own[0], st["x"], max(1, work)
-            return e, x, max(1, work)
+                _lib.pfa_cover_close(h); hs.remove(h); h = None
+                return -least(np.flatnonzero(chosen))
 
-        return [_Move(go, cut=True, own=lambda: own[0])]
+            own = _decision_search(own, -stop, inc, candidate, left, attempt)
+            if _lib.pfa_cap_refused() == refused:
+                work = max(1, work)
+            return (own, chosen, work) if own < e else (e, x, work)
+
+        return [_Move(go, cut=True, own=lambda: own)]
 
     out = {}
     try:
@@ -590,7 +594,7 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         raise RuntimeError(f"the best set's least distance is {found}, the search's rank {r}")
     if books is not None:
         books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"),
-                     walks=[dict(covers=w["covers"], steps=w["steps"]) for w in walks], optimal=r >= ub)
+                     walks=walks, optimal=r >= ub)
     x = np.zeros(n, dtype=np.int64); x[S] = 1
     return found.item(), x
 

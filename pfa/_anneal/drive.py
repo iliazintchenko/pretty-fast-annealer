@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _DecisionTry, _lib
 
 _L_SLICE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p, ctypes.c_uint64)
 _L_FLAG = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
@@ -90,6 +90,31 @@ def _loop(f, *args):
 def _cap_count(work):
     """Work counted in Python taken off what is left of the run's budget (pfa_cap), for a later kernel call of the slice."""
     _lib.pfa_cap_count(int(work))
+
+
+def _decision_search(best, bound, saved, candidate, left, attempt):
+    """For integer objectives, attempt(target, until) fills candidate and returns its cost, or None to suspend."""
+    if len(saved) != len(candidate):
+        raise ValueError("decision state lengths differ")
+    error = None
+
+    @_DecisionTry
+    def probe(ctx, target, until, value):
+        nonlocal error
+        try:
+            result = attempt(int(target), until)
+            if result is None:
+                return 0
+            value[0] = result
+            return 1
+        except BaseException as exc:
+            error = exc
+            return 0
+
+    best = _lib.pfa_decision_search(best, bound, saved, candidate, len(saved), int(left), probe)
+    if error is not None:
+        raise error
+    return int(best)
 
 
 class _Move:

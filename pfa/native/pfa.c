@@ -39,6 +39,7 @@
 //                          form by lazy clause generation on cd.c, pfa_openshop_*()
 //   colour.c               graph colouring: TabuCol, pfa_colour_tabu(); partition crossover, pfa_colour_gpx()
 //   loop.c                 the shared loop of moves under one work clock: pfa_loop_lanes()
+//   decision.c             fixed-target feasibility walks, their incumbents and target changes
 //   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh()
 //   fw.c                   failure weights with NuMVC's forgetting (cover and Max-SAT hard clauses)
 //   cover.c                minimum vertex cover: two-stage exchange with edge weights, pfa_cover_*()
@@ -250,6 +251,7 @@ uint64_t pfa_route_tries(void) { return route_tries; }
 #include "shop_loop.c"
 #include "colour.c"
 #include "colour_loop.c"
+#include "decision.c"
 #include "cover.c"
 #include "arw.c"
 #include "cover_region.c"

@@ -95,12 +95,7 @@ static int perm_late(Perm *P) {
 }
 
 // whether `most` more counted work fits under the walk's end; a refusal marks the walk capped, after which nothing fits
-static inline int perm_fits(Perm *P, long most) {
-    if (P->capped) return 0;
-    if (cap_fits(P->work, most, P->end)) return 1;
-    P->capped = 1;
-    return 0;
-}
+static inline int perm_fits(Perm *P, long most) { return cap_try(P->work, most, P->end, &P->capped); }
 
 // a kernel call's start: its end from what is left of the run's budget (common.c's cap)
 static inline void perm_open(Perm *P) { P->w0 = P->work; P->end = cap_open(P->work); P->capped = 0; }
@@ -312,6 +307,10 @@ static void perm_descend(Perm *P, int *seq, long *c) {
     }
 }
 
+static inline void perm_keep(Perm *P) {
+    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
+}
+
 // cur <- tmp (cost s) by the acceptance at temperature T; best follows. Where block changes add, tmp is first
 // replaced by its partition crossover with best, descended, when that lowers best (not once a step was refused at the
 // walk's end; the acceptance counts no work).
@@ -326,7 +325,7 @@ static void perm_accept(Perm *P, long s) {
     if (s < P->cc || (s > P->cc ? exp(-(double)(s - P->cc) / P->T) > rng_unit(&P->rng) : 1)) {
         memcpy(P->cur, P->tmp, sizeof(int) * n);
         P->cc = s;
-        if (s < P->bc) { P->bc = s; memcpy(P->best, P->cur, sizeof(int) * n); }
+        perm_keep(P);
     }
 }
 

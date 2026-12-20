@@ -903,16 +903,10 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
       ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
 # the p-center (pcenter.c): setcover_swap.c's exchange at p columns on the decision version, the radius lowered at each cover
-_lib.pfa_pcen_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_uint64]   # n, m, R, ordU, ordF, p, lb, seed
-_lib.pfa_pcen_new.restype = ctypes.c_void_p
-_lib.pfa_pcen_slice.argtypes = [ctypes.c_void_p, ctypes.c_long]
-_lib.pfa_pcen_slice.restype = ctypes.c_long
-_lib.pfa_pcen_work.argtypes = [ctypes.c_void_p]
-_lib.pfa_pcen_work.restype = ctypes.c_long
-_lib.pfa_pcen_best.argtypes = [ctypes.c_void_p, _u8]
-_lib.pfa_pcen_best.restype = ctypes.c_long
-_lib.pfa_pcen_books.argtypes = [ctypes.c_void_p, _i64]
-_lib.pfa_pcen_free.argtypes = [ctypes.c_void_p]
+_bind("pcen", ("new", [_I, _I, _i32, _i32, _i32, _I, _I, ctypes.c_uint64], _V), *_WALK,
+      ("best", [_V, _u8], _L), ("slice", [_V, _L], _L))
+_DecisionTry = ctypes.CFUNCTYPE(_I, _V, _D, _L, ctypes.POINTER(_D))
+_bind("decision", ("search", [_D, _D, _i32, _i32, _I, _L, _DecisionTry], _D))
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
 _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L, _I], _L))

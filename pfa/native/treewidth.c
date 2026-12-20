@@ -26,13 +26,13 @@ typedef struct {
     int *mark, st;               // stamps
     int *alive;
     int *bn, *bp, *bh, mind;     // degree buckets: next, previous, heads; the least degree with a vertex (a bound)
-    int *cur, *best, *tmp, *clq, *tclq, *inw;
+    int *cur, *tmp, *clq, *tclq, *inw;
     long cv, cs;                 // cur's count over the target and its excess
-    int bw, T, lb;               // the best width, the target, the lower bound
+    Decision goal;
     int C, back;                 // candidates priced per greedy step; the kick's farthest step back
     double win, Tp;              // the share of kicks rebuilding a window (else the suffix); the acceptance's temperature
     uint64_t rng;
-    long work, kicks, accepted, improved;
+    long work, kicks, accepted;
     long wcap;                   // the work cap
     double cpu_end;              // the CPU deadline (process CPU seconds; 0: none)
     int late;                    // past either: every pass ends
@@ -48,13 +48,7 @@ typedef struct {
     int capped;                  // a step refused at end: the call unwinds, charging nothing more
 } Td;
 
-// cost more counted work fits under end; a refusal sets capped, and every check after it in the call fails
-static inline int tw_fits(Td *W, long cost) {
-    if (W->capped) return 0;
-    if (cap_fits(W->work, cost, W->end)) return 1;
-    W->capped = 1;
-    return 0;
-}
+static inline int tw_fits(Td *W, long cost) { return cap_try(W->work, cost, W->end, &W->capped); }
 
 static void td_bucket_in(Td *W, int v) {
     if (!W->elig[v]) return;
@@ -170,9 +164,9 @@ static int td_pick(Td *W, int noise) {
     return bv;
 }
 
-static void td_count(const Td *W, const int *clq, long *v, long *s) {
+static void td_count(const Td *W, const int *clq, int target, long *v, long *s) {
     *v = 0; *s = 0;
-    for (int i = 0; i < W->n; i++) if (clq[i] > W->T) { (*v)++; *s += clq[i] - W->T; }
+    for (int i = 0; i < W->n; i++) if (clq[i] > target) { (*v)++; *s += clq[i] - target; }
 }
 
 static int td_max(const int *clq, int n) { int m = 0; for (int i = 0; i < n; i++) if (clq[i] > m) m = clq[i]; return m; }
@@ -382,16 +376,14 @@ static void td_cur(Td *W) {   // cur <- tmp
     memcpy(W->clq, W->tclq, sizeof(int) * W->n);
 }
 
-// a new width below the best: recorded, the target dropped below it, cur's count read again
-static void td_check(Td *W) {
+static int td_objective(Td *W) {
     int w = td_max(W->clq, W->n);
-    if (w < W->bw) {
-        if (W->late) w = td_width(W);
-        W->bw = w; W->improved++;
-        memcpy(W->best, W->cur, sizeof(int) * W->n);
-        W->T = w - 1;
-    }
-    td_count(W, W->clq, &W->cv, &W->cs);
+    return W->late && w < W->goal.best ? td_width(W) : w;
+}
+
+static void td_check(Td *W) {   // starts and outside offers need a recount even on a tie
+    decision_record(&W->goal, td_objective(W), W->cur);
+    td_count(W, W->clq, decision_target(&W->goal), &W->cv, &W->cs);
 }
 
 // the degeneracy: the largest least degree met when removing a least-degree vertex at a time
@@ -449,11 +441,9 @@ void *pfa_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, in
     W->nb = calloc(n, sizeof(int *)); W->dg = calloc(n, sizeof(int)); W->cap = calloc(n, sizeof(int));
     W->mark = calloc(n, sizeof(int)); W->alive = calloc(n, sizeof(int));
     W->bn = malloc(sizeof(int) * n); W->bp = malloc(sizeof(int) * n); W->bh = malloc(sizeof(int) * (n + 1));
-    W->cur = malloc(sizeof(int) * n); W->best = malloc(sizeof(int) * n); W->tmp = malloc(sizeof(int) * n);
+    W->cur = malloc(sizeof(int) * n); W->tmp = malloc(sizeof(int) * n);
     W->clq = malloc(sizeof(int) * n); W->tclq = malloc(sizeof(int) * n); W->inw = malloc(sizeof(int) * n);
-    W->lb = td_degeneracy(W);
-    W->T = n;
-    W->bw = n + 1;
+    W->goal = (Decision){n + 1, td_degeneracy(W), 1, malloc(sizeof(int) * n), W->cur, n};
     for (int i = 0; i < n; i++) W->inw[i] = i;
     rng_shuffle(&W->rng, W->inw, n);
     td_build(W, W->inw, 0, n, 0);
@@ -475,7 +465,7 @@ void pfa_tw_free(void *h) {
     Td *W = h;
     for (int v = 0; v < W->n; v++) free(W->nb[v]);
     free(W->nb); free(W->dg); free(W->cap); free(W->mark); free(W->alive); free(W->bn); free(W->bp); free(W->bh);
-    free(W->cur); free(W->best); free(W->tmp); free(W->clq); free(W->tclq); free(W->inw);
+    free(W->cur); free(W->goal.saved); free(W->tmp); free(W->clq); free(W->tclq); free(W->inw);
     free(W->elig); free(W->inb); dp_free(W->D); free(W->loff); free(W->ladj); free(W->gl); free(W->lg); free(W->lo);
     free(W->bst); free(W->scr);
     free(W);
@@ -486,63 +476,59 @@ long pfa_tw_work(void *h) { return ((Td *)h)->work; }
 // books: kicks, accepted, new bests, work, the lower bound, region moves, kept
 void pfa_tw_books(void *h, int64_t *out) {
     Td *W = h;
-    out[0] = W->kicks; out[1] = W->accepted; out[2] = W->improved; out[3] = W->work; out[4] = W->lb;
+    out[0] = W->kicks; out[1] = W->accepted; out[2] = W->goal.records; out[3] = W->work; out[4] = W->goal.bound;
     out[5] = W->nds; out[6] = W->ndacc;
 }
 
-long pfa_tw_best(void *h, int *out) {
-    Td *W = h;
-    memcpy(out, W->best, sizeof(int) * W->n);
-    return W->bw;
-}
+long pfa_tw_best(void *h, int *out) { return decision_best(&((Td *)h)->goal, out); }
 
-// kicks until `left` more counted work, the width at the lower bound or the budget; returns the best width. No step
-// past the run's end (common.c's cap): a move that would pass it is dropped and the slice returns
-long pfa_tw_slice(void *h, long left) {
+static int td_attempt(void *h, double goal, long until, double *value) {
     Td *W = h;
-    int n = W->n;
-    long until = W->work + (left > 0 ? left : 1), w0 = W->work;
-    W->end = cap_open(W->work); W->capped = 0;
-    while (W->work < until && W->bw > W->lb && !td_late(W)) {
-        int p = -1, c = 0;
-        for (int i = 0; i < n; i++) if (W->clq[i] > W->T && rng_below(&W->rng, ++c) == 0) p = i;   // a uniform violator
-        int b = 1 + rng_below(&W->rng, W->back), start = p - b < 0 ? 0 : p - b;
-        if (rng_unit(&W->rng) < W->nd) {   // the region move
-            double R = W->rmin * exp(rng_unit(&W->rng) * log((double)(n - start) / W->rmin + 1.0));
-            td_ndmove(W, W->cur, start, W->cur[p], R < n - start ? (int)R : n - start);
-            if (W->capped) break;
-            W->nds++;
-            long v, s;
-            td_count(W, W->tclq, &v, &s);
-            if (v <= W->cv) {
-                td_cur(W); W->ndacc++;
-                W->cv = v; W->cs = s;
-                if (v == 0) td_check(W);
-            }
-            continue;
-        }
+    if (W->work >= until || td_late(W)) return 0;
+    int n = W->n, target = goal, p = -1, c = 0;
+    for (int i = 0; i < n; i++) if (W->clq[i] > target && rng_below(&W->rng, ++c) == 0) p = i;
+    int b = 1 + rng_below(&W->rng, W->back), start = p - b < 0 ? 0 : p - b;
+    int region = rng_unit(&W->rng) < W->nd;
+    if (region) {
+        double R = W->rmin * exp(rng_unit(&W->rng) * log((double)(n - start) / W->rmin + 1.0));
+        td_ndmove(W, W->cur, start, W->cur[p], R < n - start ? (int)R : n - start);
+    } else {
         int len = rng_unit(&W->rng) < W->win ? 2 * (p - start) + 1 : n - start;
         td_build(W, W->cur, start, len, 1);
-        if (W->capped) break;
-        W->kicks++;
-        long v, s;
-        td_count(W, W->tclq, &v, &s);
-        double dv = (double)(v - W->cv) + (double)(s - W->cs) / (n + 1.0);
-        if (dv <= 0 || exp(-dv / W->Tp) > rng_unit(&W->rng)) {
-            td_cur(W); W->accepted++;
-            W->cv = v; W->cs = s;
-            if (v == 0) td_check(W);
-        }
     }
+    if (W->capped) return 0;
+    if (region) W->nds++; else W->kicks++;
+    long v, s;
+    td_count(W, W->tclq, target, &v, &s);
+    double dv = (double)(v - W->cv) + (double)(s - W->cs) / (n + 1.0);
+    if (region ? v <= W->cv : dv <= 0 || exp(-dv / W->Tp) > rng_unit(&W->rng)) {
+        if (region) W->ndacc++; else W->accepted++;
+        td_cur(W);
+        W->cv = v; W->cs = s;
+        if (v == 0) *value = td_objective(W);
+    }
+    return 1;
+}
+
+static void td_rebuild(void *h, double target) {
+    Td *W = h;
+    td_count(W, W->clq, target, &W->cv, &W->cs);
+}
+
+long pfa_tw_slice(void *h, long left) {
+    Td *W = h;
+    long w0 = W->work;
+    W->end = cap_open(w0); W->capped = 0;
+    decision_search(&W->goal, W, w0 + (left > 0 ? left : 1), td_attempt, td_rebuild, NULL);
     cap_close(W->work - w0);
     W->end = LONG_MAX; W->capped = 0;
-    return W->bw;
+    return W->goal.best;
 }
 
 // cur <- x when its width w is below the walk's best; returns whether taken
 int pfa_tw_take(void *h, const int *x, long w) {
     Td *W = h;
-    if (w >= W->bw) return 0;
+    if (w >= W->goal.best) return 0;
     td_build(W, x, W->n, 0, 0);
     td_cur(W);
     td_check(W);

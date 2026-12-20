@@ -27,7 +27,6 @@
 #define CDS_STALL 20000
 #define CDS_PWMAX 64
 #define CDS_ADDS 4
-#define CDS_TICK (1 << 16)   // work between reads of the CPU deadline
 
 typedef struct {
     int V;
@@ -40,34 +39,21 @@ typedef struct {
     int *U, *upos, nu;           // undominated vertices
     int *F, *fpos, nf;           // vertices outside D next to it
     int *dc, *ad;                // members in each closed neighbourhood; in each open one
-    int64_t *pw, pwsum;          // failure weights
+    long *pw, pwsum;          // failure weights
     int64_t *gain, *loss;        // pw undominated in each closed neighbourhood; pw a member alone dominates
     int64_t *tin, *tout, *age;   // step from which a vertex may enter, may leave; its last move
-    int *best, nbest;
-    double wd, wbest;
+    Decision goal;
+    double wd;
     int *disc, *low, *par, *stk;   // Tarjan over D; the BFS queue reuses stk
     int64_t *it;
     uint32_t *mark, stamp;
-    uint64_t rng, work, step, last, restarts, tick;
-    double end;                  // the process CPU deadline (0: none)
+    uint64_t rng, work, step, last, restarts;
+    WorkClock clock;
     int64_t *setw, dsum;         // the most work of v's entry or leaving (cds_set); the members' degrees summed
     long cend; int capped;       // the slice's end (cap_open; LONG_MAX outside a slice); a step refused in this slice
 } CDS;
 
-static inline uint64_t cds_rand(uint64_t *s) {
-    uint64_t z = (*s += 0x9E3779B97F4A7C15ULL);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-
-// `cost` more work fits under the slice's end; else the walk is capped
-static int cds_fits(CDS *R, int64_t cost) {
-    if (R->capped) return 0;
-    if (cap_fits((long)R->work, (long)cost, R->cend)) return 1;
-    R->capped = 1;
-    return 0;
-}
+static inline int cds_fits(CDS *R, long cost) { return cap_try(R->work, cost, R->cend, &R->capped); }
 
 static inline void cds_push(int *L, int *P, int *n, int v) { P[v] = *n; L[(*n)++] = v; }
 static inline void cds_pop(int *L, int *P, int *n, int v) { int u = L[--(*n)]; L[P[v]] = u; P[u] = P[v]; P[v] = -1; }
@@ -161,9 +147,9 @@ static int cds_pick_out(CDS *R, int any) {
     int64_t st = (int64_t)R->step;
     int pick = -1, all = R->nd <= CDS_SAMPLE, n = all ? R->nd : CDS_SAMPLE;
     double bs = 0;
-    int o = (int)(cds_rand(&R->rng) % (uint64_t)R->nd);
+    int o = (int)(split_next(&R->rng) % (uint64_t)R->nd);
     for (int d = 0; d < n; d++) {
-        int v = all ? R->D[(o + d) % R->nd] : R->D[cds_rand(&R->rng) % (uint64_t)R->nd];
+        int v = all ? R->D[(o + d) % R->nd] : R->D[split_next(&R->rng) % (uint64_t)R->nd];
         if (R->fix[v] || R->cut[v] || (!any && R->tout[v] > st)) continue;
         double s = (double)R->loss[v] / R->w[v];
         if (pick < 0 || s < bs || (s == bs && R->age[v] < R->age[pick])) { pick = v; bs = s; }
@@ -191,7 +177,7 @@ static int cds_bfs(CDS *R, int u) {   // the nearest vertex outside D next to it
 // a neighbour of D lighter than room next to a drawn undominated vertex, most gain per weight (a tabu one when no
 // other; none: the nearest by breadth-first search); -1: none lighter than room (or capped)
 static int cds_pick_in(CDS *R, double room) {
-    int u = R->U[cds_rand(&R->rng) % (uint64_t)R->nu], pick = -1, tabu = -1;
+    int u = R->U[split_next(&R->rng) % (uint64_t)R->nu], pick = -1, tabu = -1;
     int64_t st = (int64_t)R->step;
     double bs = -1, ts = -1;
     if (!cds_fits(R, R->off[u + 1] - R->off[u] + 1)) return -1;
@@ -208,12 +194,12 @@ static int cds_pick_in(CDS *R, double room) {
     return pick;
 }
 
-static void cds_record(CDS *R) {
-    if (R->nu || R->wd >= R->wbest || !cds_fits(R, R->nd)) return;
-    R->wbest = R->wd; R->nbest = R->nd;
-    memcpy(R->best, R->D, sizeof(int) * R->nd);
+static double cds_candidate(CDS *R) {
+    if (R->nu || R->wd >= R->goal.best || !cds_fits(R, R->nd)) return R->goal.best;
+    R->goal.n = R->nd;
     R->last = R->step;
-    R->work += (uint64_t)R->nd;
+    R->work += R->nd;
+    return R->wd;
 }
 
 static void cds_trim(CDS *R) {   // members whose leaving uncovers nothing taken out, heaviest first
@@ -254,9 +240,8 @@ static void cds_greedy(CDS *R) {   // from the vertex of most closed neighbours 
 
 static void cds_restart(CDS *R) {   // from the best, the failure weights reset; stops where the walk is capped
     while (R->nd) { if (!cds_fits(R, R->setw[R->D[R->nd - 1]])) return; cds_set(R, R->D[R->nd - 1], 0); }
-    for (int i = 0; i < R->nbest; i++) { if (!cds_fits(R, R->setw[R->best[i]])) return; cds_set(R, R->best[i], 1); }
-    for (int v = 0; v < R->V; v++) R->pw[v] = 1;
-    R->pwsum = R->V;
+    for (int i = 0; i < R->goal.n; i++) { if (!cds_fits(R, R->setw[R->goal.saved[i]])) return; cds_set(R, R->goal.saved[i], 1); }
+    R->pwsum = decision_reset(R->pw, R->V);
     cds_rescore(R);
     R->last = R->step; R->restarts++;
 }
@@ -266,27 +251,28 @@ static void cds_restart(CDS *R) {   // from the best, the failure weights reset;
 void *pfa_cds_open(int V, const int64_t *off, const int32_t *adj, const double *w, const int32_t *fix,
                    uint64_t seed, double end) {
     CDS *R = calloc(1, sizeof(CDS));
-    R->V = V; R->off = off; R->adj = adj; R->w = w; R->fix = fix; R->rng = seed; R->end = end;
+    R->V = V; R->off = off; R->adj = adj; R->w = w; R->fix = fix; R->rng = seed; R->clock.end = end;
     R->in = calloc(V, 1); R->cut = calloc(V, 1);
     R->D = malloc(sizeof(int) * V); R->pos = malloc(sizeof(int) * V);
     R->U = malloc(sizeof(int) * V); R->upos = malloc(sizeof(int) * V);
     R->F = malloc(sizeof(int) * V); R->fpos = malloc(sizeof(int) * V);
     R->dc = calloc(V, sizeof(int)); R->ad = calloc(V, sizeof(int));
-    R->pw = malloc(sizeof(int64_t) * V); R->gain = calloc(V, sizeof(int64_t)); R->loss = calloc(V, sizeof(int64_t));
+    R->pw = malloc(sizeof(long) * V); R->gain = calloc(V, sizeof(int64_t)); R->loss = calloc(V, sizeof(int64_t));
     R->tin = calloc(V, sizeof(int64_t)); R->tout = calloc(V, sizeof(int64_t));
-    R->age = calloc(V, sizeof(int64_t)); R->best = malloc(sizeof(int) * V);
+    R->age = calloc(V, sizeof(int64_t));
     R->disc = malloc(sizeof(int) * V); R->low = malloc(sizeof(int) * V); R->par = malloc(sizeof(int) * V);
     R->stk = malloc(sizeof(int) * V); R->it = malloc(sizeof(int64_t) * V); R->mark = calloc(V, sizeof(uint32_t));
-    for (int v = 0; v < V; v++) { R->pos[v] = R->fpos[v] = -1; R->upos[v] = v; R->U[v] = v; R->pw[v] = 1; }
+    for (int v = 0; v < V; v++) { R->pos[v] = R->fpos[v] = -1; R->upos[v] = v; R->U[v] = v; }
     R->setw = malloc(sizeof(int64_t) * V); R->cend = LONG_MAX;   // v's own list, and a spread or a search of each list in its closed neighbourhood
     for (int v = 0; v < V; v++) {
         R->setw[v] = 2 * (off[v + 1] - off[v] + 1);
         for (int64_t q = off[v]; q < off[v + 1]; q++) R->setw[v] += off[adj[q] + 1] - off[adj[q]] + 1;
     }
-    R->nu = V; R->pwsum = V; R->wbest = 1e300;
+    R->nu = V; R->pwsum = decision_reset(R->pw, V);
+    R->goal = (Decision){1e300, -INFINITY, 0, malloc(sizeof(int) * V), R->D, 0};
     cds_rescore(R);
     cds_greedy(R);
-    cds_record(R);
+    decision_record(&R->goal, cds_candidate(R), R->D);
     return R;
 }
 
@@ -294,76 +280,74 @@ void pfa_cds_close(void *p) {
     CDS *R = p;
     free(R->in); free(R->cut); free(R->D); free(R->pos); free(R->U); free(R->upos); free(R->F); free(R->fpos);
     free(R->dc); free(R->ad); free(R->pw); free(R->gain); free(R->loss); free(R->tin); free(R->tout); free(R->age);
-    free(R->best);
+    free(R->goal.saved);
     free(R->disc); free(R->low); free(R->par); free(R->stk); free(R->it); free(R->mark); free(R->setw); free(R);
 }
 
 uint64_t pfa_cds_work(void *p) { return ((CDS *)p)->work; }
 
-// steps until `left` more work is counted or the deadline (read every CDS_TICK work), none past the run's end
-// (common.c's cap: once refused, the slice ends); returns the best set's weight
+static int cds_leave(CDS *R, int tenure) {
+    int v = cds_pick_out(R, 0);
+    if (v < 0) v = cds_pick_out(R, 1);
+    if (v < 0 || !cds_fits(R, R->setw[v])) return 0;
+    cds_set(R, v, 0); R->tin[v] = R->step + tenure;
+    return 1;
+}
+
+static int cds_enter(CDS *R, double room) {
+    int x = cds_pick_in(R, room);
+    if (x < 0 || !cds_fits(R, R->setw[x])) return 0;
+    cds_set(R, x, 1);
+    R->tout[x] = R->step + CDS_TABU + split_next(&R->rng) % (CDS_TABU + 1);
+    return 1;
+}
+
+static int cds_attempt(void *p, double target, long until, double *value) {
+    CDS *R = p;
+    if (R->work >= (uint64_t)until || R->capped || work_late(&R->clock, R->work)) return 0;
+    R->step++;
+    if (R->step - R->last > CDS_STALL) cds_restart(R);
+    if (R->capped) return 0;
+    if (!R->nu) {   // dominating at entry (also after a restart): try a removal even on a tie
+        decision_record(&R->goal, cds_candidate(R), R->D);
+        if (cds_leave(R, 1)) return 1;
+        if (!cds_fits(R, 1)) return 0;
+        R->work++;
+        if (R->nf) {   // every member fixed or a cut vertex
+            int x = R->F[split_next(&R->rng) % R->nf];
+            if (!cds_fits(R, R->setw[x])) return 0;
+            cds_set(R, x, 1); R->tout[x] = R->step + CDS_TABU;
+        }
+        return 1;
+    }
+    if (!cds_enter(R, 1e300)) return 0;
+    while (R->wd >= target && cds_leave(R, 2)) {}
+    for (int a = 1; !R->capped && R->nu && a < CDS_ADDS; a++)
+        if (!cds_enter(R, target - R->wd)) break;
+    if (R->capped) return 0;
+    for (int i = 0; i < R->nu; i++) {
+        int u = R->U[i];
+        if (!cds_fits(R, R->off[u + 1] - R->off[u] + 1)) return 0;
+        R->pw[u]++; cds_spread(R, u, 1);
+    }
+    R->pwsum += R->nu;
+    if (R->pwsum > (long)CDS_PWMAX * R->V) {
+        R->pwsum = decision_halve(R->pw, R->V);
+        cds_rescore(R);
+        if (R->capped) return 0;
+    }
+    *value = cds_candidate(R);
+    return !R->capped;
+}
+
 double pfa_cds_slice(void *p, uint64_t left) {
     CDS *R = p;
-    uint64_t end = R->work + left, w0 = R->work;
-    R->cend = cap_open((long)R->work); R->capped = 0;
-    double eps = 1e-9 * (R->wbest < 1e300 ? R->wbest : 1.0);
-    while (R->work < end && !R->capped) {
-        if (R->end > 0 && R->work >= R->tick) {
-            R->tick = R->work + CDS_TICK;
-            if (cpu_now() >= R->end) break;
-        }
-        R->step++;
-        if (R->step - R->last > CDS_STALL) cds_restart(R);
-        if (R->capped) break;
-        int64_t st = (int64_t)R->step;
-        if (R->nu == 0) {   // dominating: recorded, then a member leaves
-            cds_record(R);
-            int v = cds_pick_out(R, 0);
-            if (v < 0) v = cds_pick_out(R, 1);
-            if (v >= 0) { if (!cds_fits(R, R->setw[v])) break; cds_set(R, v, 0); R->tin[v] = st + 1; continue; }
-            if (R->capped || !cds_fits(R, 1)) break;
-            R->work++;   // every member fixed or a cut vertex: a drawn neighbour of D enters
-            if (R->nf == 0) continue;
-            int x = R->F[cds_rand(&R->rng) % (uint64_t)R->nf];
-            if (!cds_fits(R, R->setw[x])) break;
-            cds_set(R, x, 1); R->tout[x] = st + CDS_TABU;
-            continue;
-        }
-        // a swap: a neighbour of D enters first, whatever its weight, then members leave, each priced with it in,
-        // while D is not lighter than the best; then more enter while D stays lighter
-        int x = cds_pick_in(R, 1e300);
-        if (x < 0 || !cds_fits(R, R->setw[x])) break;
-        cds_set(R, x, 1);
-        R->tout[x] = st + CDS_TABU + (int64_t)(cds_rand(&R->rng) % (CDS_TABU + 1));
-        while (R->wd >= R->wbest - eps) {
-            int v = cds_pick_out(R, 0);
-            if (v < 0) v = cds_pick_out(R, 1);
-            if (v < 0 || !cds_fits(R, R->setw[v])) break;
-            cds_set(R, v, 0); R->tin[v] = st + 2;
-        }
-        for (int a = 1; !R->capped && R->nu > 0 && a < CDS_ADDS; a++) {
-            x = cds_pick_in(R, R->wbest - eps - R->wd);
-            if (x < 0 || !cds_fits(R, R->setw[x])) break;
-            cds_set(R, x, 1);
-            R->tout[x] = st + CDS_TABU + (int64_t)(cds_rand(&R->rng) % (CDS_TABU + 1));
-        }
-        if (R->capped) break;
-        for (int i = 0; i < R->nu; i++) {
-            if (!cds_fits(R, R->off[R->U[i] + 1] - R->off[R->U[i]] + 1)) break;
-            R->pw[R->U[i]]++; cds_spread(R, R->U[i], 1);
-        }
-        if (R->capped) break;
-        R->pwsum += R->nu;
-        if (R->pwsum > (int64_t)CDS_PWMAX * R->V) {
-            R->pwsum = 0;
-            for (int u = 0; u < R->V; u++) { R->pw[u] = (R->pw[u] + 1) / 2; R->pwsum += R->pw[u]; }
-            cds_rescore(R);
-            if (R->capped) break;
-        }
-        if (R->nu == 0) cds_record(R);
-    }
-    cap_close((long)(R->work - w0));
-    return R->wbest;
+    long w0 = R->work;
+    R->cend = cap_open(w0); R->capped = 0;
+    R->goal.step = 1e-9 * (R->goal.best < 1e300 ? R->goal.best : 1.0);   // fixed for the slice
+    decision_search(&R->goal, R, w0 + left, cds_attempt, NULL, NULL);
+    cap_close(R->work - w0);
+    return R->goal.best;
 }
 
 // steps, restarts, members, undominated vertices
@@ -376,7 +360,7 @@ void pfa_cds_books(void *p, int64_t *b) {
 void pfa_cds_best(void *p, int32_t *x) {
     CDS *R = p;
     memset(x, 0, sizeof(int32_t) * R->V);
-    for (int i = 0; i < R->nbest; i++) x[R->best[i]] = 1;
+    for (int i = 0; i < R->goal.n; i++) x[R->goal.saved[i]] = 1;
 }
 
 // the cut vertices of a graph (iterative Tarjan from vertex 0): 1 in cut; returns the vertices reached
