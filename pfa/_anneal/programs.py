@@ -768,14 +768,36 @@ def _aggregate(c, rows, lo, up, cont):
         for j in d:
             at[j].add(r)
     cost, off, subs, dead = np.asarray(c, dtype=np.float64).copy(), 0.0, [], np.zeros(n, dtype=bool)
-    for r, d in enumerate(R):
+    split = False
+    for r in range(len(R)):   # leave any new remainder rows for the pass over the reduced problem
+        d = R[r]
         if not d or side[r][0] != side[r][1] or any(cont[j] for j in d):   # gone, or emptied by a substitution: the
             continue                                                       # rows' pass below reads its side
         b, amin, amax = side[r][0], min(abs(v) for v in d.values()), max(abs(v) for v in d.values())
-        q = b / amin   # a divisor of every coefficient and the side has the least magnitude
-        if amax > 1e6 * amin or abs(q - round(q)) > 1e-9 * (1 + abs(q)) \
-                or any(abs(v / amin - round(v / amin)) > 1e-9 * (1 + abs(v / amin)) for v in d.values()):
+        # A divisor of every coefficient and the side has the least magnitude.
+        if amax > 1e6 * amin or not np.isfinite(b / amin):
             continue
+        if b % amin or any(v % amin for v in d.values()):
+            # On nearly divisible integer rows keep the remainder as a second equality when its absolute
+            # residual is always < amin. At an integer solution it is a multiple
+            # of amin, hence zero. Only the resulting unit row is substituted.
+            if max(amax, abs(b)) > 2**53 or any(int(v) != v or abs(v / amin - round(v / amin)) > 1e-9 * (1 + abs(v / amin))
+                                              for v in (*d.values(), b)):
+                continue
+            unit = {k: round(v / amin) for k, v in d.items()}
+            rem = {k: int(v) - int(amin) * unit[k] for k, v in d.items() if v % amin}
+            rhs = int(b) - int(amin) * round(b / amin)
+            if not rem or any(not np.isfinite(lo[k]) or not np.isfinite(up[k]) for k in rem) \
+                    or abs(rhs) + sum(abs(v) * max(abs(int(lo[k])), abs(int(up[k]))) for k, v in rem.items()) >= amin:
+                continue
+            for k in rem:
+                at[k].add(len(R))
+            R.append(rem)
+            side.append([rhs, rhs])
+            split = True
+            R[r] = d = unit
+            b, amin = round(b / amin), 1
+            side[r] = [b, b]
         lw = [v * (lo[k] if v > 0 else up[k]) for k, v in d.items()]   # each term's least and greatest value
         hi = [v * (up[k] if v > 0 else lo[k]) for k, v in d.items()]
         mn, nmn = sum(t for t in lw if np.isfinite(t)), sum(1 for t in lw if not np.isfinite(t))
@@ -848,6 +870,11 @@ def _aggregate(c, rows, lo, up, cont):
             out.append((pos[cols], coef, "<=", U))
     if (lo2 > up2).any():
         return None
+    if split and not out and np.array_equal(lo2, up2):
+        # The remainder fixed the whole reduced problem. Move the constant cost
+        # to the offset so the walk stops at the only point.
+        off += float(cost[keep] @ lo2)
+        cost[keep] = 0.0
 
     def post(x):
         full = np.zeros(n, dtype=np.float64); full[keep] = x
