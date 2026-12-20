@@ -1,7 +1,8 @@
 // Graph bandwidth as a sequence of decision versions: at k (the best layout's bandwidth less one) the edges longer than
 // k are violated and their weights are minimised by swaps of two vertices' positions. A step takes a random violated
 // edge; each end is tried at BW_CANDS positions drawn from the window its neighbours allow (from the last neighbour's
-// position less k to the first's plus k; their span when that is empty), swapped with the vertex there, each priced in
+// position less k to the first's plus k). For an empty window use the neighbours' span until the walk stalls, then
+// the interval minimising total excess on the two extreme edges. Each swap with the vertex there is priced in
 // O(degree) by the change of the violated weight (then of the excess length); a vertex displaced within the tenure is
 // not taken unless the step falls while the violated count is at its least at k. Each end outside its window is also
 // tried as a rotation (DRSA's rotation, Torres-Jimenez et al. 2015, an import, here of any length): the end moved to
@@ -176,7 +177,11 @@ static void bw_walk(Bw *B, long end, int lb) {
             WORK_ADD(B, B->st[u + 1] - B->st[u]);
             for (int i = B->st[u]; i < B->st[u + 1]; i++) { int o = B->pos[B->adj[i]]; if (o < lo) lo = o; if (o > hi) hi = o; }
             int a = hi - k, b = lo + k;   // the window where every edge of u is within k
-            if (a > b) { a = lo; b = hi; }
+            if (a > b) {
+                // Between lo+k and hi-k each step trades one unit of excess on one extreme for one on the other.
+                if (B->steps - B->fell >= BW_ROT_STALL * (long)B->n) { a = lo + k; b = hi - k; }
+                else { a = lo; b = hi; }
+            }
             if (a < 0) a = 0;
             if (b > B->n - 1) b = B->n - 1;
             for (int c = 0; c < BW_CANDS; c++) {
