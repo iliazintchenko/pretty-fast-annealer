@@ -4,6 +4,7 @@ import heapq
 import time
 
 import numpy as np
+from scipy.optimize import linprog as _linprog   # irp()'s, loaded with the library, not inside a call's CPU limit
 from scipy.spatial import cKDTree as _cKDTree
 
 from .bindings import _lib, _native
@@ -1817,7 +1818,6 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     """
     t0, deadline = _entry_t0(), _cpu_end()
     _check_budget(num_steps, seed, cpu_limit)
-    from scipy.optimize import linprog
     from scipy.sparse import csr_matrix
     pts = np.ascontiguousarray(points, dtype=np.float64)
     n, H, K, Q = len(pts), int(days), int(vehicles), float(capacity)
@@ -1844,26 +1844,30 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     none = "no plan within the capacity and the supply was found in num_steps moves"
     sets, by_mask, near, arr = [None], [None], [None], [None]
     full = (1 << H) - 1
+    flips = [0] + [1 << a for a in range(H)] + [1 << a | 1 << b for a in range(H) for b in range(a + 1, H)]
+    shared = {}   # a table's day sets (in order) -> their neighbourhoods, shared by customers with equal sets
     for i in range(1, n):
         tab, seen, bm = {}, set(), {}
+        ri, ui = r[i], U[i]
         for m in range(1, 1 << H):
             if late():
                 raise RuntimeError(none)
             v = bin(m).count("1")
             dflt = (1 << v) - 1 if h[i] < h[0] else 0
             flags = range(1 << v) if v <= 3 else {0, (1 << v) - 1, dflt} | {dflt ^ (1 << j) for j in range(v)}
+            days = [t for t in range(H) if m >> t & 1]
+            gap = dict(zip(days, [s - t for t, s in zip(days, days[1:] + [H])]))   # a visit day: days to the next
             for f in flags:
                 inv, q, ok, j = I0[i], [0.0] * H, True, 0
                 for t in range(H):
-                    if m >> t & 1:
-                        nx = next((s for s in range(t + 1, H) if m >> s & 1), H)
-                        need, room = r[i] * (nx - t) - inv, U[i] - inv
+                    if t in gap:
+                        need, room = ri * gap[t] - inv, ui - inv
                         q[t] = room if f >> j & 1 else need
                         j += 1
                         if need > room + 1e-9 or q[t] <= 1e-9:
                             ok = False
                             break
-                    inv += q[t] - r[i]
+                    inv += q[t] - ri
                     if inv < -1e-9:
                         ok = False
                         break
@@ -1878,11 +1882,14 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             raise ValueError(f"customer {i} runs short whatever its visit days (its maximum below its need)")
         sets.append(tab)
         by_mask.append(bm)
-        near.append({})
-        for m in bm:
-            if late():
-                raise RuntimeError(none)
-            near[-1][m] = [x for x in bm if bin(m ^ x).count("1") <= 2]
+        if tuple(bm) not in shared:   # per day set those within two days of it, in the table's order
+            pos, nb = {m: j for j, m in enumerate(bm)}, {}
+            for m in bm:
+                if late():
+                    raise RuntimeError(none)
+                nb[m] = sorted((m ^ x for x in flips if m ^ x in pos), key=pos.__getitem__)
+            shared[tuple(bm)] = nb
+        near.append(shared[tuple(bm)])
         ids = list(tab)   # the options as arrays: ids, quantities, visit days, holding
         arr.append((ids, np.array([tab[o][0] for o in ids]),
                     np.array([[o >> t & 1 for t in range(H)] for o in ids], bool),
@@ -1993,7 +2000,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if remaining <= 0:
                 return None
             options["time_limit"] = remaining
-        lp = linprog(c, A_ub=A, b_ub=np.array(b), bounds=(0, None), method="highs", options=options)
+        lp = _linprog(c, A_ub=A, b_ub=np.array(b), bounds=(0, None), method="highs", options=options)
         if lp.status == 2 or (deadline and lp.status == 1):
             return None
         if not lp.success:
