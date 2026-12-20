@@ -545,7 +545,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     ms = np.cumsum([0] + [len(t) for t in tabs])
     mdur = np.array([d for t in tabs for d, _, _ in t])
     mreq = np.array([r for t in tabs for _, r, _ in t]).reshape(-1, K)
-    mnr = np.array([c for t in tabs for _, _, c in t]).reshape(-1, Kn)
+    mnr = np.array([c for t in tabs for _, _, c in t]).reshape(len(mdur), Kn)   # N may be 0: the rows by the modes
     m0 = ms[:-1].copy()
     for a in range(n):
         m0[inner[a]] += int(np.flatnonzero(keep[a] == m[a])[0])
