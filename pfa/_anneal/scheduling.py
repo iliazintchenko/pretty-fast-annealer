@@ -989,7 +989,8 @@ def _flow(p, blocking, num_steps, seed, cpu_limit, target, books, sum_=0):
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least two jobs and one machine")
-    if P.dtype.kind not in "iu" or (P < 0).any() or P.sum(axis=0).max() * P.shape[1] >= 2**31:
+    # Nonnegative integer sums are exact up to this limit in float64 and cannot wrap back below it.
+    if P.dtype.kind not in "iu" or (P < 0).any() or P.sum(axis=0, dtype=np.float64).max() * P.shape[1] >= 2**31:
         raise ValueError("p must hold non-negative integers whose makespans stay below 2^31")
     c = _FlowOrder(P, blocking, sum_)
     order = _run(order=c.n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)

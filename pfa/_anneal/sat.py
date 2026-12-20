@@ -282,12 +282,13 @@ def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, 
         rate, scale = SETCOVER_RATE
         _report(int(loop) + (int(exchange) * scale + rate - 1) // rate)
         cover = _setcover_unfold(x, folds)
-        return int(c[cover].sum()), cover.astype(np.int32)
+        # Each column cost fits int64. The lifted cover and presolve offsets need not.
+        return sum(map(int, c[cover])), cover.astype(np.int32)
 
     if km > 0:
         kc = c[cols]
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
-        kt = max(int(target) - int(c[fixed].sum()) - int(c[folds[:, 0]].sum()), 0)   # each fold costs its c_s over the kernel's
+        kt = max(int(target) - sum(map(int, c[fixed])) - sum(map(int, c[folds[:, 0]])), 0)   # each fold adds its c_s
         unit = int(kc[0])
         loopless = _setcover_loopless(km, len(kri), kc)
         nl = 0 if loopless else int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share
