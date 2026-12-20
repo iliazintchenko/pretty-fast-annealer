@@ -1212,7 +1212,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
         raise ValueError("the total length must stay below 2^62")
     _check_budget(num_steps, seed, cpu_limit)
     m, n = s.size, int(q.sum())
-    if n <= CUT_ITEMS:   # the pieces themselves
+    if n <= CUT_ITEMS and int(s @ q) < 2**31:   # the pieces themselves (binpack()'s total length below 2^31)
         k, x = binpack(np.repeat(s, q), C, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
         P = np.zeros((k, m), dtype=np.int64)
         np.add.at(P, (x, np.repeat(np.arange(m), q)), 1)
@@ -1243,7 +1243,8 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
             a, c = g[i]
             waste = C - int(a @ sz)
             t = 0 if waste == 0 else min(c, -(-(CUT_FREE * (k - goal) * C - W) // waste),
-                                          (CUT_ITEMS - int(rel.sum())) // max(1, int(a.sum())))
+                                          (CUT_ITEMS - int(rel.sum())) // max(1, int(a.sum())),
+                                          (2**31 - 1 - int(rel @ sz)) // max(1, C - waste))   # binpack()'s total length
             t = max(t, 0)
             rel += t * a; R += t; W += t * waste
             if c > t: kept.append((a, c - t))
