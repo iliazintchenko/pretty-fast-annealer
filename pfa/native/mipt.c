@@ -1936,7 +1936,8 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
         for (int j = 0; j < n && !bad; j++) {   // the columns: fixed, or fixed by their costs and locks
             if (cdead[j]) continue;
             double v = NAN;
-            if (u[j] - l[j] <= (isint[j] ? 0.5 : 1e-9 * (1 + fabs(l[j])))) v = l[j];
+            // A narrow continuous interval can still carry an arbitrarily large cost or activity.
+            if (isfinite(l[j]) && l[j] == u[j]) v = l[j];
             else {
                 int dn = 0, up1 = 0;
                 for (int t = cb[j]; t < cb[j + 1]; t++) {
