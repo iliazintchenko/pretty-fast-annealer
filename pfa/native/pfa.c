@@ -4,6 +4,7 @@
 //   huge.c                 large arrays on huge pages (Linux); first, so the kernels' malloc/calloc/realloc use it
 //   spin.c                 spins: pfa_anneal_spin(), pfa_anneal_spin_asp()
 //   categorical.c          categorical variables: pfa_anneal_categorical(), pfa_from_one_hot()
+//   tabu_swap.c            hard tabu exchanges over rows of partners, shared by swap.c, uflp.c and setcover_swap.c
 //   swap.c                 variables that exchange values, a fixed count per value: pfa_anneal_swap(), and by
 //                          a separable draw for dense couplings, pfa_anneal_swap_sep() (also at zero temperature:
 //                          the lowest exchange a hard tabu allows)
@@ -228,6 +229,7 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "huge.c"
 #include "spin.c"
 #include "categorical.c"
+#include "tabu_swap.c"
 #include "swap.c"
 #include "sums.c"
 #include "sparse_spin.c"

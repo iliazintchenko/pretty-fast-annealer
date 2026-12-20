@@ -53,8 +53,8 @@ static void dom_rest(Dom *D, int c) {   // part c back to its columns when its l
     for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (S->inc[j] && !S->anc[j]) scs_remove(S, j); }
     for (int j = S->dhead[c]; j >= 0; j = S->dnext[j]) { if (!S->inc[j] && S->anc[j]) scs_add(S, j); WORK_ADD(S, 2 * MEM_LINE); }
     dom_clean(D, c);
-    if (S->tabu >= 0 && S->cpart[S->tabu] == c) S->tabu = -1;
-    if (S->tabu_add >= 0 && S->cpart[S->tabu_add] == c) S->tabu_add = -1;
+    if (S->walk.a >= 0 && S->cpart[S->walk.a] == c) S->walk.a = -1;
+    if (S->walk.b >= 0 && S->cpart[S->walk.b] == c) S->walk.b = -1;
     D->rests++;
 }
 
@@ -75,7 +75,7 @@ static void dom_step_part(Dom *D, int c) {   // a part's record after a step; wh
         long nc = D->poff[c + 1] - D->poff[c]; int v;
         do { v = D->pcol[D->poff[c] + (long)rng_below(&S->rng, nc)]; WORK_ADD(S, 2 * MEM_LINE); } while (!S->inc[v]);
         scs_remove(S, v);
-        S->tabu_add = v;
+        S->walk.b = v;
         D->pdrops++;
     }
 }
@@ -151,9 +151,9 @@ long pfa_dom_slice(void *h, long left) {
         }
         if (S->work >= end) break;
         scs_step(S);
-        int ca = S->cpart[S->tabu], cb = S->cpart[S->tabu_add];   // the parts of the column added and the column removed
+        int ca = S->cpart[S->walk.a], cb = S->cpart[S->walk.b];   // the parts of the column added and the column removed
         int away = cb != ca && S->punc[ca];   // the step left a part short for another
-        if (cb != ca) dom_enter(D, cb, S->tabu_add);
+        if (cb != ca) dom_enter(D, cb, S->walk.b);
         dom_step_part(D, ca);
         if (cb != ca) dom_step_part(D, cb);
         if (away) dom_rest(D, ca);
@@ -173,9 +173,9 @@ void pfa_dom_reset(void *h) {
         S->rhead[c] = -1; S->punc[c] = 0; S->pcnt[c] = 0;
     }
     WORK_ADD(S, (uint64_t)S->n * (4 * MEM_SEQ) + (uint64_t)S->m * MEM_SEQ8);
-    for (int j = 0; j < S->n; j++) { S->inc[j] = D->best[j]; S->ts[j] = 0; S->pcnt[S->cpart[j]] += S->inc[j]; }
+    for (int j = 0; j < S->n; j++) { S->inc[j] = D->best[j]; S->walk.stamp[j] = 0; S->pcnt[S->cpart[j]] += S->inc[j]; }
     for (int i = 0; i < S->m; i++) S->w[i] = SCS_W0;
-    S->tabu = S->tabu_add = -1;
+    S->walk.a = S->walk.b = -1;
     scs_rescore(S);
 }
 
@@ -183,7 +183,7 @@ long pfa_dom_work(void *h) { return (long)((Dom *)h)->S.work; }
 long pfa_dom_best(void *h, int *out) { Dom *D = h; if (out) memcpy(out, D->best, sizeof(int) * D->S.n); return D->bsize; }   // out NULL: the size
 void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback steps, work, part drops, rests
     Dom *D = h; Scs *S = &D->S;
-    out[0] = S->step; out[1] = S->bumps; out[2] = S->drops; out[3] = S->ccfall;
+    out[0] = S->walk.step; out[1] = S->bumps; out[2] = S->drops; out[3] = S->ccfall;
     out[4] = (int64_t)S->work; out[5] = D->pdrops; out[6] = D->rests;
 }
 void pfa_dom_free(void *h) {

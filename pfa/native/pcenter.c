@@ -131,7 +131,7 @@ long pfa_pcen_slice(void *h, long left) {
 long pfa_pcen_work(void *h) { return (long)((Pcen *)h)->S.work; }
 long pfa_pcen_best(void *h, unsigned char *out) { Pcen *P = h; for (int i = 0; i < P->S.n; i++) out[i] = P->goal.saved[i]; return P->goal.best; }
 void pfa_pcen_books(void *h, int64_t *out) {   // steps, covers, bumps, fallback steps, the radius in work, work
-    Pcen *P = h; out[0] = P->S.step; out[1] = P->covers; out[2] = P->S.bumps; out[3] = P->S.ccfall; out[4] = P->r; out[5] = (int64_t)P->S.work;
+    Pcen *P = h; out[0] = P->S.walk.step; out[1] = P->covers; out[2] = P->S.bumps; out[3] = P->S.ccfall; out[4] = P->r; out[5] = (int64_t)P->S.work;
 }
 void pfa_pcen_free(void *h) {
     Pcen *P = h;

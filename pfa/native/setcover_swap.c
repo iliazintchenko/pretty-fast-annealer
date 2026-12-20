@@ -7,7 +7,7 @@
 //        b's adjusted loss is its loss minus the weight of those rows;
 //  (iv)  b for that a: the least adjusted loss among the relieved columns and the cheapest unrelieved column (the column added last
 //        excepted), scanned best-first from the heap of in-C columns, at most JSCAN pops;
-//  (v)   the pair minimising the uncovered weight after the swap; ties to the older a (smaller stamp), then the lower index;
+//  (v)   the pair minimising the uncovered weight after the swap; ties in heap order on a, then on b;
 //  (vi)  a enters, b leaves; then, if the uncovered count did not fall, the bump (+1 to one uniformly drawn uncovered row);
 //  (vii) at a cover the run records it and removes one column drawn uniformly from C.
 // When no pair exists, a two-stage step is taken instead (the heap's best leaves, a column chosen by configuration checking
@@ -36,14 +36,12 @@ typedef struct {
     int64_t *sc;
     int64_t *w;
     long *rtouch, *crem, ev;    // configuration checking, read lazily (scs_conf): each row's last event, each column's removal, events
-    long *ts;
+    TabuWalk walk;             // last add and removal banned in reverse unless the only candidate
     int *ulist, *upos, nu;
     int *heap, *hpos, nc;
-    int tabu;
-    long step, ccfall, drops, bumps;
+    long ccfall, drops, bumps;
     uint64_t rng, work;
     WorkLimit limit;
-    int tabu_add;               // the column removed last: not added next step unless it is r's only column
     long *rmark, rstamp;        // the relief's stamp per column
     int64_t *ramt;              // the relief's weight per column
     int *rlist;                 // the relieved columns of the current a
@@ -60,7 +58,7 @@ typedef struct {
 
 static inline int scs_better(const Scs *S, int a, int b) {   // a before b in the heap's order
     if (S->sc[a] != S->sc[b]) return S->sc[a] > S->sc[b];
-    if (S->ts[a] != S->ts[b]) return S->ts[a] < S->ts[b];
+    if (S->walk.stamp[a] != S->walk.stamp[b]) return S->walk.stamp[a] < S->walk.stamp[b];
     return a < b;
 }
 static void scs_up(Scs *S, int p) {
@@ -138,45 +136,34 @@ static int scs_conf(Scs *S, int k) {
     return 0;
 }
 
-static void scs_add(Scs *S, int j) {
-    S->inc[j] = 1; S->sc[j] = -S->sc[j]; S->ev++;
-    WORK_ADD(S, 4 * MEM_LINE);                                             // inc, sc, coff twice
+// Both ends of the exchange depend on the number of coverers other than j.
+// With none, the whole row changes gain. With one, only its loss changes.
+static inline void scs_change(Scs *S, int j, int remove) {
+    if (remove) scs_delete(S, j);
+    S->inc[j] = !remove; S->sc[j] = -S->sc[j]; S->ev++;
+    if (remove) S->crem[j] = S->ev;
+    WORK_ADD(S, (4 + remove) * MEM_LINE);
     for (long p = S->coff[j]; p < S->coff[j + 1]; p++) {
-        int i = S->crow[p], c = S->cnt[i];
-        WORK_ADD(S, MEM_SEQ + 3 * MEM_LINE);                               // crow, cnt, csum, rtouch
-        if (c == 0) {   // i was uncovered: now covered by j alone; every other column of i is outside C and gains w[i] less
-            scs_covered(S, i);
-            long a = S->roff[i], b = S->roff[i + 1];
-            WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE));
-            for (long q = a; q < b; q++) { int k = S->rcol[q]; if (k != j) S->sc[k] -= S->w[i]; }
-        } else if (c == 1) {   // its lone coverer no longer loses i if it leaves
-            int k = (int)S->csum[i];
-            S->sc[k] += S->w[i]; WORK_ADD(S, MEM_LINE); scs_raise(S, k);
-        }
-        S->cnt[i] = c + 1; S->csum[i] += j; S->rtouch[i] = S->ev;
-    }
-    scs_insert(S, j);
-}
-
-static void scs_remove(Scs *S, int j) {
-    scs_delete(S, j);
-    S->inc[j] = 0; S->sc[j] = -S->sc[j]; S->crem[j] = ++S->ev;
-    WORK_ADD(S, 5 * MEM_LINE);                                             // inc, sc, crem, coff twice
-    for (long p = S->coff[j]; p < S->coff[j + 1]; p++) {
-        int i = S->crow[p], c = S->cnt[i];
+        int i = S->crow[p], c = S->cnt[i] - remove;
+        int64_t w = remove ? -S->w[i] : S->w[i];
         WORK_ADD(S, MEM_SEQ + 3 * MEM_LINE);
-        S->cnt[i] = c - 1; S->csum[i] -= j; S->rtouch[i] = S->ev;
-        if (c == 1) {   // i becomes uncovered: every other column of i (outside C) gains w[i]
-            scs_uncover(S, i);
+        if (remove) { S->cnt[i]--; S->csum[i] -= j; S->rtouch[i] = S->ev; }
+        if (c == 0) {
+            if (remove) scs_uncover(S, i); else scs_covered(S, i);
             long a = S->roff[i], b = S->roff[i + 1];
             WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE));
-            for (long q = a; q < b; q++) { int k = S->rcol[q]; if (k != j) S->sc[k] += S->w[i]; }
-        } else if (c == 2) {   // the other coverer becomes the lone one: it now loses i if it leaves
+            for (long q = a; q < b; q++) { int k = S->rcol[q]; if (k != j) S->sc[k] -= w; }
+        } else if (c == 1) {
             int k = (int)S->csum[i];
-            S->sc[k] -= S->w[i]; WORK_ADD(S, MEM_LINE); scs_update(S, k);
+            S->sc[k] += w; WORK_ADD(S, MEM_LINE);
+            if (remove) scs_update(S, k); else scs_raise(S, k);
         }
+        if (!remove) { S->cnt[i]++; S->csum[i] += j; S->rtouch[i] = S->ev; }
     }
+    if (!remove) scs_insert(S, j);
 }
+static void scs_add(Scs *S, int j) { scs_change(S, j, 0); }
+static void scs_remove(Scs *S, int j) { scs_change(S, j, 1); }
 
 // cnt, csum, the uncovered list, every score and the heap from inc.
 static void scs_rescore(Scs *S) {
@@ -239,7 +226,7 @@ static void scs_greedy(Scs *S) {
 
 static int scs_best_remove(const Scs *S) {
     int top = S->heap[0];
-    if (top != S->tabu || S->nc == 1) return top;
+    if (top != S->walk.a || S->nc == 1) return top;
     int b = S->heap[1];
     if (S->nc > 2 && scs_better(S, S->heap[2], b)) b = S->heap[2];
     return b;
@@ -274,18 +261,20 @@ static int scs_relief(Scs *S, int a) {
     return nr;
 }
 
-// Step (iv): for the add a whose relief is in rlist[0..nr), the removal of least adjusted loss (-sc - relief), the column added last
-// excepted. *loss gets that adjusted loss. -1 if no column may leave.
-static int scs_best_pair_remove(Scs *S, int a, int nr, int64_t *loss) {
-    int bb = -1; int64_t bl = 0;
-    for (int t = 0; t < nr; t++) {
-        int b = S->rlist[t];
-        if (b == S->tabu && S->nc > 1) continue;
-        int64_t l = -S->sc[b] - S->ramt[b];
-        WORK_ADD(S, 2 * MEM_LINE);
-        if (bb < 0 || l < bl || (l == bl && scs_better(S, b, bb))) { bb = b; bl = l; }
-    }
-    // the cheapest unrelieved column, best-first over the heap (its order is by unadjusted loss), at most JSCAN pops
+// On equal changes compare additions first, then removals for the same addition.
+static int scs_tie(void *ctx, int a, int b, const TabuMove *m) {
+    return a == m->a ? scs_better(ctx, b, m->b) : scs_better(ctx, a, m->a);
+}
+static TabuPrice scs_price(void *ctx, int a, int b) {
+    Scs *S = ctx;
+    if (b == S->walk.a && S->nc > 1) return (TabuPrice){.blocked = 1};
+    WORK_ADD(S, 2 * MEM_LINE);
+    return (TabuPrice){.key = -S->sc[b] - S->ramt[b] - S->sc[a]};
+}
+
+// Step (iv): the relieved columns and the cheapest unrelieved one (best-first, at most JSCAN pops).
+static void scs_pairs(Scs *S, int a, int nr, TabuMove *m) {
+    tabu_scan(m, &a, 1, S->rlist, nr, 0, S, scs_price, scs_tie);
     int nf = 0, pops = 0;
     if (S->nc > 0) S->fr[nf++] = 0;
     while (nf > 0 && pops < JSCAN) {
@@ -294,16 +283,13 @@ static int scs_best_pair_remove(Scs *S, int a, int nr, int64_t *loss) {
         int p = S->fr[bi]; S->fr[bi] = S->fr[--nf]; pops++;
         int h = S->heap[p];
         WORK_ADD(S, 2 * MEM_LINE);
-        if (h != a && !(h == S->tabu && S->nc > 1) && S->rmark[h] != S->rstamp) {
-            int64_t l = -S->sc[h];
-            if (bb < 0 || l < bl || (l == bl && scs_better(S, h, bb))) { bb = h; bl = l; }
+        if (h != a && !(h == S->walk.a && S->nc > 1) && S->rmark[h] != S->rstamp) {
+            tabu_offer(m, a, h, 0, (TabuPrice){.key = -S->sc[h] - S->sc[a]}, S, scs_tie);
             break;   // every later heap node has an unadjusted loss at least this one's
         }
         if (2 * p + 1 < S->nc) S->fr[nf++] = 2 * p + 1;
         if (2 * p + 2 < S->nc) S->fr[nf++] = 2 * p + 2;
     }
-    *loss = bl;
-    return bb;
 }
 
 // A walk can require the worst-case cost of each part to fit in advance (p-center).
@@ -330,10 +316,10 @@ static int scs_swap(Scs *S, long end) {
     long draw = 2 * MEM_LINE + (rb - ra) * (MEM_SEQ + MEM_LINE);
     if (end >= 0 && !cap_fits(S->work, draw, end)) return 0;
     WORK_ADD(S, draw);
-    for (long q = ra; q < rb; q++) { int k = S->rcol[q]; if (k != S->tabu_add || rb - ra == 1) S->cand[nca++] = k; }
+    for (long q = ra; q < rb; q++) { int k = S->rcol[q]; if (k != S->walk.b || rb - ra == 1) S->cand[nca++] = k; }
     if (nca == 0) for (long q = ra; q < rb; q++) S->cand[nca++] = S->rcol[q];
     if (rng_below(&S->rng, 20) == 0) { S->cand[0] = S->cand[rng_below(&S->rng, nca)]; nca = 1; }
-    int ba = -1, bb = -1; int64_t bv = 0;
+    TabuMove m = TABU_EMPTY;
     for (int t = 0; t < nca; t++) {
         int a = S->cand[t];
         if (end >= 0) {
@@ -343,24 +329,20 @@ static int scs_swap(Scs *S, long end) {
         }
         int nr = scs_relief(S, a);
         if (end >= 0 && !cap_fits(S->work, (long)(nr + JSCAN) * 2 * MEM_LINE, end)) return 0;
-        int64_t loss;
-        int b = scs_best_pair_remove(S, a, nr, &loss);
-        if (b < 0) continue;
-        int64_t v = S->sc[a] - loss;                                     // the fall of the uncovered weight if (a, b) is made
-        if (ba < 0 || v > bv || (v == bv && scs_better(S, a, ba))) { ba = a; bb = b; bv = v; }
+        scs_pairs(S, a, nr, &m);
     }
-    if (ba >= 0) {
+    int ba = m.a, bb = m.b;
+    if (ba < 0) { S->ccfall++; bb = scs_best_remove(S); }
+    else {
         if (end >= 0 && !cap_fits(S->work, scs_change_most(S, ba, 0), end)) return 0;
         scs_add(S, ba);
-        if (end >= 0 && !cap_fits(S->work, scs_change_most(S, bb, 1), end)) return 0;
-        scs_remove(S, bb);
+    }
+    if (end >= 0 && !cap_fits(S->work, scs_change_most(S, bb, 1), end)) return 0;
+    scs_remove(S, bb);
+    if (ba >= 0) {
         if (end >= 0 && !cap_fits(S->work, 2 * MEM_LINE + scs_upd_most(S), end)) return 0;
         WORK_ADD(S, 2 * MEM_LINE);
     } else {
-        S->ccfall++;
-        bb = scs_best_remove(S);
-        if (end >= 0 && !cap_fits(S->work, scs_change_most(S, bb, 1), end)) return 0;
-        scs_remove(S, bb);
         int i = S->ulist[rng_below(&S->rng, S->nu)];
         if (end >= 0) {
             long w = 2 * MEM_LINE + (S->roff[i + 1] - S->roff[i]) * (2 * MEM_SEQ + 3 * MEM_LINE);
@@ -373,9 +355,9 @@ static int scs_swap(Scs *S, long end) {
         if (end >= 0 && !cap_fits(S->work, scs_change_most(S, ba, 0) + scs_upd_most(S), end)) return 0;
         scs_add(S, ba);
     }
-    S->ts[ba] = S->ts[bb] = S->step; scs_update(S, ba);
-    S->tabu = ba; S->tabu_add = bb;
-    S->step++;
+    TabuWalk next = tabu_commit(S->walk, ba, bb, 0, 0);
+    scs_update(S, ba);   // the heap needs the stamp, but can still refuse the step
+    S->walk = next;
     return 1;
 }
 
@@ -389,7 +371,7 @@ static void scs_drop(Scs *S) {   // at a cover, a uniformly drawn column leaves
     WORK_ADD(S, 2 * MEM_LINE);
     int v = S->heap[rng_below(&S->rng, S->nc)];
     scs_remove(S, v);
-    S->tabu_add = v; S->drops++;
+    S->walk.b = v; S->drops++;
 }
 
 // The incidence and uncovered list. Returns -1 for a bare row or -2 if the incidence cannot fit.
@@ -421,12 +403,11 @@ static void scs_workspace(Scs *S, int maxrow, uint64_t seed) {
     S->sc = calloc(n, sizeof(int64_t));
     S->w = malloc((m ? m : 1) * sizeof(int64_t));
     for (int i = 0; i < m; i++) S->w[i] = SCS_W0;
-    S->ts = calloc(n, sizeof(long));
+    S->walk = (TabuWalk){calloc(n, sizeof(int64_t)), 0, -1, -1};
     S->heap = malloc(n * sizeof(int)); S->hpos = malloc(n * sizeof(int));
     S->rmark = calloc(n ? n : 1, sizeof(long)); S->ramt = calloc(n ? n : 1, sizeof(int64_t)); S->rlist = malloc((n ? n : 1) * sizeof(int));
     S->cand = malloc((size_t)maxrow * sizeof(int)); S->fr = malloc((2 * JSCAN + 2) * sizeof(int));
     scs_conf_init(S);
-    S->tabu = S->tabu_add = -1;
     S->rng = (seed << 1) | 1;
 }
 
@@ -441,7 +422,7 @@ static long scs_open(Scs *P, int m, int n, long nnz, const int *ri, const int *c
 
 static void scs_close(Scs *S) {
     free(S->roff); free(S->coff); free(S->rcol); free(S->crow); free(S->inc); free(S->cnt); free(S->csum); free(S->sc); free(S->w);
-    free(S->rtouch); free(S->crem); free(S->ts); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
+    free(S->rtouch); free(S->crem); free(S->walk.stamp); free(S->ulist); free(S->upos); free(S->heap); free(S->hpos);
     free(S->rmark); free(S->ramt); free(S->rlist); free(S->cand); free(S->fr);
 }
 
@@ -476,7 +457,7 @@ int pfa_setcover_complete(int m, int n, long nnz, const int *ri, const int *cj, 
 static inline int scs_ratio_better(const Scs *S, const int64_t *c, int a, int b) {   // sc[a]/c[a] above sc[b]/c[b]; ties to the older
     __int128 l = (__int128)S->sc[a] * c[b], r = (__int128)S->sc[b] * c[a];
     if (l != r) return l > r;
-    if (S->ts[a] != S->ts[b]) return S->ts[a] < S->ts[b];
+    if (S->walk.stamp[a] != S->walk.stamp[b]) return S->walk.stamp[a] < S->walk.stamp[b];
     return a < b;
 }
 static int scs_cheapest_loss(Scs *S, const int64_t *c, int keep) {   // the in-C column of least loss per cost, keep excepted
@@ -516,42 +497,41 @@ static void scs_walk(Scs *S, const int64_t *cost, uint64_t budget, int64_t targe
     if (cost) { for (int j = 0; j < S->n; j++) if (S->inc[j]) K += cost[j]; }
     else K = S->nc;
     R->greedy = K; R->setup = S->work;
-    int last_out = -1;
     for (;;) {
         R->value = K; R->uncovered = S->nu;
         if (S->nu == 0) {
             if (K < R->best) {
                 WORK_ADD(S, (uint64_t)S->n * (2 * MEM_SEQ));
                 memcpy(best_out, S->inc, (size_t)S->n * sizeof *best_out);
-                R->best = K; R->best_step = S->step;
+                R->best = K; R->best_step = S->walk.step;
             }
             if (K <= target || !budget || (!cost && K <= 1)) break;
             if (!cost) { scs_drop(S); K = S->nc; }
             else while (K >= R->best && S->nc > 0) {
                 int v = scs_cheapest_loss(S, cost, -1);
-                scs_remove(S, v); K -= cost[v]; S->ts[v] = S->step; S->drops++; last_out = v;
+                scs_remove(S, v); K -= cost[v]; S->walk.stamp[v] = S->walk.step; S->drops++; S->walk.b = v;
             }
             continue;
         }
-        if (S->work >= budget || ((S->step & 1023) == 0 && scs_late())) break;
+        if (S->work >= budget || ((S->walk.step & 1023) == 0 && scs_late())) break;
         if (!cost) { scs_step(S); K = S->nc; continue; }
         int r = S->ulist[rng_below(&S->rng, S->nu)], a = -1, any = -1;
         long ra = S->roff[r], rb = S->roff[r + 1];
         WORK_ADD(S, 2 * MEM_LINE + (uint64_t)(rb - ra) * (MEM_SEQ + 2 * MEM_LINE));
         for (long q = ra; q < rb; q++) {
             int k = S->rcol[q];
-            if (k == last_out && rb - ra > 1) continue;
+            if (k == S->walk.b && rb - ra > 1) continue;
             if (any < 0 || scs_ratio_better(S, cost, k, any)) any = k;
             if ((a < 0 || scs_ratio_better(S, cost, k, a)) && scs_conf(S, k)) a = k;
         }
         if (a < 0) { a = any >= 0 ? any : S->rcol[ra]; S->ccfall++; }
-        scs_add(S, a); K += cost[a]; S->ts[a] = S->step; scs_update(S, a);
+        scs_add(S, a); K += cost[a]; S->walk.stamp[a] = S->walk.step; scs_update(S, a);
         while (K >= R->best && S->nc > 1) {
             int v = scs_cheapest_loss(S, cost, a);
             if (v < 0) break;
-            scs_remove(S, v); K -= cost[v]; S->ts[v] = S->step; last_out = v;
+            scs_remove(S, v); K -= cost[v]; S->walk.stamp[v] = S->walk.step; S->walk.b = v;
         }
-        S->step++;
+        S->walk.step++;
         scs_bump_all(S, -1);
     }
 }
@@ -571,7 +551,7 @@ static long scs_exchange(int m, int n, long nnz, const int *ri, const int *cj, c
         ret = R.best == INT64_MAX ? -2 : R.best;
     }
     if (stats) {
-        double st[13] = {S.step, ret, R.best_step, R.greedy, S.ccfall, S.drops, R.uncovered, R.value, S.work,
+        double st[13] = {S.walk.step, ret, R.best_step, R.greedy, S.ccfall, S.drops, R.uncovered, R.value, S.work,
                          R.start, R.covers, S.bumps, R.setup};
         memcpy(stats, st, sizeof st);
     }

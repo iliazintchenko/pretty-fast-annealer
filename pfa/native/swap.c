@@ -377,6 +377,17 @@ static inline long sep_find_l(const double *c, long hi, double z) {
     return l;
 }
 
+typedef struct {
+    const int *pos; const double *A, *dx, *dy; const char *fx, *fy;
+    long n; int ax, ay; double kappa, E, low; uint64_t *rng;
+} SepBlock;
+static int sep_tie(void *ctx, int x, int y, const TabuMove *m) { return !rng_below(((SepBlock *)ctx)->rng, m->ties); }
+static TabuPrice sep_price(void *ctx, int x, int y) {
+    SepBlock *r = ctx;
+    double d = r->dx[x] + r->dy[y] + r->A[r->pos[x] * r->n + r->pos[y]] * r->kappa;
+    return (TabuPrice){0, d, !((r->fx[x] || r->ax) && (r->fy[y] || r->ay)), r->E + d < r->low};
+}
+
 // At beta_start = +inf the walk is at zero temperature: each step makes the exchange of lowest dE, ties drawn, among
 // those the tabu allows, now hard: a pair with a tabu variable only when it takes the walk below its lowest (*low_io,
 // the aspiration); a class whose variables are all tabu is read without it. With d_r = F_r(b) - F_r(a), the pair's dE
@@ -441,9 +452,10 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
     double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t rng = seed | 1;
     int at_best = 0;
-    long step = 0, now = *clock;   // now: the walk's step
+    TabuWalk walk = {.stamp = until, .step = *clock};
+    long step = 0;
     long read = 0, since = 0;      // zero temperature: the entries read in the call; work of any step since the deadline was read
-    for (; step < nsteps && nb > 0; step++, now++) {
+    for (; step < nsteps && nb > 0; step++) {
         if (ss_cpu_end > 0 && (!(step & 63) || since >= 1L << 17)) { since = 0; if (cpu_now() >= ss_cpu_end) break; }
         if (step == 3 * nsteps / 4) marks[1] = best;
         if (step == nsteps / 2) {
@@ -452,7 +464,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             *best_io = best; best = E; best_pos = late_pos; at_best = 1;
         }
         sep_stat[2]++;
-        const long tp = period > 0 ? now % period : 0, osc = tp > 0 ? ruler[(tp - 1) * 15 / period] : 1;
+        const long tp = period > 0 ? walk.step % period : 0, osc = tp > 0 ? ruler[(tp - 1) * 15 / period] : 1;
         int t = -1, u = -1, k = 0;
         if (cold) {
             // class by class, in position order (the least d's kept in registers): d = F_r(b) - F_r(a) of the
@@ -469,7 +481,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                     for (int t2 = lo[i]; t2 < hi[i]; t2++) {
                         const int r = pos[t2];
                         const double x = F[(long)r * q + b] - F[(long)r * q + a];
-                        const int tabu = now <= until[(long)r * q + b];
+                        const int tabu = tabu_active(&walk, (long)r * q + b, 1);
                         Lj[t2] = x; fj[t2] = !tabu;
                         amn = fmin(amn, x);
                         fmn = tabu ? fmn : fmin(fmn, x);
@@ -526,28 +538,15 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             for (int kk = 0; kk < nb; kk++) cost += (long)cnt[bi[kk] * h + bj[kk]] * cnt[bj[kk] * h + bi[kk]];
             if (most >= 0 && cost > most - read) { cap_refused++; break; }   // past the call's end: not made
             read += cost; since += cost;
-            double bd = __builtin_inf();
-            int ties = 0;
+            TabuMove m = {.a = -1, .best.delta = INFINITY};
             for (int kk = 0; kk < nb; kk++) {
-                const int i = bi[kk], j = bj[kk];
-                const double *Lj = L + (long)j * n, *Li = L + (long)i * n;
-                const char *fj = fr + (long)j * n, *fi = fr + (long)i * n;
-                const int *R = sv + coff[i * h + j], *Q = sv + coff[j * h + i], nr = cnt[i * h + j], nc = cnt[j * h + i];
-                const int ai = ca[i * h + j], aj = ca[j * h + i];
-                sep_stat[3] += (long)nr * nc;
-                for (int e = 0; e < nr; e++) {
-                    const int x = R[e], fx = fj[x] || ai;
-                    const double *Ax = A + (long)pos[x] * n;
-                    const double dx = Lj[x];
-                    for (int g = 0; g < nc; g++) {
-                        const int y = Q[g];
-                        const double v = dx + Li[y] + Ax[pos[y]] * kap[kk];
-                        if (v > bd || (!(fx && (fi[y] || aj)) && !(E + v < *low_io))) continue;
-                        if (v < bd) { bd = v; t = x; u = y; k = kk; ties = 1; }
-                        else if (rng_below(&rng, ++ties) == 0) { t = x; u = y; k = kk; }
-                    }
-                }
+                int i = bi[kk], j = bj[kk], c = i * h + j, o = j * h + i;
+                long x = (long)j * n, y = (long)i * n;
+                SepBlock row = {pos, A, L + x, L + y, fr + x, fr + y, n, ca[c], ca[o], kap[kk], E, *low_io, &rng};
+                sep_stat[3] += (long)cnt[c] * cnt[o];
+                tabu_scan(&m, sv + coff[c], cnt[c], sv + coff[o], cnt[o], kk, &row, sep_price, sep_tie);
             }
+            t = m.a; u = m.b; k = m.block;
             sep_stat[3] += (long)n * h + (long)n * (h - 1) + 2L * n * q;
             if (t < 0) abort();   // unreachable: the pair of least d's of the block of ub passes the thresholds and the tabu
                                   // (a class all tabu is read without it)
@@ -563,7 +562,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                 for (int t = lo[i]; t < hi[i]; t++) {
                     const int r = pos[t];
                     double x = -beta * (F[(long)r * q + b] - F[(long)r * q + a]);
-                    if (now <= until[(long)r * q + b]) x -= lambda;
+                    if (tabu_active(&walk, (long)r * q + b, 1)) x -= lambda;
                     Lj[t] = x;
                     if (x > top) top = x;
                 }
@@ -646,13 +645,13 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                 double *Fw = F + (long)w * q;
                 for (int c = 0; c < q; c++) Fw[c] += aw * dB[c];
             }
-        until[(long)r * q + a] = now + tenure[a] * osc; until[(long)s * q + b] = now + tenure[b] * osc;
+        walk = tabu_commit(walk, (long)r * q + a, (long)s * q + b, tenure[a] * osc, tenure[b] * osc);
         if (E < best) { best = E; at_best = 1; }
         if (E < *low_io) *low_io = E;
     }
     if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
     if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
-    *E_io = E; *late_io = best; *clock = now;
+    *E_io = E; *late_io = best; *clock = walk.step;
     free(mk); free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
     free(C); free(lz); free(mx); free(sv); free(pv); free(pt); free(pu); free(pk);
 }
