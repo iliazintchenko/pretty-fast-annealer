@@ -14,6 +14,25 @@ _i64 = np.ctypeslib.ndpointer(dtype=np.int64, ndim=1, flags="C_CONTIGUOUS")
 _i64_2d = np.ctypeslib.ndpointer(dtype=np.int64, ndim=2, flags="C_CONTIGUOUS")
 _u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
 _u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
+
+
+def _native(a, what, dtype=np.int32, total=False):
+    """Integer input as a kernel reads it: a as a C-contiguous array of dtype with every value unchanged, so the
+    kernel and any check of its answer read the caller's numbers. ValueError when a holds a non-integer (an empty
+    array passes), when a value lies outside dtype's range, or, with total, when the sum of magnitudes of a column (of
+    the whole of a 1-d a) does: the kernel's running sums of them then fit too."""
+    a = np.asarray(a)
+    lim = np.iinfo(dtype)
+    if a.size:
+        if a.dtype.kind not in "biu":
+            raise ValueError(f"{what} must be integers")
+        if int(a.min()) < lim.min or int(a.max()) > lim.max:
+            raise ValueError(f"{what} must lie in {lim.min} .. {lim.max}")
+        if total and np.abs(a.astype(np.float64)).sum(axis=0).max() > lim.max:
+            raise ValueError(f"{what} must sum to at most {lim.max}")
+    return np.ascontiguousarray(a, dtype=dtype).reshape(a.shape)   # a scalar stays one (int() of it)
+
+
 _lib.pfa_anneal_spin.argtypes = [
     _f64_2d,  # couplings, read in place
     _f64,  # local fields / 2: (fields + couplings @ spins) / 2 (updated in place)

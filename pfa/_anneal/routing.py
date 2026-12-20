@@ -6,7 +6,7 @@ import time
 import numpy as np
 from scipy.spatial import cKDTree as _cKDTree
 
-from .bindings import _lib
+from .bindings import _lib, _native
 from .drive import _Move
 from .location import _NoAssignment, cflp
 from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
@@ -1014,6 +1014,7 @@ class _Routes:
         self.cand = cand
         self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
+        _native(capacity, "the capacity")
         if like is None:
             self._data(points, demands, capacity, round_mode, windows, fleet, copies, ils, greedy, pickups, cand)
         else:
@@ -1086,7 +1087,7 @@ class _Routes:
         nc = self.nc
         size = demands
         if pickups is not None:
-            self.pick = np.ascontiguousarray(np.stack([demands, pickups]).astype(np.int32))
+            self.pick = _native(np.stack([demands, pickups]), "deliveries and pickups")
             size = np.maximum(demands, pickups)
         m = int(np.ceil(ROUTE_FLEET * max(demands.sum(), 0 if pickups is None else pickups.sum()) / capacity)) + 3
         matrix = nc <= 3000 or greedy and windows is not None and pickups is None and nc <= ROUTE_MATRIX_TW
@@ -1118,7 +1119,7 @@ class _Routes:
         self.m = m
         self.x = np.concatenate([points[1:, 0], np.full(m, points[0, 0])])
         self.y = np.concatenate([points[1:, 1], np.full(m, points[0, 1])])
-        self.demand = np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]).astype(np.int32)
+        self.demand = _native(np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]), "demands", total=True)
         self.long = False
         if ils and windows is not None and ROUTE_ILS and nc > 5:   # (route()'s) long routes possible: by time and by load
             near = _cKDTree(points[1:]).query(points[1:], k=6)[0][:, 1:].mean()
@@ -1404,12 +1405,12 @@ class _Depots(_Routes):
         if (fleet < 1).any():
             raise ValueError("every depot needs a vehicle")
         self.nc = nc = len(points) - k
-        self.Q, self.round_mode, self.k = int(capacity), 0, k
+        self.Q, self.round_mode, self.k = int(_native(int(capacity), "the capacity")), 0, k
         self.cdep = np.ascontiguousarray(np.repeat(np.arange(k), fleet).astype(np.int32))
         self.m = m = len(self.cdep)
         self.x = np.ascontiguousarray(np.concatenate([points[k:, 0], points[self.cdep, 0]]))
         self.y = np.ascontiguousarray(np.concatenate([points[k:, 1], points[self.cdep, 1]]))
-        self.demand = np.ascontiguousarray(np.concatenate([demands[k:], np.zeros(m, dtype=np.int64)]).astype(np.int32))
+        self.demand = _native(np.concatenate([demands[k:], np.zeros(m, dtype=np.int64)]), "demands", total=True)
         self.D = self.D16 = None
         self.tw = self.itw = None
         if duration is not None:   # rows: city 0, the customers, the copies
@@ -2387,7 +2388,7 @@ class _Pairs(_Routes):
         fleet = max(int(np.ceil(nc / PAIR_FLEET)) + 3, _pair_greedy(D, windows, pairs))   # holds a solution
         del D
         super().__init__(points, np.maximum(demands, 0), capacity, 0, windows, fleet=fleet)
-        self.demand[:nc] = demands[1:]
+        self.demand[:nc] = _native(demands[1:], "demands")
         self.sib = np.zeros(nc, dtype=np.int32)
         self.sib[pairs[:, 0] - 1] = pairs[:, 1] - 1
         self.sib[pairs[:, 1] - 1] = -pairs[:, 0]
@@ -2565,12 +2566,12 @@ class _Arcs(_Routes):
         nc = len(req)
         self.ends = ends[req]
         self.service = float(edges[req, 2].sum())
-        self.nc, self.Q, self.round_mode = nc, int(capacity), 0
+        self.nc, self.Q, self.round_mode = nc, int(_native(int(capacity), "the capacity")), 0
         self.m = m = max(int(np.ceil(ROUTE_FLEET * demands[req].sum() / capacity)) + 3,
                          _fleet_floor(demands[req], capacity))   # at least a route set within the capacity
         self.tw = self.itw = None
         self.x = np.zeros(nc + m); self.y = np.zeros(nc + m)
-        self.demand = np.ascontiguousarray(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]).astype(np.int32))
+        self.demand = _native(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]), "demands", total=True)
         self.D = self._distances(ends, edges[:, 2], req, depot)
         self.D16 = None
         self.K = K = min(ROUTE_CANDIDATES, nc - 1)

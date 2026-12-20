@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _lib, _native
 from .drive import _LOOP_SLOTS, _Move
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
     _report, _within)
@@ -690,9 +690,9 @@ class _Project:
             return s, np.array([x for a in range(N) for x in adj[a]] or [0], dtype=np.int32)
 
         self.n, self.K, self.lab, self.o = N, len(cap), lab, o
-        self.dur = np.ascontiguousarray(d[order], dtype=np.int32)
-        self.req = np.ascontiguousarray(r[order].ravel(), dtype=np.int32)
-        self.cap = np.ascontiguousarray(cap, dtype=np.int32)
+        self.dur = _native(d[order], "durations", total=True)   # a makespan, a resource's use: below 2^31
+        self.req = _native(r[order], "requests", total=True).ravel()
+        self.cap = _native(cap, "capacities")
         (self.ps, self.pl), (self.ss, self.sl) = csr(pl), csr(sl)
         self.succ = sl
         ef = [0] * N
@@ -720,7 +720,7 @@ class _Project:
         alt = tuple(np.ascontiguousarray(v, dtype=np.int32) for v in alt) if alt is not None else None
         av = (alt[0].ctypes.data, alt[1].ctypes.data) if alt is not None else (None, None)
         if modes is not None:
-            md = [np.ascontiguousarray(v, dtype=np.int32).ravel() for v in modes]
+            md = [_native(v, "the modes' tables", total=i in (1, 2, 3)).ravel() for i, v in enumerate(modes)]
             Kn = len(md[4])
             mv = (md[0].ctypes.data, md[1].ctypes.data, md[2].ctypes.data, Kn, md[3].ctypes.data, md[4].ctypes.data, md[5].ctypes.data)
         else:
@@ -1498,7 +1498,7 @@ class _WtOrder(_Order):
     def __init__(self, P, Wg, D, S, F, Rl, has, rel):
         self.unit = WT_UNIT
         self.n, self.has, self.rel = P.shape[0], has, rel
-        self.arrays = tuple(np.ascontiguousarray(a.ravel(), dtype=np.int32) for a in (P, Wg, D, S, F, Rl))
+        self.arrays = tuple(_native(a, what).ravel() for a, what in zip((P, Wg, D, S, F, Rl), ("p", "w", "d", "setups", "first", "release")))
         self.mode = 2 if rel and not has else has
         self.thr = np.zeros(18, dtype=np.int64)   # the descent's thresholds and whether set, shared by the walks
 
