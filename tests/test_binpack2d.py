@@ -35,6 +35,24 @@ for t in range(12):
     hit += bins == k
 assert hit >= 10, hit
 print(f"planted packings (1-3 bins, 4-20 items): checked placements, {hit} of 12 at the optimum")
+# The largest piece blocks the one-bin skyline when placed first.
+w, h = planted(np.random.default_rng(1220), 1, 20, 15, 15)
+bins, pl = pfa.binpack2d(w, h, 20, 15, num_steps=1, seed=20)
+assert bins == 1 and not pl[:, 3].any()
+# The three-bin projection beats the area bound of two. A wide cap
+# overhangs its column by one. Swapping both axes preserves the proof.
+w, h = [6, 5, 5, 5, 5, 3, 7, 1], [51, 52, 52, 52, 52, 52, 49, 10]
+for args in ((w, h, 10, 100), (h, w, 100, 10)):
+    books = {}
+    bins, pl = pfa.binpack2d(*args, seed=1, books=books)
+    assert bins == 3 and not pl[:, 3].any() and books["record"]["why"] == "target"
+# A proof on the first packing can end the CPU budget test immediately.
+w = np.random.default_rng(45).integers(1, 21, 25)
+h = np.random.default_rng(45).integers(1, 16, 25)
+books = {}
+bins, pl = pfa.binpack2d(w, h, 20, 15, seed=1, books=books, cpu_limit=0.25)
+assert bins == max((w @ h + 299) // 300, sum((w > 10) & (h > 7)))
+assert books["record"]["why"] == "target" and books["spent"] == 0
 # tighter planted packings (3-6 bins of 7-12 cuts) at a small fixed budget: GDA's skyline decode and its squeezes of
 # bins with the items left out (with the bound as the first goal) reach the optimum on 13 of 16 (the maximal-rectangles
 # walk alone on 7)

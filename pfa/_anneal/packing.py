@@ -41,6 +41,63 @@ def _bp2_grid(w, h, W, H, lb):
                 return pl
 
 
+def _bp2_columns(w, h, W, H, lb, steps, seed, seconds):
+    """Pack the projections of rectangles spanning more than half a bin, then fill the gaps above them."""
+    n = len(w)
+    for axis in range(2):
+        if axis:
+            w, h, W, H = h, w, H, W
+        tall = h > H // 2
+        # Every pair overlaps in height, so the sum of their widths gives a bound.
+        goal = -(-int(w[tall].sum()) // W)
+        if goal <= lb or n - tall.sum() > goal or goal * W >= 2**31:
+            continue
+        w, h = w.tolist(), h.tolist()
+        cols = sorted(np.flatnonzero(tall).tolist(), key=w.__getitem__, reverse=True)
+        rest = sorted(np.flatnonzero(~tall).tolist(), key=h.__getitem__, reverse=True)
+        pair = {}
+        # Where no two compatible columns fit side by side, join a wide item
+        # to the widest one it can top. Only the overhang costs extra width.
+        for j in rest:
+            ok = [i for i in cols if i not in pair and h[i] + h[j] <= H]
+            if ok and w[j] > w[ok[0]] and (len(ok) == 1 or w[ok[-1]] + w[ok[-2]] > W):
+                pair[ok[0]] = j
+        width = {i: w[pair.get(i, i)] for i in cols}
+        if sum(width.values()) > goal * W:
+            return None, n * n
+        b = {}
+        k, where = binpack(list(width.values()), W, seed=seed, books=b, num_steps=steps, cpu_limit=seconds)
+        work = b["spent"] + n * n
+        if k != goal:
+            return None, work
+        groups = [[] for _ in range(k)]
+        for i, g in zip(cols, where):
+            groups[g].append(i)
+        pl = np.zeros((n, 4), dtype=np.int64)
+        height = {i: h[i] + (h[pair[i]] if i in pair else 0) for i in cols}
+        for g, items in enumerate(groups):
+            x = 0
+            for i in sorted(items, key=height.__getitem__, reverse=True):
+                pl[i, :2] = g, x
+                if i in pair:
+                    pl[pair[i], :3] = g, x, h[i]
+                x += width[i]
+        # Heights decrease to the right. Place at most one free item in
+        # each upper right corner, choosing the tightest horizontal fit.
+        free = set(range(k))
+        for j in sorted(set(rest) - set(pair.values()), key=lambda i: (-w[i] * h[i], i)):
+            gaps = ((W - sum(width[i] for i in groups[g] if height[i] + h[j] > H), g) for g in free)
+            g = min((v for v in gaps if v[0] >= w[j]), default=(0, -1))[1]
+            if g < 0:
+                return None, work
+            pl[j, :3] = g, W - w[j], H - h[j]
+            free.remove(g)
+        if axis:
+            pl[:, [1, 2]] = pl[:, [2, 1]]
+        return (k, pl), work
+    return None, 0
+
+
 @_clocked
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
@@ -57,7 +114,11 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     decode of the items by decreasing area leaves nothing out; GDA's ForcePack (imported) on the walk's best order
     decoded with GDA's three shares in turn (BP2_FF 0, 1/2, 1), at each K and then as often as the moves' work
     allows: every bin and pair of bins with every item left out repacked into those bins by TabuPack, taken when
-    less is left out; K first the bound (GDA's goal) where the first packing is at most BP2_SHOT bins above it.
+    less is left out. When projection gives a stronger bound, binpack() can first pack columns of tall items
+    or rows of wide ones. At the one-bin bound the largest item is also tried last. The first force can start in
+    longest-side order. Small squeezes first try direct assignment and separating overlaps by moving items right
+    or up. A stalled repair can raise the weights of omitted items locally once. K first the bound
+    (GDA's goal) where the first packing is at most BP2_SHOT bins above it.
     Else: the items placed in the order each at the lowest, then leftmost, corner of a free rectangle of the first
     bin that holds it (the bin's maximal free rectangles), the first packing by decreasing height in as many bins as
     needed. A packing found is kept and K drops by one. A lane whose packing takes more bins than the run's best
@@ -91,6 +152,16 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     if ffr >= 0:   # the items over half the bin in both sides, a bin each
         lb = max(lb, int(((2 * w > int(W)) & (2 * h > int(H))).sum()))
     c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb, ffr)
+    if ffr >= 0 and num_steps >= 20 * n * n and (not cpu_limit or cpu_limit >= 1):
+        _check_budget(num_steps, seed, cpu_limit)
+        exact, c.setup = _bp2_columns(wi, hi, int(W), int(H), lb, int(num_steps) // 10, seed, cpu_limit / 10)
+        if exact is not None:
+            bins, pl = exact
+            _bp2_check(pl, wi.astype(np.int64), hi.astype(np.int64), int(W), int(H), False)
+            if books is not None:
+                books.update(spent=c.setup, log=[], walks=[], lanes=None)
+            _report(c.setup, why="target")
+            return bins, pl
     _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
     bins, pl = c.result
     _bp2_check(pl, w.astype(np.int64), h.astype(np.int64), int(W), int(H), bool(rotation))
@@ -102,12 +173,20 @@ class _Bp2Order(_Order):
     K, falling at each packing found. Its state the best packing's order, then its placement (4 n: bin, x, y, turned
     per item). Its second move the join (_bp2_join), no take; with the skyline decode the walks read the CPU limit."""
     pre, take = "bp2", None
+    setup = 0
 
     def __init__(self, wi, hi, W, H, rot, lb, ffr):
         self.unit = BP2_UNIT
         self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb = len(wi), wi, hi, W, H, rot, lb
         self.ffr, self.deadline = ffr, ffr >= 0
+        if ffr >= 0:
+            self.first, self.settle = self._opening, True
         self.fold = _bp2_join
+
+    def _opening(self, hs):
+        """End at a proven first packing before starting the move loop."""
+        k, x = self.best(hs[0])
+        return (k, x, self.setup) if k == self.lb else (np.inf, None, self.setup)
 
     def new(self, k, seed, num_steps, cpu_limit):   # lanes after the first from a random order
         return _lib.pfa_bp2_new(self.n, self.wi, self.hi, self.W, self.H, self.rot, self.lb, seed, BP2_TP, int(k > 0),

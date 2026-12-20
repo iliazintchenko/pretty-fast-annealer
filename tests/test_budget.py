@@ -227,6 +227,8 @@ CASES = {   # name: (call(num_steps), budgets)
     "mcs": (lambda **k: anneal.mcs(20, graph(20, 0.3, 42), 25, graph(25, 0.3, 43), **k, seed=1), WORK(20_000_000)),
     "binpack": (lambda **k: anneal.binpack(R(44).integers(10, 60, 40), 100, **k, seed=1, target=1), WORK(2_000_000)),
     "binpack2d": (lambda **k: anneal.binpack2d(R(45).integers(1, 21, 25), R(45).integers(1, 16, 25), 20, 15, **k, seed=1), WORK(3_000_000)),
+    # Two fit side by side and none can stack. The area bound is unreachable.
+    "binpack2d-open": (lambda **k: anneal.binpack2d([9] * 25, [8] * 25, 20, 15, **k, seed=1), WORK(3_000_000)),
     "locate": (lambda **k: anneal.locate(R(46).integers(0, 9000, 25), c0, **k, seed=1), WORK(3_000_000)),
     "pmedian": (lambda **k: anneal.pmedian(c0, 4, **k, seed=1), WORK(3_000_000)),
     "pcenter": (lambda **k: anneal.pcenter(c0, 4, **k, seed=1), WORK(300_000)),
@@ -516,6 +518,7 @@ FLOOR = 0.9            # and at least this share of it: num_steps left at its de
 BOUND = {"colour", "openshop", "hfs", "msproject", "mmproject", "cutstock", "cutstock-types"}   # end at a proven bound,
 # a legal colouring or a target (their small instances solved in a few ms): FLOOR not read
 PROVEN = {   # nor where the call's books show it ended at a proof: pcstp's dual ascent bound met the walk's tree
+    "binpack2d": lambda b: b["record"]["why"] == "target",
     "pcstp": lambda b: bool(b.get("da")) and b["da"][-1][1] >= b["da"][-1][2]}
 
 

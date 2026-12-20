@@ -41,6 +41,7 @@ typedef struct {
     long sqw, sqc, sqmax;          // the work at the last force, the work it took; the most a squeeze took
     int *mem, stampc;              // the sky decode: per bin and item the stamp of the bin's lists holding it; stamps made
     long memcap;
+    jmp_buf stop;                // an unfinished skyline trial leaves the saved packing intact
 } Bp2;
 
 // bin b's free rectangles given room for at least `need` (grown by doubling, from 16)
@@ -418,6 +419,9 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
         if (out) { out[4 * seq[bi]] = bb; out[4 * seq[bi] + 1] = bx; out[4 * seq[bi] + 2] = by; out[4 * seq[bi] + 3] = 0; }
     }
     for (int i = ff; i < k; i++) if (!done[i]) c += B->wt[seq[i]] * B->area[seq[i]];
+    // The number of candidate pairs varies even for two orders of the same
+    // items. Reject an unaffordable trial before it can replace the incumbent.
+    if (!perm_fits(&B->P, work / 8 + k)) longjmp(B->stop, 1);
     B->P.work += work / 8 + k;
     return c;
 }
@@ -474,7 +478,14 @@ static void bp2_restart(Bp2 *B) {   // the weights back to 1, the costs re-read 
     Perm *P = &B->P;
     for (int i = 0; i < P->n; i++) B->wt[i] = 1;
     P->cc = bp2_decode(B, P->cur, P->n, NULL);
-    P->bc = bp2_decode(B, P->best, P->n, NULL);
+    P->bc = B->ffr >= 0 && !memcmp(P->best, P->cur, sizeof(int) * P->n)
+        ? P->cc : bp2_decode(B, P->best, P->n, NULL);
+}
+
+// When even a single bin holds many items, restart the first few repairs
+// with short swap lists before spending full tabu passes on each pair.
+static int bp2_brief(Bp2 *B) {
+    return B->K > 2 && !B->shot && B->P.n > 16 * B->K && B->nforce < 9;
 }
 
 // GDA's TabuPack (imported; for nb <= 2 bins: no force inside): the items U[0 .. m) by decreasing area
@@ -485,6 +496,7 @@ static void bp2_restart(Bp2 *B) {   // the weights back to 1, the costs re-read 
 static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
     Perm *P = &B->P;
     int K = B->K, *seq = B->seq2, *s2 = B->tq;
+    int brief = bp2_brief(B);
     long best = -1;
     B->K = nb;
     for (int a = 1; a < m; a++) {   // insertion sort: decreasing area, stable
@@ -492,7 +504,7 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
         while (b > 0 && B->area[U[b - 1]] < B->area[x]) { U[b] = U[b - 1]; b--; }
         U[b] = x;
     }
-    for (int r = 0; r < 3 && best != 0; r++) {
+    for (int r = 0; r < (brief ? 1 : 3) && best != 0 && !P->late; r++) {
         int ff = r == 0 ? 0 : r == 1 ? m / 2 : m;
         memcpy(seq, U, sizeof(int) * m);
         long c = bp2_sky(B, seq, m, ff, B->fq);
@@ -501,7 +513,7 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
         for (int it = 1; it <= iter && best != 0 && m >= 2; it++) {
             int made = 0, ba = -1, bb = -1;
             long bc = -1;
-            for (int tries = 0; made < 10 && tries < 200; tries++) {
+            for (int tries = 0; made < (brief ? 2 : 10) && tries < 200; tries++) {
                 int a = rng_below(&P->rng, m), b = rng_below(&P->rng, m);
                 if (a == b) continue;
                 int ia = seq[a], ib = seq[b];
@@ -513,10 +525,10 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
                 memcpy(s2, seq, sizeof(int) * m); s2[a] = ib; s2[b] = ia;
                 long c2 = bp2_sky(B, s2, m, ff, B->fq);
                 if (c2 < best) { best = c2; for (int q = 0; q < m; q++) memcpy(out + 4 * s2[q], B->fq + 4 * s2[q], 4 * sizeof(int)); }
-                if (best == 0) break;
+                if (best == 0 || (m > 12 && bp2_late(B))) break;
                 if (bc < 0 || c2 < bc) { bc = c2; ba = a; bb = b; }
             }
-            if (best == 0 || ba < 0) break;
+            if (best == 0 || ba < 0 || P->late) break;
             int t = seq[ba]; seq[ba] = seq[bb]; seq[bb] = t;
             int lo = seq[ba] < seq[bb] ? seq[ba] : seq[bb], hi = seq[ba] ^ seq[bb] ^ lo;
             B->tl[3 * B->ntl] = lo; B->tl[3 * B->ntl + 1] = hi; B->tl[3 * B->ntl + 2] = it + 3 * m; B->ntl++;
@@ -524,6 +536,81 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
     }
     B->K = K;
     return best;
+}
+
+// On small squeezes try assigning the items directly. Area and pairwise
+// incompatibilities rule out many assignments before any coordinates are needed.
+#define BP2_SMALL 16
+typedef struct {
+    int n, left, cap[2], dim[2][BP2_SMALL], clash[BP2_SMALL];
+    long area[BP2_SMALL], cost[BP2_SMALL], best;
+    int b[BP2_SMALL], pos[2][BP2_SMALL];
+} Bp2Small;
+
+// Start each item at the origin. To remove an overlap, at least one
+// coordinate must grow to the far side of the other item or further.
+static int bp2_separate(Bp2Small *s, unsigned mask, int depth) {
+    if (--s->left < 0 || depth == 64) { s->left = -1; return 0; }
+    int *x = s->pos[0], *y = s->pos[1], *w = s->dim[0], *h = s->dim[1];
+    for (unsigned a = mask; a; a &= a - 1) {
+        int i = __builtin_ctz(a);
+        for (unsigned b = a & (a - 1); b; b &= b - 1) {
+            int j = __builtin_ctz(b);
+            if (x[i] + w[i] <= x[j] || x[j] + w[j] <= x[i] || y[i] + h[i] <= y[j] || y[j] + h[j] <= y[i]) continue;
+            for (int k = 0; k < 4; k++) {
+                int d = k & 1, u = k < 2 ? j : i, v = u ^ i ^ j;
+                int old = s->pos[d][u], p = s->pos[d][v] + s->dim[d][v];
+                if (p > s->cap[d] - s->dim[d][u]) continue;
+                s->pos[d][u] = p;
+                if (bp2_separate(s, mask, depth + 1)) return 1;
+                s->pos[d][u] = old;
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int bp2_assign(Bp2Small *s, int i, int a, int b, long x, long y, long cost) {
+    if (cost >= s->best || --s->left < 0) return 0;
+    if (i == s->n) {
+        memset(s->pos, 0, sizeof s->pos);
+        if (!bp2_separate(s, a, 0) || !bp2_separate(s, b, 0)) return 0;
+        s->best = cost;
+        return 1;
+    }
+    long t = s->area[i];
+    s->b[i] = 0;
+    if (t <= x && !(s->clash[i] & a) && bp2_assign(s, i + 1, a | (1 << i), b, x - t, y, cost)) return 1;
+    s->b[i] = 1;
+    if (a && t <= y && !(s->clash[i] & b) && bp2_assign(s, i + 1, a, b | (1 << i), x, y - t, cost)) return 1;
+    s->b[i] = -1;
+    return bp2_assign(s, i + 1, a, b, x, y, cost + s->cost[i]);
+}
+
+// Return -1 on reaching the node limit so the tabu search can take over.
+static long bp2_small(Bp2 *B, int m, int two, long cost) {
+    int *u = B->uq;
+    // A jump to the bound has more omitted items and more ways to reassign them.
+    int nodes = B->shot ? 2048 : 512;
+    Bp2Small s = {.n = m, .left = nodes, .best = cost, .cap = {B->W, B->H}};
+    for (int i = 0; i < m; i++) {
+        int t = u[i];
+        s.dim[0][i] = B->iw[t]; s.dim[1][i] = B->ih[t];
+        s.area[i] = B->area[t]; s.cost[i] = B->area[t] * B->wt[t];
+        for (int j = 0; j < i; j++)
+            if (B->iw[t] > B->W - B->iw[u[j]] && B->ih[t] > B->H - B->ih[u[j]]) s.clash[i] |= 1 << j;
+    }
+    int ok = bp2_assign(&s, 0, 0, 0, B->abin, two ? B->abin : 0, 0);
+    int work = m * m + nodes - s.left;
+    if (!perm_fits(&B->P, work)) return cost;
+    B->P.work += work;
+    if (!ok) return s.left < 0 ? -1 : cost;
+    for (int i = 0; i < m; i++) {
+        int *p = B->pl + 4 * u[i];
+        p[0] = s.b[i]; p[1] = s.pos[0][i]; p[2] = s.pos[1][i];
+    }
+    return s.best;
 }
 
 // GDA's Squeeze (imported): the items of bins b1 (and b2) and every item left out repacked into those bins
@@ -534,7 +621,11 @@ static int bp2_squeeze(Bp2 *B, int b1, int b2, int iter, long *c) {
     for (int i = 0; i < n; i++) if (fp[4 * i] == b1) U[m++] = i;
     if (b2 != b1) for (int i = 0; i < n; i++) if (fp[4 * i] == b2) U[m++] = i;
     int *sub = B->pl;
-    long s = bp2_tabu(B, U, m, b2 == b1 ? 1 : 2, iter < m ? iter : m, sub);
+    long s = m <= BP2_SMALL ? bp2_small(B, m, b1 != b2, *c) : -1;
+    if (s < 0) {
+        if (!perm_fits(&B->P, B->sqmax)) return 0;
+        s = bp2_tabu(B, U, m, b2 == b1 ? 1 : 2, iter < m ? iter : m, sub);
+    }
     if (s >= *c) return 0;
     for (int q = 0; q < m; q++) {
         int i = U[q], *f = fp + 4 * i, *g = sub + 4 * i;
@@ -544,19 +635,53 @@ static int bp2_squeeze(Bp2 *B, int b1, int b2, int iter, long *c) {
     return 1;
 }
 
+// Choose the first partial packing before starting a costly repair.
+// Longest side first favours items that cannot fit between most neighbours.
+static long bp2_start_force(Bp2 *B, long c) {
+    int n = B->P.n, *q = B->seq2;
+    for (int i = 0; i < n; i++) {
+        int a = B->P.best[i], j = i;
+        int length = bp2_imax(B->iw[a], B->ih[a]);
+        while (j && bp2_imax(B->iw[q[j - 1]], B->ih[q[j - 1]]) < length) {
+            q[j] = q[j - 1]; j--;
+        }
+        q[j] = a;
+    }
+    // On a jump also try placing the larger half in order before matching pairs.
+    int extra = B->shot != 0;
+    for (int k = -extra; k <= extra && c && !bp2_late(B); k++) {
+        long cost = bp2_sky(B, k < 0 ? B->P.best : q, n, k ? n / 2 : 0, B->fq);
+        if (cost < c) {
+            int *p = B->fq; B->fq = B->fp; B->fp = p;
+            c = cost;
+        }
+    }
+    return c;
+}
+
 // GDA's ForcePack (imported, TabuPack's last step): squeezes of every bin and pair of bins of the K-bin packing fp (cost
 // *c) in turn, again while one is taken; stops when nothing is left out, at the CPU deadline or where a squeeze (the
 // most one has taken) would pass the run's end. Returns 1 when nothing is left out, -1 when stopped there, else 0
 static int bp2_force(Bp2 *B, long *c) {
     Perm *P = &B->P;
     int K = B->K;
-    for (int again = 1; again && *c > 0; ) {
+    for (int again = 1, raised = 0; again && *c > 0; ) {
         again = 0;
         for (int i = 0; i < K && *c > 0; i++) for (int j = 0; j <= i && *c > 0; j++) {
             if (bp2_late(B) || !perm_fits(P, B->sqmax)) return -1;
             long w = P->work;
             again |= bp2_squeeze(B, i, j, B->iter, c);
             if (P->work - w > B->sqmax) B->sqmax = P->work - w;
+        }
+        // Break a plateau by repricing the omitted items in this packing.
+        if (!again && *c && K > 2 && !raised) {
+            if (!perm_fits(P, P->n)) return -1;
+            for (int i = 0; i < P->n; i++) if (B->fp[4 * i] < 0) {
+                B->wt[i]++;
+                *c += B->area[i];
+            }
+            P->work += P->n;
+            raised = again = 1;
         }
     }
     return *c == 0;
@@ -622,6 +747,16 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
         P->ord[b] = x;
     }
     B->K = ffr >= 0 ? bp2_sky_first(B, P->ord, lb) : n;
+    // In one bin a large first item can fix the rest of the skyline.
+    // Defer it once before giving up on the area bound.
+    if (ffr >= 0 && lb == 1 && B->K > 1 && !shuffle) {
+        memcpy(B->seq2, P->ord + 1, sizeof(int) * (n - 1));
+        B->seq2[n - 1] = P->ord[0];
+        int k = B->K;
+        B->K = 1;
+        if (bp2_decode(B, B->seq2, n, NULL) == 0) memcpy(P->ord, B->seq2, sizeof(int) * n);
+        else B->K = k;
+    }
     B->solpl = malloc(sizeof(int) * 4 * n); B->fp = malloc(sizeof(int) * 4 * n); B->fq = malloc(sizeof(int) * 4 * n);
     B->uq = malloc(sizeof(int) * n); B->tl = malloc(sizeof(int) * 3 * n); B->iter = 1; B->sqnew = 1;
     bp2_decode(B, P->ord, n, B->pl);
@@ -689,22 +824,35 @@ static void bp2_kept(Bp2 *B, const int *pl) {
 #define BP2_EVERY 8
 long pfa_bp2_slice(void *h, long left) {
     Bp2 *B = h;
+    // A zero-work pull hands a proven solution back to the scheduler immediately.
+    if (B->ffr >= 0 && (B->kbest == B->lb || B->P.late)) return B->kbest;
     Perm *P = &B->P;
     int n = P->n;
     long until = P->work + (left > 0 ? left : 1);
     perm_open(P);
+    if (setjmp(B->stop)) {
+        P->late = 1;
+        perm_shut(P);
+        return B->kbest;
+    }
     if (perm_fits(P, 1)) P->work++;
     while (P->work < until && B->kbest > B->lb && perm_fits(P, B->mv) && !bp2_late(B)) {
         if (B->ffr >= 0 && (B->shot || B->sqnew || P->work - B->sqw >= B->sqc)) {
             int ff = B->nforce % 3 == 0 ? 0 : B->nforce % 3 == 1 ? n / 2 : n;
+            int brief = bp2_brief(B);
+            if (brief) ff = 0;
             long w = P->work, c = bp2_sky(B, P->best, n, ff, B->fp);
-            B->nforce++;
+            if (B->nforce == 0 && B->K > 2 && c) c = bp2_start_force(B, c);
+            memcpy(B->miss, B->wt, sizeof(long) * n);
             int r = c == 0 ? 1 : bp2_force(B, &c);
+            memcpy(B->wt, B->miss, sizeof(long) * n);
+            B->nforce++;
             B->sqnew = 0;
             if (r > 0) bp2_kept(B, B->fp);
             else if (r == 0 && B->shot) {   // the bound not reached: the walk one below the first packing
                 if (--B->shot == 0) { B->K = B->kbest - 1; B->sqnew = 1; bp2_restart(B); }
             }
+            else if (r == 0 && brief) B->sqnew = 1;
             else if (r == 0 && B->nforce % 3 == 0 && B->iter < (1 << 20)) B->iter *= 2;
             B->sqw = P->work; B->sqc = P->work - w;
             if (r < 0) break;
@@ -728,14 +876,16 @@ long pfa_bp2_slice(void *h, long left) {
         P->kicks++;
         perm_accept(P, c);
         if (P->bc == 0) {   // the best order's placement (not counted: the decode is the one that priced it)
-            long w = P->work;
+            long w = P->work, end = P->end;
+            P->end = LONG_MAX;
             bp2_decode(B, P->best, n, B->pl);
-            P->work = w;
+            P->work = w; P->end = end;
             bp2_kept(B, B->pl);
         }
         else if (P->kicks % BP2_EVERY == 0) {
             long before = P->work;
             P->cc = bp2_decode(B, P->cur, n, B->pl);
+            if (B->ffr >= 0 && !perm_fits(P, P->work - before)) break;
             for (int i = 0; i < n; i++) if (B->pl[4 * i] < 0) { B->wt[i]++; P->cc += B->area[i]; }
             P->work += P->work - before;   // repricing the same placements has the same decode price
             P->bc = bp2_decode(B, P->best, n, NULL);
@@ -754,6 +904,11 @@ int pfa_bp2_join(void *h, const int *other, int kother) {
     Bp2 *B = h;
     if (kother >= B->kbest || kother <= B->lb) return 0;
     perm_open(&B->P);
+    if (setjmp(B->stop)) {
+        B->P.late = 1;
+        perm_shut(&B->P);
+        return 0;
+    }
     int fits = perm_fits(&B->P, B->mv);   // its two decodes take less than a move
     if (fits) {
         B->kbest = kother; memcpy(B->sol, other, sizeof(int) * B->P.n);
