@@ -1984,6 +1984,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                 if rt:
                     row([col[i, t] for i in rt], 1.0, Q)
             row([j for (i, s), j in col.items() if s <= t], 1.0, supply[t])
+        if not vis:   # no visit (no customer needs one): no program, the empty plan where every row holds at zero
+            return (const, [[] for _ in range(H)]) if min(b) >= -1e-9 else None
         A = csr_matrix((vals, (rows, cols)), shape=(len(b), len(vis)))
         options = {}
         if deadline:
