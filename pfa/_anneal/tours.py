@@ -90,16 +90,19 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     city an entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less
     the least entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n)
     M joins each entry to its exit. The order follows the entries, even if the budget ends before every pair joins.
-    A symmetric matrix (of more than ATSP_SCHEDULE_K cities) needs no transform: its
-    n cities are toured as they are, the chains' reversals free. tour()'s candidates (up to ATSP_SCHEDULE cities
-    ATSP_SCHEDULE_K of them, their Held-Karp ascent by a step schedule: steps by the bound's gap overshoot on many
-    equal lengths; above, CANDIDATES by the same schedule, on the transform over the twin pairs, at most ATSP_ASCENT
-    of cpu_limit), kernel, restarts and fold then run on the 2n cities, each walk going from an entry to its exit
-    (LKH's fixed edges, an import) above ATSP_SCHEDULE; beside the restarts the loop shares by falls a native move
-    on the n cities, ATSP_OR3 kicks of an iterated local search from the best (double bridge, then the
-    orientation-preserving 3-opt: two adjacent segments swapped, priced in O(1) on the matrix, never reversed), its
-    counted work charged as chains at ATSP_OR3_WORK a chain, and a region move (ATSP_REGION): the cities nearest a
-    random one and the tour's stretches between them as a small instance, its candidates read off the run's penalties
+    A symmetric matrix (of more than ATSP_SCHEDULE_K cities) needs no transform. The chains can reverse segments
+    freely. Above ATSP_SCHEDULE this also applies when opposite costs differ by a vertex potential, which cancels
+    around any tour. tour()'s kernel, restarts and fold run on the symmetric problem. A step schedule drives
+    Held-Karp ascent as steps by the bound's gap overshoot on many equal lengths. Up to ATSP_SCHEDULE cities
+    it gives ATSP_SCHEDULE_K candidates per city. Above that it gives CANDIDATES and takes at most ATSP_ASCENT
+    of cpu_limit. On the large transform the ascent uses twin pairs and walks follow fixed twin edges. A spare
+    candidate slot holds missing edges of the run's best tour. Edges shared with the preceding best come first
+    (LKH's fixed edges and candidate adjustment, imports).
+    Beside the restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated
+    local search from the best (double bridge, then orientation-preserving 3-opt, swapping two adjacent segments
+    in O(1) pricing time), its counted work charged as chains at ATSP_OR3_WORK a chain, and a region move
+    (ATSP_REGION) on the cities nearest a random one. They and the tour's stretches between them form a small
+    instance with candidates read off the run's penalties
     (ATSP_SUBPI_STEPS warm steps). Above ATSP_SCHEDULE cities, where the runs are not split (below), a restart pull
     makes ATSP_RESTARTS restarts (in the region's sub-solves too), and a fourth move kicks the best, ATSP_KICKS times
     a pull: iterated Lin-Kernighan (Johnson and McGeoch, an import), each kick a double bridge of the order within
@@ -107,7 +110,7 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     loop's lanes: a new lane, opened when the newest stalls, works from a best of its own (its first restart an
     unbiased walk), and each new best of a lane is folded into the run's. Above ATSP_SCHEDULE cities, when the CPU
     left after the first descent holds ATSP_RUN_DESCENTS of them, ATSP_RUNS independent runs (one restart a pull, no
-    kick move) share the candidates and the rest of the CPU equally (LKH's runs, an import), each run's best folded
+    kick move) start with the same candidates and split the remaining CPU equally (LKH's runs), each run's best folded
     into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
     CPU it took to reach its last one (at least ATSP_STALL_MIN of cpu_limit) ends and an independent run takes what is
     left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains,
@@ -117,23 +120,41 @@ def atsp(matrix: np.ndarray, num_steps: int = 1000, seed: int = 42, cpu_limit: f
     """
     big = len(matrix) > ATSP_SCHEDULE
     return _atsp(matrix, num_steps, seed, cpu_limit, ATSP_REGION, ATSP_SCHEDULE, kicks=ATSP_KICKS if big else 0,
-                 restarts=ATSP_RESTARTS if big else 1)
+                 restarts=ATSP_RESTARTS if big else 1, adaptive=big)
 
 
-def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None, kicks=0, restarts=1):
+def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None, kicks=0, restarts=1, adaptive=False):
     """atsp()'s search; region: the region move's size (0: off); schedule: up to this many cities the candidates' ascent
     by a step schedule and ATSP_SCHEDULE_K of them, above it by the schedule over the twin pairs (0: never, the gap's);
     t0: the process CPU cpu_limit counts from (None: the call's); pi: the transform's penalties (entries, then exits),
     given: with schedule 0 on an asymmetric matrix, the candidates read off them (ATSP_SUBPI_STEPS warm steps);
     kicks: the kick move's kicks a pull (0: no kick move); restarts: the restarts a pull of the restart move, here and
-    in the region move's sub-solves; both where the runs are not split (split runs: no kick move, one restart)."""
+    in the region move's sub-solves; both where the runs are not split (split runs: no kick move, one restart).
+    adaptive enables the potential test and candidate adjustment for large directed tours."""
     t0 = _entry_t0() if t0 is None else t0
     stop = t0 + cpu_limit if cpu_limit else 0.0
     with _tour_clock(stop):
-        return _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, stop, kicks, restarts)
+        return _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, stop, kicks, restarts, adaptive)
 
 
-def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, deadline, kicks, restarts):
+def _atsp_adjust(alpha, order, previous):
+    """LKH's candidate adjustment, bounded to one extra slot per twin. Rebuild from the alpha rows
+    so an old incumbent cannot displace a candidate in a later run."""
+    n = len(order)
+    edge = np.empty(2 * n, dtype=np.int32)
+    u, v = order + n, np.roll(order, -1)   # each exit and the next entry are each other's nonfixed neighbour
+    edge[u], edge[v] = v, u
+    rows = alpha.copy()
+    missing = (rows != edge[:, None]).all(axis=1)
+    rows[missing, -1] = edge[missing]
+    if previous is not None:
+        i = np.flatnonzero(previous == edge)
+        j = (rows[i] == edge[i, None]).argmax(axis=1)
+        rows[i, j], rows[i, 0] = rows[i, 0], edge[i]
+    return rows.ravel(), edge
+
+
+def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, deadline, kicks, restarts, adaptive):
     C = np.array(matrix, dtype=np.float64)
     n = len(C)
     if C.ndim != 2 or C.shape != (n, n) or n < 4:
@@ -145,6 +166,12 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
     C -= least   # lengths from 0: every tour shorter by n times the least entry
     sym = n > ATSP_SCHEDULE_K and np.array_equal(C, C.T)   # a symmetric matrix: toured on its n cities, no transform
     np.fill_diagonal(C, 0.0)
+    if adaptive and not sym and n > ATSP_SCHEDULE_K:
+        # If C[i,j] - C[j,i] = p[j] - p[i], summing the two directions doubles every cycle's length.
+        p = C[0] - C[:, 0]
+        if np.array_equal(C - C.T, p[None, :] - p[:, None]):
+            C = C + C.T
+            sym = True
     if sym:
         D, base = C.copy(), 0.0
         lift = lambda o: o
@@ -167,7 +194,8 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
     if n <= schedule:
         problem = _Tour(D, 4, min(ATSP_SCHEDULE_K, len(D) - 1), 1, end=ascent)
     elif schedule:
-        problem = _Tour(D, 4, CANDIDATES, 1 if sym else 2, 0 if sym else n, ascent)
+        extra = adaptive and not sym and 0 < CANDIDATES < 16   # the walk has 16 slots
+        problem = _Tour(D, 4, CANDIDATES + extra, 1 if sym else 2, 0 if sym else n, ascent)
     elif pi is not None and not sym:
         problem = _Tour(D, 4, CANDIDATES, pi=pi)
     else:
@@ -175,6 +203,8 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
     if deadline and time.process_time() >= deadline:   # the candidate rows may be incomplete
         return np.arange(n, dtype=np.int64)
     problem.stop = deadline
+    candidates = problem.nn.reshape(2 * n, -1) if adaptive and problem.pairs else None
+
     # the native asymmetric move on the n cities: the best read as an order, kicked and descended
     K = min(ATSP_OR3_K, n - 1)
     Cf = np.ascontiguousarray(C)
@@ -250,6 +280,7 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
 
         def go(f):
             def g(e, x, rng, *left):   # left: the region's pull within what is left of the budget (_Move rest)
+                nonlocal previous
                 le, lx, w = f(own["e"], own["x"], rng, *left) if own["x"] is not None else restart(own["e"], own["x"], rng)
                 if le < own["e"]:
                     own["e"], own["x"] = le, lx
@@ -257,6 +288,8 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
                         le, lx = problem.fold(e, x, le, lx, rng)
                 if le < e:
                     seen[1] = time.process_time()
+                    if candidates is not None:
+                        problem.nn, previous = _atsp_adjust(candidates, order(lx), previous)
                 return (le, lx, w) if le < e else (e, x, w)
             return _Move(g, own=lambda: own["e"], rest=f is near)
         return [go(restart)] + [go(f) for f in fs]
@@ -268,6 +301,8 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
             break
         if r and not stall:
             problem.stop = t1 + (r + 1) * (deadline - t1) / runs
+        if candidates is not None:
+            problem.nn = candidates.ravel()
         best = problem.walk(rng)
         outer = _lib.pfa_cap_get(), _lib.pfa_cap_bare()
         _lib.pfa_cap(share if outer[0] < 0 else min(share, outer[0]), 0)
@@ -284,6 +319,8 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
         stop = t0 + cpu_limit if stall else t1 + (r + 1) * (t0 + cpu_limit - t1) / runs
         if runs > 1:
             problem.stop = stop
+        if candidates is not None:
+            problem.nn, previous = _atsp_adjust(candidates, order(best), None)
         seen[:] = [time.process_time()] * 2
         if stall:   # ends once without a new best for ATSP_STALL times the CPU it took to reach its last
             def end(w=ATSP_STALL_MIN * cpu_limit):

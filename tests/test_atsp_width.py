@@ -1,4 +1,6 @@
-"""The four-city transform has seven distinct neighbours per node."""
+"""Candidate widths on small transforms and tours whose directed costs admit reversal."""
+from unittest.mock import patch
+
 import numpy as np
 
 import pfa
@@ -17,3 +19,41 @@ for seed in range(1, 5):
         span, order = pfa.nwfsp(np.ones((3, 2), int), num_steps=steps, seed=seed)
         assert span == 4 and sorted(order) == list(range(3))
 print("four-city transform, 24 valid results")
+
+# A potential cancels on every closed tour. A single inconsistent arc needs the full transform.
+n = 48
+rng = np.random.default_rng(13)
+D = rng.integers(10, 100, (n, n))
+p = rng.integers(-100, 100, n)
+C = D + D.T + p[None, :] - p[:, None]
+np.fill_diagonal(C, -900)
+seen = []
+tour = pfa.anneal._Tour
+
+
+def record(matrix, *args, **kwargs):
+    seen.append(matrix)
+    return tour(matrix, *args, **kwargs)
+
+
+with patch.object(pfa.anneal, "ATSP_SCHEDULE", n - 1), patch.object(pfa.anneal, "_Tour", record):
+    order = pfa.atsp(C, num_steps=1000, seed=4)
+    assert sorted(order) == list(range(n)) and seen[0].shape == (n, n)
+    least = C[~np.eye(n, dtype=bool)].min()
+    edges = order, np.roll(order, -1)
+    assert seen[0][edges].sum() == 2 * (C[edges] - least).sum()
+    C[2, 3] += 1
+    assert sorted(pfa.atsp(C, num_steps=1000, seed=4)) == list(range(n))
+assert seen[1].shape == (2 * n, 2 * n)
+
+# The two orders share only 0 -> 1. Promote it at both ends, keeping every twin and the base rows.
+twin = (np.arange(10) + 5) % 10
+alpha = np.column_stack((twin, (twin + 2) % 5 + (twin // 5) * 5)).astype(np.int32)
+_, previous = pfa.anneal._atsp_adjust(alpha, np.arange(5), None)
+order = np.array([0, 1, 4, 3, 2])
+rows, edge = pfa.anneal._atsp_adjust(alpha, order, previous)
+rows = rows.reshape(10, 2)
+assert np.array_equal(edge[order + 5], np.roll(order, -1))
+assert np.array_equal(edge[edge], np.arange(10))
+assert np.array_equal(rows[:, 0], np.where(np.isin(np.arange(10), [5, 1]), edge, twin))
+assert np.array_equal(rows.sum(axis=1), twin + edge) and np.array_equal(alpha[:, 0], twin)
