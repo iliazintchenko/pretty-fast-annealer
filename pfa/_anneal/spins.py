@@ -277,8 +277,10 @@ def _region_move(problem, rng):
 
     def go(energy, x, rng, left):
         done = 0
-        while done < max(left, 1) and 4 * at["k"] <= problem.n and energy < np.inf:
+        while done < max(left, 1) and energy < np.inf:
             k, n, d0 = (SPIN_REGION if at["e"] != energy else at["k"]), problem.n, done
+            if 4 * k > n:   # past a quarter of the spins, until a new best brings the smallest region back
+                break
             if not _cap_fits((n if at["e"] != energy else 0) + k * k // n + (k if problem.sparse else 0) + SPIN_REGION_FLIPS * k * k // n):
                 break   # the most a region counts (below) does not fit in what is left of the run
             if at["e"] != energy:   # a new best: the losses of its flips, and the smallest region again
