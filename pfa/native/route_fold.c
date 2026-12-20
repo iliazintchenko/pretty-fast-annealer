@@ -842,7 +842,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         if (par[0] > 0) {   // the loop's steering, as pfa_route_loop's
             st[1] += ex == 0; st[2] += 1;
             if (S->tw || S->vof) st[4] += wp == 0;
-            if (st[2] >= (S->tw ? TW_UPDATE : 100)) {
+            if (st[2] >= (S->tw || (S->md && S->vof) ? TW_UPDATE : 100)) {
                 const double f = st[1] / st[2];
                 if (f < par[0] - 0.05) { st[0] *= 1.2; if (st[0] > 1e5) st[0] = 1e5; }
                 else if (f > par[0] + 0.05) { st[0] *= 0.85; if (st[0] < 0.1) st[0] = 0.1; }

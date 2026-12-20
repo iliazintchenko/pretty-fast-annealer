@@ -1368,8 +1368,8 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     and route()'s iterated local search (ROUTE_CILS) runs on these routes beside the restarts, in its adaptive mode
     (AILS-II's ruins, recreate and acceptance, as route()'s without windows; an import); up to ROUTE_MD_ILS
     customers its turn is priced at its real cost (_route_moves), the loop's split follows its shares (carry) and it
-    steers the shared penalties to the restarts' target. A duration limit is read as a time window at every depot
-    ([0, duration]) and penalised as route()'s time warp. num_steps is the budget in restarts; cpu_limit > 0 also ends
+    steers the shared penalties to the restarts' target. The descent prices excess duration as vehicle overtime
+    on one trip, including service in every SWAP* comparison. num_steps is the budget in restarts; cpu_limit > 0 also ends
     the run after that many seconds of process CPU, its setup included, read at slice ends and inside each restart and
     iteration of the local search. Returns (depot, customers) per route, indices into points.
     """

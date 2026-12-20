@@ -3,12 +3,14 @@ serve every customer once, each from one depot and back within the capacity, the
 depot, and their length is the optimum found by enumeration (each subset of customers served by one route at its best
 depot and order, the subsets partitioned at least cost, a depot's vehicles counted); a seed gives the same routes.
 Usage: PYTHONPATH=. python tests/test_mdvrp.py"""
+import ctypes
 import itertools
 import os
 
 import numpy as np
 
 import pfa
+from pfa import anneal as A
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
@@ -78,3 +80,20 @@ for seed in range(12):
     assert routes == pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
     cases += 1
 print(f"ok: {cases} instances at the enumerated optimum, deterministic")
+
+# Only the route anchors (0 and 2) are cross-route candidates. SWAP* must exchange 1 and 3 to move
+# 50 units of service to the shorter route. The extra 8 units of travel save 18 units of overtime.
+x = np.array([-20., 4, 10, 6, 0, 10])
+y = np.zeros_like(x)
+dem = np.array([3, 2, 4, 2, 0, 0], np.int32)
+nn = np.array([2, 0, 0, 2], np.int32)
+t = np.array([4, 0, 1, 5, 2, 3], np.int32)
+tw = np.zeros((7, 3))
+tw[:, 1] = 80
+tw[2, 2] = 50
+L, X, W, M = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_long()
+ptr = lambda a: a.ctypes.data_as(ctypes.c_void_p)
+A._lib.pfa_route_ls(4, 2, ptr(x), ptr(y), 0, ptr(dem), 6, ctypes.c_double(1000), 1, ptr(nn), ptr(t),
+                    ctypes.byref(L), ctypes.byref(X), ctypes.byref(M), None, None, None, ptr(tw),
+                    ctypes.c_double(1), ctypes.byref(W), None, 1)
+assert L.value == 64 and X.value == W.value == 0 and set(t[1:3]) == {0, 3} and set(t[4:]) == {1, 2}, t

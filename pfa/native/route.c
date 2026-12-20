@@ -1000,7 +1000,7 @@ static long ls_run_(LS *S, PairSt *pair_tested, int *mark, Ins3 *I1, Ins3 *I2) {
             if (!S->pass) improved = 1;
             S->pass = 1;
         }
-        if (!ls_swapstar(S, pair_tested, I1, I2, mark, mark + S->m) && !(S->rq && ls_retype(S)) && !(S->vof && ls_retrip(S))) break;
+        if (!ls_swapstar(S, pair_tested, I1, I2, mark, mark + S->m) && !(S->rq && ls_retype(S)) && !(S->vof && !S->md && ls_retrip(S))) break;
     }
     return S->moves - moves0;
 }
@@ -1014,8 +1014,25 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     S->dd = S->dk = NULL; S->dl = NULL;
     if (vt_nv && !md && !tw) {   // vehicles
         S->nv = vt_nv; S->vbeg = vt_beg; S->vof = vt_of; S->vT = vt_T; S->vs = vt_s;
-        S->vd = calloc(vt_nv, sizeof(double)); S->vst = calloc(vt_nv, sizeof(int));
     }
+    // A common duration limit is overtime on one trip per vehicle. Use the duration sums so SWAP* prices
+    // service and overtime on every exchange, including those that repair a route at a distance cost.
+    if (md && tw && !hf_cq && tw[1] >= 0.0) {
+        int uniform = 1;
+        for (int i = 0; i <= nc + m; i++) {
+            const double *w = tw + 3L * i;
+            if (w[0] != 0 || w[1] != tw[1] || w[2] < 0 || ((i == 0 || i > nc) && w[2] != 0)) { uniform = 0; break; }
+        }
+        if (uniform) {
+            int *slot = malloc(sizeof(int) * (m + 1));
+            double *service = malloc(sizeof(double) * (nc + 1));
+            for (int r = 0; r <= m; r++) slot[r] = r;
+            for (int i = 0; i <= nc; i++) service[i] = tw[3L * i + 2];
+            S->nv = m; S->vbeg = S->vof = slot; S->vT = tw[1]; S->vs = service;
+            tw = NULL;
+        }
+    }
+    if (S->vof) { S->vd = calloc(S->nv, sizeof(double)); S->vst = calloc(S->nv, sizeof(int)); }
     if (md && hf_cq) { S->rq = hf_cq; S->rf = hf_cf; S->ra = hf_ca; if (dc_dep) { S->dd = dc_dep; S->dk = dc_cap; S->dl = calloc(dc_nd, sizeof(int)); S->nd = dc_nd; } }
     S->Dm = dist; S->D16 = d16; S->tw = tw; S->mu = mu;
 #ifdef ROUTE_CC
@@ -1087,6 +1104,7 @@ static void ls_close(LS *S) {
     free(S->sw); free(S->ang); free(S->rof); free(S->pof); free(S->tested); free(S->buf); free(S->seen); free(S->back);
     free(S->dck); free(S->drt); free(S->ock); free(S->ort); free(S->eck); free(S->ick); free(S->ins); free(S->dl); free(S->ecl); free(S->emk);
     free(S->vd); free(S->vst); free(S->Dmd);
+    if (S->md && S->vof) { free((void *)S->vof); free((void *)S->vs); }
     pst_free(S->kpair); free(S->kmark); free(S->kI1); free(S->kI2);
 }
 // The kernel kept across descents (ls_solve's): ls_run's scratch held
