@@ -30,7 +30,8 @@
 #include "loop.c"                 // loop_past: the one test of a step past the run's end
 
 #define CD_NONE UINT32_MAX
-#define CD_BIN 0x80000000u         // in a watch's clause reference: a binary clause, the blocker is its other literal
+#define CD_BIN 0x80000000u         // in a watch: a binary clause, the blocker is its other literal
+#define CD_THEORY 0x80000000u      // in a reason or conflict: offset in the theory arena
 #define CD_LEARNT 1u               // header flags; the size is the header >> CD_SHIFT
 #define CD_DEAD 2u
 #define CD_KEEP 4u                 // its LBD fell since the last reduction: spared by the next one
@@ -105,7 +106,7 @@ typedef struct CD {
     void *pc;                      // cd_probe_counts' state between calls (CDProbe; NULL: none)
     int most;                      // the longest trail that propagated without conflict, never forgotten
     uint32_t (*theory)(struct CD *, void *); void *tctx;   // pfa_cd_theory's propagator and its context (NULL: none)
-    uint64_t deadw;                // arena words of dead clauses (the theory's reasons) since the last rebuild
+    uint32_t *reasons; uint64_t deadw, rcap;   // unwatched explanations, words used and allocated
     int tlow;                      // the lowest trail place undone or moved since the theory last set it (an incremental theory's mark)
 } CD;
 
@@ -254,13 +255,21 @@ static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uin
 // A theory (pfa_cd_theory) is a propagator called whenever unit propagation ends without conflict, the trail's values
 // in S->val and their levels in S->level. It returns a clause of false literals made by cd_explain, the conflict, or
 // enqueues each literal it implies by cd_implied and returns CD_NONE; propagation resumes until neither adds a literal.
-// Its clauses are dead in the arena, never watched: read only as reasons and conflicts by learning, dropped by the next
-// rebuild. The theory counts its own work into S->work.
+// Keep explanations out of the watched clauses' cache lines. They live until the next rebuild, where they
+// still count towards the work and sweep threshold. A binary watch loses its tag before it becomes a reason.
 static uint32_t cd_explain(CD *S, const int32_t *lits, int n) {
-    uint32_t c = cd_alloc(S, lits, (uint32_t)n, 0, 0);
-    S->arena[c] |= CD_DEAD; S->deadw += 1 + (uint64_t)n;
+    uint64_t need = S->deadw + 1 + n;
+    assert(need < CD_THEORY);
+    CD_FIT(S->reasons, S->rcap, need);
+    uint32_t c = (uint32_t)S->deadw;
+    S->reasons[c] = (uint32_t)n << CD_SHIFT;
+    memcpy(S->reasons + c + 1, lits, n * sizeof *lits);
+    S->deadw = need;
     CD_WORK(S, LIT, n);
-    return c;
+    return c | CD_THEORY;
+}
+static inline uint32_t *cd_clause(CD *S, uint32_t c) {
+    return c & CD_THEORY ? S->reasons + (c ^ CD_THEORY) : S->arena + c;
 }
 // lits[0] implied by the clause lits, the others false: at the highest level among them.
 static void cd_implied(CD *S, const int32_t *lits, int n) {
@@ -371,7 +380,7 @@ static uint32_t cd_lbd(CD *S, const int32_t *l, uint32_t n) {
 // The reason of a propagated literal; of a binary clause with that literal first. A longer one has it first when
 // propagation made it the reason, anywhere when it was a false clause with one literal at its level.
 static inline uint32_t *cd_reason(CD *S, uint32_t c) {
-    uint32_t *h = S->arena + c; int32_t *l = (int32_t *)(h + 1);
+    uint32_t *h = cd_clause(S, c); int32_t *l = (int32_t *)(h + 1);
     if (h[0] >> CD_SHIFT == 2 && S->val[l[0]] == 0) { int32_t t = l[0]; l[0] = l[1]; l[1] = t; }
     return h;
 }
@@ -405,7 +414,7 @@ static int cd_redundant(CD *S, int32_t p, uint32_t abs, int *nclear) {
 static uint32_t cd_analyze(CD *S, uint32_t confl, int *back, uint32_t *lbd) {
     uint8_t *seen = S->seen; int32_t *out = S->out, p = -1; uint32_t n = 1, i, k; int open = 0, idx = S->ntrail - 1, nclear = 0;
     do {
-        uint32_t *h = p < 0 ? S->arena + confl : cd_reason(S, confl), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
+        uint32_t *h = p < 0 ? cd_clause(S, confl) : cd_reason(S, confl), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1);
         CD_WORK(S, CLAUSE, 1); CD_WORK(S, ANA, size);
         if (h[0] & CD_LEARNT) {
             cd_bumpclause(S, h);
@@ -481,7 +490,7 @@ static void cd_reduce(CD *S) {
 static void cd_collect(CD *S) {
     assert(S->nlim == 0 && S->qhead == S->ntrail);
     uint32_t *old = S->arena; uint64_t end = S->na;
-    CD_WORK(S, WORD, end); CD_WORK(S, VAR, 2 * S->n + S->ntrail);
+    CD_WORK(S, WORD, end + S->deadw); CD_WORK(S, VAR, 2 * S->n + S->ntrail);
     S->arena = malloc((size_t)(end + 1) * sizeof *old); S->acap = end + 1; S->na = 0; S->nlearnts = 0;
     for (int p = 0; p < 2 * S->n; p++) S->W[p].n = S->W[p].cap = 0;   // every list in place again, the chunks cut from their start
     memset(S->wfree, 0, sizeof S->wfree); S->wcur = -1; S->wnext = NULL; S->wleft = 0;
@@ -552,7 +561,7 @@ void pfa_cd_free(CD *S) {
     free(S->val); free(S->level); free(S->reason); free(S->trail); free(S->lim); free(S->lstamp);
     free(S->act); free(S->heap); free(S->hpos); free(S->phase); free(S->target); free(S->pref); free(S->seen); free(S->model);
     cd_probe_free(S);
-    free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->addbuf); free(S->core); free(S);
+    free(S->out); free(S->stack); free(S->toclear); free(S->learnts); free(S->arena); free(S->reasons); free(S->addbuf); free(S->core); free(S);
 }
 
 // A clause added at level 0, between solves: repeated literals once, a clause with a variable both ways or with a
@@ -723,7 +732,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
         if (confl != CD_NONE) {
             // the conflict's level cl: the highest among the false clause's literals; how many are at it (when one:
             // `late`), the highest level below it
-            uint32_t *h = S->arena + confl, size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), late = -1; int cl = 0, below = 0, cnt = 0;
+            uint32_t *h = cd_clause(S, confl), size = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), late = -1; int cl = 0, below = 0, cnt = 0;
             for (uint32_t i = 0; i < size; i++) {
                 int u = S->level[l[i] >> 1];
                 if (u > cl) { below = cl; cl = u; cnt = 1; late = l[i]; }
@@ -770,7 +779,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
             continue;
         }
         if (S->conflicts >= stop || CD_LATE()) return cd_home(S) ? -1 : 0;
-        int due = (uint64_t)S->conflicts >= S->next_reduce, swept = S->deadw > S->na - S->deadw + CD_DEADW;
+        int due = (uint64_t)S->conflicts >= S->next_reduce, swept = S->deadw > S->na + CD_DEADW;
         if (due || swept || (S->lqn == CD_LQ && (double)S->lqsum / CD_LQ * S->restart_k > (double)S->lbdsum / (double)S->conflicts)) {
             S->lqn = S->lqi = 0; S->lqsum = 0;
             int full = due || swept || (S->nzero > S->fixed && (uint64_t)S->props >= S->simp_at);
@@ -779,7 +788,7 @@ int pfa_cd_solve(CD *S, const int32_t *assume, int nassume, int64_t max_conflict
                 if (cd_propagate(S) != CD_NONE) return S->ok = 0;
                 // the reduction and the rebuild, their counts known here (cd_reduce, cd_collect): not begun when they
                 // cannot end before the run's end; the call ends at its limit and the kernel is spent
-                uint64_t cost = (due ? CD_W_CLAUSE * 16 * (uint64_t)S->nlearnts : 0) + CD_W_WORD * S->na + CD_W_VAR * (2 * (uint64_t)S->n + (uint64_t)S->ntrail);
+                uint64_t cost = (due ? CD_W_CLAUSE * 16 * (uint64_t)S->nlearnts : 0) + CD_W_WORD * (S->na + S->deadw) + CD_W_VAR * (2 * (uint64_t)S->n + (uint64_t)S->ntrail);
                 if (loop_past(S->work, S->run_end, cost)) { S->spent = 1; return cd_home(S) ? -1 : 0; }
                 if (due) cd_reduce(S);
                 cd_collect(S);
