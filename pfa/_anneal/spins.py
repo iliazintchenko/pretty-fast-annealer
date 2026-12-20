@@ -549,14 +549,12 @@ def _presolve(couplings, fields):
             sub = couplings[np.ix_(keep, keep)]
             np.fill_diagonal(sub, 0.0)
         return keep, sub, fields[keep], [(v, float(fields[v]), []) for v in reversed(queue)]
-    if not sparse:
-        row, col = np.nonzero(couplings)
-        off = row != col
-        row, col = row[off], col[off]
-        val = couplings[row, col]
-    adj = [{} for _ in range(n)]
-    for i, j, w in zip(row.tolist(), col.tolist(), val.tolist()):
-        adj[i][j] = w
+    if sparse:
+        adj = [{} for _ in range(n)]
+        for i, j, w in zip(row.tolist(), col.tolist(), val.tolist()):
+            adj[i][j] = w
+    else:   # the eliminations' updates in place on a copy, its rows read as the dicts are (_DenseRows)
+        adj = _DenseRows(couplings)
     h, alive, order = [float(x) for x in fields], [True] * n, []
     free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
     while queue:
@@ -568,7 +566,7 @@ def _presolve(couplings, fields):
         order.append((v, h[v], nb))
         for u, _ in nb:
             del adj[u][v]
-        adj[v] = {}
+        adj[v].clear()
         if len(nb) == 1:
             (u, a), = nb
             h[u] += (abs(h[v] - a) - abs(h[v] + a)) / 2
@@ -601,8 +599,67 @@ def _presolve(couplings, fields):
                     adj[x][y] = adj[y][x] = k
         queue += [u for u, _ in nb]
     keep = np.flatnonzero(alive)
+    fields = np.array([h[v] for v in keep.tolist()])
+    if not sparse:   # the rows left, compacted once (a -0.0 left by the input read as the dicts' absent entry)
+        sub = adj.J[np.ix_(keep, keep)]
+        sub[sub == 0.0] = 0.0
+        return keep, sub, fields, order
     at = np.full(n, -1)
     at[keep] = np.arange(len(keep))
     sub = sorted((at[u], at[v], w) for u in keep.tolist() for v, w in adj[u].items())
     entries = tuple(np.array([e[k] for e in sub], dtype=t) for k, t in ((0, np.int64), (1, np.int64), (2, np.float64)))
-    return keep, entries, np.array([h[v] for v in keep.tolist()]), order
+    return keep, entries, fields, order
+
+
+class _DenseRows:
+    """_presolve()'s neighbours on a dense array, a copy of the couplings (its diagonal cleared) that the eliminations
+    update in place; adj[v] reads and writes row v (and only it) as a dict of v's neighbours would: its nonzero entries,
+    those of the input by ascending column and then those made since in the order they were made, as the dicts built
+    from the input's entries keep them (the eliminations' sums read them in that order)."""
+
+    def __init__(self, couplings):
+        self.J = np.array(couplings, dtype=np.float64)
+        np.fill_diagonal(self.J, 0.0)
+        self.deg = np.count_nonzero(self.J, axis=1).tolist()
+        self.late = {}   # per row, the entries made since the input, in order
+
+    def __getitem__(self, v):
+        return _DenseRow(self, v)
+
+
+class _DenseRow:
+    """Row v of _DenseRows as a dict: len, items, get, pop, del, set, clear."""
+
+    def __init__(self, rows, v):
+        self.rows, self.v, self.r = rows, v, rows.J[v]
+
+    def __len__(self):
+        return self.rows.deg[self.v]
+
+    def items(self):
+        late = self.rows.late.get(self.v, {})
+        return [(c, float(self.r[c])) for c in np.flatnonzero(self.r).tolist() if c not in late] + \
+            [(c, float(self.r[c])) for c in late]
+
+    def get(self, u, default):
+        return float(self.r[u]) if self.r[u] != 0.0 else default
+
+    def pop(self, u, default=None):
+        if self.r[u] != 0.0:
+            self.r[u] = 0.0
+            self.rows.deg[self.v] -= 1
+            self.rows.late.get(self.v, {}).pop(u, None)
+        return default
+
+    __delitem__ = pop
+
+    def __setitem__(self, u, w):
+        if self.r[u] == 0.0:
+            self.rows.deg[self.v] += 1
+            self.rows.late.setdefault(self.v, {})[u] = None
+        self.r[u] = w
+
+    def clear(self):
+        self.r[np.flatnonzero(self.r)] = 0.0
+        self.rows.deg[self.v] = 0
+        self.rows.late.pop(self.v, None)
