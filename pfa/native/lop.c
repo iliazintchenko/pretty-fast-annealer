@@ -98,11 +98,12 @@ static long lop_cost(Perm *P, const int *seq, int k) {
 static void lop_ob(Lop *L, const int *mother, const int *father, int *son) {
     Perm *P = &L->P;
     int n = P->n, fk = 2 + rng_below(&P->rng, n - 3);
-    memcpy(son, father, sizeof(int) * n);
-    memset(L->mk, 0, n); memset(L->in, 0, n);
+    PopChild z = pop_child(n, P->tmp, L->in);
+    memset(L->mk, 0, n);
     for (int r = 0; r < fk; r++) L->mk[rng_below(&P->rng, n)] = 1;
-    for (int i = 0; i < n; i++) if (L->mk[i]) L->in[son[i]] = 1;
-    for (int i = 0, q = 0; i < n; i++) if (L->mk[i]) { while (!L->in[mother[q]]) q++; son[i] = mother[q++]; }
+    for (int i = 0; i < n; i++) if (!L->mk[i]) z.taken[father[i]] = 1;
+    pop_take(&z, (PopBlock){mother, n}, n);
+    for (int i = 0, q = 0; i < n; i++) son[i] = L->mk[i] ? z.order[q++] : father[i];
     P->work += 2L * n;
 }
 

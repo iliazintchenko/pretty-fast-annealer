@@ -14,6 +14,38 @@ static PopPair pop_parents(uint64_t *rng, int count, int (*draw)(uint64_t *, int
     return (PopPair){p[0], p[1]};
 }
 
+// Recombine by ordered blocks. The first block to offer an item owns it. Keep the
+// order within each block, even when the parents overlap. The caller chooses the
+// next block from the partial child and repairs the unclaimed items in its own model.
+// A null sequence visits items by number. A key restricts a block to [lo, hi).
+typedef struct { const int *seq; int len; const int *key; int lo, hi, reverse; } PopBlock;
+typedef struct { int n, *order; unsigned char *taken; int size, start; } PopChild;
+static PopChild pop_child(int n, int *order, unsigned char *taken) {
+    if (n > 0) memset(taken, 0, n);
+    return (PopChild){n, order, taken};
+}
+// Stop at a child size, not a source position. A nonzero start writes a circular order.
+static inline void pop_take(PopChild *c, PopBlock b, int stop) {
+    for (int i = 0; i < b.len && c->size < stop; i++) {
+        int x = b.seq ? b.seq[b.reverse ? b.len - 1 - i : i] : i;
+        if ((unsigned)x >= (unsigned)c->n || c->taken[x]) continue;   // skip separators
+        if (b.key && (b.key[x] < b.lo || b.key[x] >= b.hi)) continue;
+        c->taken[x] = 1;
+        int j = c->start + c->size++;
+        c->order[j < c->n ? j : j - c->n] = x;
+    }
+}
+// Finish a linear child in repair order. Return the first item needing repair.
+static int pop_complete(PopChild *c, const int *order) {
+    int kept = c->size;
+    pop_take(c, (PopBlock){order, c->n}, c->n);
+    return kept;
+}
+static PopPair pop_cuts(uint64_t *rng, int n) {
+    PopPair q = pop_parents(rng, n, rng_mod, 0, NULL);
+    return q.a < q.b ? q : (PopPair){q.b, q.a};
+}
+
 typedef struct { void *data; size_t width; } PopColumn;
 static void *pop_row(PopColumn c, int i) { return (char *)c.data + i * c.width; }
 

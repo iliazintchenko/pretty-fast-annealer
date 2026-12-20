@@ -839,14 +839,8 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         const int rx = !elim && j2 >= 0 && r % 4 != 3 && rng_unit(&rng) < srex;
         if (el) {   // route elimination: one of the three shortest routes of the parent emptied, its pairs put into the others
             pr_load(&S, a);
-            int sh[3] = {-1, -1, -1};
-            for (int q = 0; q < m; q++) {
-                if (!S.R[q].len) continue;
-                int v = q;
-                for (int z = 0; z < 3 && v >= 0; z++) if (sh[z] < 0 || S.R[v].len < S.R[sh[z]].len) { int tt = sh[z]; sh[z] = v; v = tt; }
-            }
-            int k = 0; while (k < 3 && sh[k] >= 0) k++;
-            const int rr = sh[rng_mod(&rng, k)];
+            for (int q = 0; q < m; q++) S.buf[q] = S.R[q].len;
+            const int rr = route_short(m, S.buf, &rng);
             int nps = 0;
             for (int i = 0; i < S.R[rr].len; i++) if (sb[S.R[rr].seq[i]] > 0) ps[nps++] = S.R[rr].seq[i];
             S.R[rr].len = 0; pr_update(&S, &S.R[rr], rr);
@@ -854,43 +848,27 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             nps = pr_eject(&S, rr, ps, nps, ecap, ekick, fixed, 0, LONG_MAX, LONG_MAX, &rng);   // the pairs left put back with penalty
             pr_rebuild(&S, ps, nps, 0, kreg, INFINITY);
         } else if (rx) {   // route exchange: k neighbouring routes of one parent (by the angle of their centre) replace b's nearest; missing pairs put back
-            GSet A, B;
             const int *bb = pop_parent(&V, &I, j2);
-            gf_read(&A, nc, m, x, y, 0, dist, a, NULL, 0); gf_read(&B, nc, m, x, y, 0, dist, bb, NULL, 0);
-            const int lo = A.nr < B.nr ? A.nr : B.nr;
-            int *oa = malloc(sizeof(int) * (A.nr + B.nr)), *ob = oa + A.nr;
-            double *aa = malloc(sizeof(double) * (A.nr + B.nr)), *ab = aa + A.nr;
-            for (int q = 0; q < A.nr; q++) { aa[q] = ang_of(&A, q, x, y, nc); oa[q] = q; }
-            for (int q = 0; q < B.nr; q++) { ab[q] = ang_of(&B, q, x, y, nc); ob[q] = q; }
-            for (int i = 1; i < A.nr; i++) for (int z = i; z > 0 && aa[oa[z]] < aa[oa[z - 1]]; z--) { int tt = oa[z]; oa[z] = oa[z - 1]; oa[z - 1] = tt; }
-            for (int i = 1; i < B.nr; i++) for (int z = i; z > 0 && ab[ob[z]] < ab[ob[z - 1]]; z--) { int tt = ob[z]; ob[z] = ob[z - 1]; ob[z - 1] = tt; }
-            const int k = 1 + rng_mod(&rng, lo / 2 > 1 ? lo / 2 : 1);
-            const int sa = rng_mod(&rng, A.nr);
-            int sbb = 0;
-            for (int q = 1; q < B.nr; q++) {
-                const double d1 = fabs(remainder(ab[ob[q]] - aa[oa[sa]], 6.283185307179586)), d0 = fabs(remainder(ab[ob[sbb]] - aa[oa[sa]], 6.283185307179586));
-                if (d1 < d0) sbb = q;
-            }
-            unsigned char *selA = calloc(A.nr, 1), *selB = calloc(B.nr, 1);
-            for (int q = 0; q < k && q < A.nr; q++) selA[oa[(sa + q) % A.nr]] = 1;
-            for (int q = 0; q < k && q < B.nr; q++) selB[ob[(sbb + q) % B.nr]] = 1;
-            memset(out, 0, nc + 1);
-            for (int q = 0; q < A.nr; q++) if (selA[q]) for (int i = 0; i < A.len[q]; i++) out[A.seq[A.start[q] + i] + 1] = 1;
-            pr_load(&S, bb);   // b's routes in order, then its selected routes emptied and a's customers taken out
-            for (int q = 0, rr = 0; rr < m; rr++) if (S.R[rr].len) { if (selB[q]) { for (int i = 0; i < S.R[rr].len; i++) if (!out[S.R[rr].seq[i]]) out[S.R[rr].seq[i]] = 2; } q++; }
-            int nps = 0;
-            for (int c = 1; c <= nc; c++) if (out[c] == 2 && sb[c] > 0) ps[nps++] = c;
+            GSet A = route_blocks(nc, m, a), B = route_blocks(nc, m, bb);
+            PopChild z = pop_child(nc, child, out + 1);
+            route_srex(&A, &B, x, y, nc, &rng);
+            int split = route_inherit(&z, &A, &B), nps = 0;
+            int kept = pop_complete(&z, NULL);
+            for (int i = kept; i < nc; i++) if (sb[child[i] + 1] > 0) ps[nps++] = child[i] + 1;
+            // Loading and dropping separately charges each changed route's summaries.
+            pr_load(&S, bb);
+            for (int i = split; i < kept; i++) out[child[i] + 1] = 0;   // keep B's survivors
             pr_drop(&S);
-            for (int q = 0; q < A.nr; q++) if (selA[q]) {   // a's routes into empty places
+            for (int q = 0; q < A.nr; q++) if (A.len[q]) {   // a's routes into empty places
                 int rr = 0; while (rr < m && S.R[rr].len) rr++;
                 if (rr == m) break;
                 pr_reserve(&S.R[rr], A.len[q]);
-                for (int i = 0; i < A.len[q]; i++) S.R[rr].seq[i] = A.seq[A.start[q] + i] + 1;
+                for (int i = 0; i < A.len[q]; i++) S.R[rr].seq[i] = child[A.start[q] + i] + 1;
                 S.R[rr].len = A.len[q]; pr_update(&S, &S.R[rr], rr);
             }
             ruin_shuffle(ps, nps, &rng);
             pr_rebuild(&S, ps, nps, 1, kreg, INFINITY);
-            free(oa); free(aa); free(selA); free(selB); gf_free(&A); gf_free(&B);
+            gf_free(&A); gf_free(&B);
         } else if (j >= 0) {   // a member with related pairs taken out (the nearest to a drawn pair, or drawn ones) and put back
             pr_load(&S, a);
             const int q = (int)(rlo * np + (rhi - rlo) * np * rng_unit(&rng));

@@ -182,17 +182,21 @@ void pfa_colour_gpx(int V, int k, const int *p0, const int *p1, int start, int a
     uint64_t rng = (seed << 1) | 1;
     const int *par[2] = {p0, p1};
     int *sizes = calloc(2 * k, sizeof(int));
-    for (int j = 0; j < V; j++) { sizes[p0[j]]++; sizes[k + p1[j]]++; child[j] = -1; }
+    PopChild z = pop_child(V, malloc(sizeof(int) * V), malloc(V));
+    for (int j = 0; j < V; j++) { sizes[p0[j]]++; sizes[k + p1[j]]++; }
     for (int i = 0; i < k; i++) {
         int idx = (start + i) % 2;
-        const int *cp = par[idx];
         int *sz = sizes + idx * k, vmax = -1, cmax = -1, s0 = rng_below(&rng, k);
         for (int j = 0; j < k; j++) { int c = (s0 + j) % k; if (sz[c] > vmax) { vmax = sz[c]; cmax = c; if (any && vmax > 0) break; } }
-        for (int j = 0; j < V; j++)
-            if (cp[j] == cmax && child[j] < 0) { child[j] = i; sizes[p0[j]]--; sizes[k + p1[j]]--; }
+        int first = z.size;
+        pop_take(&z, (PopBlock){NULL, V, par[idx], cmax, cmax + 1}, V);
+        for (int q = first; q < z.size; q++) {
+            int j = z.order[q];
+            child[j] = i; sizes[p0[j]]--; sizes[k + p1[j]]--;
+        }
     }
-    for (int j = 0; j < V; j++) if (child[j] < 0) child[j] = rng_below(&rng, k);
-    free(sizes);
+    for (int q = pop_complete(&z, NULL); q < V; q++) child[z.order[q]] = rng_below(&rng, k);
+    free(z.taken); free(z.order); free(sizes);
 }
 
 // A random colouring.

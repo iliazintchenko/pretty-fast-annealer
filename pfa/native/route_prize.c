@@ -92,30 +92,9 @@ static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int 
     free(S->ang); S->ang = NULL;   // routes from a start to another end: no sectors about one point
 }
 
-// Pack the nonempty routes of cycle t into seq, with route r at off[r] .. off[r + 1] - 1.
-// The segment containing the marker nc holds the unvisited customers and can wrap around the cycle.
-static int pz_routes(int nc, int m, const int *t, int *seq, int *off) {
-    const int n = nc + m + 2;
-    int p0 = 0, nr = 0, k = 0, marked = 0;
-    off[0] = 0;
-    while (t[p0] <= nc) p0++;
-    for (int q = 1; q <= n; q++) {
-        const int c = t[(p0 + q) % n];
-        if (c == nc) { marked = 1; continue; }
-        if (c < nc) { seq[k++] = c; continue; }
-        if (marked) k = off[nr];
-        else if (k > off[nr]) {
-            if (nr == m) abort();   // more routes than vehicles: a cycle the loop cannot make
-            off[++nr] = k;
-        }
-        marked = 0;
-    }
-    return nr;
-}
-
 static void pz_load(LS *S, const int *t) {
     int *seq = S->buf, *off = seq + S->nc;   // at most nc nonempty routes
-    const int nr = pz_routes(S->nc, S->m, t, seq, off);
+    const int nr = route_unpack(S->nc, S->m, t, seq, off, NULL);
     for (int c = 0; c <= S->nc; c++) S->rof[c] = -1;
     for (int r = 0; r < S->m; r++) {
         Route *R = &S->R[r];
@@ -291,33 +270,33 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
     double *pzl = malloc(sizeof(double) * (nc + 1));
     pzl[0] = 0.0;
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
-    const int na = pz_routes(nc, m, a, sa, oa), nb = pz_routes(nc, m, b, sb, ob);
+    const int na = route_unpack(nc, m, a, sa, oa, NULL), nb = route_unpack(nc, m, b, sb, ob, NULL);
     uint64_t rng = seed | 1;
     for (int r = 0; r < m; r++) pick[r] = r;
-    for (int r = m - 1; r > 0; r--) { const int j = rng_mod(&rng, r + 1), w = pick[r]; pick[r] = pick[j]; pick[j] = w; }
+    ruin_shuffle(pick, m, &rng);
     const int ka = 1 + rng_mod(&rng, m - 1);
-    int k = 0;
-    for (int q = 0; q < ka; q++) {
-        const int r = pick[q];
-        t[k++] = nc + 1 + q;
-        if (r < na) for (int i = oa[r]; i < oa[r + 1]; i++) { t[k++] = sa[i]; in[sa[i]] = 1; }
-    }
-    for (int q = ka; q < m; q++) {
-        int rb = -1;
+    PopChild z = pop_child(nc, t, in);
+    for (int q = 0; q < m; q++) {
+        z.order[z.size] = nc + 1 + q;
+        z.order++;   // skip the copy, size counts customers only
+        if (q < ka) {
+            int r = pick[q];
+            if (r < na) pop_take(&z, (PopBlock){sa + oa[r], oa[r + 1] - oa[r]}, nc);
+            continue;
+        }
+        int best = -1;
         double bs = -1.0;
-        for (int r = 0; r < nb; r++) {
-            if (done[r]) continue;
+        for (int r = 0; r < nb; r++) if (!done[r]) {
             double s = 0.0;
             for (int i = ob[r]; i < ob[r + 1]; i++) if (!in[sb[i]]) s += pzc[sb[i]];
-            if (s > bs) { bs = s; rb = r; }
+            if (s > bs) { bs = s; best = r; }
         }
-        t[k++] = nc + 1 + q;
-        if (rb < 0) continue;
-        done[rb] = 1;
-        for (int i = ob[rb]; i < ob[rb + 1]; i++) if (!in[sb[i]]) { t[k++] = sb[i]; in[sb[i]] = 1; }
+        if (best < 0) continue;
+        done[best] = 1;
+        pop_take(&z, (PopBlock){sb + ob[best], ob[best + 1] - ob[best]}, nc);
     }
-    t[k++] = nc + 1 + m; t[k++] = nc;
-    for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
+    z.order[z.size] = nc + 1 + m; z.order[z.size + 1] = nc; z.order += 2;
+    pop_complete(&z, NULL);
     double wp, cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
     for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
     if (wp > 0) cost = INFINITY;

@@ -345,13 +345,14 @@ static int pj_related(PjP *p, int a, int b) {   // a direct arc a -> b (a list's
 
 // two-point crossover (Hartmann): [0, q1) from the mother, then the father's order of the rest up to q2, then the
 // mother's order of what remains; precedence-feasible when both parents are
-static void pj_crossover(PjP *p, const int *m, const int *f, int *child, unsigned char *used) {
-    int n = p->n, q1 = pj_below(p, n + 1), q2 = pj_below(p, n + 1), c = 0;
-    if (q1 > q2) { int t = q1; q1 = q2; q2 = t; }
-    memset(used, 0, n);
-    for (int i = 0; i < q1; i++) { child[c++] = m[i]; used[m[i]] = 1; }
-    for (int i = 0; i < n && c < q2; i++) if (!used[f[i]]) { child[c++] = f[i]; used[f[i]] = 1; }
-    for (int i = 0; i < n && c < n; i++) if (!used[m[i]]) { child[c++] = m[i]; used[m[i]] = 1; }
+static void pj_crossover(PjP *p, const int *m, const int *f, int *child, unsigned char *used, int back) {
+    int n = p->n;
+    PopPair q = pop_cuts(p->rs, n + 1);
+    PopChild z = pop_child(n, child, used);
+    PopBlock mother = {m, n, .reverse=back}, father = {f, n, .reverse=back};
+    pop_take(&z, mother, q.a);
+    pop_take(&z, father, q.b);
+    pop_take(&z, mother, n);
 }
 
 typedef struct {
@@ -1072,10 +1073,10 @@ static void pj_peak(PjGA *g, const int *m, const int *f, const int *fs, int fm, 
     double w = 0, bw; for (int t = 0; t < l; t++) w += ru[t]; bw = w;
     for (int t = 1; t + l <= fm; t++) { w += ru[t + l - 1] - ru[t - 1]; if (w > bw) { bw = w; t1 = t; } }
     p->work += fm;
-    int c = 0;
-    for (int i = 0; i < n; i++) if (fs[m[i]] < t1) child[c++] = m[i];
-    for (int i = 0; i < n; i++) if (fs[f[i]] >= t1 && fs[f[i]] < t1 + l) child[c++] = f[i];
-    for (int i = 0; i < n; i++) if (fs[m[i]] >= t1 + l) child[c++] = m[i];
+    PopChild z = pop_child(n, child, g->used);
+    pop_take(&z, (PopBlock){m, n, fs, INT_MIN, t1}, n);
+    pop_take(&z, (PopBlock){f, n, fs, t1, t1 + l}, n);
+    pop_complete(&z, m);
 }
 
 // with lags the horizon: twice the sum over activities of the larger of its duration and its longest lag out
@@ -1209,7 +1210,6 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     int plain = !p->lag && !p->ms && !p->as;
     long back_cap = cap - (plain || p->lag != NULL);
     PjP pr = *p; pr.ps = p->ss; pr.pl = p->sl; pr.ss = p->ps; pr.sl = p->pl;   // the reversed project, for the moves' windows
-    int *rm = malloc(sizeof(int) * n), *rf = malloc(sizeof(int) * n), *rc = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n);
     if (!g->started) {
         g->started = 1;
         for (int i = 0; i < g->pop && p->count < cap && !pj_late(p); i++) {
@@ -1242,33 +1242,25 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             int jm = pair.a, jf = pair.b, *m = g->L + (long)jm * n, *f = g->L + (long)jf * n, *ch = g->L + (long)(g->np + nc) * n, v;
             int peak = g->peak && pj_below(p, 100) < g->peak;
             if (g->M) { pj_child_modes(g, jm, jf, g->np + nc); pj_on(g, jf); }   // the father's requests for the peak
-            if (peak) {   // the child in forward order; on odd generations reversed, as the moves below take it
-                pj_peak(g, m, f, g->S + (long)jf * n, g->mk[jf], back ? rm : ch);
-                if (back) for (int i = 0; i < n; i++) rc[i] = rm[n - 1 - i];
-            }
+            int *list = back ? g->tmp : ch;
+            PjP *dir = back ? &pr : p;
+            if (peak) {   // the peak is always chosen in forward time
+                pj_peak(g, m, f, g->S + (long)jf * n, g->mk[jf], ch);
+                if (back) for (int i = 0; i < n; i++) list[i] = ch[n - 1 - i];
+            } else pj_crossover(p, m, f, list, g->used, back);
             if (g->M) pj_on(g, g->np + nc);
-            if (!back) {
-                if (!peak) pj_crossover(p, m, f, ch, g->used);
-                for (int k = 0; k < n; k++) g->pos[ch[k]] = k;
-                pj_shift(p, ch, g->pos);
-                for (int q = 1; q < n - 2; q++)
-                    if (rng_unit(p->rs) < g->pmut && !pj_related(p, ch[q], ch[q + 1])) { int x = ch[q]; ch[q] = ch[q + 1]; ch[q + 1] = x; }
-                if (g->slack > 0) {   // relaxed; an overloaded schedule the budget cannot repair is no child
-                    double ov; v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, &ov);
-                    g->nrel++; g->nfeas += ov == 0;
-                    if (ov > 0 && p->count >= back_cap) continue;
-                } else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
-            } else {
-                if (!peak) {
-                    for (int i = 0; i < n; i++) { rm[i] = m[n - 1 - i]; rf[i] = f[n - 1 - i]; }
-                    pj_crossover(p, rm, rf, rc, g->used);
+            for (int k = 0; k < n; k++) g->pos[list[k]] = k;
+            pj_shift(dir, list, g->pos);
+            for (int q = 1; q < n - 2; q++)
+                if (rng_unit(p->rs) < g->pmut && !pj_related(dir, list[q], list[q + 1])) {
+                    int x = list[q]; list[q] = list[q + 1]; list[q + 1] = x;
                 }
-                for (int k = 0; k < n; k++) pos[rc[k]] = k;
-                pj_shift(&pr, rc, pos);
-                for (int q = 1; q < n - 2; q++)
-                    if (rng_unit(p->rs) < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
-                v = pj_back_child(g, rc, ch, g->slack > 0);
-            }
+            if (back) v = pj_back_child(g, list, ch, g->slack > 0);
+            else if (g->slack > 0) {   // an overloaded schedule the budget cannot repair is no child
+                double ov; v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, &ov);
+                g->nrel++; g->nfeas += ov == 0;
+                if (ov > 0 && p->count >= back_cap) continue;
+            } else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
             if (g->drop > 0 && g->np == g->pop && v > g->worst * (1 + g->drop)) continue;
             if (p->count < back_cap) v = pj_fbi(p, ch, g->st, g->fi, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
@@ -1286,7 +1278,6 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             g->nrel = g->nfeas = 0;
         }
     }
-    free(rm); free(rf); free(rc); free(pos);
     memcpy(best_list, g->bestL, sizeof(int) * n);
     if (g->M) memcpy(best_list + n, g->bestM, sizeof(int) * n);
     return g->best;
