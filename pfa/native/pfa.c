@@ -29,6 +29,7 @@
 //   route.c                vehicle routes: local search pfa_route_ls(), Split pfa_route_split(), pfa_route_walk()
 //   route_arcs.c           (included by route.c) customers with two orientations, arc routing's required edges
 //   route_fold.c           the pool loop for routes and its group fold, pfa_route_loop()
+//   route_paths.c          fixed-fleet path exchanges with separate delivery and pickup loads
 //   route_sp.h             renames route.c and route_fold.c for their copies: _sp pickups, _mt trips, _cc cumulative
 //   route_pairs.c          pickup and delivery pairs on routes: their descent and loop, pfa_pair_loop()
 //   route_prize.c          prizes (team orienteering): unvisited customers, their moves, split and loop, pfa_top_loop()
@@ -247,6 +248,7 @@ static _Thread_local uint64_t route_tries;   // per thread: the route descents' 
 uint64_t pfa_route_tries(void) { return route_tries; }
 #include "route.c"
 #include "route_fold.c"
+#include "route_paths.c"
 #include "route_pairs.c"
 #include "route_prize.c"
 #include "tsptw.c"

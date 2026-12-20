@@ -74,4 +74,27 @@ for seed in range(6):
     assert abs(got - opt) < 1e-6, (seed, got, opt)
     assert pfa.vrpb(pts, dem, cap, back, vehicles=veh, num_steps=200, seed=seed) == routes
     print(f"seed {seed}: {len(routes)} routes, length {got:.4f} = optimum")
+
+# The pickup path runs from the depot in reverse. It must join the positive delivery
+# path, leaving a direct return for the other vehicle. Also test the incumbent cutoff.
+try:
+    from scipy.optimize._highspy._core import _Highs
+except ImportError:
+    pass
+else:
+    from pfa._anneal.routing import _path_cover
+
+    x = np.array([0., 1., 4., 2., -1., -2., 3.])
+    d = np.abs(x[:, None] - x)
+    back = np.isin(np.arange(len(x)), [2, 6])
+    paths = [(4, 5), (6, 2), (1, 3), (4, 3), (1, 5)]
+    sol = _path_cover(paths, d, back, 2, np.inf, 0.)
+    assert sorted(sol) == [(1, 3, 2, 6), (4, 5)]
+    assert _path_cover(paths, d, back, 2, 12., 0.) is None
+
+    # Two odd cycles admit a cheaper fractional cover. A partition needs the bridge.
+    x = np.array([0., -1., -1., -1., 1., 1., 1., 0.])
+    paths = [(1, 2), (2, 3), (3, 1), (4, 5), (5, 6), (6, 4), (3, 6), (7,)]
+    sol = _path_cover(paths, np.abs(x[:, None] - x), np.arange(8) == 7, 3, np.inf, 0.)
+    assert sorted(tuple(i for i in r if i != 7) for r in sol) == [(1, 2), (3, 6), (4, 5)]
 print("ok")

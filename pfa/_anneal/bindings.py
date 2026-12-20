@@ -401,6 +401,9 @@ _lib.pfa_route_ils_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_route_ils_close.restype = None
 _lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, _f64]
 _lib.pfa_route_ils.restype = ctypes.c_int
+_lib.pfa_route_paths.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
+                                 _i32, _i32, _f64]
+_lib.pfa_route_paths.restype = ctypes.c_int
 _lib.pfa_route_tries.argtypes = []
 _lib.pfa_route_tries.restype = ctypes.c_uint64
 _lib.pfa_route_deadline.argtypes = [ctypes.c_double]

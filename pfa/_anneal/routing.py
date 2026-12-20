@@ -965,7 +965,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     w = (_lib.pfa_route_tries() - t0) * made[0] / made[1]
                     per[0] = max(w, 1e-9) / iters
                     return out(energy, state, max(1, int(round(w))))
-                iters = min(ROUTE_ILS_PULL if cum or fixed else ROUTE_CILS_NEAR if near else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
+                iters = min(problem.ils_pull if cum or fixed else ROUTE_CILS_NEAR if near else ROUTE_CILS, max(1, int(left / ROUTE_CILS_WORK)))
                 if problem.split > 0 and made[0] and per_it[0] > 0:   # about split restart pulls' tests
                     iters = int(min(4 * ROUTE_CILS, max(1, problem.split * restarts * made[1] / made[0] / per_it[0])))
                 if problem.adapt is not None:
@@ -1080,6 +1080,7 @@ class _Routes:
     slots = full = ca = None   # expandable copies per group, groups using the last copy, optional per-copy rates
     adapt = None   # the iterated local search's adaptive mode (pfa_route_adapt): its state, its first entry the budget's
     # share spent (share(left)); None: the plain mode
+    ils_pull = ROUTE_ILS_PULL
     split = 0.0   # > 0: beside the restarts the search's pull makes about this many restart pulls' descent tests (at its
     # last pull's tests an iteration, the restarts' tests a restart so far; at most 4 ROUTE_CILS), not ROUTE_CILS iterations
     flags = {}   # run()'s routes form: _route_moves' keywords (region, fixed)
@@ -1232,7 +1233,9 @@ class _Routes:
 
     def _assigned(self, i, offset):
         """Nonempty routes of member i, each with the copy that serves it."""
-        t = self.pool.reshape(self.P, -1)[i]
+        return self._tour_routes(self.pool.reshape(self.P, -1)[i], offset)
+
+    def _tour_routes(self, t, offset):
         first = int(np.flatnonzero(t >= self.nc)[0])
         copy, route = -1, []
         for c in np.roll(t, -first).tolist() + [self.nc]:
@@ -2530,6 +2533,214 @@ class _Pairs(_Routes):
         return k, b - k * self.fixed
 
 
+def _path_cuts(lp, cover, x, offset):
+    """At most one chosen path can contain two or more of any three customers. Separate on fractional
+    columns only. The weight on a triple is the sum of its three pair weights minus twice its own."""
+    frac = (x > 1e-7) & (x < 1 - 1e-7)
+    if not frac.any():
+        return False
+    a = cover[:, frac].astype(float)
+    weighted = a * x[frac]
+    w = weighted @ a.T
+    i, j = np.nonzero(np.triu(w > 1e-6, 1))
+    if len(i) > 4096:   # bound the pair by customer matrix on long paths
+        return False
+    value = w[i] + w[j] + w[i, j, None] - 2 * (a[i] * a[j]) @ weighted.T
+    pairs, third = np.nonzero(value > 1 + 1e-6)
+    seen = set()
+    for t in np.argsort(-value[pairs, third]):
+        u, v, z = i[pairs[t]], j[pairs[t]], third[t]
+        support = (a[u] + a[v] + a[z] >= 2).tobytes()
+        if support in seen:
+            continue
+        seen.add(support)
+        columns = np.flatnonzero(cover[u] + cover[v] + cover[z] >= 2) + offset
+        lp.addRow(-np.inf, 1., len(columns), columns, np.ones(len(columns)))
+        if len(seen) == 20:
+            break
+    return bool(seen)
+
+
+def _path_cover(paths, d, back, fleet, best, deadline):
+    """Partition customers into depot paths and match their ends (Subramanian and Queiroga).
+    Pickup paths run backwards. A delivery end can connect straight to the depot. Only the path
+    columns need branching: once integral, the remaining problem is an assignment."""
+    from scipy.optimize import linear_sum_assignment
+    try:
+        from scipy.optimize._highspy._core import _Highs, HighsStatus
+    except ImportError:   # older SciPy without the incremental simplex interface
+        return None
+
+    n, p = len(d), len(paths)
+    # Row zero counts delivery paths, 1 .. n-1 cover customers, n+c balances paths and links at c.
+    lp = _Highs()
+    for key, value in (("output_flag", False), ("presolve", "off"), ("threads", 1), ("simplex_strategy", 1)):
+        lp.setOptionValue(key, value)
+    rhs = np.r_[fleet, np.ones(n - 1), np.zeros(n)]
+    lp.addRows(2*n, rhs, rhs, 0, np.zeros(2*n+1, np.int32), np.empty(0, np.int32), np.empty(0))
+    end = np.array([r[-1] for r in paths])
+    line = ~back[end]
+    a, b = np.unique(end[line]), np.r_[0, np.unique(end[~line])]
+    u, v = np.repeat(a, len(b)), np.tile(b, len(a))
+    links = np.column_stack((u, v)).ravel()
+    links = links[links > 0] + n
+    offset = len(u)
+    lp.addCols(offset, d[u, v], np.zeros(offset), np.full(offset, np.inf), len(links),
+               np.cumsum(np.r_[0, 1 + (v > 0)]), links, -np.ones(len(links)))
+    cover = np.zeros((n, p), np.int8)
+    cost = np.empty(p)
+    for i, r in enumerate(paths):
+        cover[list(r), i] = 1
+        cost[i] = sum(d[x, y] for x, y in zip((0,) + r, r))
+    col, row = np.nonzero(np.vstack((line, cover[1:], np.arange(n)[:, None] == end)).T)
+    lp.addCols(p, cost, np.zeros(p), np.full(p, np.inf), len(row), np.searchsorted(col, np.arange(p)), row, np.ones(len(row)))
+    solution, nodes = None, 0
+
+    def visit(depth):
+        nonlocal solution, best, nodes
+        for cut in range(13):
+            if nodes >= 256 or depth >= 64:
+                return
+            if deadline:
+                left = deadline - time.process_time()
+                if left <= 0:
+                    return
+                lp.setOptionValue("time_limit", lp.getRunTime() + left)
+            lp.setOptionValue("objective_bound", best + 1e-5)
+            if lp.run() == HighsStatus.kError:
+                # An earlier LP may have initialized a process-wide scheduler with more
+                # threads. Accept that scheduler but continue to use serial dual simplex.
+                lp.setOptionValue("threads", 0)
+                lp.setOptionValue("parallel", "off")
+                lp.run()
+            nodes += 1
+            if lp.modelStatusToString(lp.getModelStatus()) != "Optimal" or lp.getObjectiveValue() >= best - 1e-7:
+                return
+            x = np.asarray(lp.getSolution().col_value)[offset:]
+            if depth or cut == 12 or not _path_cuts(lp, cover, x, offset):
+                break
+        fraction = np.minimum(x, 1 - x)
+        j = int(fraction.argmax())
+        if fraction[j] > 1e-6:
+            for value in (1., 0.):
+                lp.changeColBounds(offset + j, value, value)
+                visit(depth + 1)
+            lp.changeColBounds(offset + j, 0., np.inf)
+            return
+        chosen = x > .5
+        left, right = np.flatnonzero(chosen & line), np.flatnonzero(chosen & ~line)
+        if len(left) != fleet or len(right) > fleet or not (cover[1:, chosen].sum(axis=1) == 1).all():
+            return
+        returns = [paths[i][::-1] for i in right] + [()] * (fleet - len(right))
+        links = d[end[left, None], [r[0] if r else 0 for r in returns]]
+        rows, cols = linear_sum_assignment(links)
+        value = cost[chosen].sum() + links[rows, cols].sum()
+        if value < best - 1e-7:
+            best = value
+            solution = [paths[i] + returns[j] for i, j in zip(left, cols)]
+
+    visit(0)
+    return solution
+
+
+class _Backhauls(_Routes):
+    """Alternate adaptive search through overloads with feasible path exchanges. Keep a bounded
+    archive of paths ranked by the best complete solution in which they occurred."""
+
+    def paths(self, d, back, demand, bias, scale):
+        self.dist, self.back, self.scale = d, back, scale
+        self.signed = np.where(back, -demand, demand).astype(np.int32)
+        self.bias = (self.nc - self.m) * bias
+        self.archive, self.next_cover, self.pulls = {}, .42, 0
+        # Pair scans get expensive with many routes. When both loads are tight a feasible
+        # perturbation has few choices. Leave adaptive search intact until a final cover.
+        loads = [demand[back], demand[~back & (demand > 0)]]
+        tight = sum(side.sum() / self.m + side.mean() > self.Q for side in loads)
+        sparse = min(side.sum() for side in loads) < self.m * self.Q / 2
+        self.large = self.nc > 256 or self.m >= 16
+        self.batch = sparse and not tight and not self.large
+        self.period = 1 if tight == 2 or self.large else 3
+        if sparse and self.period > 1:
+            self.period = 7 if self.batch else 13
+        if tight == 2 and not self.large:
+            self.next_cover = .9
+
+    @property
+    def ils_pull(self):
+        # Several starts between pool restarts pay when both sides have room to move.
+        return 4 * ROUTE_ILS_PULL if self.batch and self.pulls % self.period else ROUTE_ILS_PULL
+
+    def _save(self, routes, cost):
+        for r in routes:
+            j = next((i for i, c in enumerate(r) if self.back[c]), len(r))
+            for path in (tuple(r[:j]), tuple(r[j:][::-1])):
+                if path and cost < self.archive.get(path, np.inf):
+                    self.archive[path] = cost
+
+    def _offer(self, tour, cost):
+        if cost + self.bias < self.plen.min() - 1e-7:
+            i = self.plen.argmax()
+            self.pool.reshape(self.P, -1)[i] = tour
+            self.plen[i] = cost + self.bias
+            self.cnt[2*i:2*i+2] = 0
+
+    def _exchange(self, iters, rng, elite):
+        order = np.argsort(self.plen)[:np.isfinite(self.plen).sum()]
+        i = order[0] if elite else order[rng.integers(len(order))]
+        if sum(not self.back[r[0]] for _, r in self._assigned(i, 1)) != self.m:
+            super().ils(iters, rng)
+            return
+        start = self.pool.reshape(self.P, -1)[i]
+        tours = np.empty((iters, len(start)), np.int32)
+        costs = np.empty(iters)
+        _lib.pfa_route_deadline(self.cpu_end)
+        try:
+            n = _lib.pfa_route_paths(self.nc + 1, self.m, self.dist.ravel(), self.signed, self.Q, iters,
+                                     int(rng.integers(1, 2**63)), start, tours.ravel(), costs)
+        finally:
+            _lib.pfa_route_deadline(0.)
+        if n:
+            top = np.unique(costs[:n].round(6), return_index=True)[1][:12]
+            self._offer(tours[top[0]], costs[top[0]])
+            for j in top:
+                self._save((r for _, r in self._tour_routes(tours[j], 1)), costs[j] + self.bias)
+
+    def ils(self, iters, rng):
+        # Warp prices below the kernel's floor can only rise. Limit their equivalent pickup
+        # price and leave part of the incumbent intact even on a small ruin.
+        if self.period > 1 or self.large:
+            self.st[3] = min(self.st[3], max(self.lam, 2 * self.st[0]) / self.scale)
+            self.adapt[1:3] = np.minimum(self.adapt[1:3], self.nc / 4)
+        share = self.adapt[0]
+        if self.pulls % self.period:
+            for left in range(iters, 0, -ROUTE_ILS_PULL):
+                self._exchange(min(left, ROUTE_ILS_PULL), rng, self.batch and left <= ROUTE_ILS_PULL)
+        else:
+            if self.large and share < .75:
+                self._close()
+            super().ils(iters, rng)
+            for i in np.flatnonzero(np.isfinite(self.plen)):
+                self._save((r for _, r in self._assigned(i, 1)), self.plen[i])
+        self.pulls += 1
+        if len(self.archive) > 4096:
+            self.archive = dict(sorted(self.archive.items(), key=lambda item: item[1])[:2048])
+        if share < self.next_cover or not self.archive:
+            return
+        self.next_cover = share + .22
+        deadline = 0.
+        if self.cpu_end:
+            now = time.process_time()
+            if self.cpu_end - now < .1:
+                return
+            deadline = min(self.cpu_end - .04, now + .6)
+        paths = sorted(self.archive, key=self.archive.get)[:650]
+        routes = _path_cover(paths, self.dist, self.back, self.m, self.plen.min() - self.bias, deadline)
+        if routes:
+            cost = sum(self.dist[u, v] for r in routes for u, v in zip((0,) + r, r + (0,)))
+            tour = [c - 1 for i, r in enumerate(routes) for c in (self.nc + i + 1,) + r]
+            self._offer(tour, cost)
+
+
 @_clocked
 def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, vehicles: int | None = None,
          num_steps: int = 1000, seed: int = 42, rounding: str | None = None, end=None,
@@ -2546,8 +2757,9 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     the kernel's load is the linehaul load; the arc from the depot to a backhaul costs a route's length bound more,
     so a route of backhauls alone is never the best. With vehicles, as many copies, and every arc between customers
     costs 2 (longest arc + 1) more (n - 1 - routes such arcs), so a solution with fewer routes is never the best, and
-    the moves are restarts and route()'s adaptive iterated local search. The time-warp penalty starts at the load
-    penalty over S.
+    the moves are restarts and route()'s adaptive iterated local search. Up to 512 customers, the search also
+    recombines delivery and pickup paths by set partitioning, with feasible path exchanges up to 256 customers
+    and fewer than 16 routes. The time-warp penalty starts at the load penalty over S.
     num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true;
     cpu_limit > 0 also ends the run after that many seconds of process CPU, its setup included, read at slice ends and
     inside each restart and iteration of the local search.
@@ -2581,8 +2793,9 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     # bin), at most one a linehaul
     free = 0 if vehicles else min(int((~back[1:]).sum()), max(_fleet_floor(line[1:], capacity),
                                                                 _fleet_floor(demands[back], capacity)))
-    problem = _Routes(points, line, int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
-                      restarts=num_steps, copies=vehicles or 0, fleet=free)
+    model = _Backhauls if vehicles and n <= 513 and back.any() else _Routes
+    problem = model(points, line, int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
+                    restarts=num_steps, copies=vehicles or 0, fleet=free)
     problem.D = np.ascontiguousarray(problem.D.copy())
     problem.D[0, 1:][back[1:]] += H            # from the depot to a backhaul (the depot's row is read as from the start)
     problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
@@ -2591,6 +2804,8 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     problem.flags, problem.halt = dict(fixed=vehicles is not None), end
     if vehicles is not None:
         problem.adaptive(num_steps, cpu_limit, _entry_t0())
+        if model is _Backhauls:
+            problem.paths(d, back, demands, C, S)
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit) or []
     kept = sorted(c for r in routes for c in r) == list(range(1, n)) and len(routes) == (vehicles or len(routes))
     for r in routes:   # a linehaul first, no linehaul after a backhaul, each load within the capacity
