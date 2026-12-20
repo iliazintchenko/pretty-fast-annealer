@@ -83,6 +83,15 @@ b = pfa.timetable(**d, num_steps=2 * 10**8, seed=7)
 assert penalty(d, a[1], a[2]) == a[0]
 assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all(), "not deterministic for a seed and a budget"
 
+# Timed moves on a full grid, at the high bit of both masks and without a second period.
+for n, days, slots, rooms in ((8, 2, 4, 2), (64, 4, 5, 7), (1, 1, 1, 1)):
+    t = dict(days=days, periods_per_day=slots, capacities=np.arange(rooms) + 20, teachers=np.arange(n),
+             lectures=np.full(n, min(days, 2)), min_days=np.full(n, min(days, 2)), students=np.arange(n) + 22,
+             curricula=[np.array([i, (i + 1) % n]) for i in range(n)] if n > 1 else [],
+             unavailable=np.empty((0, 2), dtype=int))
+    pen, per, room = pfa.timetable(**t, cpu_limit=0.05, seed=7)
+    assert penalty(t, per, room) == pen
+
 # no complete timetable: three lectures of one course, two periods
 bad = dict(days=1, periods_per_day=2, capacities=[10], teachers=[0], lectures=[3], min_days=[1], students=[5], curricula=[])
 try:

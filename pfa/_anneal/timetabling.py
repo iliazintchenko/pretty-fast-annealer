@@ -106,6 +106,8 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     TT_TIMED[0] -> TT_TIMED[1] as the process CPU goes from the call's start to the limit, and whose move is directed:
     the drawn period has at most one lecture in conflict with the moved one, which it swaps with, else the room is drawn
     among those of enough seats (cb-ctt's single slow anneal at its tuned temperatures and its kick with swap: imports).
+    With a complete start and at most 64 courses and 64 curricula, the timed walk prices swaps using bit masks,
+    sometimes keeps the original room and can move two adjacent lectures together on a pair of Kempe chains.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per lecture, the
     lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work, penalty) at
@@ -138,7 +140,8 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     L = int(nl.sum())
     data = (C, R, D, H, len(qs), tid, nl, mwd, st, cap, q_off, q_c, avail)
     goal = 0 if target is None else int(target)
-    c = _TtAssign("tt", TT_UNIT, L, data, (TT_T0, TT_T1, TT_TR, TT_KEMPE, TT_CYCLE), 100000)
+    kempe = TT_KEMPE if P > 1 else 0.0   # a chain needs two distinct periods
+    c = _TtAssign("tt", TT_UNIT, L, data, (TT_T0, TT_T1, TT_TR, kempe, TT_CYCLE), 100000)
     c.clock, c.deadline = "tc", True   # a walk's greedy start and ejections stop at the CPU limit
     if cpu_limit > 0:   # one timed walk: no lanes, no fold
         c.timed, c.lanes, c.fold = TT_TIMED, False, None
