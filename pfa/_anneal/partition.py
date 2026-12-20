@@ -4,8 +4,9 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .drive import _CALL
 from .labels import _run_labels
-from .loop import _clock, _clocked, _lane
+from .loop import _clock, _clocked, _lane, _report
 from .run import _planned
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
@@ -265,7 +266,8 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     factor of 1 each (0.5 sum over values of the count squared, held as a running sum), so the dense non-edges cost
     nothing to store. Each critical clique (vertices with the same closed neighbourhood, which an optimal
     clustering keeps together) is first one variable whose factor is its size, the coupling between two -2 times the
-    product of their sizes; the classes keep the order of their first vertices. The factor and couplings are
+    product of their sizes. The classes keep the order of their first vertices and are returned immediately
+    if they already give zero edits. The factor and couplings are
     integral, so moves tie (_Labels.ties): each lane starts from a plateau walk (from singletons, each vertex in index
     order to its best cluster with ties drawn at random, sweep by sweep while that lowers the edits, LABEL_PLATEAU_MAX
     sweeps at most; KaPoCE's label propagation, an import) and its later cycles anneal every level; as with any one
@@ -309,6 +311,11 @@ def cluster_edit(edges, n: int, *, num_steps: int = 10**12, seed: int = 42, cpu_
     A = (P.T @ G @ P).tocsr()
     A.setdiag(0.0)
     A.eliminate_zeros()
+    # No edge crosses classes. Verify the internal edge count too, since the classes came from hashes.
+    if not A.nnz and size @ (size - 1) == 2 * len(E):
+        _CALL.current.label_log = []
+        _report(0, why="target")
+        return 0, cls
     A.data[:] = -2.0 * size[np.repeat(np.arange(k), np.diff(A.indptr))] * size[A.indices]
     A.sort_indices()
     left = cpu_limit and max(1e-3, cpu_limit - (time.process_time() - t0))   # the limit counts the setup above

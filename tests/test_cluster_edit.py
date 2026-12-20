@@ -2,11 +2,22 @@
 with and without critical cliques and chains, a run ending at its cpu_limit, input refusals and determinism. No data.
 Usage: PYTHONPATH=. python tests/test_cluster_edit.py"""
 import time
+from unittest.mock import patch
 
 import numpy as np
 
 import pfa
 from pfa import anneal
+
+
+# A zero-edit partition is optimal. Guard the default call against starting a trillion-step search.
+with patch.object(anneal, "_run_labels", side_effect=AssertionError("unnecessary label search")):
+    for edges, n, expected in (([(0, 1)], 2, [0, 0]), ([], 3, [0, 1, 2]),
+                               ([(0, 2), (2, 0), (1, 4)], 5, [0, 1, 0, 2, 1])):
+        books = {}
+        edits, labels = pfa.cluster_edit(edges, n, books=books)
+        assert edits == 0 and labels.tolist() == expected
+        assert books["record"]["spent"] == 0 and not anneal.LABEL_LOG
 
 
 def partitions(n):   # every set partition of 0 .. n - 1, as a block per vertex (restricted growth strings)
@@ -55,6 +66,7 @@ n = 2000
 truth = rng.integers(0, 40, n)
 i, j = np.triu_indices(n, 1)
 E = np.stack([i, j], axis=1)[truth[i] == truth[j]]
+E = E[1:]   # a missing edge keeps the deadline and lane tests on the search path
 t = time.process_time()
 k, part = pfa.cluster_edit(E, n, seed=1, cpu_limit=0.5)
 t = time.process_time() - t
