@@ -85,6 +85,19 @@ veh = pfa.mtvrp(pts, q, 1, 2, 26., num_steps=80, seed=1)
 assert check(veh, np.abs(pts[:, None, 0] - pts[None, :, 0]), q, 1, 2, 26., np.zeros(15)) == 52
 assert sorted(map(len, veh)) == [1, 13]
 
+# One trip per customer. First fit decreasing leaves both shifts at nine with a two still to place.
+pts = np.zeros((7, 2))
+q = np.r_[0, np.ones(6, int)]
+s = np.array([0, 6, 5, 3, 2, 2, 2])
+veh = pfa.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=s)
+check(veh, np.zeros((7, 7)), q, 1, 2, 10, s)
+assert sorted(map(len, veh)) == [3, 3]
+try:
+    pfa.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=[0, 6, 6, 6, 0, 0, 0])
+    raise AssertionError("three long trips need three vehicles")
+except RuntimeError:
+    pass
+
 n, Q, m = 7, 12, 2
 for seed in range(5):
     pts, q, D = instance(seed, n)

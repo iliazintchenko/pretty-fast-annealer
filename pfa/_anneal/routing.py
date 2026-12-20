@@ -130,6 +130,10 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     return routes
 
 
+def _route_adapt():
+    return np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
+
+
 def _lanes(first, make, adapt):
     """route()'s plan (run()'s routes form) in lanes: lane 0 on first, a later one on make(first), each route()'s moves
     (_route_moves, region) on a pool of the lane's own from no solution; a lane's new best is the run's when lower.
@@ -141,7 +145,7 @@ def _lanes(first, make, adapt):
                 p._slots([p.m], p.nc)
             p.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
             if adapt:   # the adaptive search's state; its schedules read the budget's share spent
-                p.adapt = np.array([0.0, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0])
+                p.adapt = _route_adapt()
                 p.share = lambda left: max(1.0 - left / num_steps, (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else 0.0)
             out = _pool_out(p, routes=True)
 
@@ -175,8 +179,9 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     assignment, trip moves, vehicle stamps and duration penalty: imports); route()'s iterated local search in
     AILS-II's adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its
     own), a pull of it about MTVRP_SPLIT restart pulls' descent tests (_Routes.split), opened from the infeasible
-    pool's best while no answer is found; ROUTE_CANDIDATES candidates per customer,
-    not route()'s ROUTE_NEAR (HGS-CVRP's granular neighbourhood; an import). num_steps is the budget in restarts;
+    pool's best while no answer is found; ROUTE_CANDIDATES candidates per customer
+    (HGS-CVRP's granular neighbourhood; an import). For small trip sets, first search without overtime and
+    try to pack the trips on the vehicles (_trip_start). num_steps is the budget in restarts;
     cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
     """
@@ -199,7 +204,13 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     per = int(np.ceil(trips / m)) + 2   # trip slots per vehicle
     make = lambda like: _Trips(points, demands, int(capacity), m, per, float(duration), s, num_steps, like)
     first = make(None)
-    first.plan, first.answer = _lanes(first, make, True), lambda x, rng: x
+    lanes = _lanes(first, make, True)
+
+    def plan(num_steps, cpu_limit, t0, rng):
+        start = _trip_start(first, points, demands, num_steps, cpu_limit, t0, seed)
+        return dict(lanes(num_steps, cpu_limit, t0, rng), first=start)
+
+    first.plan, first.answer = plan, lambda x, rng: x
     out = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if out is None:
         raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
@@ -209,6 +220,84 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 MTVRP_SLOTS = 1.3   # mtvrp(): initial slots per vehicle, ceil(this times the trips the total demand needs, or _fleet_floor's
                     # trips where more, over the fleet) + 2: the vehicles hold a trip set within the capacity
 MTVRP_SPLIT = 2     # mtvrp(): the iterated local search's pull about this many restart pulls' descent tests (_Routes.split)
+MTVRP_PACK = 18     # maximum trips for the backtracking assignment
+
+
+def _trip_start(p, points, demands, steps, seconds, t0, seed):
+    """Find trips before assigning vehicles. With few trips per vehicle there is little freedom to pack them,
+    and with many trips in all the assignment search is expensive. Leave both cases to the joint search."""
+    load = int(demands.sum())
+    trips = (load + p.Q - 1) // p.Q
+    best, answer, work = np.inf, None, 0
+    if not 2 * p.nv < trips <= MTVRP_PACK or p.nc < 4 or steps < 2 * ROUTE_POOL:
+        return best, answer, work
+    # When total slack is less than one large order, reserve a cheap trip near the depot to free capacity.
+    tight = trips * p.Q - load < demands.max()
+    keep = np.arange(p.nc + 1)
+    if tight:
+        near = 1 + np.argmin(np.linalg.norm(points[1:] - points[0], axis=1))
+        keep = np.delete(keep, near)
+    limit = seconds * 0.75
+    stop = _end(limit, t0)
+    # Interleave crossover and short local searches. With a reserved trip also try twice as many
+    # crossovers per local search iteration. Leave half the work and at least a quarter of the CPU for joint moves.
+    for iters in ((120, 60) if tight else (120,)):
+        if stop():
+            break
+        sub = _Routes(points[keep], demands[keep], p.Q, 0, restarts=steps)
+        sub.cpu_end = t0 + limit if limit else 0.0
+        sub.adapt = _route_adapt()
+        rng = np.random.default_rng(seed)
+        charge = 10 + round(iters * ROUTE_CILS_WORK)
+        for i in range(100):
+            if work + charge > steps // 2 or stop():
+                break
+            sub.loop(10, rng)
+            sub.adapt[0] = i / 100
+            sub.ils(iters, rng)
+            work += charge
+        if not np.isfinite(sub.plen).any():
+            continue
+        routes = [keep[r].tolist() for r in sub.best_routes()]
+        if tight:
+            routes.append([int(near)])
+        if len(routes) > MTVRP_PACK:
+            continue
+        lengths = [sum(p._dist(a - 1, b - 1) for a, b in zip([0] + r, r + [0])) for r in routes]
+        cost = sum(lengths)
+        if cost < best:
+            packed = _trip_pack(routes, [d + float(p.vs[r].sum()) for r, d in zip(routes, lengths)], p.nv, p.T)
+            if packed is not None:
+                best, answer = cost, packed
+    return best, answer, work
+
+
+def _trip_pack(routes, durations, vehicles, limit):
+    """Longest first, skipping equivalent vehicles. Bound the effort on trip sets that do not pack."""
+    if sum(durations) > vehicles * limit:
+        return None
+    order = sorted(range(len(routes)), key=durations.__getitem__, reverse=True)
+    used, out = [0.0] * vehicles, [[] for _ in range(vehicles)]
+    left = 4096
+
+    def place(k):
+        nonlocal left
+        if k == len(order):
+            return True
+        left -= 1
+        i = order[k]
+        for v, d in enumerate(used):
+            if left <= 0:
+                return False
+            if d + durations[i] <= limit and d not in used[:v]:
+                used[v] = d + durations[i]
+                if place(k + 1):
+                    out[v].append(routes[i])
+                    return True
+                used[v] = d
+        return False
+
+    return out if place(0) else None
 
 
 @_clocked
