@@ -1499,6 +1499,56 @@ static int hx_best(MpS *s, const HxS *a) {   // a feasible point as the run's be
     s->work += s->nv; s->bxl = 0; s->nbx = 0; s->found = 1; s->best_obj = f; s->last_improve = s->step;
     return f > s->stop_at;
 }
+// At a new best, exchange up to three items on each side of the density cutoff together. Even an exchange
+// that preserves weight can have no improving first swap. Keep the chain and its perturbation on their own point.
+#define HX_CORE 16
+#define HX_SETS (HX_CORE + HX_CORE * (HX_CORE - 1) / 2 + HX_CORE * (HX_CORE - 1) * (HX_CORE - 2) / 6)
+typedef struct { double w, f; int a[3]; } HxSet;
+static int hx_repack(MpS *s, HxS *y) {
+    MpHx *H = s->hx; size_t m = y->k;
+    // The selected items are already sorted for the perturbation. Keep the densest unselected ones beside them.
+    for (size_t v = 0; v < H->n; v++) if (!y->x[v]) H->key[m++] = (HxK){hx_dens(H, y, v), v};
+    qsort(H->key + y->k, m - y->k, sizeof *H->key, hx_kcmp); s->work += m + m - y->k;
+    enum { N = 2 * HX_CORE + 1 };   // index zero pads a single or pair to a triple
+    size_t v[N]; double w[N] = {0}, f[N] = {0}, q[N][N] = {{0}};
+    for (int i = 1; i < N; i++) {
+        v[i] = H->key[y->k - HX_CORE + i - 1].v;
+        int d = i <= HX_CORE ? -1 : 1;
+        w[i] = d * H->wt[v[i]]; f[i] = d * y->g[v[i]];
+    }
+    for (int i = 1; i < N; i++) {
+        for (int p = s->qb[v[i]]; p < s->qb[v[i] + 1]; p++) H->buf[s->qc[p]] = s->qv[p];
+        for (int j = 1; j < N; j++) q[i][j] = H->buf[v[j]];
+        for (int p = s->qb[v[i]]; p < s->qb[v[i] + 1]; p++) H->buf[s->qc[p]] = 0;
+        s->work += 2 * (s->qb[v[i] + 1] - s->qb[v[i]]) + N;
+    }
+    HxSet sets[2][HX_SETS];
+    for (int side = 0; side < 2; side++) {
+        int n = 0, first = 1 + side * HX_CORE;
+        for (int i = first; i < first + HX_CORE; i++)
+            for (int j = 0; j < i; j = j ? j + 1 : first)
+                for (int k = 0; !k || k < j; k = k ? k + 1 : first)
+                    sets[side][n++] = (HxSet){w[i] + w[j] + w[k], f[i] + f[j] + f[k] + q[i][j] + q[i][k] + q[j][k], {i, j, k}};
+        s->work += n;
+    }
+    // A pair flipped on the same side adds its coupling, one across sides subtracts it. The latter
+    // corrections are nonnegative, so only check them for promising pairs of sets.
+    double best = -MP_OPT, room = H->cap - y->W + MP_FEAS; HxSet *out = NULL, *in = NULL;
+    for (HxSet *a = sets[0]; a < sets[0] + HX_SETS; a++) {
+        if (s->work >= s->end || (!((a - sets[0]) & 31) && mp_past(s))) break;
+        s->work += HX_SETS;
+        for (HxSet *b = sets[1]; b < sets[1] + HX_SETS; b++) {
+            double df = a->f + b->f;
+            if (df >= best || a->w + b->w > room) continue;
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) df -= q[a->a[i]][b->a[j]];
+            if (df < best) { best = df; out = a; in = b; }
+        }
+    }
+    if (!out) return 1;
+    for (int i = 0; i < 3; i++) if (out->a[i]) hx_flip(s, y, v[out->a[i]]);
+    for (int i = 0; i < 3; i++) if (in->a[i]) hx_flip(s, y, v[in->a[i]]);
+    return hx_best(s, y);
+}
 static void hx_build(MpS *s) {
     MpHx *H = s->hx = calloc(1, sizeof(MpHx)); size_t n = s->nv;
     H->n = n; H->cap = s->cst[1]; H->wt = malloc(n * sizeof(double));
@@ -1547,6 +1597,11 @@ static int hx_iterate(MpS *s) {   // one iteration (cut at the deadline); 0 once
     if (s->late) return 1;
     HxS *y = &H->y; hx_copy(s, y, &H->xb);   // the perturbation
     size_t m = hx_sorted(s, y), nf = hx_nfix(H, m), t = m - nf < 10 ? m - nf : 10;
+    if (s->step == s->last_improve && m >= HX_CORE && H->n - m >= HX_CORE) {
+        if (!hx_repack(s, y)) return 0;
+        if (s->late) return 1;
+        hx_copy(s, y, &H->xb);
+    }
     if (t < 1) t = m < 1 ? m : 1;
     size_t sr = t < 3 ? t : 3, cur = H->it + 1;
     for (size_t r = 0; r < t; r++) H->l1[r] = H->key[m - 1 - r].v;   // the t least dense

@@ -44,6 +44,16 @@ for n, seed in [(10, s) for s in range(6)] + [(14, 7)]:
     cost, x, _ = pfa.binary_program(c, rows, Q=csr_matrix(Q), num_steps=3_000_000, seed=seed)
     assert cost == brute(c, rows, Q) and cost == float(c @ x + x @ Q @ x), ("qkp", n, seed, cost)
 print("7 quadratic knapsacks (n 10-14) at the brute-force optimum")
+
+# After the 13 expensive items, replacing three tens by the coupled triple gains six.
+# Replacing only one or two loses even with the couplings to the remaining tens.
+c = -np.array([100] * 13 + [10] * 3 + [0] * 3 + [5] * 13)
+Q = np.zeros((32, 32))
+Q[13:16, 16:19] = -1
+Q[16, 17:19] = Q[17, 18] = -12
+cost, x, _ = pfa.binary_program(c, [(np.arange(32), np.ones(32), "<=", 16)], Q=Q, num_steps=600_000, seed=1)
+assert cost == -1336 and x.sum() == 16 and cost == c @ x + x @ Q @ x
+
 for seed in range(5):
     c, rows, Q = mixed(10, seed)
     cost, x, _ = pfa.binary_program(c, rows, Q=Q, num_steps=3_000_000, seed=seed)
