@@ -644,29 +644,29 @@ int pfa_openshop_schedule(int n, int m, const int *p, const int *state, int *sta
 // every operation and pair against its T once. The clock: cd.c's count, OSP_LCG_UNIT shop.c units each.
 #define OSP_LCG_UNIT 40
 typedef struct { int o; int32_t L; int64_t v; } LcgUndo;   // o >= 0: head[o] was v with arc L; o < 0: tail[~o]
+typedef struct { uint64_t dir[2]; } LcgMask;   // read arcs by adjacency slot, outgoing (0) and incoming (1)
 typedef struct {
     CD *S; int n, m, N, D, np, recheck;   // recheck: T fell since the last call
     const int *p;
     int64_t *pe, TT, K, *head, *tail;   // durations and T in the theory's units (see pfa_openshop_lcg_new), heads, tails
-    int *pa, *pb, *adj;          // pair v: operations pa[v] < pb[v]; adj[o D + i]: o's pairs
+    int *from, *adj, *slot;     // adj[o D + i]: literal out of o; slot[L]: its bit in the masks of from[L]
+    LcgMask *mask; int words;   // words per operation, in adjacency order to preserve ties between paths
     int *queue, *inq, *chg, *touched, nch, cst;
     int32_t *hv, *tv, *cl;       // hv[o] (tv[o]): the arc into (out of) o that last raised its head (tail), -1 none
     uint32_t *mark, stamp, *vmark, vst; int *vpos;   // marks: a pair in the clause; an operation on the walk, its place
     int nproc, *ulim;            // trail literals read; ulim[i]: the log's length before trail literal i was read
-    int32_t *arc, *mine;         // arc[v]: pair v's literal once read (-1: not read); mine[i]: the i-th literal read
+    int32_t *mine;               // mine[i]: the i-th literal read
     LcgUndo *log; int nlog, logcap;
     uint8_t *ph;
 } OspLcg;
 
-static inline int lcg_from(const OspLcg *G, int32_t L) { return L & 1 ? G->pb[L >> 1] : G->pa[L >> 1]; }
-static inline int lcg_to(const OspLcg *G, int32_t L) { return L & 1 ? G->pa[L >> 1] : G->pb[L >> 1]; }
-static inline int32_t lcg_out(const OspLcg *G, int o, int v) {   // pair v's arc out of o if read so, else -1
-    const int32_t L = G->arc[v];
-    return L >= 0 && lcg_from(G, L) == o ? L : -1;
-}
-static inline int32_t lcg_in(const OspLcg *G, int o, int v) {    // pair v's arc into o if read so, else -1
-    const int32_t L = G->arc[v];
-    return L >= 0 && lcg_to(G, L) == o ? L : -1;
+static inline int lcg_from(const OspLcg *G, int32_t L) { return G->from[L]; }
+static inline int lcg_to(const OspLcg *G, int32_t L) { return G->from[L ^ 1]; }
+// An arc enters both masks after its rises succeed and leaves them when its trail entry is undone.
+static inline void lcg_toggle(OspLcg *G, int32_t L) {
+    int x = G->slot[L], y = G->slot[L ^ 1];
+    G->mask[x >> 6].dir[0] ^= UINT64_C(1) << (x & 63);
+    G->mask[y >> 6].dir[1] ^= UINT64_C(1) << (y & 63);
 }
 static inline void lcg_add(OspLcg *G, int *k, int32_t lit) { if (G->mark[lit >> 1] != G->stamp) { G->mark[lit >> 1] = G->stamp; G->cl[(*k)++] = lit; } }
 static void lcg_head(OspLcg *G, int o, int *k) { while (G->hv[o] >= 0) { int32_t L = G->hv[o]; lcg_add(G, k, L ^ 1); o = lcg_from(G, L); } }
@@ -719,10 +719,11 @@ static uint32_t lcg_arc(OspLcg *G, CD *S, int32_t L) {
             const int o = G->queue[qh]; qh = qh + 1 == N + 1 ? 0 : qh + 1; G->inq[o] = 0;
             const int64_t e = pass ? pe[o] + G->tail[o] : G->head[o] + pe[o];
             w += D;
-            for (int d = 0; d < D; d++) {
-                const int32_t L2 = pass ? lcg_in(G, o, G->adj[o * D + d]) : lcg_out(G, o, G->adj[o * D + d]);
-                if (L2 < 0) continue;
-                const int t = pass ? lcg_from(G, L2) : lcg_to(G, L2);
+            const LcgMask *row = G->mask + o * G->words;
+            for (int j = 0; j < G->words && c == CD_NONE; j++)
+            for (uint64_t bits = row[j].dir[pass]; bits; bits &= bits - 1) {
+                const int32_t out = G->adj[o * D + 64 * j + __builtin_ctzll(bits)], L2 = out ^ pass;
+                const int t = lcg_to(G, out);
                 if (e <= (pass ? G->tail[t] : G->head[t])) continue;
                 if (!pass && t == a) {   // b reaches a: the cycle's arcs, from o back to b by the arcs that raised them, then a -> b
                     int k = 0;
@@ -748,7 +749,7 @@ static uint32_t osp_lcg_theory(CD *S, void *ctx) {
     const uint8_t *val = S->val; const int N = G->N, D = G->D; const int64_t *pe = G->pe, TT = G->TT;
     if (S->tlow < G->nproc) {   // the literals read from there on are unread
         lcg_undo(G, G->ulim[S->tlow]);
-        while (G->nproc > S->tlow) G->arc[G->mine[--G->nproc] >> 1] = -1;
+        while (G->nproc > S->tlow) lcg_toggle(G, G->mine[--G->nproc]);
     }
     S->tlow = 0x7fffffff;
     G->cst++; G->nch = 0;
@@ -758,7 +759,7 @@ static uint32_t osp_lcg_theory(CD *S, void *ctx) {
         G->ulim[G->nproc] = G->nlog;
         const uint32_t c = lcg_arc(G, S, L);
         if (c != CD_NONE) { lcg_undo(G, G->ulim[G->nproc]); return c; }
-        G->arc[L >> 1] = L; G->mine[G->nproc] = L;
+        lcg_toggle(G, L); G->mine[G->nproc] = L;
     }
     const int all = G->recheck, cnt = all ? N : G->nch;
     if (all) {   // T fell: every operation
@@ -769,16 +770,21 @@ static uint32_t osp_lcg_theory(CD *S, void *ctx) {
     S->work += 3 * (uint64_t)cnt * D;
     for (int i = 0; i < cnt; i++) {
         const int o = all ? i : G->touched[i];
-        for (int d = 0; d < D; d++) {
-            const int v = G->adj[o * D + d];
-            if (val[2 * v] != 2) continue;
-            const int a = G->pa[v], b = G->pb[v], ab = G->head[a] + pe[a] + pe[b] + G->tail[b] > TT;
-            if (!ab && G->head[b] + pe[b] + pe[a] + G->tail[a] <= TT) continue;
-            int k = 0;
-            G->stamp++;
-            lcg_add(G, &k, 2 * v + ab);
-            lcg_head(G, ab ? a : b, &k); lcg_tail(G, ab ? b : a, &k);
-            cd_implied(S, G->cl, k);
+        const LcgMask *row = G->mask + o * G->words;
+        for (int j = 0; j < G->words; j++) {
+            uint64_t bits = ~(row[j].dir[0] | row[j].dir[1]);
+            if (j + 1 == G->words) bits &= UINT64_MAX >> (64 * G->words - D);
+            for (; bits; bits &= bits - 1) {
+                const int L = G->adj[o * D + 64 * j + __builtin_ctzll(bits)] & ~1;
+                if (val[L] != 2) continue;   // an implication in this scan has not entered the masks yet
+                const int a = G->from[L], b = G->from[L + 1], ab = G->head[a] + pe[a] + pe[b] + G->tail[b] > TT;
+                if (!ab && G->head[b] + pe[b] + pe[a] + G->tail[a] <= TT) continue;
+                int k = 0;
+                G->stamp++;
+                lcg_add(G, &k, L + ab);
+                lcg_head(G, ab ? a : b, &k); lcg_tail(G, ab ? b : a, &k);
+                cd_implied(S, G->cl, k);
+            }
         }
     }
     return CD_NONE;
@@ -794,7 +800,8 @@ OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
     G->S = cd_new(np, cpu_deadline);
     if (G->S->n < np) { pfa_openshop_lcg_free(G); return NULL; }
     G->n = n; G->m = m; G->N = N; G->D = D; G->np = np; G->p = p; G->TT = INT64_MAX;
-    G->pa = malloc(sizeof(int) * np); G->pb = malloc(sizeof(int) * np); G->adj = malloc(sizeof(int) * N * D);
+    G->words = (D + 63) / 64; G->mask = calloc((size_t)N * G->words, sizeof *G->mask);
+    G->from = malloc(sizeof(int) * N * D); G->adj = malloc(sizeof(int) * N * D); G->slot = malloc(sizeof(int) * N * D);
     int *fill = calloc(N, sizeof(int)), v = 0;
     for (int a = 0; a < N; a++) {
         if (!(a & 15) && cpu_expired()) { free(fill); pfa_openshop_lcg_free(G); return NULL; }
@@ -802,7 +809,10 @@ OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
         for (int view = 0; view < 2; view++) {
             const int step = view ? m : 1, end = view ? N : (a / m + 1) * m;
             for (int b = a + step; b < end; b += step) {
-                G->pa[v] = a; G->pb[v] = b; G->adj[a * D + fill[a]++] = v; G->adj[b * D + fill[b]++] = v; v++;
+                const int L = 2 * v++;
+                G->from[L] = a; G->from[L + 1] = b;
+                G->slot[L] = a * G->words * 64 + fill[a]; G->slot[L + 1] = b * G->words * 64 + fill[b];
+                G->adj[a * D + fill[a]++] = L; G->adj[b * D + fill[b]++] = L + 1;
             }
         }
     }
@@ -820,15 +830,14 @@ OspLcg *pfa_openshop_lcg_new(int n, int m, const int *p) {
     for (int o = 0; o < N; o++) G->hv[o] = G->tv[o] = -1;
     G->cl = malloc(sizeof(int32_t) * (2 * N + 2)); G->mark = calloc(np, sizeof(uint32_t)); G->ph = malloc(np);
     G->vmark = calloc(N, sizeof(uint32_t)); G->vpos = malloc(sizeof(int) * N);
-    G->ulim = malloc(sizeof(int) * (np + 1)); G->mine = malloc(sizeof(int32_t) * (np + 1)); G->arc = malloc(sizeof(int32_t) * np);
-    for (int u = 0; u < np; u++) G->arc[u] = -1;
+    G->ulim = malloc(sizeof(int) * (np + 1)); G->mine = malloc(sizeof(int32_t) * (np + 1));
     pfa_cd_theory(G->S, osp_lcg_theory, G);
     return G;
 }
 void pfa_openshop_lcg_free(OspLcg *G) {
     pfa_cd_free(G->S);
-    free(G->pa); free(G->pb); free(G->adj); free(G->head); free(G->tail); free(G->pe); free(G->queue); free(G->inq); free(G->chg);
-    free(G->touched); free(G->hv); free(G->tv); free(G->cl); free(G->mark); free(G->ph); free(G->vmark); free(G->vpos); free(G->ulim); free(G->mine); free(G->arc); free(G->log); free(G);
+    free(G->from); free(G->adj); free(G->slot); free(G->mask); free(G->head); free(G->tail); free(G->pe); free(G->queue); free(G->inq); free(G->chg);
+    free(G->touched); free(G->hv); free(G->tv); free(G->cl); free(G->mark); free(G->ph); free(G->vmark); free(G->vpos); free(G->ulim); free(G->mine); free(G->log); free(G);
 }
 uint64_t pfa_openshop_lcg_work(const OspLcg *G) { return OSP_LCG_UNIT * G->S->work; }
 
@@ -842,7 +851,7 @@ int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int 
     for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) posJ[state[N + j * m + i]] = i;
     for (int v = 0; v < G->np; v++) {
         if (!(v & 4095) && cpu_expired()) return -1;
-        int a = G->pa[v], b = G->pb[v];
+        int a = G->from[2 * v], b = G->from[2 * v + 1];
         G->ph[v] = a / m == b / m ? posJ[a] < posJ[b] : pos[a] < pos[b];
     }
     pfa_cd_rephase(G->S, G->ph, G->np);
@@ -855,8 +864,8 @@ int pfa_openshop_lcg_run(OspLcg *G, int T, const int *state, uint64_t work, int 
     memset(pos, 0, sizeof(int) * N);   // an acyclic tournament is an order: a place is the count of those before
     memset(posJ, 0, sizeof(int) * N);
     for (int v = 0; v < G->np; v++) {
-        const int later = G->ph[v] ? G->pb[v] : G->pa[v];
-        if (G->pa[v] % m == G->pb[v] % m) pos[later]++; else posJ[later]++;
+        const int later = G->from[2 * v + G->ph[v]];
+        if (G->from[2 * v] % m == G->from[2 * v + 1] % m) pos[later]++; else posJ[later]++;
     }
     for (int o = 0; o < N; o++) { out[(o % m) * n + pos[o]] = o; out[N + (o / m) * m + posJ[o]] = o; }
     int *start = malloc(sizeof(int) * N);
