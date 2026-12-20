@@ -1,5 +1,5 @@
 """project()'s tests: a permuted instance and one without dummy source and sink; determinism in one process and across
-two threads; the target; the lanes' populations; the smallest projects;
+two threads; the target; the lanes' populations; the drop's reference; the smallest projects;
 validation. Every schedule is rechecked in the caller's labels.
 Usage: PFA_PROJECT_DATA=<folder holding PSPLIB's j120/> PYTHONPATH=. python tests/test_project.py"""
 import os
@@ -69,6 +69,32 @@ for budget, f in ((800_000, fit), (200_000, 1000)):
     assert all(pp <= q <= min(pp * anneal.PROJECT_GROW ** k, anneal.PROJECT_MAXPOP) for k, q in enumerate(pops)), pops
     assert (max(pops) == pp) == (f == fit), pops
     print(f"lanes' populations at {budget:,} schedules, PROJECT_FIT {f}:", pops)
+
+# the drop's reference is the population's largest makespan: after the initial population (not ranked), after each
+# slice, and after a hand-over that puts a lower list in place of the worst
+L = anneal._lib
+h = L.pfa_project_new(P.n, P.K, P.dur, P.req, P.cap, P.ps, P.pl, P.ss, P.sl, 7, 40, anneal.PROJECT_PMUT, anneal.PROJECT_PEAK,
+                      anneal.PROJECT_SLACK, anneal.PROJECT_BIAS, anneal.PROJECT_DROP, None, None, None, None, None, 0, None,
+                      None, None, None)
+try:
+    bl, mks = np.zeros(P.n, dtype=np.int32), np.zeros(80, dtype=np.int32)
+
+    def worst_is_max(when):
+        k = L.pfa_project_makespans(h, mks)
+        assert L.pfa_project_worst(h) == mks[:k].max(), (when, L.pfa_project_worst(h), list(mks[:k]))
+        return k
+
+    L.pfa_project_slice(h, 1, 3 * 40, bl)   # the initial population only: 40 lists, each decoded and justified
+    k = worst_is_max("after the initial population")
+    assert k == 40 and mks[k - 1] < mks[:k].max(), "the last initial list is the worst: not the unranked case"
+    for s in range(5):
+        L.pfa_project_slice(h, 10**6, L.pfa_project_count(h) + 2000, bl)
+        worst_is_max(f"after slice {s}")
+        assert L.pfa_project_take(h, bl), "the best list in place of the worst"
+        worst_is_max(f"after hand-over {s}")
+finally:
+    L.pfa_project_free(h)
+print("the drop's reference: the population's largest makespan after the initial population, slices and hand-overs")
 
 # activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)

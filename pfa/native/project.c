@@ -360,6 +360,7 @@ typedef struct {
     int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts (S2 survival's copy), the utilisation profile
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
     double drop;                                // a child's first decode above the worst by this share: dropped before FBI
+    int worst;                                  // the population's largest makespan (the drop's reference)
     int *M, *D, *R, *tM, *tD, *tR, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
     double cut; int *hd, *tl, *cheap, *m2, *fh, *fn, *ft, *fq, *seen; long *fc, *u2; unsigned char *fx;   // pj_cut's
     int cbest, cbound, walked, cfail; long copp, cnext;   // pj_bound's cache; pj_cut_due's and pj_cut_kept's count
@@ -668,6 +669,17 @@ long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none
 void pfa_project_cut(void *h, double share) { ((PjGA *)h)->cut = share; }   // with modes: the share of lists walked by pj_cut
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
+int pfa_project_worst(void *h) { return ((PjGA *)h)->worst; }   // the drop's reference
+
+// the population's makespans in its order into mk; their number returned
+int pfa_project_makespans(void *h, int *mk) {
+    PjGA *g = h; memcpy(mk, g->mk, sizeof(int) * g->np); return g->np;
+}
+
+static void pj_worst(PjGA *g) {   // the largest makespan of the population (ranked or not)
+    g->worst = 0;
+    for (int i = 0; i < g->np; i++) if (g->mk[i] > g->worst) g->worst = g->mk[i];
+}
 
 // survival's rank: makespan ascending, on a tie the children (index >= pj_np) first, then the index (a stable rank)
 static _Thread_local const int *pj_rmk; static _Thread_local int pj_np;
@@ -733,6 +745,7 @@ int pfa_project_take(void *h, const int *list) {
         memcpy(g->R + (long)w * n * K, g->R + (long)g->np * n * K, sizeof(int) * n * K);
     }
     if (v < g->best) { g->best = v; memcpy(g->bestL, list, sizeof(int) * n); if (g->M) memcpy(g->bestM, list + n, sizeof(int) * n); }
+    pj_worst(g);
     return 1;
 }
 
@@ -782,6 +795,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)i * n, sizeof(int) * n); }
             g->np = i + 1;
         }
+        pj_worst(g);   // the initial population is not ranked
     }
     while (p->work < until && p->count < cap && !pj_late(p)) {
         int nc = 0, back = g->gen & 1;
@@ -818,7 +832,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                     if (rng_unit(p->rs) < g->pmut && !pj_related(&pr, rc[q], rc[q + 1])) { int x = rc[q]; rc[q] = rc[q + 1]; rc[q + 1] = x; }
                 v = pj_back_child(g, rc, ch, g->slack > 0);
             }
-            if (g->drop > 0 && g->np == g->pop && v > g->mk[g->np - 1] * (1 + g->drop)) continue;
+            if (g->drop > 0 && g->np == g->pop && v > g->worst * (1 + g->drop)) continue;
             if (p->count < back_cap) v = pj_fbi(p, ch, g->st, g->fi, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
@@ -826,6 +840,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             if (v < g->best) { g->best = v; memcpy(g->bestL, ch, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)(g->np + nc - 1) * n, sizeof(int) * n); }
         }
         pj_survive(g, g->np + nc);
+        g->worst = g->mk[g->np - 1];   // survival ranks the population
         g->gen++;
         if (g->slack > 0 && g->nrel >= g->pop / 2) {   // the penalty steered toward the target share of feasible relaxed decodes
             double sh = (double)g->nfeas / g->nrel;
