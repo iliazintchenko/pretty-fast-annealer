@@ -29,6 +29,9 @@ def energy(
         The energy.
     """
 
+    state = np.asarray(state)
+    if state.dtype.kind in "biu":   # run()'s int8 spins: the products and sums in float64, not in the narrow type
+        state = state.astype(np.float64)
     value = 0.5 * state @ (couplings @ state)
 
     if fields is not None:
