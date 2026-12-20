@@ -4,6 +4,16 @@ import numpy as np
 from .bindings import _lib
 
 
+def _integer_ids(values):
+    """Graph identifiers for joint compression. Concatenating signed and unsigned 64-bit arrays can promote to float."""
+    a = np.asarray(values)
+    if a.dtype.kind == "i" or (a.dtype.kind == "u" and (not a.size or int(a.max()) < 2**63)):
+        return a.astype(np.int64, copy=False)
+    # Read the original values again: even a single mixed sequence can promote to float.
+    a = np.asarray(values, dtype=object)
+    return np.fromiter(map(int, a.flat), dtype=object, count=a.size).reshape(a.shape)
+
+
 def _reduce_vertices(stack, rule):
     """Python rows use the same LIFO policy as RED_STACK. A successful rule returns its undo record
     (vertex, *payload) and pushes affected neighbours. Keep Python objects out of the native loop."""

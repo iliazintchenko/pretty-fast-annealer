@@ -14,6 +14,7 @@ from .location import _NoAssignment, cflp
 from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
     _within)
 from .packing import _ffd_types
+from .reduction import _integer_ids
 from .run import _run
 from .tours import WALK_SHARE, tour
 
@@ -2850,7 +2851,7 @@ class _Arcs(_Routes):
         """Only the depot and service endpoints start paths. Other vertices can occur inside a path."""
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import shortest_path
-        nodes, index = np.unique(np.r_[depot, ends.ravel()], return_inverse=True)
+        nodes, index = np.unique(np.concatenate([_integer_ids([depot]), ends.ravel()]), return_inverse=True)
         pairs = index[1:].reshape(-1, 2)
         # Store each undirected pair once, at the cheapest parallel edge's cost; a zero cost an explicit entry (csgraph
         # reads a stored zero as an edge of length zero, an absent entry as no edge).
@@ -2873,24 +2874,26 @@ class _Arcs(_Routes):
         return D
 
     def __init__(self, edges, demands, capacity, depot=0):
-        edges = np.asarray(edges, dtype=np.float64)
+        # A floating cost in a list of triples must not round its integer endpoints.
+        edges = np.asarray(edges, dtype=None if isinstance(edges, np.ndarray) else object)
+        costs = edges[:, 2].astype(np.float64) if edges.ndim == 2 and edges.shape[1] == 3 else None
         demands = _whole(demands)
-        if edges.ndim != 2 or edges.shape[1] != 3 or len(demands) != len(edges) or (edges[:, 2] < 0).any():
+        if costs is None or len(demands) != len(edges) or (costs < 0).any():
             raise ValueError("edges must be E x 3 (end, end, cost >= 0) with a demand each")
         req = np.flatnonzero(demands > 0)
         if len(req) < 3 or (demands[req] > capacity).any():
             raise ValueError("at least three required edges, each demand at most the capacity")
-        ends = edges[:, :2].astype(np.int64)
+        ends = _integer_ids(edges[:, :2])
         nc = len(req)
         self.ends = ends[req]
-        self.service = float(edges[req, 2].sum())
+        self.service = float(costs[req].sum())
         self.nc, self.Q, self.round_mode = nc, int(_native(int(capacity), "the capacity")), 0
         self.m = m = max(int(np.ceil(ROUTE_FLEET * demands[req].sum() / capacity)) + 3,
                          _fleet_floor(demands[req], capacity))   # at least a route set within the capacity
         self.tw = self.itw = None
         self.x = np.zeros(nc + m); self.y = np.zeros(nc + m)
         self.demand = _native(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]), "demands", total=True)
-        self.D = self._distances(ends, edges[:, 2], req, depot)
+        self.D = self._distances(ends, costs, req, depot)
         self.D16 = None
         self.K = K = min(ROUTE_CANDIDATES, nc - 1)
         oriented = self.D[2:, 2:].reshape(nc, 2, nc, 2)

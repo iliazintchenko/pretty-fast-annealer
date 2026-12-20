@@ -9,7 +9,7 @@ from .bindings import _lib
 from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
-from .reduction import _kernel_index, _spans
+from .reduction import _integer_ids, _kernel_index, _spans
 from .run import _Subset, _deadline, _ends, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
@@ -1814,19 +1814,19 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     E1, E2 = _mcs_edges(n1, edges1, "edges1"), _mcs_edges(n2, edges2, "edges2")
     if (labels1 is None) != (labels2 is None):
         raise ValueError("labels1 and labels2 come together")
-    l1 = np.zeros(n1, dtype=np.int64) if labels1 is None else np.asarray(labels1, dtype=np.int64)
-    l2 = np.zeros(n2, dtype=np.int64) if labels2 is None else np.asarray(labels2, dtype=np.int64)
+    l1 = np.zeros(n1, dtype=np.int64) if labels1 is None else _integer_ids(labels1)
+    l2 = np.zeros(n2, dtype=np.int64) if labels2 is None else _integer_ids(labels2)
     if l1.shape != (n1,) or l2.shape != (n2,):
         raise ValueError("labels1 and labels2 must give one integer per vertex")
-    _, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
-    l1, l2 = li[:n1], li[n1:]
     flip = n1 > n2   # the smaller graph as the table's rows
     if flip:
         n1, n2, E1, E2, l1, l2 = n2, n1, E2, E1, l2, l1
-    c1, c2 = np.bincount(l1, minlength=li.max() + 1), np.bincount(l2, minlength=li.max() + 1)
+    # Only the kernel and the upper bound use the compressed labels. Check the map against the originals.
+    _, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
+    c1, c2 = np.bincount(li[:n1], minlength=li.max() + 1), np.bincount(li[n1:], minlength=li.max() + 1)
     top = int(np.minimum(c1, c2).sum())
     a1, h2 = _mcs_adj(n1, E1, "edges"), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
-    i1, i2 = np.ascontiguousarray(l1, dtype=np.int32), np.ascontiguousarray(l2, dtype=np.int32)
+    i1, i2 = np.ascontiguousarray(li[:n1], dtype=np.int32), np.ascontiguousarray(li[n1:], dtype=np.int32)
     log = {} if books is not None else None
     f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, h2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
              target=float(n1 - top), books=log)
