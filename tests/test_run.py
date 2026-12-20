@@ -1285,4 +1285,36 @@ check("dense spins, aspiration", {
     "each step's lowest is its state's energy": all(abs(e - E(x.astype(np.float64))) < 1e-6 for e, x in aspired),
     "no higher than without aspiration": min(e for e, _ in aspired) <= min(e for e, _ in plain)},
       f"n {n}, lowest {min(e for e, _ in aspired):.0f} with, {min(e for e, _ in plain):.0f} without")
+
+# Check the packed gains and the best legal flip across slice boundaries, including a SIMD tail.
+n = 65
+J = sym_dense(rng, n, 0.6, -128, 127)
+h = rng.integers(-500, 501, n).astype(float)
+packed = np.empty(J.shape, np.int8)
+pack = anneal._lib.pfa_spin_pack
+assert not pack(J, h + 0.5, n, packed)
+for v in (0.5, -129, 128):
+    bad = J.copy()
+    bad[1, 0] = bad[0, 1] = v
+    assert not pack(bad, h, n, packed)
+bad = J.copy()
+bad[0] = bad[:, 0] = 0
+assert not pack(bad, h, n, packed)
+assert pack(J, h, n, packed) and np.array_equal(packed, J)
+work = np.empty(4 * n, np.int32)
+s, key, release, index = work.reshape(4, n)
+best = rng.choice([-1, 1], n).astype(np.float32)
+energy, low = ctypes.c_double(), np.inf
+for t, flips in enumerate([0] + [1] * 250 + [300, 1]):
+    if flips == 1:
+        allowed = (release == 0) | (energy.value - 2 * gains < low)
+        expected = energy.value - 2 * gains[allowed].max()
+    e = anneal._lib.pfa_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, t == 0)
+    if flips == 1:
+        assert energy.value == expected
+    gains = s * (h + J @ s)
+    assert np.array_equal(key // 2048, gains) and np.array_equal(index[key % 2048], np.arange(n))
+    assert energy.value == E(s) and e == E(best) and e <= energy.value
+    low = min(low, e)
+print("packed spins, gains, tabu releases and slice minima: ok")
 print("ok: every test passed")

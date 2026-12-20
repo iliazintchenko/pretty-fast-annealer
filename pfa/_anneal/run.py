@@ -59,7 +59,10 @@ def run(
     the spins of the best state whose flips lose least, re-solved by that trajectory with the others fixed. The loop
     divides the budget between the moves by gain. On the array kernel without a start these two run alone, the
     trajectory starting again from a random state after 5n flips without a new lowest of its own (SPIN_RESTART) and
-    taking a tabu flip that goes below its lowest (aspiration).
+    taking a tabu flip that goes below its lowest (aspiration). With a CPU limit, dense problems of 64 to 2048
+    spins with at least four neighbours each, signed byte couplings and integral fields of magnitude at most
+    2**19 use exact integer gains, randomized ties and tabu tenures that carry across slices. Every other restart,
+    if the trajectory's best and the run's best differ, keeps the spins on which they agree and randomizes the rest.
 
     The couplings are an array or a scipy.sparse matrix; the format does not change the run. run() picks
     the array kernel (one SIMD pass over a C-contiguous float64 array per step) or the sparse kernel (only

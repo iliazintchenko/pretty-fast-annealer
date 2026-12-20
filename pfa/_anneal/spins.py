@@ -59,7 +59,7 @@ def _sparse_region(stored, S, at):
 class _Spins:
     """A spin problem as the loop reads it, the couplings as _spin_form() returns them."""
 
-    def __init__(self, couplings, fields, tabu_lambda, tabu_tenure):
+    def __init__(self, couplings, fields, tabu_lambda, tabu_tenure, packed=None):
         self.n = n = len(fields)
         self.couplings, self.fields = couplings, fields
         self.sparse = isinstance(couplings, tuple)
@@ -70,7 +70,8 @@ class _Spins:
             self.fold = lambda a, b: _lib.pfa_fold_sparse_spin(*stored, fields, n, a, b)
         else:
             self.fold = lambda a, b: _lib.pfa_fold_spin(couplings, fields, n, a, b)
-        self.weight = _spin_weight(couplings, fields)
+        self.packed = packed
+        self.weight = _spin_weight(couplings, fields) if packed is None else None   # no scan on the packed walk
         self.lam, self.tenure = tabu_lambda, int(tabu_tenure * n)
 
     def start(self, rng):
@@ -192,6 +193,25 @@ class _Spins:
         return (sign * x[where]).astype(np.float32)
 
 
+def _packed_walk(problem, x, rng, own):
+    """A zero-temperature walk on byte couplings with exact integer gains."""
+    n = problem.n
+    work = np.empty(4 * n, np.int32)
+    energy = ctypes.c_double()
+    start = True
+
+    def step(b0, b1, flips=W * n):
+        nonlocal start
+        best = x.copy() if start else np.empty(n, np.float32)
+        e = _lib.pfa_spin_cold(problem.packed, problem.fields, n, work, best, ctypes.byref(energy), flips,
+                               int(rng.integers(1, 2**63)), own[0], start)
+        start = False
+        _cap_count(flips)
+        return e, best
+
+    return _Slicer(step, lambda: energy.value, W * n)
+
+
 def _cold_move(problem, rng, restart=0):
     """The cold move for spins, run beside the scan and restarts: one trajectory from its own random state at beta
     1e6 times that state's scale, with a hard tabu whose tenure is drawn at every flip, continued slice after slice.
@@ -200,24 +220,33 @@ def _cold_move(problem, rng, restart=0):
     last take) to that lowest (the record law: chance 1/2 for exchangeable states). restart > 0: once the trajectory
     has made that many flips since its last new lowest (read after each step, of at most restart / 4 flips), it starts
     again from a fresh random state, at n steps: the tabu search's stop in Lü, Glover and Hao 2010 (an import), whose
-    aspiration it then takes too: a tabu flip that goes below the trajectory's lowest is allowed (on the array kernel)."""
+    aspiration it then takes too: a tabu flip that goes below the trajectory's lowest is allowed (on the array kernel).
+    The packed walk uses zero temperature and alternates random restarts with uniform crossover between the last
+    trajectory's best and the run's best. Equal parents give a fresh random start to avoid cloning the incumbent."""
     cold = copy.copy(problem)
     cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
     own = [np.inf]   # the lowest energy the trajectory has found itself
-    if restart and not problem.sparse:   # aspiration below the trajectory's lowest
+    packed = problem.packed is not None
+    if packed:
+        opened = lambda x: _packed_walk(problem, x, rng, own)
+    elif restart and not problem.sparse:   # aspiration below the trajectory's lowest
         opened = lambda x: cold.walk(x, rng, counted=True, aspire=lambda: own[0])
     else:
         opened = lambda x: cold.walk(x, rng, counted=True)
     x0 = problem.start(rng)
-    beta = 1e6 * problem.scale(x0)
+    beta = np.inf if packed else 1e6 * problem.scale(x0)
     walk = [opened(x0)]
     age, low_at = [0], [0]   # its own work since its start or its last take, and that work at its last new lowest
     # flips of the next step, sized so that a step is charged one slice's work; the sparse kernel also charges tree
     # rebuilds, unknown in advance, so it starts at two flips (the fewest a kernel step takes)
     flips = [2 if problem.sparse else walk[0].w]
+    if packed:
+        flips[0] = min(flips[0], max(2, restart // 4))
     rate = [0.0]   # the work a flip of the last step took (the sparse kernel's rebuilds at this beta can make it many flips')
+    parent, cross = None, False
 
     def go(energy, state, rng, left):
+        nonlocal parent, cross
         done = 0
         while done < max(left, 1):
             f = flips[0]
@@ -236,12 +265,18 @@ def _cold_move(problem, rng, restart=0):
                 flips[0] = min(flips[0], max(2, restart // 4))
             if e < own[0]:
                 own[0], low_at[0] = e, age[0]
+                if packed:
+                    parent = s
             if e < energy:
                 energy, state = e, s.copy()
             if _lib.pfa_cap_refused() > r0 or _walk_over():
                 break
-            if restart and age[0] - low_at[0] >= restart and _cap_fits(problem.n):   # a fresh random start
-                walk[0] = opened(problem.start(rng))
+            if restart and age[0] - low_at[0] >= restart and _cap_fits(problem.n):
+                child = problem.start(rng)
+                if cross and not np.array_equal(parent, state):
+                    child = np.where(parent == state, state, child)
+                cross = packed and not cross
+                walk[0] = opened(child)
                 own[0], age[0], low_at[0], rate[0] = np.inf, 0, 0, 0.0
                 flips[0] = min(flips[0], problem.n)
                 done += problem.n
@@ -332,7 +367,12 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     CPU at which the run ends; where num_steps is SPIN_LEVEL_UNDER flips a spin or more, the levels' gate then reads
     the flips the time left buys at the kernel's rate on this problem (_spin_rate) in its place. Under SPIN_WALK_UNDER
     flips a spin, the breakout walk (_spin_walk) takes the levels' place."""
-    pre = _presolve(couplings, fields)
+    packed = None
+    if until and start is None and SPIN_RESTART and not isinstance(couplings, tuple) and 64 <= len(fields) <= 2048:
+        packed = np.empty(couplings.shape, np.int8)
+        if not _lib.pfa_spin_pack(couplings, fields, len(fields), packed):
+            packed = None
+    pre = _presolve(couplings, fields) if packed is None else None
     if pre is not None:
         keep, sub, subfields, order = pre
         s = np.ones(len(fields), dtype=np.int8)
@@ -342,7 +382,7 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
         for v, h, nb in reversed(order):   # each at its best side given its neighbours, in reverse order
             s[v] = -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
         return s
-    problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure)
+    problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure, packed)
     if not problem.sparse and start is None and SPIN_RESTART:
         rng = np.random.default_rng(seed)
         made = [_cold_move(problem, rng, SPIN_RESTART * problem.n), _region_move(problem, rng)]

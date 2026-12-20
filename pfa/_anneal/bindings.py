@@ -56,6 +56,12 @@ _lib.pfa_anneal_spin.argtypes = [
 _lib.pfa_anneal_spin.restype = None
 _lib.pfa_anneal_spin_asp.argtypes = _lib.pfa_anneal_spin.argtypes + [ctypes.c_double]   # the trajectory's lowest
 _lib.pfa_anneal_spin_asp.restype = None
+_byte_matrix = np.ctypeslib.ndpointer(dtype=np.int8, ndim=2, flags="C_CONTIGUOUS")
+_lib.pfa_spin_pack.argtypes = [_f64_2d, _f64, ctypes.c_int, _byte_matrix]
+_lib.pfa_spin_pack.restype = ctypes.c_int
+_lib.pfa_spin_cold.argtypes = [_byte_matrix, _f64, ctypes.c_int, _i32, _f32, ctypes.POINTER(ctypes.c_double),
+                               ctypes.c_long, ctypes.c_uint64, ctypes.c_double, ctypes.c_int]
+_lib.pfa_spin_cold.restype = ctypes.c_double
 _lib.pfa_anneal_categorical.argtypes = [
     _f64_2d,  # couplings between the values other than 0
     _f64,  # fields of those values, plus their couplings to the current values (updated in place)

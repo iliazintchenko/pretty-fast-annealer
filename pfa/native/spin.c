@@ -40,6 +40,85 @@ static inline void tail_pass(const double *Ji, double *phi, const float *s, cons
 #include "common.c"
 #include SPIN_PASS   // flip_pass()
 
+// A byte per coupling for the cold move. With at most 2^11 spins and |h| <= 2^19,
+// |h + J s| <= 2^19 + 128 * 2^11 fits in the top 21 bits of a signed word.
+// Require four neighbours per spin so that there is nothing to eliminate.
+int pfa_spin_pack(const double *J, const double *h, int n, int8_t *out) {
+    if (n < 64 || n > 2048) return 0;
+    for (int i = 0; i < n; i++) {
+        if (!(h[i] >= -524288 && h[i] <= 524288) || h[i] != (int)h[i]) return 0;
+        int degree = 0;
+        for (int j = 0; j < n; j++) {
+            double v = J[i * n + j];
+            if (!(v >= -128 && v <= 127) || v != (int)v) return 0;
+            out[i * n + j] = (int8_t)v;
+            degree += v != 0;
+        }
+        if (degree < 4) return 0;
+    }
+    return 1;
+}
+
+// The single pass that updates the gains also selects the next flip. A key's high bits hold
+// -dE/2, its low bits a random rank. Scramble the ranks at every flip to break ties. The four
+// vectors fit in 32 KiB for n <= 2048. Tabu tenures carry across calls on the same trajectory.
+// best starts the trajectory on the first call and receives the slice's lowest state on every call.
+PINNED double pfa_spin_cold(const int8_t *J, const double *h, int n, int *work, float *best, double *energy,
+                            long flips, uint64_t seed, double low, int start) {
+    const int R = 2048, mask = R - 1, tenure = n >= 100 ? n / 100 : 1;
+    int *s = work, *key = s + n, *until = key + n, *index = until + n;
+    if (start) {
+        for (int i = 0; i < n; i++) { s[i] = (int)best[i]; index[i] = i; until[i] = 0; }
+        rng_shuffle(&seed, index, n);
+        *energy = 0;
+        for (int k = 0; k < n; k++) {
+            int i = index[k], p = (int)h[i];
+            for (int j = 0; j < n; j++) p += J[i * n + j] * s[j];
+            *energy += 0.5 * s[i] * (p + h[i]);
+            key[i] = R * s[i] * p + k;
+        }
+    }
+    double E = *energy, lowest = E;
+    if (E < low) low = E;
+    int i = 0, si = 0, at_best = 1;
+    int t = 0;
+    for (; t < flips; t++) {
+        if (cpu_deadline && !(t & 31) && cpu_expired()) break;
+        const int8_t *row = J + i * n;
+        // A tabu move is allowed only if its gain beats this gap, whatever its rank.
+        double gap = (E - low) / 2;
+        int cutoff = gap >= INT_MAX / R ? INT_MAX : (int)gap * R + mask;
+        // Flip the sign bit so that zero ranks below every allowed move.
+        unsigned pick = 0, offset = (1u << 31) | rng_below(&seed, R);
+        for (int j = 0; j < n; j++) {
+            int v = key[j] - (2 * R * si) * s[j] * row[j];
+            key[j] = v;
+            unsigned allowed = (until[j] <= t) | (v > cutoff);
+            unsigned score = (v ^ offset) & -allowed;
+            if (score > pick) pick = score;
+        }
+        i = index[(pick ^ offset) & mask];
+        int rank = key[i] & mask, gain = key[i] - rank;
+        if (at_best && gain <= 0) {   // leaving the lowest, skip copies during a descent
+            for (int j = 0; j < n; j++) best[j] = s[j];
+            at_best = 0;
+        }
+        E -= 2 * (gain / R);
+        if (E < low) low = E;
+        if (E < lowest) { lowest = E; at_best = 1; }
+        si = s[i]; s[i] = -si;
+        key[i] = rank - gain;
+        until[i] = t + tenure + 2 + rng_below(&seed, 10);
+    }
+    for (int j = 0; j < n; j++) {   // apply the last flip and rebase the release times
+        key[j] -= (2 * R * si) * s[j] * J[i * n + j];
+        until[j] = until[j] > t ? until[j] - t : 0;
+        if (at_best) best[j] = s[j];
+    }
+    *energy = E;
+    return lowest;
+}
+
 // pen[j]: the shift c_j currently applied to phi[j] (0 when j is not tabu); last[j]: step of j's last flip;
 // recent[t % tenure]: the spin flipped at step t.
 // A negative tenure -c: each flip's tenure is drawn, c + 1 + rand(10) flips (as in Glover, Lu and Hao 2010). The
