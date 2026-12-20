@@ -463,7 +463,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
     if not able[np.arange(n), workers].all():
         raise RuntimeError("an activity given a worker without its skill")
     for w in range(W):
-        on = np.flatnonzero(workers == w)
+        on = np.flatnonzero((workers == w) & (d > 0))   # an activity of no duration occupies no time
         o = on[np.argsort(starts[on], kind="stable")]
         if (starts[o][1:] < starts[o][:-1] + d[o][:-1]).any():
             raise RuntimeError(f"worker {w} runs two activities at once")
