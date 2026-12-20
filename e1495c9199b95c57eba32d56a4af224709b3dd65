@@ -1,0 +1,1 @@
+Correction to the message: the entry points are pmedian() and locate() (p-median and K-median), run() counts (maximum diversity), dom() (dominating set), setcover() (unit cost) and pcenter(); there are no kmedian(), maxdiv() or domset() functions.
