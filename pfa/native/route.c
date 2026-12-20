@@ -1058,7 +1058,11 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
     if (md && (long)ncity * ncity <= (1L << 22)) {   // depots: the distances over the customers and copies, each read once
         // from the coordinates (the same doubles as tour_dist's on every lookup)
         S->Dmd = malloc(sizeof(double) * ncity * ncity);
-        for (int i = 0; i < ncity; i++) for (int j = 0; j < ncity; j++) S->Dmd[(long)i * ncity + j] = tour_dist(xs, ys, round_mode, i, j);
+        for (int i = 0; i < ncity; i++) {
+            // A search can open just before its deadline. Fall back to coordinates for an unfinished table.
+            if (!(i & 31) && cpu_expired()) { free(S->Dmd); S->Dmd = NULL; break; }
+            for (int j = 0; j < ncity; j++) S->Dmd[(long)i * ncity + j] = tour_dist(xs, ys, round_mode, i, j);
+        }
         S->Dm = S->Dmd; S->dn = ncity;
     }
     S->ang = md || arcs ? NULL : malloc(sizeof(int) * (nc + 1));

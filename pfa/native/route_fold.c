@@ -496,6 +496,50 @@ static void route_elim(int nc, int m, const double *x, const double *y, int roun
     free(nx); free(pv); free(head); free(rt); free(placed); gf_free(&A);
 }
 
+// Keep a block of vehicles from one parent and the rest from the other.
+// Each route retains its depot. As in PIX, reinsert missing customers at
+// their cheapest penalised position, including starts and unused vehicles.
+static void route_mix(LS *S, const int *a, const int *b, int *t, uint64_t *rng, unsigned char *taken, double lam, double mu) {
+    const int m = S->m, nc = S->nc, start = rng_mod(rng, m), count = 1 + rng_mod(rng, m / 2);
+    ls_reset(S, lam, mu);
+    memset(taken, 0, nc);
+    for (int pass = 0; pass < 2; pass++) {
+        const int *p = pass ? b : a;
+        int first = 0;
+        while (p[first] < nc) first++;
+        for (int i = 0, r = 0; i < nc + m; i++) {
+            const int c = p[(first + i) % (nc + m)];
+            if (c >= nc) { r = c - nc; continue; }
+            if (taken[c] || ((r + m - start) % m < count) == pass) continue;
+            Route *R = &S->R[r];
+            ls_room(R, R->len + 1);
+            R->seq[R->len++] = c + 1; taken[c] = 1;
+        }
+    }
+    for (int r = 0; r < m; r++) ls_update(S, r);
+    int left = 0;
+    for (int c = 0; c < nc; c++) if (!taken[c]) t[left++] = c + 1;
+    while (left) {
+        const int i = rng_mod(rng, left), c = t[i];
+        t[i] = t[--left];
+        int br = 0, pos = 0;
+        double best = INFINITY;
+        for (int r = 0; r < m; r++) {
+            const Route *R = &S->R[r];
+            Ins3 ins;
+            ls_ins3(S, c, R, &ins);
+            double g = ins.c[0] + ls_pen(S, R->load + S->dem[c]) - ls_pen(S, R->load);
+            if (S->vof) g += ls_ot(S, R->du + ins.c[0] + S->vs[c]) - ls_ot(S, R->du);
+            if (g < best) { best = g; br = r; pos = ins.p[0] + 1; }
+        }
+        ls_insert(&S->R[br], pos, &c, 1); ls_update(S, br);
+    }
+    for (int r = 0, j = 0; r < m; r++) {
+        t[j++] = nc + r;
+        for (int i = 0; i < S->R[r].len; i++) t[j++] = S->R[r].seq[i] - 1;
+    }
+}
+
 // `restarts` restarts of the loop. nn: nc x K candidate customers (0-based); dist: the (nc + 1)^2 distance matrix with
 // the depot first, or NULL. The pool's P members: pool (P x n), plen (INFINITY where empty) and cnt (2 P) persist across
 // calls. Returns the restarts after which the best changed.
@@ -577,10 +621,12 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         }
 #undef PICK
         const int crossed = !elim && j2 >= 0 && r % 4 != 3;
-        const int rx = crossed && srex > 0 && (srex >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < srex);
+        const int mix = crossed && md && !S.rq && !S.tw && m > 1 && filled == PT && r % 2 == 0;
+        const int rx = mix || (crossed && srex > 0 && (srex >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < srex));
         const int el = elim && j >= 0;
         if (el) { if (j2 >= 0 && j2 < PT && PCOST(j2) < PCOST(j)) j = j2; j2 = -1; }   // the better parent, alone
         if (el) route_elim(nc, m, x, y, round_mode, dist, PMEM(j), t, &rng, tw, mu, demand, Q, lam);
+        else if (mix) route_mix(&S, PMEM(j), PMEM(j2), t, &rng, taken, lam, mu);
         else if (rx) route_srex(nc, m, x, y, round_mode, dist, PMEM(j), PMEM(j2), t, &rng, tw, mu);
         else if (crossed && !tw && !md && !arcs && filled == PT) {
             // Once the pool is full, preserve sectors by crossing two sweeps at the same circular cut.
@@ -635,6 +681,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             offer(P, nc, m, pool, plen, t, len, cnt);
             if (filled)   // the group fold of the result with every member, group by group, no descent: a child below both is offered as it is
                 for (int i = 0; i < PT; i++) if (plen[i] < INFINITY) {
+                    if (md && !(i & 3) && cpu_expired()) break;
                     int tk, gr; const double pl = plen[i];
                     double c = route_gfold_(nc, m, x, y, round_mode, dist, pool + (long)i * n, t, child, &tk, &gr, arcs, 0.0, cdep, NULL, S.Dmd, S.dn);
                     if (tk && c < fmin(pl, len) - 1e-9) { used[i] = 1; offer(P, nc, m, pool, plen, child, c, cnt); }

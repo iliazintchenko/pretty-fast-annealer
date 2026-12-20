@@ -97,3 +97,17 @@ A._lib.pfa_route_ls(4, 2, ptr(x), ptr(y), 0, ptr(dem), 6, ctypes.c_double(1000),
                     ctypes.byref(L), ctypes.byref(X), ctypes.byref(M), None, None, None, ptr(tw),
                     ctypes.c_double(1), ctypes.byref(W), None, 1)
 assert L.value == 64 and X.value == W.value == 0 and set(t[1:3]) == {0, 3} and set(t[4:]) == {1, 2}, t
+
+# The selected cluster swaps customers between the outer depots. Both
+# vehicles of the middle depot are reserved by the routes outside it.
+points = np.column_stack(([0, 100, 10, 1, 2, 8, 9, 98, 99, 101, 102], np.zeros(11)))
+dem = np.array([0] * 3 + [1] * 8)
+srv = dem * 2.
+fleet = np.array([1, 2, 1])
+problem = A._Depots(points, dem, 2, 3, fleet, 22, srv)
+problem.pool[:12] = [8, 2, 3, 11, 0, 1, 9, 4, 5, 10, 6, 7]
+problem.plen[0] = 44
+work = problem.region(np.random.default_rng(11), 20)
+assert 0 < work <= 20 and sorted(problem.pool[:12]) == list(range(12))
+D = np.linalg.norm(points[:, None] - points[None], axis=2)
+assert check(problem.best_routes(), D, dem, srv, 2, 3, fleet, 22) == problem.plen[0] == 16

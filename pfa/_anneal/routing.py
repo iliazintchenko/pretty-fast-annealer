@@ -900,7 +900,7 @@ def _route_moves(problem, restarts, region=False, fixed=False):
     falls; where routes are priced above any length (pdptw()), route elimination leads while its removals pay
     (loop.c's lead: the pay test as a lead phase; route()'s ILS kick applies the same test at a fixed interval). A pull of restarts, or of the search counted as restarts, is at most what is left of the budget (_Move rest)."""
     tw, cum = problem.tw is not None, getattr(problem, "cum", False)   # cum: route()'s moves but the region's
-    md = problem.cdep is not None   # depots or types: no region move (one depot's angles), no route elimination
+    md = problem.cdep is not None   # depots or types use neither single-depot sectors nor route elimination
     pull = lambda left: _within(restarts, left)
     out = _pool_out(problem)
     if region and ROUTE_REGION and not cum and getattr(problem, "long", False) \
@@ -918,10 +918,13 @@ def _route_moves(problem, restarts, region=False, fixed=False):
         and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
     cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > 5
     priced = md and problem.nc <= ROUTE_MD_ILS
+    clusters = md and region and ROUTE_REGION and big and problem.region_move
     book = [0, 0]   # priced: the restarts made and their descents' tests
     if (region and ROUTE_REGION and big and not md or cils) and not getattr(problem, "long", False):
         def restart(elim=False):
             def go(energy, state, rng, left):
+                if clusters and problem.adapt[0] >= 0.75 and np.isfinite(problem.plen).any():
+                    return out(energy, state, problem.region(rng, left))
                 r = pull(left)
                 t0 = _lib.pfa_route_tries()
                 problem.loop(r, rng, elim=True) if elim else problem.loop(r, rng)
@@ -1349,7 +1352,7 @@ class _Routes:
                                                                 int(self.cdep is not None)))
         ipar = self.par.copy(); ipar[0] = ROUTE_ILS_TARGET
         if self.cdep is not None and self.nc <= ROUTE_MD_ILS:
-            ipar[0] = self.par[0]   # the restarts' target because the penalties are shared
+            ipar[0] = self.par[0]   # match the restarts' feasibility target
         P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
         _lib.pfa_route_deadline(self.cpu_end)
         _lib.pfa_route_adapt(None if self.adapt is None else self.adapt.ctypes.data)
@@ -1456,10 +1459,12 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     the descent prices a customer moved to a route of another depot with that depot as the route's ends (tails are
     exchanged only between routes of one depot); Split serves each route from the depot that costs it least, with a
     free vehicle there; the loop, pool, penalties and group fold are route()'s, the fold keeping each route's depot,
-    and route()'s iterated local search (ROUTE_CILS) runs on these routes beside the restarts, in its adaptive mode
+    and, once the pool fills, a block of vehicles can pass to a child with its routes intact. Missing customers
+    go to their cheapest penalised positions. The iterated local search (ROUTE_CILS) runs in its adaptive mode
     (AILS-II's ruins, recreate and acceptance, as route()'s without windows; an import); up to ROUTE_MD_ILS
     customers its turn is priced at its real cost (_route_moves), the loop's split follows its shares (carry) and it
-    steers the shared penalties to the restarts' target. The descent prices excess duration as vehicle overtime
+    targets the same feasible share, with separate penalties. On large enough problems the last quarter's
+    restarts reoptimise neighbouring routes with the remaining fleet. The descent prices excess duration as vehicle overtime
     on one trip, including service in every SWAP* comparison. num_steps is the budget in restarts; cpu_limit > 0 also ends
     the run after that many seconds of process CPU, its setup included, read at slice ends and inside each restart and
     iteration of the local search. Returns (depot, customers) per route, indices into points.
@@ -1521,6 +1526,7 @@ class _Depots(_Routes):
         self.cnt = np.zeros(2 * self.P, dtype=np.int32)
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, 0.0, 0, 0], dtype=np.float64)
         self.st = np.array([self.lam, 0.0, 0.0]) if self.tw is None else np.array([self.lam, 0.0, 0.0, 1.0, 0.0])
+        self.restart_st = self.st.copy()   # only offspring steer the penalties for Split and repair
         PI = max(PI, 1)
         self.ipool, self.ilen, self.iex = np.zeros(PI * (nc + m), dtype=np.int32), np.full(PI, np.inf), np.zeros(PI)
         if self.tw is not None:
@@ -1529,7 +1535,7 @@ class _Depots(_Routes):
     def loop(self, restarts, rng, elim=False):
         return _lib.pfa_route_loop(self.nc, self.m, self.x, self.y, 0, self.demand, self.Q, self.lam, self.K, self.nn,
                                    restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, None,
-                                   ROUTE_REPAIR, None, self.par, self.st, self.ipool, self.ilen, self.iex,
+                                   ROUTE_REPAIR, None, self.par, self.restart_st, self.ipool, self.ilen, self.iex,
                                    None if self.tw is None else self.tw.ctypes.data, None if self.itw is None else self.itw.ctypes.data,
                                    self.cdep.ctypes.data, self.k, None)
 
@@ -1545,6 +1551,55 @@ class _Depots(_Routes):
             else:
                 cur.append(int(c) + self.k)
         return routes
+
+    def region(self, rng, left):
+        """Reoptimise whole routes near a sampled midpoint. Spare vehicles
+        can join from any depot. The fixed routes reserve their original vehicles."""
+        routes = self.best_routes()
+        xy = np.column_stack((self.x, self.y))
+        centres = np.array([xy[np.array(r) - self.k].mean(0) for d, r in routes])
+        # Sampling midpoints favours groups that can span multiple depots.
+        centre = centres[rng.integers(len(routes), size=2)].mean(0)
+        rank = np.argsort(((centres - centre) ** 2).sum(1))
+        size = min(ROUTE_REGION, self.nc // 2)
+        fleet = np.bincount(self.cdep)
+        start = np.cumsum(fleet) - fleet
+        fixed, cust, total = [], [], 0.0
+        for i in rank:
+            d, r = routes[i]
+            if len(cust) < size:
+                cp = self.nc + start[d]
+                customers = [c - self.k for c in r]
+                cust.extend(customers)
+                total += np.linalg.norm(np.diff(xy[[cp] + customers + [cp]], axis=0), axis=1).sum()
+            else:
+                fixed.append((d, r))
+        if not fixed or len(cust) < 3:
+            self.loop(1, rng)
+            return 1
+        free = fleet - np.bincount([d for d, r in fixed], minlength=self.k)
+        dep = np.flatnonzero(free)
+        cities = np.concatenate((self.nc + start[dep], cust))
+        steps = _within(ROUTE_REGION_STEPS, left * self.nc / len(cust))
+        sub = _Depots(xy[cities], self.demand[cities], self.Q, len(dep), free[dep],
+                      None if self.tw is None else self.tw[0, 1], None if self.tw is None else self.tw[cities + 1, 2])
+        # A fresh population can change the assignments of several routes at once.
+        sub.region_move = False
+        result = _run(routes=sub.nc, cost=sub, num_steps=steps, seed=rng)
+        sub._close()
+        delta = sub.plen.min() - total
+        if delta < -1e-9:
+            new = [(dep[d], [cust[c - sub.k] + self.k for c in r]) for d, r in result]
+            tour = []
+            for d, r in fixed + new:
+                tour.append(self.nc + start[d])
+                tour.extend(c - self.k for c in r)
+                start[d] += 1
+            tour.extend(sorted(set(range(self.nc, self.nc + self.m)).difference(tour)))
+            b = self.plen.argmin()
+            self.pool.reshape(self.P, -1)[b] = tour
+            self.plen[b] += delta
+        return max(1, int(round(steps * len(cust) / self.nc)))
 
 
 @_clocked
@@ -1580,6 +1635,7 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int = 1000,
 class _Fleet(_Depots):
     """hfvrp()'s problem: _Depots's with one depot place, the copies grouped by vehicle type (cdep), per copy its
     capacity and fixed cost (set in the kernel for each loop call); the kernel's Q the largest capacity."""
+    region_move = False   # slots represent vehicle types, not depots
 
     def __init__(self, points, demands, fleet, restarts=None):
         points = np.ascontiguousarray(points, dtype=np.float64)
