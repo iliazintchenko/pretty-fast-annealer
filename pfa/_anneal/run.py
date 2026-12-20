@@ -306,10 +306,21 @@ def run(
         elif not np.all((start == 1) | (start == -1)):
             raise ValueError("start must hold +1 or -1 for each spin")
     if counts is not None:
-        fields = np.zeros((n, q)) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
         from .counts import _run_swap
-        return _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
-                         t0 + cpu_limit if cpu_limit else 0.0)
+        # Validate in the caller's coordinates, then build every workspace on the values that can occur.
+        held = None
+        if not counts.all():
+            held = np.flatnonzero(counts)
+            counts = counts[held]
+            table = table[np.ix_(held, held)]
+            if fields is not None:
+                fields = np.asarray(fields)[:, held]
+            if start is not None:
+                start = np.searchsorted(held, start)
+        fields = np.zeros((n, len(counts))) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
+        x = _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
+                      t0 + cpu_limit if cpu_limit else 0.0)
+        return x if held is None else held[x]
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
     until = t0 + cpu_limit if cpu_limit else 0.0
     with _walks_until(until):
