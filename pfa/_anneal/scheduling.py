@@ -399,8 +399,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     With at least 200 schedules per population member, a final search from the best list joins left-
     and right-justified schedules at a random time, propagating precedence and compulsory resource use.
     Some activities outside the join can move a few time units. With at least 200 schedules per
-    activity left for repair, it searches wider windows. A failed placement rules out that start
-    and tightens the remaining windows before the next decision. On equal makespans the search
+    activity left for repair, it searches wider windows. When the average resource workload in
+    periods exceeds the target by over a quarter, some of these joins push an activity outside
+    both its justified starts. A failed placement rules out that start and tightens the
+    remaining windows before the next decision. On equal makespans the search
     favours schedules with slack spread over many activities.
     For larger projects or resource profiles it reschedules blocks in time windows or packs them by
     resource use (Goncharov's GANS).

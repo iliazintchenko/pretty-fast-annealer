@@ -563,7 +563,7 @@ static int pj_pack(PjGA *g, const int *start, int size, int *list) {
 // overload. Even adding the largest request to a feasible profile cannot carry.
 #define PJ_OVER UINT64_C(0x8080808080808080)
 #define PJ_MOBILE 60
-typedef struct { int span, release, radius, nodes; } PjWindow;
+typedef struct { int span, release, radius, nodes, displace; } PjWindow;
 typedef struct {
     uint64_t empty, req[256], *use;
     struct { int t, a; } *trail;
@@ -662,8 +662,8 @@ static int pj_place(PjP *p, PjRepair *r, int *lo) {
 // decisions to compensate for the extra freedom.
 static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo, int *list) {
     PjP *p = &g->p; int n = p->n, *hi = lo + n, end = s[n - 1], first = p->dur[0];
-    int cut = end > first && !pj_below(p, 3), t = first + pj_below(p, end - first + 1 - cut);
     PjWindow w = r->window;
+    int cut = end > first && !pj_below(p, w.displace ? 4 : 3), t = first + pj_below(p, end - first + 1 - cut);
     int width = pj_below(p, 1 + (w.span < n ? w.span : n) * (p->H / n)), out = pj_below(p, w.release);
     int radius = 1 + pj_below(p, w.radius), mobile = pj_below(p, PJ_MOBILE + 15) - 15, top = end - cut;
     r->m = r->added = 0; r->nodes = w.nodes + (mobile > 0 ? mobile : 0);
@@ -687,6 +687,22 @@ static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo
         }
         r->jobs[r->m++] = a;
         r->priority[a] = (10 + r->weight[a]) * (3 + pj_below(p, 10));
+    }
+    // On a plateau the two halves can simply reassemble the old packing.
+    // Push one activity past both its justified starts to force a different fit.
+    if (w.displace && !cut && r->m && pj_below(p, 4)) {
+        int pivot = -1, seen = 0;
+        p->work += r->m;
+        for (int j = 0; j < r->m; j++) {
+            int a = r->jobs[j], d = p->dur[a];
+            if (d && s[a] + d > t - width && s[a] - t < width && !pj_below(p, ++seen)) pivot = a;
+        }
+        if (pivot >= 0) {
+            int a = pivot, step = 1 + pj_below(p, p->dur[a]);
+            int l = s[a] < right[a] ? s[a] : right[a], h = s[a] > right[a] ? s[a] : right[a];
+            if (hi[a] - h >= step && (l - step < lo[a] || pj_below(p, 2))) lo[a] = h + step;
+            else if (l - step >= lo[a]) hi[a] = l - step;
+        }
     }
     // Close the initial windows in topological order, then seed the profile.
     for (int j = 0; j < r->m; j++) {
@@ -725,19 +741,26 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
     if (compact) {
         r.use = malloc(best * sizeof(*r.use));
         r.trail = malloc(p->H * sizeof(*r.trail));   // each activity adds at most its duration along a branch
-        // A longer search can spend more attempts on difficult joins. Small
-        // projects can afford deeper branching as each pass scans fewer jobs.
-        r.window = count < 200L * n ? (PjWindow){3, 18, 8, 96} :
-                   n <= 64 ? (PjWindow){6, 28, 18, 1024} : (PjWindow){4, 22, 11, 192};
-        bounds = malloc((r.window.nodes + PJ_MOBILE) * 2 * n * sizeof(int));
+        double load = 0;
         for (int k = 0; k < K; k++) {
+            long area = 0;
             r.empty |= (uint64_t)(127 - p->cap[k]) << (8 * k);
             for (int a = 0; a < n; a++) {
                 int v = p->req[a * K + k];
                 r.req[a] |= (uint64_t)v << (8 * k);
                 r.weight[a] += 100 * v / p->cap[k];
+                area += (long)v * p->dur[a];
             }
+            load += (double)area / p->cap[k];
         }
+        // With enough attempts, force moves when the average work per unit
+        // of capacity exceeds the time bound by a quarter. Smaller projects
+        // can afford more decisions because propagation scans fewer jobs.
+        if (count < 200L * n) r.window = (PjWindow){3, 18, 8, 96, 0};
+        else if (target > 0 && load > 1.25 * K * target)
+            r.window = n <= 64 ? (PjWindow){6, 28, 18, 6400, 1} : (PjWindow){4, 22, 12, 304, 1};
+        else r.window = n <= 64 ? (PjWindow){6, 28, 18, 1024, 0} : (PjWindow){4, 22, 11, 192, 0};
+        bounds = malloc((r.window.nodes + PJ_MOBILE) * 2 * n * sizeof(int));
     } else {
         g->weight = calloc(n, sizeof(double));
         for (int k = 0; k < K; k++) {   // price each unit by the resource's total work per unit of capacity
