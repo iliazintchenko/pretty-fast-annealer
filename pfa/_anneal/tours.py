@@ -524,7 +524,10 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     n = len(C)
     if C.ndim != 2 or C.shape != (n, n) or n < 4 or W.shape != (n, 2):
         raise ValueError("matrix must be n x n with n at least 4, windows n x 2")
-    if (C[~np.eye(n, dtype=bool)] < 0).any():
+    if C.diagonal().any():   # no self arcs, even in the scale used for time warp
+        C = C.copy()
+        np.fill_diagonal(C, 0.0)
+    if (C < 0).any():
         raise ValueError("the matrix must not be negative")
     tw = np.ascontiguousarray(np.column_stack([W, np.zeros(n)]).ravel())
     Cf = C.ravel()
@@ -537,7 +540,12 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     def ils(t, kicks, rng):   # rank every tour meeting all windows ahead of any late one across pulls too
         _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, int(rng.integers(1, 2**63)),
                            t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
-        return res[0] + big * res[1] + (big if res[1] > 0.0 else 0.0)
+        length, warp = map(float, res)
+        late = warp > 0.0
+        score = length + big * warp + big if late else length
+        # Nonnegative doubles sort by their unsigned bits. Keep feasibility above those bits
+        # so even an overflowing penalty cannot tie a feasible tour. The loop counts falls.
+        return (int(late) << 64) + int(np.float64(score).view(np.uint64))
 
     def walk(rng, best):   # from city 0: the best's next city (when given), or one of the three unplaced that can start soonest
         nxt = None
