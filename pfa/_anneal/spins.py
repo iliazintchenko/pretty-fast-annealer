@@ -622,12 +622,18 @@ def _presolve(couplings, fields):
                 h[u] += -a if h[v] > 0 else a
         elif len(nb) == 2:
             (u, a), (w, b) = nb
-            # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
-            # floats is compensated from Python 3.12, and the result must not depend on the version
-            pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
-            h[u] += (((pp + pm) - mp) - mm) / 4
-            h[w] += (((pp - pm) + mp) - mm) / 4
-            c = adj[u].get(w, 0.0) + (((pp - pm) - mp) + mm) / 4
+            if h[v] == 0.0:
+                # No fields. (|a - b| - |a + b|) / 2 can lose the entire smaller coupling.
+                m = min(abs(a), abs(b))
+                induced = -m if (a > 0) == (b > 0) else m
+            else:
+                # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
+                # floats is compensated from Python 3.12, and the result must not depend on the version
+                pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
+                h[u] += (((pp + pm) - mp) - mm) / 4
+                h[w] += (((pp - pm) + mp) - mm) / 4
+                induced = (((pp - pm) - mp) + mm) / 4
+            c = adj[u].get(w, 0.0) + induced
             if c == 0.0:
                 adj[u].pop(w, None)
                 adj[w].pop(u, None)
