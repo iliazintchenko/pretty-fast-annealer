@@ -496,8 +496,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     BINARY_LPTREE of the run while its last point came in the first half of its time (given no point, half that), at
     most BINARY_LPTREE_CAP (its root's LP at most BINARY_LPTREE, on packing structure at most the cap and the tree then
     at least as long again; unsolved by then, the walk takes the run); exhausted,
-    it ends the run (books "path" "lptree", the bound the optimum when the costs are integers), else BINARY_RENS of what
-    it leaves goes to RENS, below its point (given none, under the tree's patience; the integers integral at the root
+    it ends the run (books "path" "lptree", the bound the optimum for integer costs unless a cutoff can lose a unit),
+    else BINARY_RENS of what it leaves goes to RENS, below its point (given none, under the tree's patience; the integers integral at the root
     LP's point fixed with propagation, the presolved program searched under them, then under half of them each time it
     is searched through;
     HiGHS's, an import; books "rens": nodes, its point's cost or None), then the walk follows and the better point is kept
@@ -586,9 +586,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 books.update(path="aggregate", work=0)
         x = post(x)
         problem.check(x)
-        whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
-        if whole:
-            cost = sum(int(a) * int(v) for a, v in zip(prices, x))
+        if problem.integer_objective:
+            cost = problem.integer_cost(x, prices)
         elif np.max(np.abs(prices * x)) >= 2**53 / len(x):
             from fractions import Fraction
             cost = float(sum(Fraction(a) * Fraction(v) for a, v in zip(prices.tolist(), x.tolist())))
@@ -616,8 +615,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if par is False:
             return None, None, None
         if np.all(problem.cost == np.floor(problem.cost)):
-            # Only binary columns have nonzero prices. Preserve the low bits in the returned cost too.
-            return sum(map(int, problem.cost[par != 0])), par, None
+            return problem.integer_cost(par), par, None
         return float(problem.cost @ par), par, None
     if expired():
         return late_setup()
@@ -627,14 +625,14 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         parts = [problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)]
         if expired():
             return late_setup()
-        cost, x = setpartition(parts, np.rint(problem.cost * scale).astype(np.int64), columns=problem.n,
-                               num_steps=int(num_steps), seed=seed, cpu_limit=cpu_limit, books=b)
+        scaled = np.rint(problem.cost * scale).astype(np.int64)
+        _, x = setpartition(parts, scaled, columns=problem.n, num_steps=int(num_steps), seed=seed, cpu_limit=cpu_limit, books=b)
         if books is not None:
             books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
         if x is None:
             return None, None, None
         problem.check(x)
-        return (cost if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
+        return (problem.integer_cost(x, scaled) if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
     covers = problem.cover()
     if covers is not None:
         x, rows = covers
@@ -654,8 +652,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 return None, None, None
             x[free] = y
         problem.check(x)
-        cost = problem.cost @ x
-        return int(cost), x, None
+        return problem.integer_cost(x), x, None
     ind = problem.independent()
     if ind is not None:   # an independent set: the complement of a least vertex cover of the conflict graph, by cover()
         w, on, e = ind
@@ -671,8 +668,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if books is not None:
             books.update(path="independent", work=int(b.get("spent", 0)))   # cover()'s counted work; none when its reductions settle it
         problem.check(x)
-        cost = problem.cost @ x
-        return (int(cost) if w == np.floor(w) else float(cost)), x, None
+        return (problem.integer_cost(x) if w == np.floor(w) else float(problem.cost @ x)), x, None
     if expired():
         return late_setup()
     tree = None
@@ -688,6 +684,11 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 return None, None, None
             return (*tree, None if not done else tree[0] if isinstance(tree[0], int) else tree[0] - BINARY_TREE_DELTA)
         num_steps = max(1, num_steps - work)
+
+    def lp_result(cost, x, info, *_):
+        # Exhaustion only certifies an integer cost if the cutoffs retained unit precision.
+        return cost, x, cost if isinstance(cost, int) and not info.get("wide") else None
+
     share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
         and not problem.scope and problem.Q is None and problem.m > 0 and not expired() else 0.0
     pr = None
@@ -705,10 +706,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         pr = problem.lptree(unit, unit, now + span, span, seed, extend=extend)
         if books is not None:
             books.update(lproot=pr[2])
-        if pr[2]["exhausted"]:   # its point optimal, or none exists
+        if pr[2]["exhausted"]:
             if books is not None:
                 books.update(path="lptree", work=int(pr[3]))
-            return pr[0], pr[1], pr[0] if isinstance(pr[0], int) else None
+            return lp_result(*pr)
         num_steps = max(1, int(num_steps - pr[3] / BINARY_LPTREE_UNIT))
         share = share if pr[4] is not None else 0.0
     lp = None
@@ -725,10 +726,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             num_steps = max(1, int(num_steps - lp[3] / BINARY_LPTREE_UNIT))
         if books is not None:
             books.update(lptree=lp[2])
-        if lp[2]["exhausted"]:   # its point optimal, or none exists
+        if lp[2]["exhausted"]:
             if books is not None:
                 books.update(path="lptree", work=int(lp[3]))
-            return lp[0], lp[1], lp[0] if isinstance(lp[0], int) else None
+            return lp_result(*lp)
         if lp[4] is not None and int(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT) >= 1 and not expired():
             now = time.process_time() if end else 0.0
             left = end - now
@@ -1134,6 +1135,26 @@ class _Binary:
         self.packing = bool(self.binary and self.Q is None and self.m and np.all(ks == 0) and np.all(kv > 0) and np.all(cost <= 0))
 
     @functools.cached_property
+    def integer_objective(self):
+        return bool(self.qwhole and np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
+
+    def integer_cost(self, x, prices=None):
+        """Price the original terms, including any integer residuals restored before aggregation."""
+        c = self.cost if prices is None else prices
+        if self.binary:
+            value = sum(map(int, c[x != 0]))
+        else:
+            value = sum(int(a) * int(v) for a, v in zip(c, x) if a)
+        if self.Q is not None:
+            # The sparse product is exact when every partial sum fits in the significand.
+            if np.abs(self.Q.data).sum() < 2**53:
+                value += int(x @ (self.Q @ x))
+            else:
+                on = x != 0
+                value += sum(map(int, self.Q[on][:, on].data))
+        return value
+
+    @functools.cached_property
     def quad(self):
         """Symmetric off-diagonal couplings and their statistics, shared read-only by all lanes of a run."""
         if self.Q is None:
@@ -1251,7 +1272,7 @@ class _Binary:
             return None, None, info
         x = best.astype(np.int64)
         self.check(x)
-        return int(self.cost @ x), x, info
+        return self.integer_cost(x), x, info
 
     def independent(self):
         """independent set: every variable 0-1, no Q, every row x_u + x_v <= 1 (or its negation), every cost one negative
@@ -1338,7 +1359,7 @@ class _Binary:
         x = np.rint(x).astype(np.int64)
         self.check(x, tree=True)
         if whole:
-            cost = sum(map(int, self.cost[x != 0]))
+            cost = self.integer_cost(x)
         elif np.max(np.abs(self.cost)) >= 1e-6 * 2**52 / self.n**2:   # summation error can exceed the tolerance
             from fractions import Fraction
             cost = float(sum(map(Fraction, self.cost[x != 0])))
@@ -1410,10 +1431,10 @@ class _Binary:
         bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
         implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
-        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
+        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted", "wide" if unit precision is unsafe, "nodes", "pivots",
         "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
         rb, rc, rv, rlo, rup = self.merged()
-        whole = bool(np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
+        whole = self.integer_objective
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
         x0 = None if start is None else np.ascontiguousarray(start[1], dtype=np.float64)
@@ -1427,14 +1448,16 @@ class _Binary:
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
                            end, spat, int(cuts), int(rens), seed, x, xlp, out, int(BINARY_FLIPS > 0 and self.binary and not self.packing),
                            None if extend is None else extend.ctypes.data)
-        books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
+        books = dict(exhausted=st >= 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
+        if st == 3:
+            books["wide"] = True
         xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
             return None, None, books, out[4], xlp, dlp
         x = np.where(self.cont, x, np.rint(x))
         self.check(x)
-        cost = float(self.cost @ x)
-        return (int(cost) if whole else cost), (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
+        cost = self.integer_cost(x) if whole else float(self.cost @ x)
+        return cost, (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
 
     def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
@@ -1536,10 +1559,8 @@ class _Binary:
         cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
         if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
             raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
-        if self.cont.any():
-            return best, np.where(self.cont, x, np.rint(x)), bound, info
-        whole = self.qwhole and np.all(self.cost == np.floor(self.cost))
-        return (int(best) if whole else best), np.rint(x).astype(np.int64), bound, info
+        x = np.where(self.cont, x, np.rint(x)) if self.cont.any() else np.rint(x).astype(np.int64)
+        return (self.integer_cost(x) if self.integer_objective else best), x, bound, info
 
     def check(self, x, *, tree=False):
         """every bound and every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""

@@ -2148,7 +2148,8 @@ static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, doub
 // of packing structure (no row's lower side, no negative coefficient, every variable a 0-1 integer, no cost above 0)
 // reduced costs fix integers (mt_rcf): the root LP's in the root's bounds whenever the best improves, a node's for its
 // plunge; its root's LP is not cut at the patience, and a root that ends past it counts as a point then.
-// Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 1 a point found below the given best, 0 none;
+// Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 3 exhausted without unit precision,
+// 1 a point found below the given best, 0 none;
 // out[1..): nodes, pivots, the root's value (-inf when not solved), counted work, the counted work at the last point,
 // the cuts kept. xlp (when given, 2n): the root LP's point, then its reduced costs.
 #define MT_CUTTIME 0.1
@@ -2331,11 +2332,22 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;
     if (first < T->best) { out[0] = first; out[5] = (double)first_work; found = 1; done = 0; }
     else if (!isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
+    // Repricing the winner cannot recover branches pruned by a rounded cutoff.
+    // A root solved without branching only used its own effective box.
+    int exhausted = 2;
+    if (done && delta > 0.5 && isfinite(out[0])) {
+        double magnitude = 0;
+        for (int j = 0; j < n; j++) if (cost[j] != 0) {
+            double bound = T->nodes == 1 ? fmax(fabs(L->lb[j]), fabs(L->ub[j])) : fmax(fabs(lo[j]), fabs(up[j]));
+            magnitude += fabs(cost[j]) * bound;
+        }
+        if (magnitude >= 0x1p53) exhausted = 3;
+    }
     free(path); mt_del(T);
     free(glo); free(gup); free(rdj); free(rnb);
     free(cj); free(cx); free(cs); free(S.head); free(S.pos); free(S.st); free(S.xb); free(S.dj); free(S.dse);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
-    return done ? 2 : found;
+    return done ? exhausted : found;
 }
 
 // pfa_mipt's program presolved (mp_presolve), run (mt_run) and its points carried back. With rens no proof follows:
@@ -2393,7 +2405,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                                   spat > 0 ? spat - 2 * el : 0, rounds, 0, seed, x2, NULL, o, flips, NULL);
                 out[1] += o[1]; out[2] += o[2]; out[4] += o[4];
                 if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
-                if (s3 != 2 || k == 0) break;
+                if (s3 < 2 || k == 0) break;
             }
             if (saved < out[0]) { out[0] = saved; out[5] = when; st = 1; memcpy(x2, x, sizeof(double) * n2); }
             else if (st) memcpy(x2, x02, sizeof(double) * n2);
