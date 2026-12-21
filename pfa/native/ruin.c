@@ -52,9 +52,15 @@ static inline void ruin_strings(int seed, const int *nn, int K, int left, int li
     }
 }
 
-static void ruin_shuffle(int *a, int n, uint64_t *rng) {
-    for (int i = n - 1; i > 0; i--) { int j = rng_mod(rng, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; }
+// Permute a uniformly positioned string, or the whole batch without a start draw.
+// Rebuild visits changed items in the resulting order.
+static inline Ruin ruin_block(int *a, int n, int width, uint64_t *rng, int (*draw)(uint64_t *, int)) {
+    int k = width && width < n ? width : n;
+    if (width) a += draw(rng, n - k + 1);
+    for (int i = k - 1; i > 0; i--) { int j = draw(rng, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; }
+    return (Ruin){a, k};
 }
+static void ruin_shuffle(int *a, int n, uint64_t *rng) { ruin_block(a, n, 0, rng, rng_mod); }
 
 // Select a prefix by increasing key. Swap out each winner for partial selection
 // or shift the intervening items to preserve tie order. Keys follow the items.

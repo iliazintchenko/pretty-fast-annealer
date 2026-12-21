@@ -16,13 +16,13 @@
 typedef struct {
     Perm P;                  // first: a Perm * is an Ocm *
     int nfix, R, block, win;   // win > 0: a move scans at most win positions each way
-    int qh, ql;              // the first descent's queue (head, length) while it lasts
+    RedQueue queue;          // retained between slices of the initial descent
     long cut;                // > 0: a scan of the move stops once its change exceeds the best by this much
     const int *st, *adj;     // the neighbours of x: adj[st[x] .. st[x + 1]), ascending
     const long *w;           // the vertices' weights
     const int *cx;           // when given, cx[x n + v] = c(x, v) for every pair (small n)
     long *fen;               // a Fenwick tree over the fixed side (the cost)
-    int *where, *queue, *inq;
+    int *where;
 } Ocm;
 
 // crossings with x before v (*xv) and v before x (*vx), unweighted; refused at the walk's end, both 0 and nothing read
@@ -67,8 +67,8 @@ static inline void ocm_pair(Ocm *O, int x, int v, long *xv, long *vx) {
 
 static int ocm_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
     Ocm *O = (Ocm *)P;
-    long c0 = 0, c = 0, bc = 0, xv, vx;
-    int bp = 0;
+    long c0 = 0, c = 0, xv, vx;
+    Choice best = {0};
     for (int j = 0; j < k; j++) {
         int v = seq[j];
         ocm_pair(O, x, v, &xv, &vx);
@@ -76,10 +76,10 @@ static int ocm_pos(Perm *P, const int *seq, int k, int x, long base, long *val) 
         long wv = O->w[x] * O->w[v];
         c0 += wv * xv;
         c += wv * (vx - xv);
-        if (c < bc) { bc = c; bp = j + 1; }
+        choice_rank(&best, j + 1, 0, c);
     }
-    *val = base + c0 + bc;
-    return bp;
+    *val = base + c0 + best.key;
+    return best.value;
 }
 
 static long ocm_out(Perm *P, const int *seq, int k, int at, long base) {
@@ -99,32 +99,22 @@ static long ocm_out(Perm *P, const int *seq, int k, int at, long base) {
 // included)
 static long ocm_move(Perm *P, const int *seq, int at, int *to) {
     Ocm *O = (Ocm *)P;
-    int n = P->n, x = seq[at], bq = at, nt = 1;
-    long c = 0, bc = 0, xv, vx;
-    int hi = O->win > 0 && at + O->win < n - 1 ? at + O->win : n - 1, lo = O->win > 0 && at - O->win > 0 ? at - O->win : 0;
-    for (int q = at + 1; q <= hi; q++) {
-        int v = seq[q];
-        ocm_pair(O, x, v, &xv, &vx);
-        if (P->capped) return 0;
-        if (xv == 0 && vx > 0) break;
-        c += O->w[x] * O->w[v] * (vx - xv);
-        if (O->cut && c > bc + O->cut) break;
-        if (c < bc) { bc = c; bq = q; nt = 1; }
-        else if (c == bc && rng_below(&P->rng, ++nt) == 0) bq = q;
+    int x = seq[at], win = O->win > 0 ? O->win : P->n;
+    Choice best = {.value = at, .ties = 1};
+    for (int d = 1; d >= -1; d -= 2) {
+        long c = 0, before, after;
+        int n = d > 0 ? P->n - at - 1 : at;
+        for (int i = 1; i <= n && i <= win; i++) {
+            int q = at + d * i, v = seq[q];
+            ocm_pair(O, x, v, d > 0 ? &before : &after, d > 0 ? &after : &before);
+            if (P->capped) return 0;
+            if (!before && after) break;
+            c += O->w[x] * O->w[v] * (after - before);
+            if (!choice_step(&best, q, 0, c, O->cut, &P->rng)) break;
+        }
     }
-    c = 0;
-    for (int q = at - 1; q >= lo; q--) {
-        int v = seq[q];
-        ocm_pair(O, x, v, &xv, &vx);
-        if (P->capped) return 0;
-        if (vx == 0 && xv > 0) break;
-        c += O->w[x] * O->w[v] * (xv - vx);
-        if (O->cut && c > bc + O->cut) break;
-        if (c < bc) { bc = c; bq = q; nt = 1; }
-        else if (c == bc && rng_below(&P->rng, ++nt) == 0) bq = q;
-    }
-    *to = bq;
-    return bc;
+    *to = best.value;
+    return best.key;
 }
 
 // weighted crossings of seq[0 .. k): for each edge, the weight of the earlier vertices' edges above its fixed end
@@ -135,7 +125,7 @@ static long ocm_cost(Perm *P, const int *seq, int k) {
     memset(f, 0, sizeof(long) * (N + 1));
     for (int i = 0; i < k; i++) {
         int x = seq[i];
-        long wx = O->w[x];
+        long wx = O->w ? O->w[x] : 1;
         if (!perm_fits(P, 2L * (O->st[x + 1] - O->st[x]) * 17)) return 0;
         for (int e = O->st[x]; e < O->st[x + 1]; e++) {
             long le = 0;
@@ -151,39 +141,28 @@ static long ocm_cost(Perm *P, const int *seq, int k) {
     return c;
 }
 
-static void ocm_push(Ocm *O, int *head, int *len, int x) {
-    if (O->inq[x]) return;
-    O->inq[x] = 1;
-    O->queue[(*head + *len) % O->P.n] = x;
-    (*len)++;
-}
-
 // the descent from the queue until it empties, the work reaches until, or a move is refused at the walk's end (its item
 // back at the queue's head): an item that moves lower goes back in, with the items it passed over (their pair with it
 // turned) and its old and new neighbours in the order
-static void ocm_descend(Ocm *O, int *seq, long *c, int *qh, int *ql, long until) {
-    int n = O->P.n, *where = O->where, head = *qh, len = *ql;
-    while (len && O->P.work < until) {
-        int x = O->queue[head];
-        head = (head + 1) % n; len--;
-        O->inq[x] = 0;
-        int at = where[x], to;
+static void ocm_descend(Ocm *O, int *seq, long *c, long until) {
+    int n = O->P.n, *where = O->where;
+    RedQueue *q = &O->queue;
+    while (q->items.len && O->P.work < until) {
+        int x = q->items.a[q->head], at = where[x], to;
         long dl = ocm_move(&O->P, seq, at, &to);
-        if (O->P.capped) { head = (head + n - 1) % n; O->queue[head] = x; O->inq[x] = 1; len++; break; }
+        if (O->P.capped) break;
+        q->head = (q->head + 1) % n; q->items.len--; q->queued[x] = 0;
         if (to == at) continue;
-        if (to > at) memmove(seq + at, seq + at + 1, sizeof(int) * (to - at));
-        else memmove(seq + to + 1, seq + to, sizeof(int) * (at - to));
-        seq[to] = x;
-        *c += dl;
         int lo = at < to ? at : to, hi = at < to ? to : at;
+        perm_block(seq, lo, hi, at < to ? 1 : 2);
+        *c += dl;
         for (int j = lo; j <= hi; j++) where[seq[j]] = j;
         if (dl == 0) continue;   // a move across a plateau: nothing queued
-        ocm_push(O, &head, &len, x);
-        for (int j = lo; j <= hi; j++) ocm_push(O, &head, &len, seq[j]);
+        red_push(q, x);
+        for (int j = lo; j <= hi; j++) red_push(q, seq[j]);
         int nb[4] = {at - 1, at, to - 1, to + 1};
-        for (int r = 0; r < 4; r++) if (nb[r] >= 0 && nb[r] < n && seq[nb[r]] != x) ocm_push(O, &head, &len, seq[nb[r]]);
+        for (int r = 0; r < 4; r++) if (nb[r] >= 0 && nb[r] < n) red_push(q, seq[nb[r]]);
     }
-    *qh = head; *ql = len;
 }
 
 // cx[x n + v] = c(x, v) for every pair of the n vertices
@@ -207,7 +186,7 @@ void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w,
     P->pos = ocm_pos; P->out = ocm_out; P->cost = ocm_cost; P->move = ocm_move;
     O->nfix = nfix; O->st = st; O->adj = adj; O->w = w; O->cx = cx; O->block = block; O->win = win; O->R = R < 1 ? 1 : R;
     O->fen = malloc(sizeof(long) * (nfix + 1));
-    O->where = malloc(sizeof(int) * n); O->queue = malloc(sizeof(int) * n); O->inq = calloc(n, sizeof(int));
+    O->where = malloc(sizeof(int) * n); O->queue = red_queue(n, RED_FIFO);
     memcpy(P->cur, order, sizeof(int) * n);
     long xv, vx;
     P->T = 0;   // perm_accept at temperature 0: a result not above the current
@@ -225,8 +204,7 @@ void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w,
     long s = ocm_cost(P, P->cur, n);
     for (int j = 0; j < n; j++) { O->where[P->cur[j]] = j; P->ord[j] = P->cur[j]; }
     rng_shuffle(&P->rng, P->ord, n);
-    O->qh = O->ql = 0;
-    for (int j = 0; j < n; j++) ocm_push(O, &O->qh, &O->ql, P->ord[j]);
+    for (int j = 0; j < n; j++) red_push(&O->queue, P->ord[j]);
     P->cc = P->bc = s;   // the descent over every item runs in the first slices
     memcpy(P->best, P->cur, sizeof(int) * n);
     return O;
@@ -235,7 +213,7 @@ void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w,
 void pfa_ocm_free(void *h) {
     Ocm *O = h;
     perm_release(&O->P);
-    free(O->fen); free(O->where); free(O->queue); free(O->inq);
+    free(O->fen); free(O->where); free(O->queue.items.a); free(O->queue.queued);
     free(h);
 }
 
@@ -253,18 +231,53 @@ long pfa_ocm_best(void *h, int *out) {
     return P->bc;
 }
 
-// kicks (d items each moved at most R positions, priced on the way), the descent from the queue, the acceptance; no
+// Only internal pairs can change when a contiguous string is permuted.
+static long ocm_internal(Ocm *O, const int *a, int n) {
+    long sum = 0, xv, vx;
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+        ocm_pair(O, a[i], a[j], &xv, &vx);
+        sum += O->w[a[i]] * O->w[a[j]] * xv;
+    }
+    return sum;
+}
+
+static int ocm_relocate(void *model, int i, int offset) {
+    PermBuild *b = model;
+    Ocm *O = (Ocm *)b->P;
+    int j = i + offset - O->R, *t = b->seq, x = t[i];
+    j = j < 0 ? 0 : j >= b->k ? b->k - 1 : j;
+    if (j == i) return RUIN_SKIP;
+    int lo = i < j ? i : j, hi = i < j ? j : i;
+    for (int q = lo; q <= hi; q++) if (q != i) {
+        long xv, vx;
+        ocm_pair(O, x, t[q], &xv, &vx);
+        *b->cost += O->w[x] * O->w[t[q]] * (i < j ? vx - xv : xv - vx);
+    }
+    perm_block(t, lo, hi, i < j ? 1 : 2);
+    return x;
+}
+
+static int ocm_wake(void *model, int x, int site) {
+    Ocm *O = model;
+    int at = O->where[x], *t = O->P.tmp;
+    red_push(&O->queue, x);
+    if (at) red_push(&O->queue, t[at - 1]);
+    if (at + 1 < O->P.n) red_push(&O->queue, t[at + 1]);
+    return 1;
+}
+
+// kicks (shuffled block or d relocations), the descent from the queue, the acceptance; no
 // step past the run's end (common.c's cap): a kick refused before its descent is dropped, one refused in it accepted as
 // it stands
 long pfa_ocm_slice(void *h, long left) {
     Ocm *O = h;
     Perm *P = &O->P;
     int n = P->n, *t = P->tmp, *where = O->where;
-    long until = P->work + (left > 0 ? left : 1), xv, vx;
+    long until = P->work + (left > 0 ? left : 1);
     perm_open(P);
-    if (O->ql) {   // the first descent, resumed
+    if (O->queue.items.len) {   // the first descent, resumed
         for (int j = 0; j < n; j++) where[P->cur[j]] = j;
-        ocm_descend(O, P->cur, &P->cc, &O->qh, &O->ql, until);
+        ocm_descend(O, P->cur, &P->cc, until);
         P->bc = P->cc;
         memcpy(P->best, P->cur, sizeof(int) * n);
         perm_shut(P);
@@ -273,44 +286,19 @@ long pfa_ocm_slice(void *h, long left) {
     while (P->work < until && !P->capped) {
         memcpy(t, P->cur, sizeof(int) * n);
         long s = P->cc;
-        int head = 0, len = 0, kd = 0;
-        if (O->block > 1) {   // a block of consecutive items shuffled, priced by its pairs
-            int L = O->block < n ? O->block : n, i1 = rng_below(&P->rng, n - L + 1);
-            for (int a = i1; a < i1 + L; a++)
-                for (int b = a + 1; b < i1 + L; b++) { ocm_pair(O, t[a], t[b], &xv, &vx); s -= O->w[t[a]] * O->w[t[b]] * xv; }
-            rng_shuffle(&P->rng, t + i1, L);
-            for (int a = i1; a < i1 + L; a++) {
-                for (int b = a + 1; b < i1 + L; b++) { ocm_pair(O, t[a], t[b], &xv, &vx); s += O->w[t[a]] * O->w[t[b]] * xv; }
-                P->rem[kd++] = t[a];
-            }
-        }
-        for (int r = 0; r < (O->block > 1 ? 0 : P->d); r++) {
-            int i = rng_below(&P->rng, n), j = i + (int)rng_below(&P->rng, 2 * O->R + 1) - O->R;
-            if (j < 0) j = 0;
-            if (j > n - 1) j = n - 1;
-            if (j == i) continue;
-            int x = t[i];
-            if (j > i) {
-                for (int q = i + 1; q <= j; q++) { ocm_pair(O, x, t[q], &xv, &vx); s += O->w[x] * O->w[t[q]] * (vx - xv); }
-                memmove(t + i, t + i + 1, sizeof(int) * (j - i));
-            } else {
-                for (int q = j; q < i; q++) { ocm_pair(O, x, t[q], &xv, &vx); s += O->w[x] * O->w[t[q]] * (xv - vx); }
-                memmove(t + j + 1, t + j, sizeof(int) * (i - j));
-            }
-            t[j] = x;
-            P->rem[kd++] = x;
-        }
+        Ruin b;
+        if (O->block > 1) {
+            b = ruin_block(t, n, O->block, &P->rng, rng_below);
+            s -= ocm_internal(O, P->cur + (b.item - t), b.n);
+            s += ocm_internal(O, b.item, b.n);
+        } else b = ruin_draw((Ruin){P->rem}, P->d, n, 2 * O->R + 1, &P->rng,
+                             &(PermBuild){P, t, n, &s}, ocm_relocate);
         if (P->capped || !perm_fits(P, n / 8 + 1)) break;
         for (int j = 0; j < n; j++) where[t[j]] = j;
         P->work += n / 8 + 1;
-        for (int r = 0; r < kd; r++) {   // the kicked items and their neighbours
-            int x = P->rem[r], at = where[x];
-            ocm_push(O, &head, &len, x);
-            if (at > 0) ocm_push(O, &head, &len, t[at - 1]);
-            if (at + 1 < n) ocm_push(O, &head, &len, t[at + 1]);
-        }
-        ocm_descend(O, t, &s, &head, &len, LONG_MAX);
-        for (int r = 0; P->capped && r < len; r++) O->inq[O->queue[(head + r) % n]] = 0;   // the queue dropped
+        ruin_rebuild(b, O, ocm_wake, NULL);
+        ocm_descend(O, t, &s, LONG_MAX);
+        if (P->capped) { memset(O->queue.queued, 0, n); O->queue.items.len = 0; }
         P->kicks++;
         perm_accept(P, s);
     }
@@ -331,19 +319,8 @@ int pfa_ocm_take(void *h, const int *x, long s) { return perm_take(&((Ocm *)h)->
 
 // the crossings of an order of n vertices (unit weights), by a Fenwick tree over the nfix fixed vertices
 long pfa_ocm_count(int n, int nfix, const int *st, const int *adj, const int *order) {
-    long *f = calloc(nfix + 1, sizeof(long)), tot = 0, c = 0;
-    for (int i = 0; i < n; i++) {
-        int x = order[i];
-        for (int e = st[x]; e < st[x + 1]; e++) {
-            long le = 0;
-            for (int p = adj[e] + 1; p > 0; p -= p & -p) le += f[p];
-            c += tot - le;
-        }
-        for (int e = st[x]; e < st[x + 1]; e++) {
-            for (int p = adj[e] + 1; p <= nfix; p += p & -p) f[p]++;
-            tot++;
-        }
-    }
-    free(f);
+    Ocm O = {.P.end = LONG_MAX, .nfix = nfix, .st = st, .adj = adj, .fen = malloc((nfix + 1L) * sizeof(long))};
+    long c = ocm_cost(&O.P, order, n);
+    free(O.fen);
     return c;
 }

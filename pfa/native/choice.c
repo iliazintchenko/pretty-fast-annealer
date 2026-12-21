@@ -13,10 +13,19 @@ typedef struct {
 } Choice;
 #define CHOICE_EMPTY ((Choice){.value = -1, .cost = INFINITY, .key = LONG_MAX})
 
+// A signed scan may end the current direction once its price has risen too far.
+// The two directions can share one minimum and one reservoir, including the origin.
+static inline int choice_step(Choice *c, int value, int detail, long key, long cut, uint64_t *rng) {
+    if (cut && c->value >= 0 && key > c->key && (unsigned long)key - (unsigned long)c->key > (unsigned long)cut) return 0;
+    if (c->left && c->left[value] <= 0) return 1;
+    if (c->value < 0 || key < c->key) { c->key = key; c->ties = 1; }
+    else if (!rng || key != c->key || rng_below(rng, ++c->ties)) return 1;
+    c->value = value; c->detail = detail;
+    return 1;
+}
+
 static inline void choice_rank(Choice *c, int value, int detail, long key) {
-    if ((c->value < 0 || key < c->key) && (!c->left || c->left[value] > 0)) {
-        c->key = key; c->value = value; c->detail = detail;
-    }
+    choice_step(c, value, detail, key, 0, NULL);
 }
 
 // Stable minimum by price then integral key. A draw on ties changes the selected
