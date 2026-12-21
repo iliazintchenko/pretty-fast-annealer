@@ -3,14 +3,13 @@
 // a room and period; a course's unavailable periods) hold in every state, a lecture that cannot be placed stays
 // unassigned at a large weight (the partial form). The soft penalty is the room capacity (students over the seats),
 // 5 per working day below a course's minimum, 2 per lecture of a curriculum with no neighbour of it in its day, and
-// 1 per room of a course beyond its first. Placing and lifting a lecture update every count and the penalty, so a move
-// is applied, priced by the energy it leaves and undone when refused. The walk anneals over the move of one lecture to
+// 1 per room of a course beyond its first. Placing and lifting a lecture update the counts and penalty.
+// The walk anneals over the move of one lecture to
 // a (period, room), a swap where that place is taken, and the Kempe chain between two periods (the lectures of both
 // periods linked by conflicts swap periods, each into its old room when free, else the free room that costs least);
-// insert-and-eject places the unassigned. A timed walk's move is directed (cb-ctt's kick with its swap, an import): the
-// drawn period has at most one lecture in conflict with the moved one, which it swaps with, else the room is drawn
-// among those of enough seats. When course and curriculum sets fit in words, the timed walk can also move two
-// neighbouring lectures together, with their rooms. Each annealing cycle after the first starts from the walk's best; the fold
+// insert-and-eject places the unassigned. The timed walk prices whole exchanges before releasing the rooms.
+// It can also move two neighbouring lectures together, with their rooms.
+// Each annealing cycle after the first starts from the walk's best; the fold
 // starts it instead from that best with the other timetable's places for a drawn half of the courses on which the two
 // differ. The walk, its cycles and the Kempe chain's swap are timetabling.c's. pfa_tt_*().
 #include <stdlib.h>
@@ -25,21 +24,26 @@ typedef struct {
     int C, R, D, H, P, L, Q, T;          // courses, rooms, days, periods a day, periods, lectures, curricula, teachers
     const int *teacher, *nlec, *mwd, *stud, *cap;
     int *cq_off, *cq;                    // curricula of each course
-    unsigned char *avail, *conf;         // C x P available; C x C conflicting (same course, teacher or curriculum)
-    int *lc;                             // course of each lecture
+    unsigned char *avail;                // C x P available
+    int *lc, *first;                     // course of each lecture and lecture offsets
     int *lp, *lr;                        // period and room of each lecture, -1 unassigned
     int *occ;                            // P x R: the lecture there or -1
-    int *tp, *qp, *cd, *cr, *cdays, *crooms;   // T x P, Q x P, C x D, C x R counts; days and rooms of each course
+    int *tp, *qp;                        // T x P, Q x P: unique lecture plus one, zero when free
+    int *cd, *cr, *cdays, *crooms;       // C x D, C x R counts; days and rooms of each course
     long soft;
-    int directed;                        // the move's target: a period of at most one conflict, its holder's room
     int *adq_off, *adq;                  // each course's rooms of enough seats (all rooms when none has one)
-    uint64_t *present, *busy;            // courses and curricula present in each period
-    uint64_t *clash, *member;            // conflicting courses and curricula of each course
-    int *at;                             // C x P: lecture of a present course
     int paired;                          // link the room's occupant as well, to keep each lecture in its room
+    long timed_move;                     // covers the second chain and room exchanges
 } TT;
 
 static inline long tt_energy(const TT *S) { return S->soft + TT_W * S->c.nun; }
+
+// Isolations added by occupying p. During a relocation the other slot is vacant.
+static inline int tt_isolated(const int *q, int p, int s, int H, int other) {
+    int a = s && p - 1 != other && q[p - 1], b = s + 1 < H && p + 1 != other && q[p + 1];
+    return (!a && !b) - (a && (s == 1 || p - 2 == other || !q[p - 2]))
+                      - (b && (s == H - 2 || p + 2 == other || !q[p + 2]));
+}
 
 // the soft penalty a lecture of c adds at (p, r) when placed now
 static long tt_ins(const TT *S, int c, int p, int r) {
@@ -49,10 +53,7 @@ static long tt_ins(const TT *S, int c, int p, int r) {
     if (S->cr[c * S->R + r] == 0 && S->crooms[c] >= 1) d += 1;
     for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) {
         const int *q = S->qp + (long)S->cq[k] * S->P;
-        int a = s > 0 && q[p - 1], b = s < S->H - 1 && q[p + 1];
-        if (!a && !b) d += 2;
-        if (a && !(s > 1 && q[p - 2])) d -= 2;
-        if (b && !(s < S->H - 2 && q[p + 2])) d -= 2;
+        d += 2 * tt_isolated(q, p, s, S->H, -1);
     }
     return d;
 }
@@ -68,8 +69,8 @@ static void tt_put(void *h, int l, int p, int r) {
     int c = S->lc[l];
     S->soft += tt_ins(S, c, p, r);
     S->lp[l] = p; S->lr[l] = r; S->occ[p * S->R + r] = l;
-    S->tp[S->teacher[c] * S->P + p]++;
-    for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) S->qp[(long)S->cq[k] * S->P + p]++;
+    S->tp[S->teacher[c] * S->P + p] = l + 1;
+    for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) S->qp[(long)S->cq[k] * S->P + p] = l + 1;
     if (S->cd[c * S->D + p / S->H]++ == 0) S->cdays[c]++;
     if (S->cr[c * S->R + r]++ == 0) S->crooms[c]++;
     tc_unlist(&S->c, l);
@@ -80,8 +81,8 @@ static void tt_lift(void *h, int l) {
     TT *S = h;
     int c = S->lc[l], p = S->lp[l], r = S->lr[l];
     S->occ[p * S->R + r] = -1;
-    S->tp[S->teacher[c] * S->P + p]--;
-    for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) S->qp[(long)S->cq[k] * S->P + p]--;
+    S->tp[S->teacher[c] * S->P + p] = 0;
+    for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) S->qp[(long)S->cq[k] * S->P + p] = 0;
     if (--S->cd[c * S->D + p / S->H] == 0) S->cdays[c]--;
     if (--S->cr[c * S->R + r] == 0) S->crooms[c]--;
     S->lp[l] = -1; S->lr[l] = -1;
@@ -94,91 +95,77 @@ static void tt_keep(void *h) { TT *S = h; tc_keep(&S->c, S->c.nun == 0, tt_energ
 
 // the free room of period p that costs a lecture of c least (seats short, a new room for the course), from a random start
 static int tt_room(TT *S, int c, int p) {
-    int best = -1; long bd = 0;
+    Choice best = CHOICE_EMPTY;
     int r0 = rng_below(&S->c.rng, S->R);
     for (int k = 0; k < S->R; k++) {
         int r = (r0 + k) % S->R;
         if (S->occ[p * S->R + r] >= 0) continue;
         long d = (S->stud[c] > S->cap[r] ? S->stud[c] - S->cap[r] : 0) + (S->cr[c * S->R + r] == 0 && S->crooms[c] >= 1);
-        if (best < 0 || d < bd) { best = r; bd = d; }
+        choice_rank(&best, r, 0, d);
     }
     S->c.work += S->R;
-    return best;
+    return best.value;
 }
 
-// the place of least soft cost among the feasible ones for lecture l (unassigned); 0 when there is none
-static int tt_place(TT *S, int l) {
-    int c = S->lc[l], bp = -1, br = -1; long bd = 0;
-    for (int p = 0; p < S->P; p++)
-        for (int r = 0; r < S->R; r++) {
-            if (!tt_fits(S, c, p, r)) continue;
-            long d = tt_ins(S, c, p, r) * 64 + rng_below(&S->c.rng, 64);
-            if (bp < 0 || d < bd) { bp = p; br = r; bd = d; }
-        }
-    S->c.work += (long)S->P * S->R;
-    if (bp < 0) return 0;
-    tt_put(S, l, bp, br);
-    return 1;
-}
+static void tt_conflicts(void *h, int x, int p, int side);
 
-// insert-and-eject: an unassigned lecture into the place whose ejections (the occupant, the lectures of the period in
-// conflict with it) are fewest, (lecture, period) pairs ejected tabu for a while; `iters` rounds, none left or the
-// deadline (read every 64 rounds)
-static void tt_eject(void *h, long iters) {
+// First try a free place, then the fewest displacements outside tabu.
+static void tt_places(void *h, int l, int eject, Choice *best) {
     TT *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0 && ((it & 63) || !tc_late()) && tc_fits(&S->c, S->c.most_round); it++) {
-        int l = S->c.un[rng_below(&S->c.rng, S->c.nun)], c = S->lc[l];
-        if (tt_place(S, l)) continue;
-        int bp = -1, br = -1; long bd = 0;
-        for (int p = 0; p < S->P; p++) {
-            if (!S->avail[c * S->P + p] || S->c.tabu[(long)l * S->P + p] > S->c.moves) continue;
-            int nc = 0;
-            for (int r = 0; r < S->R; r++) { int o = S->occ[p * S->R + r]; if (o >= 0 && S->conf[c * S->C + S->lc[o]]) nc++; }
-            for (int r = 0; r < S->R; r++) {
-                int o = S->occ[p * S->R + r];
-                long d = (nc + (o >= 0 && !S->conf[c * S->C + S->lc[o]])) * 64L + rng_below(&S->c.rng, 64);
-                if (bp < 0 || d < bd) { bp = p; br = r; bd = d; }
-            }
-            S->c.work += 2 * S->R;
-        }
-        S->c.moves++;
-        if (bp < 0) continue;
-        for (int r = 0; r < S->R; r++) {
-            int o = S->occ[bp * S->R + r];
-            if (o >= 0 && (r == br || S->conf[c * S->C + S->lc[o]])) {
-                tt_lift(S, o);
-                S->c.tabu[(long)o * S->P + bp] = S->c.moves + 10 + rng_below(&S->c.rng, 10);
-            }
-        }
-        tt_put(S, l, bp, br);
-    }
-}
-
-// With a word each for courses and curricula, maintain period conflicts and price
-// a kick before applying it (cb-ctt). Each curriculum occurs at most once per period.
-static inline void tt_index(TT *S, int l, int p) {
     int c = S->lc[l];
-    S->present[p] ^= UINT64_C(1) << c;
-    S->busy[p] ^= S->member[c];
-    S->at[c * S->P + p] = l;
+    for (int p = 0; p < S->P; p++) {
+        if (eject) {
+            if (!S->avail[c * S->P + p] || S->c.tabu[(long)l * S->P + p] > S->c.moves) continue;
+            tt_conflicts(S, l, p, 0);
+        }
+        for (int r = 0; r < S->R; r++) {
+            int o = S->occ[p * S->R + r];
+            if (!eject && !tt_fits(S, c, p, r)) continue;
+            long d = eject ? S->c.na + (o >= 0 && !S->c.inA[o]) : tt_ins(S, c, p, r);
+            choice_rank(best, p, r, d * 64 + rng_below(&S->c.rng, 64));
+        }
+        if (eject) tc_unmark(&S->c);
+        S->c.work += S->R;
+    }
+    S->c.moves += eject;
 }
 
-static void tt_add(void *h, int l, int p, int r) { tt_put(h, l, p, r); tt_index(h, l, p); }
-static void tt_remove(void *h, int l) { TT *S = h; tt_index(S, l, S->lp[l]); tt_lift(S, l); }
+static void tt_clear(TT *S, int l, int p, int r, int tabu) {
+    tt_conflicts(S, l, p, 0);
+    int x = S->occ[p * S->R + r];
+    if (x >= 0) tc_mark(&S->c, x, 0);
+    for (int k = 0; k < S->c.na; k++) {
+        int o = S->c.A[k];
+        tt_lift(S, o);
+        if (tabu) S->c.tabu[(long)o * S->P + p] = S->c.moves + 10 + rng_below(&S->c.rng, 10);
+    }
+    tc_unmark(&S->c);
+}
 
-// Isolations added by curricula m at p. Omit their old slot when checking
-// the neighbours and their neighbours, including moves within the same day.
-static inline int tt_isolated(const TT *S, uint64_t m, int p, int other) {
-    int h = p % S->H;
-    uint64_t a = h && p - 1 != other ? S->busy[p - 1] & m : 0;
-    uint64_t b = h + 1 < S->H && p + 1 != other ? S->busy[p + 1] & m : 0;
-    return __builtin_popcountll(m & ~(a | b))
-         - __builtin_popcountll(h > 1 && p - 2 != other ? a & ~S->busy[p - 2] : a)
-         - __builtin_popcountll(h + 2 < S->H && p + 2 != other ? b & ~S->busy[p + 2] : b);
+static void tt_take(void *h, int l, Choice b) {
+    if (b.pass) tt_clear(h, l, b.value, b.detail, 1);
+    tt_put(h, l, b.value, b.detail);
+}
+
+static void tt_eject(void *h, long iters) {
+    Tc *W = h;
+    tc_repair(W, iters, W->most_round, NULL, 1, NULL, 0, 2, tt_places, tt_take);
+}
+
+// Each teacher and curriculum has at most one occupant. Count a lecture
+// blocking through several resources only once. A second rules out a swap.
+static inline int tt_block(const TT *S, int c, int p) {
+    int x = S->tp[S->teacher[c] * S->P + p];
+    for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) {
+        int y = S->qp[(long)S->cq[k] * S->P + p];
+        if (y && x && y != x) return -2;
+        if (y) x = y;
+    }
+    return x - 1;
 }
 
 // Cost of moving a lecture, excluding curricula shared with its swap partner.
-static inline long tt_delta(const TT *S, int c, int p, int r, int q, int s, uint64_t shared) {
+static inline long tt_delta(const TT *S, int c, int p, int r, int q, int s, int partner) {
     int R = S->R, D = S->D, a = p / S->H, b = q / S->H;
     long d = 0;
     if (r != s) {
@@ -190,84 +177,53 @@ static inline long tt_delta(const TT *S, int c, int p, int r, int q, int s, uint
         int lost = S->cd[c * D + a] == 1;
         if (S->cdays[c] - lost < S->mwd[c]) d += 5 * (lost - (S->cd[c * D + b] == 0));
     }
-    uint64_t m = S->member[c] & ~shared;
-    if (m && q != p) d += 2 * (tt_isolated(S, m, q, p) - tt_isolated(S, m, p, q));
+    if (p != q) for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) {
+        const int *row = S->qp + (long)S->cq[k] * S->P;
+        if (partner >= 0 && row[q] == partner + 1) continue;
+        d += 2 * (tt_isolated(row, q, q % S->H, S->H, p) - tt_isolated(row, p, p % S->H, S->H, q));
+    }
     return d;
 }
 
-// Price a directed swap before touching the timetable. The only possible
-// blocker in the target period must itself be the swap partner.
+// A work-limited walk draws a single room. In a timed walk a unique
+// blocker forces its room, else try keeping the room or sample adequate
+// rooms. Rank only complete exchanges.
+static int tt_prices(void *h, int l, int q) {
+    TcKick *k = h;
+    TT *S = (TT *)k->w;
+    int c = S->lc[l], p = S->lp[l], r = S->lr[l];
+    int fixed = S->c.clk1 > 0 ? -1 : rng_below(&S->c.rng, S->R);
+    if (!S->avail[c * S->P + q]) return RUIN_SKIP;
+    int x = p == q ? -1 : tt_block(S, c, q);
+    if (x == -2 || (x >= 0 && (p < 0 || S->lc[x] == c))) return RUIN_SKIP;
+    if (x >= 0) {
+        if (fixed >= 0 && fixed != S->lr[x]) return RUIN_SKIP;
+        fixed = S->lr[x];
+    } else if (fixed < 0 && r >= 0 && !rng_below(&S->c.rng, 5)) fixed = r;
+    int start = S->adq_off[c], n = S->adq_off[c + 1] - start;
+    for (int j = 0; j < (fixed >= 0 || n == 1 ? 1 : 2); j++) {
+        int s = fixed >= 0 ? fixed : S->adq[start + rng_below(&S->c.rng, n)];
+        int o = S->occ[q * S->R + s];
+        if (o == l || (p < 0 && o >= 0) || s == k->place.value) continue;
+        long d = 0;
+        if (o >= 0) {
+            int y = S->lc[o];
+            if (q != p) {
+                if (!S->avail[y * S->P + p]) continue;
+                int z = tt_block(S, y, p);
+                if (z != -1 && z != l) continue;
+            }
+            d = tt_delta(S, y, q, s, p, r, l);
+        }
+        d += p < 0 ? tt_ins(S, c, q, s) - TT_W : tt_delta(S, c, p, r, q, s, o);
+        choice_rank(&k->place, s, o, d);
+    }
+    return k->place.value < 0 ? RUIN_SKIP : l;
+}
+
 static void tt_direct(void *h) {
     TT *S = h;
-    int l = rng_below(&S->c.rng, S->L), c = S->lc[l], p = S->lp[l], r = S->lr[l];
-    int q = rng_below(&S->c.rng, S->P);
-    if (!S->avail[c * S->P + q]) return;
-    uint64_t block = p == q ? 0 : S->present[q] & S->clash[c];
-    if ((block & (block - 1)) || (block & (UINT64_C(1) << c))) return;
-    int s;
-    if (block) s = S->lr[S->at[__builtin_ctzll(block) * S->P + q]];
-    else if (rng_below(&S->c.rng, 5) == 0) s = r;   // try to keep the room even when swapping
-    else s = S->adq[S->adq_off[c] + rng_below(&S->c.rng, S->adq_off[c + 1] - S->adq_off[c])];
-    int x = S->occ[q * S->R + s];
-    if (x == l) return;
-    long d;
-    if (x < 0) d = tt_delta(S, c, p, r, q, s, 0);
-    else {
-        int y = S->lc[x];
-        if (!S->avail[y * S->P + p] || (p != q && (S->present[p] & S->clash[y] & ~(UINT64_C(1) << c)))) return;
-        d = tt_delta(S, c, p, r, q, s, S->member[y]) + tt_delta(S, y, q, s, p, r, S->member[c]);
-    }
-    if (!tc_accept(&S->c, d)) return;
-    tt_remove(S, l);
-    if (x >= 0) tt_remove(S, x);
-    tt_add(S, l, q, s);
-    if (x >= 0) tt_add(S, x, p, r);
-    S->c.accepted++;
-    tt_keep(S);
-}
-
-// one lecture to a drawn (period, room), swapped with the lecture there; an unassigned one placed where it fits
-static void tt_move(void *h) {
-    TT *S = h;
-    int l = rng_below(&S->c.rng, S->L), c = S->lc[l];
-    int p2 = rng_below(&S->c.rng, S->P), r2 = rng_below(&S->c.rng, S->R);
-    long e0 = tt_energy(S);
-    S->c.nlog = 0;
-    if (S->lp[l] < 0) {
-        if (!tt_fits(S, c, p2, r2)) return;
-        tc_put_log(&S->c, l, p2, r2);
-    } else {
-        if (S->directed) {   // p2 with one lecture in conflict: its room; with none: a room of enough seats
-            int nc = 0, rx = -1;
-            for (int r = 0; r < S->R && nc < 2; r++) {
-                int o = S->occ[p2 * S->R + r];
-                if (o >= 0 && o != l && S->conf[c * S->C + S->lc[o]]) { nc++; rx = r; }
-            }
-            S->c.work += S->R;
-            if (nc > 1) return;
-            r2 = nc ? rx : S->adq[S->adq_off[c] + rng_below(&S->c.rng, S->adq_off[c + 1] - S->adq_off[c])];
-        }
-        int p = S->lp[l], r = S->lr[l], o = S->occ[p2 * S->R + r2];
-        if (o == l || (o >= 0 && S->lc[o] == c)) return;
-        tc_lift_log(&S->c, l);
-        if (o >= 0) tc_lift_log(&S->c, o);
-        if (!tt_fits(S, c, p2, r2)) { tc_undo(&S->c); return; }
-        tc_put_log(&S->c, l, p2, r2);
-        if (o >= 0) {
-            if (!tt_fits(S, S->lc[o], p, r)) { tc_undo(&S->c); return; }
-            tc_put_log(&S->c, o, p, r);
-        }
-    }
-    if (tc_accept(&S->c, tt_energy(S) - e0)) { S->c.accepted++; tt_keep(S); }
-    else tc_undo(&S->c);
-}
-
-// the lectures of period p in conflict with x onto the chain's side
-static void tt_links(void *h, int x, int p, int side) {
-    TT *S = h;
-    int c = S->lc[x];
-    for (int r = 0; r < S->R; r++) { int o = S->occ[p * S->R + r]; if (o >= 0 && S->conf[c * S->C + S->lc[o]]) tc_mark(&S->c, o, side); }
-    S->c.work += S->R;
+    tc_kick(&S->c, S->P, tt_prices);
 }
 
 static void tt_conflicts(void *h, int x, int p, int side) {
@@ -276,29 +232,29 @@ static void tt_conflicts(void *h, int x, int p, int side) {
         int y = S->occ[p * S->R + S->lr[x]];
         if (y >= 0) tc_mark(&S->c, y, side);
     }
-    for (uint64_t m = S->present[p] & S->clash[S->lc[x]]; m; m &= m - 1) {
-        tc_mark(&S->c, S->at[__builtin_ctzll(m) * S->P + p], side);
-        S->c.work++;
+    int c = S->lc[x], t = S->tp[S->teacher[c] * S->P + p];
+    if (t) tc_mark(&S->c, t - 1, side);
+    for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) {
+        int y = S->qp[(long)S->cq[k] * S->P + p];
+        if (y) tc_mark(&S->c, y - 1, side);
     }
+    S->c.work += 1 + S->cq_off[c + 1] - S->cq_off[c];
 }
 
-// Exchange periods on one chain without pricing yet. The room links ensure
-// that all the destination rooms have been freed once both sides are lifted.
+static int tt_allowed(TT *S, int p, int q) {
+    for (int i = 0; i < S->c.na; i++) if (!S->avail[S->lc[S->c.A[i]] * S->P + q]) return 0;
+    for (int i = 0; i < S->c.nb; i++) if (!S->avail[S->lc[S->c.B[i]] * S->P + p]) return 0;
+    return 1;
+}
+
 static int tt_shift(TT *S, int l, int q) {
     Tc *W = &S->c;
-    int p = S->lp[l], start = W->nlog;
+    int p = S->lp[l];
     tc_mark(W, l, 0);
     tc_chain(W, p, q);
-    for (int i = 0; i < W->na; i++) tc_lift_log(W, W->A[i]);
-    for (int i = 0; i < W->nb; i++) tc_lift_log(W, W->B[i]);
+    int ok = tt_allowed(S, p, q) && tc_shift(W, p, q, 0);
     tc_unmark(W);
-    int end = W->nlog;
-    for (int i = start; i < end; i++) {
-        int x = W->ol[i], to = W->op[i] == p ? q : p;
-        if (!S->avail[S->lc[x] * S->P + to]) return 0;
-        tc_put_log(W, x, to, W->or_[i]);
-    }
-    return 1;
+    return ok;
 }
 
 static int tt_neighbour(TT *S, int p) {
@@ -311,27 +267,53 @@ static int tt_neighbour(TT *S, int p) {
 static void tt_pair(TT *S, int l, int q) {
     int p = S->lp[l], a = tt_neighbour(S, p), b = tt_neighbour(S, q);
     if (a == q || b == p || a == b) return;
-    uint64_t m = S->present[a] & S->clash[S->lc[l]];
-    if (!m) return;
-    int k = rng_below(&S->c.rng, __builtin_popcountll(m));
-    while (k--) m &= m - 1;
-    int x = S->at[__builtin_ctzll(m) * S->P + a];
+    tt_conflicts(S, l, a, 0);
+    if (!S->c.na) return;
+    int x = S->c.A[rng_below(&S->c.rng, S->c.na)];
+    tc_unmark(&S->c);
     if (!S->avail[S->lc[x] * S->P + b]) return;
     long e = S->soft;
     S->paired = 1;
     S->c.nlog = 0;
-    if (tt_shift(S, l, q) && tt_shift(S, x, b) && tc_accept(&S->c, S->soft - e)) {
-        S->c.accepted++;
-        tt_keep(S);
-    } else tc_undo(&S->c);
+    if (tt_shift(S, l, q) && tt_shift(S, x, b)) tc_offer(&S->c, S->soft - e);
+    else tc_undo(&S->c);
     S->paired = 0;
 }
 
 // x into period p: its old room r when free, else the free room that costs least
 static int tt_home(void *h, int x, int p, int r) {
     TT *S = h;
+    if (S->paired) return r;
     if (S->occ[p * S->R + r] >= 0) r = tt_room(S, S->lc[x], p);
     return r < 0 || !tt_fits(S, S->lc[x], p, r) ? -1 : r;
+}
+
+// Change rooms without splitting a course's lectures in the same room.
+// A displaced lecture brings its whole group to the other side of the chain.
+static void tt_room_group(TT *S, int l, int side) {
+    int c = S->lc[l];
+    for (int x = S->first[c]; x < S->first[c + 1]; x++)
+        if (S->lr[x] == S->lr[l]) tc_mark(&S->c, x, side);
+    S->c.work += S->nlec[c];
+}
+static void tt_room_links(void *h, int l, int r, int side) {
+    TT *S = h;
+    int x = S->occ[S->lp[l] * S->R + r];
+    if (x >= 0 && !(side ? S->c.inB : S->c.inA)[x]) tt_room_group(S, x, side);
+}
+static void tt_rooms(TT *S, int l) {
+    Tc *W = &S->c;
+    int c = S->lc[l], r = S->lr[l], s = S->lr[S->first[c] + rng_below(&W->rng, S->nlec[c])];
+    if (s < 0 || r == s) return;
+    W->links = tt_room_links;
+    tt_room_group(S, l, 0);
+    tc_chain(W, r, s);
+    long e = S->soft;
+    W->nlog = 0;
+    tc_shift(W, r, s, 1);
+    tc_offer(W, S->soft - e);
+    tc_unmark(W);
+    W->links = tt_conflicts;
 }
 
 // the Kempe chain of a drawn lecture between its period and another, swapped when every lecture may take its new
@@ -342,17 +324,17 @@ static void tt_kempe(void *h) {
     if (S->lp[l] < 0) return;
     int p1 = S->lp[l], p2 = rng_below(&S->c.rng, S->P - 1);
     if (p2 >= p1) p2++;
-    if (S->present) {
+    if (S->c.clk1 > 0) {
         int c = S->lc[l];
+        if (S->crooms[c] > 1 && !rng_below(&S->c.rng, 8)) { tt_rooms(S, l); return; }
         if (!S->avail[c * S->P + p2]) return;
-        if (S->H > 1 && rng_below(&S->c.rng, 2)) { tt_pair(S, l, p2); return; }
-        if ((S->present[p2] & (UINT64_C(1) << c)) && S->lr[l] == S->lr[S->at[c * S->P + p2]]) return;
+        if (S->H > 1 && !rng_below(&S->c.rng, 4)) { tt_pair(S, l, p2); return; }
+        int o = S->occ[p2 * S->R + S->lr[l]];
+        if (o >= 0 && S->lc[o] == c) return;
     }
     tc_mark(&S->c, l, 0);
     tc_chain(&S->c, p1, p2);
-    int na = S->c.na, nb = S->c.nb, R = S->R, ok = 1;
-    for (int i = 0; i < na && ok; i++) ok = S->avail[S->lc[S->c.A[i]] * S->P + p2];
-    for (int i = 0; i < nb && ok; i++) ok = S->avail[S->lc[S->c.B[i]] * S->P + p1];
+    int na = S->c.na, nb = S->c.nb, R = S->R, ok = tt_allowed(S, p1, p2);
     int n1 = 0, n2 = 0;
     for (int r = 0; r < R; r++) { n1 += S->occ[p1 * R + r] >= 0; n2 += S->occ[p2 * R + r] >= 0; }
     if (ok && n1 - na + nb <= R && n2 - nb + na <= R) tc_swap(&S->c, p1, p2);
@@ -383,20 +365,16 @@ static void tt_cross(void *h) {
         }
         if (diff && rng_below(&S->c.rng, 2)) cs[nc++] = c;
     }
-    int *first = malloc(sizeof(int) * (S->C + 1));
-    first[0] = 0;
-    for (int c = 0; c < S->C; c++) first[c + 1] = first[c] + S->nlec[c];
+    const int *first = S->first;
     for (int i = 0; i < nc; i++) for (int l = first[cs[i]]; l < first[cs[i] + 1]; l++) if (S->lp[l] >= 0) tt_lift(S, l);
     for (int i = 0; i < nc; i++)
         for (int l = first[cs[i]]; l < first[cs[i] + 1]; l++) {
             int p = P[l], r = R[l], c = S->lc[l];
             if (p < 0) continue;
-            int o = S->occ[p * S->R + r];
-            if (o >= 0) tt_lift(S, o);
-            for (int rr = 0; rr < S->R; rr++) { int x = S->occ[p * S->R + rr]; if (x >= 0 && S->conf[c * S->C + S->lc[x]]) tt_lift(S, x); }
+            tt_clear(S, l, p, r, 0);
             if (tt_fits(S, c, p, r)) tt_put(S, l, p, r);
         }
-    free(cs); free(first);
+    free(cs);
     S->c.work += S->L;
 }
 
@@ -412,7 +390,7 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     S->T = T; S->L = L;
     tc_init(&S->c, L, 1, seed, T0, T1, TR, kempe, cycle);
     S->c.put = tt_put; S->c.lift = tt_lift; S->c.keep = tt_keep; S->c.restore = tt_restore; S->c.cross = tt_cross;
-    S->c.eject = tt_eject; S->c.move = tt_move; S->c.move2 = tt_kempe; S->c.links = tt_links; S->c.search = tt_search;
+    S->c.eject = tt_eject; S->c.move = tt_direct; S->c.move2 = tt_kempe; S->c.links = tt_conflicts; S->c.search = tt_search;
     S->c.home = tt_home; S->c.book = tt_book;
     S->cq_off = calloc(C + 1, sizeof(int)); S->cq = malloc(sizeof(int) * (q_off[Q] + 1));
     for (int i = 0; i < q_off[Q]; i++) S->cq_off[q_courses[i] + 1]++;
@@ -421,10 +399,6 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     for (int q = 0; q < Q; q++) for (int i = q_off[q]; i < q_off[q + 1]; i++) { int c = q_courses[i]; S->cq[S->cq_off[c] + fill[c]++] = q; }
     free(fill);
     S->avail = malloc((long)C * P); memcpy(S->avail, avail, (long)C * P);
-    S->conf = calloc((long)C * C, 1);
-    for (int a = 0; a < C; a++) for (int b = 0; b < C; b++) S->conf[a * C + b] = a == b || teacher[a] == teacher[b];
-    for (int q = 0; q < Q; q++)
-        for (int i = q_off[q]; i < q_off[q + 1]; i++) for (int j = q_off[q]; j < q_off[q + 1]; j++) S->conf[q_courses[i] * C + q_courses[j]] = 1;
     S->adq_off = calloc(C + 1, sizeof(int)); S->adq = malloc(sizeof(int) * (long)C * R);
     for (int c = 0; c < C; c++) {
         int n = 0;
@@ -433,6 +407,8 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
         S->adq_off[c + 1] = S->adq_off[c] + n;
     }
     S->lc = malloc(sizeof(int) * L);
+    S->first = calloc(C + 1, sizeof(int));
+    for (int c = 0; c < C; c++) S->first[c + 1] = S->first[c] + nlec[c];
     for (int c = 0, l = 0; c < C; c++) for (int k = 0; k < nlec[c]; k++) S->lc[l++] = c;
     S->lp = malloc(sizeof(int) * L); S->lr = malloc(sizeof(int) * L);
     S->occ = malloc(sizeof(int) * P * R);
@@ -441,16 +417,18 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     S->cd = calloc((long)C * D, sizeof(int)); S->cr = calloc((long)C * R, sizeof(int));
     S->cdays = calloc(C, sizeof(int)); S->crooms = calloc(C, sizeof(int));
     tc_items(&S->c, L, S->lp, S->lr, P);
-    // the most work of a unit (tc_fits): a put or lift is 4 plus the course's curricula, at most U; a move logs at
-    // most 4 of them and undoes them; a Kempe chain links at most R lectures of each period (R each) and its swap
-    // lifts, homes (R each), puts and undoes them; a round of insert-and-eject prices every place twice and lifts up
-    // to R; the restore lifts and puts every lecture; the cross lifts at most every lecture and each it puts
+    // A put or lift costs at most U. A chain links at most R lectures per
+    // period, with a resource scan, room search, lift, put and undo each.
     long U = 0;
     for (int c = 0; c < C; c++) if (4L + S->cq_off[c + 1] - S->cq_off[c] > U) U = 4L + S->cq_off[c + 1] - S->cq_off[c];
-    S->c.most_move = 8 * U > 4L * R * R + 8L * R * U ? 8 * U : 4L * R * R + 8L * R * U;
-    S->c.most_round = 3L * P * R + (R + 1L) * U;
+    S->c.most_move = 2L * R * (R + 5 * U);
+    // Two period chains with resource scans, or a room chain visiting
+    // each course at most twice and moving at most two rooms.
+    long rooms = 2L * L + 8L * P * U;
+    S->timed_move = 3 * S->c.most_move > rooms ? 3 * S->c.most_move : rooms;
+    S->c.most_round = P * (2L * R + U) + (R + 2L) * U;
     S->c.most_restore = 2L * L * U;
-    S->c.most_cross = 3L * L * U + L;
+    S->c.most_cross = 4L * L * U + L;
     // minimum working days counted from zero days: 5 per day short
     for (int c = 0; c < C; c++) S->soft += 5L * mwd[c];
     return S;
@@ -463,23 +441,19 @@ void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const in
     const int P = S->P, L = S->L;
     // the greedy start: the lecture with the fewest feasible periods first, at its place of least cost (to the deadline)
     while (S->c.nun > 0 && !tc_late()) {
-        int bl = -1, bf = 0;
+        Choice lecture = CHOICE_EMPTY;
         for (int i = 0; i < S->c.nun; i++) {
             int l = S->c.un[i], c = S->lc[l], f = 0;
             for (int p = 0; p < P; p++) {
-                if (!S->avail[c * P + p] || S->tp[teacher[c] * P + p]) continue;
-                int ok = 1;
-                for (int k = S->cq_off[c]; k < S->cq_off[c + 1] && ok; k++) ok = !S->qp[(long)S->cq[k] * P + p];
-                if (!ok) continue;
+                if (!S->avail[c * P + p] || tt_block(S, c, p) != -1) continue;
                 for (int r = 0; r < R; r++) if (S->occ[p * R + r] < 0) { f++; break; }
             }
-            if (f == 0) continue;
-            f = f * 1024 + rng_below(&S->c.rng, 1024);
-            if (bl < 0 || f < bf) { bl = l; bf = f; }
+            if (f) choice_rank(&lecture, l, 0, f * 1024L + rng_below(&S->c.rng, 1024));
         }
         S->c.work += (long)S->c.nun * P;
-        if (bl < 0) break;   // no lecture left fits anywhere: insert-and-eject places them
-        tt_place(S, bl);
+        if (lecture.value < 0) break;
+        Choice b = choice_complete(S, lecture.value, 0, 1, tt_places, NULL);
+        if (b.value >= 0) tt_take(S, lecture.value, b);
     }
     S->c.partial = 1; S->c.beste = LONG_MAX;
     tt_eject(S, 200L * L);
@@ -489,9 +463,8 @@ void *pfa_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const in
 
 void pfa_tt_free(void *h) {
     TT *S = h;
-    free(S->cq_off); free(S->cq); free(S->adq_off); free(S->adq); free(S->avail); free(S->conf); free(S->lc);
-    free(S->lp); free(S->lr); free(S->occ);
-    free(S->present); free(S->busy); free(S->clash); free(S->member); free(S->at);
+    free(S->cq_off); free(S->cq); free(S->adq_off); free(S->adq); free(S->avail); free(S->lc);
+    free(S->lp); free(S->lr); free(S->occ); free(S->first);
     free(S->tp); free(S->qp); free(S->cd); free(S->cr); free(S->cdays); free(S->crooms);
     tc_free(&S->c); free(S);
 }
@@ -506,18 +479,7 @@ long pfa_tt_slice(void *h, long left) { return tc_slice(h, left); }
 void pfa_tt_clock(void *h, double t0, double t1) {
     TT *S = h;
     tc_clock(h, t0, t1);
-    S->directed = 1;
-    if (S->C > 64 || S->Q > 64 || S->c.nun) return;
-    S->present = calloc(S->P, sizeof(uint64_t)); S->busy = calloc(S->P, sizeof(uint64_t));
-    S->clash = calloc(S->C, sizeof(uint64_t)); S->member = calloc(S->C, sizeof(uint64_t));
-    S->at = malloc(sizeof(int) * (long)S->C * S->P);
-    for (int c = 0; c < S->C; c++) {
-        for (int k = S->cq_off[c]; k < S->cq_off[c + 1]; k++) S->member[c] |= UINT64_C(1) << S->cq[k];
-        for (int j = 0; j < S->C; j++) if (S->conf[c * S->C + j]) S->clash[c] |= UINT64_C(1) << j;
-    }
-    for (int l = 0; l < S->L; l++) tt_index(S, l, S->lp[l]);
-    S->c.put = tt_add; S->c.lift = tt_remove; S->c.links = tt_conflicts; S->c.move = tt_direct;
-    S->c.most_move *= 2;   // two chains, including undo
+    S->c.most_move = S->timed_move;
 }
 int pfa_tt_fold(void *h, const int *P, const int *R, long left) { return tc_fold(h, P, R, left); }
 

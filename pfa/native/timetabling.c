@@ -161,6 +161,29 @@ static void tc_offer(Tc *W, double delta) {
     else tc_undo(W);
 }
 
+// A priced exchange offers a room and an optional partner for the drawn
+// destination. The price includes returning the partner to the vacated place.
+typedef struct { Tc *w; Choice place; int room; } TcKick;
+static int tc_return(void *h, int i, int p) {
+    TcKick *k = h;
+    k->w->put(k->w, i, p, i == k->place.detail ? k->room : k->place.value);
+    return 1;
+}
+
+static inline void tc_kick(Tc *W, int periods, int (*price)(void *, int, int)) {
+    int item[2], site[2];
+    TcKick k = {W, CHOICE_EMPTY};
+    Ruin b = ruin_draw((Ruin){item, 0, site}, 1, W->n, periods, &W->rng, &k, price);
+    if (!b.n || !tc_accept(W, k.place.key)) return;
+    int i = item[0], j = k.place.detail;
+    if (j >= 0) { item[b.n] = j; site[b.n++] = W->ps[i]; k.room = W->rs[i]; }
+    if (W->ps[i] >= 0) W->lift(W, i);
+    if (j >= 0) W->lift(W, j);
+    ruin_rebuild(b, &k, tc_return, NULL);
+    W->accepted++;
+    W->keep(W);
+}
+
 // x onto the chain's side B (side 1) or A, unless there
 static void tc_mark(Tc *W, int x, int side) {
     int *in = side ? W->inB : W->inA;
@@ -178,23 +201,29 @@ static void tc_chain(Tc *W, int p1, int p2) {
     }
 }
 
-// the chain's two sides swap periods: all lifted (logged), B into p1 then A into p2, each into its home room;
-// accepted at the walk's temperature or undone
-static void tc_swap(Tc *W, int p1, int p2) {
-    int na = W->na, nb = W->nb, ok = 1;
-    double e0 = W->search(W);
-    W->nlog = 0;
+// Append one chain to a move. All lifts precede placement, so both sides
+// can reuse the vacated rooms. Price the move only after its last chain.
+static int tc_shift(Tc *W, int p1, int p2, int rooms) {
+    int na = W->na, nb = W->nb, start = W->nlog;
     for (int i = 0; i < na; i++) tc_lift_log(W, W->A[i]);
     for (int i = 0; i < nb; i++) tc_lift_log(W, W->B[i]);
-    for (int side = 0; side < 2 && ok; side++) {
+    for (int side = 0; side < 2; side++) {
         int *X = side ? W->A : W->B, nx = side ? na : nb, p = side ? p2 : p1;
         for (int i = 0; i < nx; i++) {
-            int x = X[i], r = W->home(W, x, p, W->or_[side ? i : na + i]);
-            if (r < 0) { ok = 0; break; }
+            int x = X[i], old = start + (side ? i : na + i);
+            if (rooms) { tc_put_log(W, x, W->op[old], p); continue; }
+            int r = W->home(W, x, p, W->or_[old]);
+            if (r < 0) return 0;
             tc_put_log(W, x, p, r);
         }
     }
-    if (ok) tc_offer(W, W->search(W) - e0);
+    return 1;
+}
+
+static void tc_swap(Tc *W, int p1, int p2) {
+    double e0 = W->search(W);
+    W->nlog = 0;
+    if (tc_shift(W, p1, p2, 0)) tc_offer(W, W->search(W) - e0);
     else tc_undo(W);
 }
 
