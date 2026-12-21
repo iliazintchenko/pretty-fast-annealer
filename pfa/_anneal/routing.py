@@ -1740,8 +1740,10 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     def best_of(S):   # (cost, routes as (depot, customers)) of S's least pool member within the depots' capacities
         p, D = sets[S], S
         N = p.nc + p.m
+        best, chosen = np.inf, None
         for b in np.argsort(p.plen):
-            if not np.isfinite(p.plen[b]):
+            # The pool omits opening costs. Its sorted prices are lower bounds on total cost.
+            if not np.isfinite(p.plen[b]) or p.plen[b] >= best:
                 break
             t = p.pool[b * N:(b + 1) * N]
             first = int(np.flatnonzero(t >= p.nc)[0])
@@ -1756,8 +1758,10 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
             for d, r in routes:
                 load[d] += q[r].sum()
             if (load <= W).all():
-                return float(p.plen[b]) + O[load > 0].sum(), routes
-        return np.inf, None
+                cost = float(p.plen[b]) + O[load > 0].sum()
+                if cost < best:
+                    best, chosen = cost, routes
+        return best, chosen
 
     def place(opening, cap, loads, costs, draw):
         # Each nested solve owns a fresh clock. A zero limit means unlimited, even at expiry.
