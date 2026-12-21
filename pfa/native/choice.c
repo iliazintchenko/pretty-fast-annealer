@@ -40,6 +40,37 @@ static inline Choice choice_complete(void *ctx, int item, int first, int end,
     return c;
 }
 
+// Complete a forest with priced joins (value, detail). Stream edges from a
+// sorted queue, or request an outgoing join from the root or the lightest part.
+// A requested row may stage a path in scratch and add its mass to its source.
+enum { CHOICE_EDGES, CHOICE_ROOT, CHOICE_LIGHT };
+typedef struct { int n, *parent, *mass, mode, reverse; double limit, eps, bound; } ChoiceForest;
+static inline int choice_connect(ChoiceForest *f, void *ctx, void (*row)(void *, int, int, Choice *)) {
+    int *p = f->parent, *m = f->mass;
+    for (int i = 0; i < f->n; i++) { p[i] = i; if (f->mode == CHOICE_EDGES) m[i] = 1; }
+    double spent = 0;
+    for (int left = f->n - 1; left > 0; ) {
+        Choice src = CHOICE_EMPTY;
+        if (f->mode == CHOICE_ROOT) src.value = 0;
+        if (f->mode == CHOICE_LIGHT) for (int i = 0; i < f->n; i++) {
+            int j = f->reverse ? f->n - 1 - i : i;
+            if (p[j] == j) choice_rank(&src, j, 0, m[j]);
+        }
+        f->bound = f->limit - spent - f->eps;
+        Choice e = choice_complete(ctx, src.value, 0, 1, row, NULL);
+        if (e.value < 0) return 0;
+        int a = uf_find(p, e.value), b = uf_find(p, e.detail);
+        if (a == b) { if (f->mode == CHOICE_EDGES) continue; return 0; }
+        spent += e.cost;
+        if (f->mode == CHOICE_EDGES) {
+            if (spent >= f->limit) return 0;
+            if (m[a] <= m[b]) { int t = a; a = b; b = t; }
+        } else if (e.cost >= f->bound) return 0;
+        p[b] = a; m[a] += m[b]; left--;
+    }
+    return 1;
+}
+
 // Vectorised models supply prices by row (infinity excludes an alternative).
 typedef struct { const int *off; const double *cost; } ChoiceTable;
 static void choice_row(void *ctx, int i, int pass, Choice *c) {
