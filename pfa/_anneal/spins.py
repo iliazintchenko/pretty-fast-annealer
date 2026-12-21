@@ -5,6 +5,7 @@ import functools
 import math
 import time
 import weakref
+from fractions import Fraction as _Fraction
 
 import numpy as np
 
@@ -385,7 +386,37 @@ SPIN_REGION = 16          # the region move's first region, in spins, at each ne
 SPIN_REGION_FLIPS = 200   # the flips a spin of the region's trajectory
 
 
+def _spin_positive(terms):
+    """Sum signed contributions together, even if a partial sum overflows a double."""
+    try:
+        return math.fsum(terms()) > 0
+    except OverflowError:
+        return sum(map(_Fraction, terms())) > 0
+
+
+def _spin_change(couplings, fields, start, s):
+    """Terms of half the energy change. Only flipped spins and edges crossing the flip set contribute."""
+    flip = start != s
+    yield from fields[flip] * s[flip]
+    if isinstance(couplings, tuple):
+        row, col, data = couplings
+        cross = flip[row] & ~flip[col]
+        yield from data[cross] * s[row[cross]] * s[col[cross]]
+    else:
+        fixed = np.flatnonzero(~flip)
+        for i in np.flatnonzero(flip):
+            yield from couplings[i, fixed] * s[i] * s[fixed]
+
+
 def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
+    """The core uses doubles. Compare on the original graph before rounding either energy."""
+    s = _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
+    if start is not None and _spin_positive(lambda: _spin_change(couplings, fields, start, s)):
+        return start.astype(np.int8)
+    return s
+
+
+def _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until):
     """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
     move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
     eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
@@ -405,10 +436,12 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
         keep, sub, subfields, order = pre
         values = ()
         if len(keep):
-            values = _run_spins(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
-                                None if start is None else start[keep], until)
+            values = _spin_search(_spin_form(sub, len(keep)), subfields, num_steps, seed, tabu_lambda, tabu_tenure,
+                                  None if start is None else start[keep], until)
         def side(s, h, nb):
-            return -1 if h + sum(w * s[u] for u, w in nb) > 0 else 1
+            if type(h) is float:
+                return -1 if _spin_positive(lambda: [h] + [w * s[u] for u, w in nb]) else 1
+            return -1 if h + sum(_Fraction(w) * int(s[u]) for u, w in nb) > 0 else 1
         return _lift_vertices(np.ones(len(fields), dtype=np.int8), keep, values, order, side)
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure, packed)
     if not problem.sparse and start is None and SPIN_RESTART:
@@ -628,6 +661,15 @@ def _presolve(couplings, fields):
     h, alive = [float(x) for x in fields], [True] * n
     free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
 
+    def add_field(u, term):
+        # A contribution at the field's spacing can decide a later cancellation. Keep it through substitution.
+        x = h[u]
+        if type(x) is not float or type(term) is not float or (x and term and
+                (abs(term) <= math.ulp(x) or abs(x) <= math.ulp(term))):
+            h[u] = _Fraction(x) + _Fraction(term)
+        else:
+            h[u] += term
+
     def eliminate(v):
         if not alive[v] or not free(v):
             return None
@@ -640,13 +682,13 @@ def _presolve(couplings, fields):
             (u, a), = nb
             m = min(abs(h[v]), abs(a))   # (|h_v - a| - |h_v + a|) / 2 exactly: no cancellation of a far larger a
             if m:
-                h[u] += -m if (h[v] > 0) == (a > 0) else m
+                add_field(u, -m if (h[v] > 0) == (a > 0) else m)
         elif (len(nb) == 2 and abs(h[v]) > sum(abs(a) for _, a in nb)
               and min(abs(a) for _, a in nb) <= math.ulp(h[v])):
             # A coupling at or below the field's spacing can disappear entirely in the four energies.
             # The spin is fixed. Pass its interactions directly, keeping ordinary reductions unchanged.
             for u, a in nb:
-                h[u] += -a if h[v] > 0 else a
+                add_field(u, -a if h[v] > 0 else a)
         elif len(nb) == 2:
             (u, a), (w, b) = nb
             if h[v] == 0.0:
@@ -656,18 +698,20 @@ def _presolve(couplings, fields):
             elif abs(a) > abs(h[v]) + abs(b) and min(abs(h[v]), abs(b)) <= math.ulp(a):
                 # A dominant bond fixes s_v = -sign(a) s_u. Substitute it before the four
                 # energies can round away the smaller field or coupling.
-                h[u] += -h[v] if a > 0 else h[v]
+                add_field(u, -h[v] if a > 0 else h[v])
                 induced = -b if a > 0 else b
             elif abs(b) > abs(h[v]) + abs(a) and min(abs(h[v]), abs(a)) <= math.ulp(b):
-                h[w] += -h[v] if b > 0 else h[v]
+                add_field(w, -h[v] if b > 0 else h[v])
                 induced = -a if b > 0 else a
             else:
                 # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
                 # floats is compensated from Python 3.12, and the result must not depend on the version
+                if type(h[v]) is not float:
+                    a, b = _Fraction(a), _Fraction(b)
                 pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
-                h[u] += (((pp + pm) - mp) - mm) / 4
-                h[w] += (((pp - pm) + mp) - mm) / 4
-                induced = (((pp - pm) - mp) + mm) / 4
+                add_field(u, (((pp + pm) - mp) - mm) / 4)
+                add_field(w, (((pp - pm) + mp) - mm) / 4)
+                induced = float((((pp - pm) - mp) + mm) / 4)
             c = adj[u].get(w, 0.0) + induced
             if c == 0.0:
                 adj[u].pop(w, None)
@@ -702,7 +746,7 @@ def _presolve(couplings, fields):
 
     order = _reduce_vertices(queue, eliminate)
     keep = np.flatnonzero(alive)
-    fields = np.array([h[v] for v in keep.tolist()])
+    fields = np.array([h[v] for v in keep.tolist()], dtype=np.float64)
     if not sparse:   # the rows left, compacted once (a -0.0 left by the input read as the dicts' absent entry)
         sub = adj.J[np.ix_(keep, keep)]
         sub[sub == 0.0] = 0.0
