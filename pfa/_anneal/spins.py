@@ -676,11 +676,20 @@ def _presolve(couplings, fields):
                 adj[u][w] = adj[w][u] = c
         elif len(nb) == 3:
             (u, a), (w, b), (t, c) = nb
-            # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
-            # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
-            p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
-            pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
-                     (w, t, ((p1 + p4) - (p2 + p3)) / 4))
+            # A dominant bond fixes the centre relative to its neighbour. Substitute that relation
+            # when a weaker coupling could disappear in the four energies.
+            if abs(a) > abs(b) + abs(c) and min(abs(b), abs(c)) <= math.ulp(a):
+                pairs = ((u, w, -b if a > 0 else b), (u, t, -c if a > 0 else c))
+            elif abs(b) > abs(a) + abs(c) and min(abs(a), abs(c)) <= math.ulp(b):
+                pairs = ((u, w, -a if b > 0 else a), (w, t, -c if b > 0 else c))
+            elif abs(c) > abs(a) + abs(b) and min(abs(a), abs(b)) <= math.ulp(c):
+                pairs = ((u, t, -a if c > 0 else a), (w, t, -b if c > 0 else b))
+            else:
+                # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
+                # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
+                p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
+                pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
+                         (w, t, ((p1 + p4) - (p2 + p3)) / 4))
             for x, y, k in pairs:
                 k = adj[x].get(y, 0.0) + k
                 if k == 0.0:
