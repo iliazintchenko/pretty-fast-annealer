@@ -717,9 +717,11 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     demands = _whole(demands)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2 or len(demands) != len(points) or capacity < 1:
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first; capacity positive")
-    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands != np.round(demands)).any() or demands.sum() >= 2**28:
+    total = sum(map(int, demands))
+    if demands[0] != 0 or (demands[1:] <= 0).any() or total >= 2**28:
         raise ValueError("the depot's demand must be zero, every customer's a positive integer, the total below 2^28")
-    n, Q = len(points), int(capacity)
+    # No vehicle can carry more than the total. Keep Q positive in the native int argument.
+    n, Q = len(points), min(int(capacity), total)
     order = range(1, n)
     late = lambda: end and time.process_time() >= end
     _report(0, loops=False)
