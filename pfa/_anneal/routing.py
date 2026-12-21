@@ -2900,6 +2900,8 @@ class _Arcs(_Routes):
         self.x = np.zeros(nc + m); self.y = np.zeros(nc + m)
         self.demand = _native(np.concatenate([demands[req], np.zeros(m, dtype=np.int64)]), "demands", total=True)
         self.D = self._distances(ends, costs, req, depot)
+        if not np.isfinite(self.D[0]).all():
+            raise ValueError("every required edge must be reachable from the depot")
         self.D16 = None
         self.K = K = min(ROUTE_CANDIDATES, nc - 1)
         oriented = self.D[2:, 2:].reshape(nc, 2, nc, 2)

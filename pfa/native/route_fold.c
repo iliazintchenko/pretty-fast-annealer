@@ -566,7 +566,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             pfa_route_walk(nc, x, y, K, nn, bn, share, rng_next(&rng), order);
         }
         if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd, S.Dmd, S.dn);
-        else if (!rx && !el) pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs);
+        else if (!rx && !el && pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs) < 0) continue;
         if (!rx && !el && !md && vt_nv) vt_assign(nc, m, x, y, round_mode, dist, t);   // vehicles: the trips to them
         ls_solve(&S, t, &len, &ex, &mv, bn, lam, mu, &wp, arcs);
         if (target > 0) route_steer(st, target, tw ? TW_UPDATE : 100, W ? ROUTE_TIMED : ROUTE_LOAD, ex, wp);

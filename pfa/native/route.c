@@ -1220,7 +1220,7 @@ static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, lon
 
 // Split (Prins): the customer order (nc cities) cut into routes at the least penalised cost, the fleet free but for
 // m copies; a route may carry up to 2Q (penalised). Writes the cycle with the copies: a copy before each route, the
-// unused copies adjacent at the end. Returns the number of routes.
+// unused copies adjacent at the end. Returns the number of routes, or -1 without writing if no finite split exists.
 // tw (as pfa_route_ls's, the depot first), or NULL: a route's time warp is penalised at mu per unit. arcs (as
 // pfa_route_ls's) or NULL: a route's length is its best orientations', carried along the route in two sums.
 // Split's step with orientations: the least length from the depot through order[i .. j - 1] ending at order[j - 1] in
@@ -1352,7 +1352,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         for (int j = i + 1; j <= nc; j++) {
             int c = order[j - 1];
             load += demand[c];
-            if (load > 2 * Q) break;
+            if (load > 2L * Q) break;
             if (arcs) {   // the route's least length through c in each orientation, then home
                 const double f0 = arc_reach(arcs, nc, order, i, j, fa, 0), f1 = arc_reach(arcs, nc, order, i, j, fa, 1);
                 fa[0] = f0; fa[1] = f1;
@@ -1367,7 +1367,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
             if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
         }
     }
-    int R = cnt[nc];
+    int R = isfinite(best[nc]) ? cnt[nc] : -1;
     if (R > m) {
         // Save costs every B routes. Keep predecessors for one block and replay earlier blocks only up
         // to the cut already found. O(nc sqrt(m)) space, at most two passes. Small tables fit in one block.
@@ -1452,7 +1452,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
                     continue;
                 }
                 if (!R) {   // m routes at twice the capacity cannot hold the order
-                    if (cap == LONG_MAX) abort();
+                    if (cap == LONG_MAX) { R = -1; break; }
                     cap = LONG_MAX; k = -1; continue;
                 }
                 back = 1;
@@ -1464,6 +1464,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         }
         free(saved); free(b2); free(p2);
     }
+    if (R < 0) goto done;   // no predecessor chain
     int *starts = malloc(sizeof(int) * (R + 1)), r = R;
     for (int j = nc; j > 0; j = prev[j]) starts[--r] = prev[j];
     int k = 0;
@@ -1473,7 +1474,9 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
         for (int i = from; i < to; i++) tour_out[k++] = order[i];
     }
     for (int q = R; q < m; q++) tour_out[k++] = depot + q;
-    free(best); free(prev); free(cnt); free(starts); free(dq); free(L); free(qa); free(ka);
+    free(starts);
+done:
+    free(best); free(prev); free(cnt); free(dq); free(L); free(qa); free(ka);
     return R;
 }
 #undef CC_L
