@@ -380,6 +380,35 @@ static int spl_row(SpLP *L) {
     return nt;
 }
 
+// Does the true-cost Lagrangian bound (spl_bound) exceed the candidate cost minus one? Prices can be
+// arbitrary, so round them to multiples of 2^-32 and accumulate exactly. Each term has magnitude below
+// 2^95 and each row sum has fewer than 2^31 terms. The column corrections can only lower the bound.
+static int spl_certifies(const SpLP *L, const int64_t *cost) {
+    const int64_t unit = INT64_C(1) << 32;
+    __int128 y[L->m], gap = unit;
+    for (int r = 0; r < L->m; r++) {
+        if (!(fabs(L->y[r]) < 0x1p63)) return 0;
+        y[r] = (__int128)(L->y[r] * unit);
+        if (r < L->m0 || y[r] < 0) gap += y[r];
+        int k = L->head[r];
+        if (k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
+    }
+    for (int j = 0; gap > 0 && j < L->n; j++) {
+        if (L->ban[j]) continue;
+        __int128 d = (__int128)cost[j] * unit;
+        for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) d -= y[L->crow[q]];
+        for (int e = L->jhead[j]; e >= 0; e = L->enext[e]) d -= y[L->m0 + L->ecut[e]];
+        if (d < 0) gap += d;
+    }
+    return gap > 0;
+}
+
+static int spl_unproven_leaf(const SpLP *L, const int64_t *cost) {
+    for (int r = 0; r < L->m; r++)
+        if (L->head[r] < L->n && L->xb[r] > 1e-6 && L->xb[r] < 1 - 1e-6) return 0;
+    return !spl_certifies(L, cost);
+}
+
 // the dual simplex over all columns and cut slacks until x_B is within its bounds: the row of the largest
 // infeasibility squared over its weight leaves (dual steepest edge); 0 done, 1 out of time, 2 infeasible (its row a
 // proof), -1 numerical trouble
@@ -839,6 +868,17 @@ double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, in
     if ((st == -1 || (st == 1 && L->piv >= L->plim)) && (!end || cpu_now() < end)) {
         L->plim = L->piv + pivots;
         st = spl_back(L) ? spl_solve(L, end) : -1;
+    }
+    // Perturbations can reverse two partitions' order. Reprice just an uncertified leaf from its
+    // current basis, allowing the new optimum to be fractional. An unresolved leaf cannot close the tree.
+    if (!st && spl_unproven_leaf(L, cost)) {
+        double *perturbed = L->c;
+        L->c = malloc(sizeof(double) * n);
+        for (int j = 0; j < n; j++) L->c[j] = (double)cost[j];
+        L->plim = L->piv + pivots;
+        spl_duals(L);
+        if (spl_solve(L, end) || spl_unproven_leaf(L, cost)) st = -1;
+        free(L->c); L->c = perturbed;
     }
     L->plim = 0;
     if (st == 2) return INFINITY;
