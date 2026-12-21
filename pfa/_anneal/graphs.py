@@ -467,7 +467,11 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             bound = np.full(V + 2, int(limit), dtype=np.int64)
         else:
             pairs = np.arange(V + 2, dtype=np.int64) * np.arange(-1, V + 1, dtype=np.int64) // 2
-            bound = pairs - np.ceil(float(limit) * pairs - 1e-9).astype(np.int64)
+            # Test the density itself at the integer below the product. This also handles
+            # roundoff when an exact threshold such as 3 / 10 is passed as a float.
+            need = (float(limit) * pairs).astype(np.int64)
+            need[2:] += need[2:] / pairs[2:] < float(limit)
+            bound = pairs - need
         L = int(_lib.pfa_kd_reduce(V, bound, off, adj, KDC_STARTS, draw, keep, best))
         pre, unit = "kd", KDC_UNIT
     members = best[:L]
@@ -493,8 +497,12 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     if plex:
         if any(d < L - bound for d in degrees):
             raise RuntimeError("the best set is not a k-plex")
-    elif L * (L - 1) // 2 - sum(degrees) // 2 > bound[L]:
-        raise RuntimeError("the best set misses more than k edges" if name == "kdc" else "the best set is below gamma")
+    else:
+        possible, actual = L * (L - 1) // 2, sum(degrees) // 2
+        if name == "kdc" and possible - actual > bound[L]:
+            raise RuntimeError("the best set misses more than k edges")
+        if name == "qclique" and possible and actual / possible < float(limit):
+            raise RuntimeError("the best set is below gamma")
     return L, x
 
 

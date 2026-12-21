@@ -1,6 +1,5 @@
 """qclique(): maximum gamma-quasi-clique against brute force on small random graphs, gamma 1 against clique(), refusals."""
 import itertools
-import math
 
 import numpy as np
 
@@ -9,7 +8,7 @@ import pfa
 
 def dense(A, S, gamma):
     s = len(S)
-    return int(A[np.ix_(S, S)].sum()) // 2 >= math.ceil(gamma * s * (s - 1) / 2 - 1e-9)
+    return s < 2 or int(A[np.ix_(S, S)].sum()) / (s * (s - 1)) >= gamma
 
 
 def brute(A, gamma):

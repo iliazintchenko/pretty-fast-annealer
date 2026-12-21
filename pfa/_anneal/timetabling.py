@@ -223,7 +223,9 @@ def _cs_conflicts(T, Rm, travel, t, r):
     w, d, s = T[t, 0].astype(np.uint64), T[t, 1], T[t, 2]
     e = s + T[t, 3]
     R = travel.shape[0]
-    q = np.where(r >= 0, Rm[np.maximum(r, 0), 0], R)
+    q = np.full(len(r), R, dtype=np.int64)
+    assigned = r >= 0
+    q[assigned] = Rm[r[assigned], 0]
     tp = np.zeros((R + 1, R + 1), dtype=np.int64); tp[:R, :R] = travel
     tr = tp[np.ix_(q, q)]
     c = ((w[:, None] & w[None, :]) != 0) & ((d[:, None] & d[None, :]) != 0)
