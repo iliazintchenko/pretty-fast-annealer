@@ -132,7 +132,7 @@ typedef struct { int x, k, p, est; } FjMove;
 // Mastrolilli and Gambardella's range for x on machine k != its own: with r- = the end of x's job predecessor and q-
 // the tail of its successor, an operation y with r_y + p_y <= r- and q_y + p_y > q- must precede x, one with
 // q_y + p_y <= q- and r_y + p_y > r- must follow. Among the positions between, the one whose path through x is
-// shortest; returns that length and the position in *p_out (the range is never empty).
+// shortest. The range is never empty.
 static void fj_range(const Fj *F, int x, int k, int *lo_out, int *hi_out) {   // positions lo .. hi on machine k
     // Ends rise and tails fall strictly along a machine's order, so "ends after r-" holds from a on and "tails above
     // q-" up to b: the operations before min(a, b) must precede x, those from max(a, b) on must follow.
@@ -144,19 +144,19 @@ static void fj_range(const Fj *F, int x, int k, int *lo_out, int *hi_out) {   //
     *F->work += SHOP_C_OK * (uint64_t)(probes + 1);
     *lo_out = a0 < b0 ? a0 : b0; *hi_out = a0 < b0 ? b0 : a0;
 }
-static int fj_insert_best(const Fj *F, int x, int k, int *p_out) {
+// Each pass offers the insertion positions on one alternative machine.
+static void fj_places(void *ctx, int x, int k, Choice *best) {
+    const Fj *F = ctx;
     const int *s = F->seq[k], c = F->cnt[k], px = F->pd[(size_t)x * F->m + k];
+    if (k == F->mach[x] || !px) return;
     const int rm = fj_end(F, F->jp[x]), qm = fj_tail(F, F->js[x]);
     int lo, hi;
     fj_range(F, x, k, &lo, &hi);
-    Choice best = CHOICE_EMPTY;
     *F->work += SHOP_C_OK * (uint64_t)(hi - lo + 1);
     for (int p = lo; p <= hi; p++) {
         int a = fj_end(F, p ? s[p - 1] : -1), b = fj_tail(F, p < c ? s[p] : -1);
-        choice_rank(&best, p, 0, (a > rm ? a : rm) + px + (b > qm ? b : qm));
+        choice_rank(best, p, 0, (a > rm ? a : rm) + px + (b > qm ? b : qm));
     }
-    *p_out = best.value;
-    return best.key;
 }
 
 // N7 within critical blocks, plus reassignments when operations have machine choices.
@@ -183,14 +183,12 @@ static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *
         }
         i = j + 1;
     }
-    if (F->pd)
-        for (int t = 0; t < plen; t++) {
-            const int x = path[t];
-            for (int k = 0; k < F->m; k++) {
-                if (k == F->mach[x] || !F->pd[(size_t)x * F->m + k]) continue;
-                int p, est = fj_insert_best(F, x, k, &p);
-                if (est >= 0) moves[nm++] = (FjMove){x, k, p, est};
-            }
+    if (F->pd) for (int t = 0; t < plen; t++)
+        for (int k = 0; k < F->m;) {
+            Choice c = choice_complete((void *)F, path[t], k, F->m, fj_places, NULL);
+            if (c.value < 0) break;
+            moves[nm++] = (FjMove){path[t], c.pass, c.value, c.key};
+            k = c.pass + 1;
         }
     return nm;
 }
@@ -229,11 +227,11 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
 // at or below the count reads as an absent one from then on (the count only rises), so the table is rebuilt without
 // them once half full, and doubled while a quarter of it stays live: it holds about the attributes set within the
 // tenure, not one per operation and place.
-typedef struct { uint64_t *key; long *exp; long cap, used; int shift; } FjTabu;
+typedef struct { uint64_t *key; int64_t *exp; long cap, used; int shift; } FjTabu;
 static FjTabu *fj_tabu_new(void) {
     FjTabu *T = calloc(1, sizeof(FjTabu));
     T->cap = 64; T->shift = 64 - 6;
-    T->key = calloc(T->cap, sizeof(uint64_t)); T->exp = malloc(sizeof(long) * T->cap);
+    T->key = calloc(T->cap, sizeof(uint64_t)); T->exp = calloc(T->cap, sizeof(int64_t));
     return T;
 }
 static void fj_tabu_free(FjTabu *T) { free(T->key); free(T->exp); free(T); }
@@ -243,21 +241,20 @@ static inline long fj_tabu_slot(const FjTabu *T, uint64_t k) {   // k's slot, or
     return h;
 }
 static inline long fj_tabu_get(const FjTabu *T, uint64_t a) {   // attribute a's expiry, 0 when absent
-    const long h = fj_tabu_slot(T, a + 1);
-    return T->key[h] ? T->exp[h] : 0;
+    return T->exp[fj_tabu_slot(T, a + 1)];
 }
-static void fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // attribute a expires at e; now: the count
+static long fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // returns the next iteration
     if (2 * (T->used + 1) > T->cap) {
-        uint64_t *key = T->key; long *exp = T->exp, cap = T->cap, live = 0;
+        uint64_t *key = T->key; int64_t *exp = T->exp; long cap = T->cap, live = 0;
         for (long i = 0; i < cap; i++) live += key[i] && exp[i] > now;
         while (4 * (live + 1) > T->cap) { T->cap *= 2; T->shift--; }
-        T->key = calloc(T->cap, sizeof(uint64_t)); T->exp = malloc(sizeof(long) * T->cap); T->used = live;
+        T->key = calloc(T->cap, sizeof(uint64_t)); T->exp = calloc(T->cap, sizeof(int64_t)); T->used = live;
         for (long i = 0; i < cap; i++) if (key[i] && exp[i] > now) { const long h = fj_tabu_slot(T, key[i]); T->key[h] = key[i]; T->exp[h] = exp[i]; }
         free(key); free(exp);
     }
     const long h = fj_tabu_slot(T, a + 1);
     if (!T->key[h]) { T->key[h] = a + 1; T->used++; }
-    T->exp[h] = e;
+    return tabu_commit((TabuWalk){T->exp, now}, h, -1, e - now, 0).step;
 }
 
 typedef struct {
@@ -279,6 +276,7 @@ static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint6
 static void fj_search_free(FjSearch *X) { free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
 
 static inline uint64_t fj_tab(const Fj *F, int x, int k) { return (uint64_t)x * F->m + k; }
+static int fj_tie(void *rng, int a, int b, const TabuMove *m) { return !rng_below(rng, m->ties); }
 
 // Iterations until the search ends (1) or the clock reaches `until` (0).
 static int fj_search_run(FjSearch *X, uint64_t until) {
@@ -288,41 +286,39 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
         int plen = fj_critical(F, X->path);
         int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
         if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
-        const long now = *X->itg;
+        TabuWalk w = {X->tab->exp, *X->itg};
         for (;;) {
-            Choice pick = CHOICE_EMPTY;
+            TabuMove pick = TABU_EMPTY;
             for (int i = 0; i < nm; i++) {
                 FjMove *M = &X->moves[i];
                 if (M->est == 0x7fffffff) continue;   // refused: it closed a cycle
                 *F->work += SHOP_C_ARCRD;
-                if (M->est >= X->bestc) {
-                    int k = F->mach[M->x];
-                    if (fj_tabu_get(X->tab, fj_tab(F, M->x, k)) > now) continue;
-                    // With interchangeable machines, favor reassignment over displacing a frozen block endpoint.
-                    if (F->interchangeable && M->k == k) {
-                        *F->work += SHOP_C_ARCRD;
-                        if (fj_tabu_get(X->tab, fj_tab(F, F->seq[k][M->p], k)) > now) continue;
-                    }
+                int k = F->mach[M->x];
+                TabuPrice p = {.key = M->est, .record = M->est < X->bestc};
+                p.blocked = !p.record && tabu_active(&w, fj_tabu_slot(X->tab, fj_tab(F, M->x, k) + 1), 0);
+                // For interchangeable machines the displaced endpoint must also be free.
+                if (!p.record && !p.blocked && F->interchangeable && M->k == k) {
+                    *F->work += SHOP_C_ARCRD;
+                    p.blocked = tabu_active(&w, fj_tabu_slot(X->tab, fj_tab(F, F->seq[k][M->p], k) + 1), 0);
                 }
-                choice_offer(&pick, i, 0, M->est, &X->rng);
+                tabu_offer(&pick, i, -1, 0, p, &X->rng, fj_tie);
             }
-            if (pick.value < 0 || (X->since > 0 && X->since % SHOP_KICK == 0)) {
+            if (pick.a < 0 || (X->since > 0 && X->since % SHOP_KICK == 0)) {
                 int live = 0;
-                for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick.value = i;
+                for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick.a = i;
                 if (!live) return 1;
             }
-            FjMove *M = &X->moves[pick.value];
+            FjMove *M = &X->moves[pick.a];
             const int x = M->x, k0 = F->mach[x];
             const int p0 = fj_apply(F, M);
             if (fj_eval(F)) {
-                fj_tabu_set(X->tab, fj_tab(F, x, k0), now + plen + F->nk[x], now);
+                *X->itg = fj_tabu_set(X->tab, fj_tab(F, x, k0), w.step + plen + F->nk[x], w.step);
                 break;
             }
             FjMove back = {x, k0, p0, 0};   // a reassignment outside the exact range closed a cycle: undone, refused
             fj_apply(F, &back); fj_eval(F);
             M->est = 0x7fffffff;
         }
-        (*X->itg)++;
         if (F->cmax < X->bestc) { X->bestc = F->cmax; fj_store(F, X->best); X->since = 0; }
         else X->since++;
     }
