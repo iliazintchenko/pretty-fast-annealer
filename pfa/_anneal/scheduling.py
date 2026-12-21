@@ -31,6 +31,10 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     (0 .. m - 1, each once per job) and durations[j, i] its processing time; one operation at a time per machine;
     the makespan minimised. Kernel: Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at zero
     temperature. Loop: Peng, Lu and Cheng's path relinking over a pool of schedules, resumable at any count of its clock.
+    Each swap matches a position to the guide. The best of the repaired, briefly searched samples starts the
+    long search. A second pass starts from its best schedule with a fresh tabu list. The initial pool holds
+    at most six schedules.
+    After as many rejections in a row as there are pairs, the pool keeps its best, doubles up to its limit and refills.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU from the
     call, read after each sixteenth of a slice (in time windows, inside the trajectory); a search cut there offers its
     best to the pool. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.

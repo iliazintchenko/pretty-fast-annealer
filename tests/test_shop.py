@@ -98,6 +98,59 @@ def test_durations():
         pfa.shop([[0, 1], [1, 0]], [[1.5, 1], [1, 1]], num_steps=1)
 
 
+def test_pool_renewal():
+    # Three distinct optimal orders cannot admit a strict improvement.
+    lib = pfa.anneal._lib
+    mach = np.tile(np.arange(3, dtype=np.int32), 6)
+    dur = np.ones_like(mach)
+    pool = np.array([np.tile(np.roll(np.arange(6), k), 3) for k in range(3)], dtype=np.int32)
+    costs = np.full(3, 8, dtype=np.int32)
+    h = lib.pfa_shop_relink_new(6, 3, mach, dur, 20, 3, pool.ravel(), costs)
+    try:
+        lib.pfa_shop_relink_seed(h, 9)
+        assert lib.pfa_shop_relink_run(h, 3, 2**62) == 3
+        # Cut just as the pool starts refilling. No stale price can survive.
+        assert lib.pfa_shop_relink_run(h, 1, lib.pfa_shop_relink_work(h) + 1) == 0
+        assert costs.tolist() == [8, 2**31 - 1, 2**31 - 1]
+        lib.pfa_shop_relink_flush(h)
+        for c, order in zip(costs, pool):
+            if c < 2**31 - 1:
+                assert c == span(mach.reshape(6, 3), dur.reshape(6, 3), order.reshape(3, 6))
+    finally:
+        lib.pfa_shop_relink_free(h)
+
+
+def test_path_cuts():
+    # Stop copies of the same path at successive work limits. A later cut cannot lose an earlier best.
+    lib = pfa.anneal._lib
+    rng = np.random.default_rng(11)
+    n, m = 8, 5
+    mach = np.array([rng.permutation(m) for _ in range(n)], dtype=np.int32)
+    dur = rng.integers(1, 50, (n, m), dtype=np.int32)
+    parents = np.array([np.tile(order, (m, 1)) for order in (np.arange(n), np.arange(n)[::-1])], dtype=np.int32)
+
+    def cut(limit, piece):
+        pool = parents.copy()
+        costs = np.array([span(mach, dur, order) for order in pool], dtype=np.int32)
+        h = lib.pfa_shop_relink_new(n, m, mach.ravel(), dur.ravel(), 100, 2, pool.ravel(), costs)
+        try:
+            lib.pfa_shop_relink_seed(h, 17)
+            while lib.pfa_shop_relink_work(h) < limit:
+                until = min(limit, lib.pfa_shop_relink_work(h) + piece)
+                if lib.pfa_shop_relink_run(h, 1, until):
+                    break
+            lib.pfa_shop_relink_flush(h)
+            assert costs.tolist() == [span(mach, dur, order) for order in pool]
+            return min(costs), pool.tolist(), lib.pfa_shop_relink_work(h)
+        finally:
+            lib.pfa_shop_relink_free(h)
+
+    full = cut(2**62, 2**62)
+    assert full == cut(2**62, 1)
+    scores = [cut(t, t)[0] for t in range(1, full[2], max(1, full[2] // 50))] + [full[0]]
+    assert scores == sorted(scores, reverse=True)
+
+
 def test_fjsp_budget():
     with np.testing.assert_raises_regex(ValueError, "num_steps"):
         pfa.fjsp([[[(0, 1)]]], num_steps=0)
@@ -123,6 +176,8 @@ def test_window_queue():
 
 
 test_cyclic_parent()
+test_pool_renewal()
+test_path_cuts()
 test_waiting_keys()
 test_singleton_pool()
 test_shop_budget()
