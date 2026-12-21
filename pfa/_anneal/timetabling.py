@@ -277,7 +277,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             enrolment, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
     University course timetabling with time patterns (ITC2019). Class i takes one of times[i], rows (weeks, days, start,
-    length, penalty) with weeks and days as bitsets (bit k: week or day k), start and length in slots, and one of
+    length, penalty) with weeks and days as bitsets (bit k: week or day k, up to 32 days), start and length in slots, and one of
     rooms[i], rows (room, penalty), or no room when rooms[i] is empty. travel: rooms x rooms slots; unavailable[q]: rows
     (weeks, days, start, length) room q cannot be used. distributions: (kind, required, penalty, classes, params) with
     kind one of the ITC2019 names (WorkDay, MinGap: params (S,) / (G,); MaxDays (D,); MaxDayLoad (S,); MaxBreaks (R, S);
@@ -312,6 +312,9 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     T = [np.asarray(t, dtype=np.int64).reshape(-1, 5) for t in times]
     Rm = [np.asarray(r, dtype=np.int64).reshape(-1, 2) for r in rooms]
     U = [np.asarray(u, dtype=np.int64).reshape(-1, 4) for u in unavailable]
+    # Both the placement and the final check read 32-bit day masks.
+    if nr_days > 32 or any((p[:, 1] >> 32).any() for p in T + U):
+        raise ValueError("courses supports at most 32 days and 32-bit day masks")
     if any(t.shape[0] == 0 for t in T):
         raise ValueError("every class needs a time")
     if len(rooms) != n or len(parent) != n or len(limit) != n or np.asarray(travel).shape != (R, R) or len(U) != R:
