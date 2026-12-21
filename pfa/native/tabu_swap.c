@@ -15,12 +15,12 @@ typedef struct { int a, b, block; long ties; TabuPrice best; } TabuMove;
 #define TABU_EMPTY ((TabuMove){.a = -1, .b = -1, .best = {INT64_MAX, INFINITY}})
 typedef int (*TabuTie)(void *, int, int, const TabuMove *);
 
-// Only a strict record can override a ban. An ordered tie consumes no random number.
+// Only a strict record can override a ban. With no tie rule keep the first minimum.
 static inline void tabu_offer(TabuMove *m, int a, int b, int block, TabuPrice p, void *ctx, TabuTie prefer) {
     if (p.key != m->best.key ? p.key > m->best.key : p.delta > m->best.delta) return;
     if (p.blocked && !p.record) return;
     if (p.key < m->best.key || p.delta < m->best.delta) { m->best = p; m->ties = 1; }
-    else { m->ties++; if (!prefer(ctx, a, b, m)) return; }
+    else { m->ties++; if (!prefer || !prefer(ctx, a, b, m)) return; }
     m->a = a; m->b = b; m->block = block;
 }
 

@@ -228,39 +228,31 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
         R->step++;
         if (R->step - R->last > CLQ_STALL) cw_restart(R);
         cw_sets(R);
-        int64_t st = (int64_t)R->step;
-        int pick = -1;
-        int64_t pv = 0;
-        int draws = R->na <= CLQ_SAMPLE ? R->na : CLQ_SAMPLE;
-        int o = R->na > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->na) : 0;   // ties go to a drawn first
-        for (int d = 0; d < draws; d++) {
-            int v = R->na <= CLQ_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[split_next(&R->rng) % (uint64_t)R->na];
-            if (R->tabu[v] > st && R->cw + R->w[v] <= R->bw) continue;
-            if (pick < 0 || R->w[v] > pv) { pick = v; pv = R->w[v]; }
+        TabuWalk w = {R->tabu, R->step};
+        TabuMove m = TABU_EMPTY;
+        for (int swap = 0; swap < 2 && m.a < 0; swap++) {
+            int n = swap ? R->ns : R->na, *list = swap ? R->swl : R->addl;
+            if (!n) continue;
+            int o = split_next(&R->rng) % (uint64_t)n;   // ties go to a drawn first
+            for (int d = 0; d < n && d < CLQ_SAMPLE; d++) {
+                int v = list[n <= CLQ_SAMPLE ? (o + d) % n : (int)(split_next(&R->rng) % (uint64_t)n)];
+                int u = swap ? (int)(R->csum - R->sum[v]) : -1;
+                int64_t g = R->w[v] - (swap ? R->w[u] : 0);
+                tabu_offer(&m, v, u, 0, (TabuPrice){-g, 0, tabu_active(&w, v, 0), R->cw + g > R->bw}, NULL, NULL);
+            }
         }
-        if (pick >= 0) { cw_add(R, pick); cw_record(R); continue; }
-        int sv = -1, su = -1;
-        int64_t sg = INT64_MIN;
-        draws = R->ns <= CLQ_SAMPLE ? R->ns : CLQ_SAMPLE;
-        o = R->ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->ns) : 0;
-        for (int d = 0; d < draws; d++) {
-            int v = R->ns <= CLQ_SAMPLE ? R->swl[(o + d) % R->ns] : R->swl[split_next(&R->rng) % (uint64_t)R->ns];
-            int u = (int)(R->csum - R->sum[v]);
-            int64_t g = R->w[v] - R->w[u];
-            if (R->tabu[v] > st && R->cw + g <= R->bw) continue;
-            if (g > sg) { sg = g; sv = v; su = u; }
-        }
+        if (m.a >= 0 && m.b < 0) { cw_add(R, m.a); cw_record(R); continue; }
         int du = -1;
         for (int i = 0; i < R->nc; i++) if (du < 0 || R->w[R->C[i]] < R->w[du]) du = R->C[i];
         R->work += R->nc;
         int64_t tt = CLQ_TABU + (R->ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)R->ns) : 0);
-        if (sv >= 0 && (du < 0 || sg > -R->w[du])) {
-            cw_drop(R, su); cw_add(R, sv);
-            R->tabu[su] = st + tt;
+        if (m.a >= 0 && (du < 0 || m.best.key < R->w[du])) {
+            cw_drop(R, m.b); cw_add(R, m.a);
+            R->tabu[m.b] = w.step + tt;
             cw_record(R);
         } else if (du >= 0) {
             cw_drop(R, du);
-            R->tabu[du] = st + tt;
+            R->tabu[du] = w.step + tt;
             if (R->nc == 0) cw_restart(R);
         }
     }
@@ -375,12 +367,15 @@ static void sw_add(SWalk *R, int v) {   // an add: v's neighbours unlocked
     R->work += R->off[v + 1] - R->off[v];
 }
 
-static void sw_swap(SWalk *R, int v) {   // v in, the one member it misses out
-    int u = (int)(R->ms[v] >> 32);
-    sw_in(R, v); sw_out(R, u);
+// A swap wins a tie against a flip. Within a neighbourhood prefer the older vertex.
+static int sw_prefer(void *ctx, int v, int u, const TabuMove *m) {
+    SWalk *R = ctx;
+    return (u >= 0) != (m->b >= 0) ? u >= 0 : R->stamp[v] < R->stamp[m->a];
 }
 
-static int sw_allowed(const SWalk *R, int v) { return R->conf[v] && (R->tt == 0 || (int64_t)R->step >= R->tabu[v]); }
+static int sw_blocked(const SWalk *R, int v) {
+    return !R->conf[v] || (R->tt && tabu_active(&(TabuWalk){R->tabu, R->step}, v, 0));
+}
 
 static void sw_record(SWalk *R) {
     if (R->cw > R->bw) { R->bw = R->cw; R->nbest = R->nc; memcpy(R->best, R->C, sizeof(int) * R->nc); }
@@ -403,7 +398,7 @@ static void sw_perturb(SWalk *R) {
         shared += member & R->previous[v];
         R->previous[v] = member;
         uint32_t miss = (uint32_t)R->ms[v];
-        if (!member && miss >= 2 && sw_allowed(R, v)) { R->pool[n++] = v; missing += miss; }
+        if (!member && miss >= 2 && !sw_blocked(R, v)) { R->pool[n++] = v; missing += miss; }
     }
     R->work += R->V;
     if (n == 0) return;
@@ -411,15 +406,15 @@ static void sw_perturb(SWalk *R) {
     // when a random jump would remove more than a quarter of the current clique on average.
     int repeat = 4L * shared >= 3L * (last > R->nc ? last : R->nc);
     int draws = repeat && missing > (int64_t)n * R->nc / 4 ? 1 : SW_JUMPS + 1;
-    int v = -1;
-    int64_t bd = 0;
+    TabuMove jump = TABU_EMPTY;
     for (int j = 0; j < draws; j++) {   // a jump's gain: its weight less the members it misses
         int u = R->pool[split_next(&R->rng) % (uint64_t)n];
         int64_t d = R->w[u];
         for (int64_t k = R->coff[u]; k < R->coff[u + 1]; k++) if (R->where[R->cadj[k]] == 3) d -= R->w[R->cadj[k]];
         R->work += 1 + R->coff[u + 1] - R->coff[u];
-        if (v < 0 || d > bd || (d == bd && R->stamp[u] < R->stamp[v])) { v = u; bd = d; }
+        tabu_offer(&jump, u, -1, 0, (TabuPrice){-d}, R, sw_prefer);
     }
+    int v = jump.a;
     for (int64_t k = R->coff[v]; k < R->coff[v + 1]; k++) if (R->where[R->cadj[k]] == 3) sw_out(R, R->cadj[k]);
     R->work += R->coff[v + 1] - R->coff[v];
     sw_in(R, v);
@@ -431,33 +426,31 @@ static void sw_step(SWalk *R) {
         R->building = 0; R->wlocal = R->cw; R->unimp = 0;
         sw_record(R);
     }
-    int a = -1, s = -1;
-    int64_t sg = 0;
+    TabuMove m = TABU_EMPTY;
     for (int i = 0; i < R->n0; i++) {
         int v = R->S0[i];
-        if (sw_allowed(R, v) && (a < 0 || R->w[v] > R->w[a] || (R->w[v] == R->w[a] && R->stamp[v] < R->stamp[a]))) a = v;
-    }
-    for (int i = 0; i < R->n1; i++) {
-        int v = R->S1[i];
-        if (!sw_allowed(R, v)) continue;
-        int64_t g = R->w[v] - R->w[R->ms[v] >> 32];
-        if (s < 0 || g > sg || (g == sg && R->stamp[v] < R->stamp[s])) { s = v; sg = g; }
+        tabu_offer(&m, v, -1, 0, (TabuPrice){-R->w[v], 0, sw_blocked(R, v)}, R, sw_prefer);
     }
     R->work += R->n0 + R->n1;
-    if (a >= 0) {
-        if (s < 0 || R->w[a] > sg) sw_add(R, a); else sw_swap(R, s);
-    } else if (R->nc > 0) {   // the lightest of ceil(|C| / 2) members drawn, ties to the older
-        int h = (R->nc + 1) / 2, d = -1;
+    if (m.a < 0 && R->nc > 0) {   // with no admissible add, offer a random half for removal
+        int h = (R->nc + 1) / 2;
         memcpy(R->pool, R->C, sizeof(int) * R->nc);
         for (int i = 0; i < h; i++) {
             int j = i + (int)(split_next(&R->rng) % (uint64_t)(R->nc - i)), t = R->pool[i];
             R->pool[i] = R->pool[j]; R->pool[j] = t;
             int v = R->pool[i];
-            if (d < 0 || R->w[v] < R->w[d] || (R->w[v] == R->w[d] && R->stamp[v] < R->stamp[d])) d = v;
+            tabu_offer(&m, v, -1, 0, (TabuPrice){R->w[v]}, R, sw_prefer);
         }
         R->work += R->nc + h;
-        if (s >= 0 && !(-R->w[d] > sg)) sw_swap(R, s); else sw_out(R, d);
-    } else if (s >= 0) sw_swap(R, s);
+    }
+    for (int i = 0; i < R->n1; i++) {
+        int v = R->S1[i], u = (int)(R->ms[v] >> 32);
+        tabu_offer(&m, v, u, 0, (TabuPrice){R->w[u] - R->w[v], 0, sw_blocked(R, v)}, R, sw_prefer);
+    }
+    if (m.b >= 0) { sw_in(R, m.a); sw_out(R, m.b); }
+    else if (m.a >= 0) {
+        if (R->where[m.a] == 3) sw_out(R, m.a); else sw_add(R, m.a);
+    }
     R->step++;
     if (R->cw > R->wlocal) { R->wlocal = R->cw; R->unimp = 0; sw_record(R); return; }
     if (++R->unimp % R->maxu == 0) {
