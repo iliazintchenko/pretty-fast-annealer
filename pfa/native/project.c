@@ -2,15 +2,15 @@
 // the makespan minimised. The state is a precedence-feasible activity list; the decoder is the serial
 // schedule-generation scheme (each activity in list order at its earliest precedence- and resource-feasible start,
 // against a time profile of each resource), every pass one schedule in the field's count (Kolisch and Hartmann). The
-// move is a genetic algorithm whose generations alternate direction (the bidirectional evolution of the two-phase GA,
+// move is a genetic algorithm with forward and backward generations (bidirectional evolution of the two-phase GA,
 // arXiv 2506.21915, p. 5) with forward-backward improvement (FBI, justification) on every child:
 //   - a child: Hartmann's two-point crossover of two parents drawn uniformly, one shift of an activity inside its
 //     precedence window, and an adjacent swap of an unrelated pair tried at every position with probability pmut;
-//     on even generations on the forward lists, decoded forward; on odd generations on the reversed lists of the
-//     reversed project, decoded backward and justified forward (the forward SGS in order of its starts); then FBI;
-//   - with probability peak/100 the crossover is instead the peak crossover (Valls et al. 2008; an import): the
+//     forward generations decode forward. Backward generations work on reversed lists of the reversed project,
+//     decoded backward and justified forward (the forward SGS in order of its starts); then FBI;
+//   - with base probability peak/100 the crossover is instead the peak crossover (Valls et al. 2008; an import): the
 //     father's window of highest resource utilisation kept in his order, the rest in the mother's (pj_peak);
-//   - with slack > 0, a child's first decode (forward, or backward on odd generations) is relaxed: an activity may
+//   - with slack > 0, a child's first decode in either direction is relaxed: an activity may
 //     start early by overloading a resource at a penalty (pj_rssgs); FBI, or the forward justification, then restores a
 //     feasible schedule; the penalty steered at each generation's end toward a share `slack` of relaxed decodes with
 //     no overload;
@@ -358,7 +358,8 @@ static void pj_crossover(PjP *p, const int *m, const int *f, int *child, unsigne
 typedef struct {
     PjP p; uint64_t rs; int pop, np, best, started, peak; long gen; double pmut;
     int *L, *mk, *st, *fi, *pos, *tmp, *bestL; unsigned char *used;
-    int *S, *S2, *lf; double *ru, alpha;          // each list's forward starts, block scratch, latest finishes and utilisation profile
+    int *S, *S2, *lf; double *ru, alpha;          // starts, exported list (then block scratch), latest finishes and utilisation profile
+    int reversed, exported;                       // evolve in reverse time, keep the best forward score separately
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
     double drop;                                // a child's first decode above the worst by this share: dropped before FBI
     int worst;                                  // the population's largest makespan (the drop's reference)
@@ -1124,16 +1125,25 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n); g->ru = malloc(sizeof(double) * (g->p.H + 1));
     g->alpha = alpha; g->lf = malloc(sizeof(int) * n);
     if (alpha > 0) {   // latest finish times from the critical path backward
-        int *ef = malloc(sizeof(int) * n), T = 0;
+        int *ef = g->st, T = 0;
         for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
         for (int a = n - 1; a >= 0; a--) { g->lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (g->lf[sl[e]] - dur[sl[e]] < g->lf[a]) g->lf[a] = g->lf[sl[e]] - dur[sl[e]]; }
-        free(ef);
     }
     g->drop = as || ms || lag ? 0 : drop;
     g->cbest = -1;
     g->slack = slack; g->lam = 2.0; g->cw = malloc(sizeof(double) * (g->p.H + 1));
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     return g;
+}
+// Before a plain restart, use the sink as source. The reversed latest
+// finish is the reflection of the original earliest start.
+void pfa_project_reverse(void *h) {
+    PjGA *g = h; PjP *p = &g->p;
+    if (g->started || p->ms || p->as || p->lag) return;
+    g->reversed = 1; g->exported = 1 << 30;
+    if (g->alpha > 0) for (int a = 0; a < p->n; a++)
+        g->lf[a] = g->st[p->n - 1] - g->st[a] + p->dur[a];
+    if (g->peak) g->peak += (100 - g->peak) / 2;
 }
 void pfa_project_free(void *h) {
     PjGA *g = h; free(g->p.use); free(g->p.res); free(g->L); free(g->mk); free(g->st); free(g->fi); free(g->pos);
@@ -1170,7 +1180,7 @@ static void pj_survive(PjGA *g, int tot) {
 // Declined before the population exists. With modes the list is followed by its modes.
 int pfa_project_take(void *h, const int *list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
-    if (!g->started) return 0;
+    if (!g->started || g->reversed) return 0;
     if (g->M) { memcpy(g->M + (long)g->np * n, list + n, sizeof(int) * n); pj_on(g, g->np); }   // a free slot's modes
     int v = pj_ssgs(p, list, p->ps, p->pl, g->st, g->fi), w = 0;
     for (int i = 1; i < g->np; i++) if (g->mk[i] > g->mk[w]) w = i;
@@ -1210,6 +1220,8 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
     int plain = !p->lag && !p->ms && !p->as;
     long back_cap = cap - (plain || p->lag != NULL);
     PjP pr = *p; pr.ps = p->ss; pr.pl = p->sl; pr.ss = p->ps; pr.sl = p->pl;   // the reversed project, for the moves' windows
+    int last = g->best;
+    if (g->reversed) { PjP tmp = pr; pr = *p; *p = tmp; }
     if (!g->started) {
         g->started = 1;
         for (int i = 0; i < g->pop && p->count < cap && !pj_late(p); i++) {
@@ -1233,8 +1245,11 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         }
         pj_worst(g);   // the initial population is not ranked
     }
+    // Spend more of a reversed restart in its own direction. Converting
+    // every child back to the opposite direction costs an extra decode.
+    int period = g->reversed ? 4 : 2;
     while (p->work < until && p->count < cap && !pj_late(p)) {
-        int nc = 0, back = (g->gen & 1) && (!plain || p->count < back_cap);
+        int nc = 0, back = g->gen % period == period - 1 && (!plain || p->count < back_cap);
         long child_cap = back ? back_cap : cap;
         if (p->count >= child_cap) { pfa_cap_refuse(); break; }
         for (int c = 0; c < g->pop && p->work < until && p->count < child_cap && !pj_late(p); c++) {
@@ -1277,6 +1292,16 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             if (g->lam < 1e-3) g->lam = 1e-3; if (g->lam > 1e6) g->lam = 1e6;
             g->nrel = g->nfeas = 0;
         }
+    }
+    if (g->reversed) {
+        // Restore the original graph for handoff and the final search.
+        p->ps = pr.ps; p->pl = pr.pl; p->ss = pr.ss; p->sl = pr.sl;
+        if (g->best < last && cap - p->count >= 2 && !pj_late(p)) {
+            int v = pj_back_child(g, g->bestL, best_list, 0);
+            if (v < g->exported) { g->exported = v; memcpy(g->S2, best_list, sizeof(int) * n); }
+        }
+        if (g->exported < (1 << 30)) memcpy(best_list, g->S2, sizeof(int) * n);
+        return g->exported;
     }
     memcpy(best_list, g->bestL, sizeof(int) * n);
     if (g->M) memcpy(best_list + n, g->bestM, sizeof(int) * n);

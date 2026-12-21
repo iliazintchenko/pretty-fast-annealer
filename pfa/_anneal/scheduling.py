@@ -377,9 +377,9 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     Activities may come in any order (relabelled topologically inside); a zero-duration source and sink are added where
     needed.
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
-    scheme, alternating forward and backward generations, with forward-backward improvement on every child kept (see
-    the README). A share of children (PROJECT_PEAK percent) come by the peak crossover instead (Valls et al. 2008, an
-    import). The initial lists come by regret-based biased random sampling on the latest finish times (exponent
+    scheme, with forward-backward improvement on every child kept (see the README). Generations alternate direction
+    and PROJECT_PEAK percent of children use peak crossover (Valls et al. 2008, an import).
+    The initial lists come by regret-based biased random sampling on the latest finish times (exponent
     PROJECT_BIAS); survival keeps lists of distinct schedules. A child whose first decode is above the population's
     worst by more than a share PROJECT_DROP is dropped before FBI. With PROJECT_SLACK > 0 a child's first decode is relaxed:
     an activity may start early by overloading a
@@ -390,7 +390,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     first's, at most PROJECT_MAXPOP (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import).
     The budget allows PROJECT_POP per PROJECT_FIT schedules in a sixteenth of the remaining count. When the mean
     resource workload exceeds the critical path by over a quarter, the allowance is at least PROJECT_POP times
-    the square root of the remaining GA budget in units of PROJECT_FIT.
+    the square root of the remaining GA budget in units of PROJECT_FIT. Larger restarts on these projects
+    evolve lists on the reversed graph. They run three generations in that direction per generation in
+    the other direction and halve the non-peak share when peaks are enabled. Each new best exported
+    from a reversed population costs two schedules to decode and justify forward.
     With at least 200 schedules per population member, a final search from the best list joins left-
     and right-justified schedules at a random time, propagating precedence and compulsory resource use.
     Some activities outside the join can move a few time units. With at least 200 schedules per
@@ -777,6 +780,8 @@ class _Project:
             p = max(pop, min(pop * gr ** min(k, 32), PROJECT_MAXPOP, fit))
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), p, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
+            if heavy and p > pop:
+                _lib.pfa_project_reverse(h)
             _lib.pfa_project_deadline(h, end)
             if modes is not None:
                 _lib.pfa_project_cut(h, PROJECT_CUT)

@@ -662,6 +662,8 @@ _lib.pfa_project_new.argtypes = _PJ + [ctypes.c_uint64, ctypes.c_int, ctypes.c_d
                                        *[ctypes.c_void_p] * 3, ctypes.c_int, *[ctypes.c_void_p] * 3,
                                        ctypes.c_void_p]   # modes (CSR, tables), stock, first modes; time lags (n x n)
 _lib.pfa_project_new.restype = ctypes.c_void_p
+_lib.pfa_project_reverse.argtypes = [ctypes.c_void_p]
+_lib.pfa_project_reverse.restype = None
 _lib.pfa_project_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.argtypes = [ctypes.c_void_p]
 _lib.pfa_project_work.restype = ctypes.c_long
