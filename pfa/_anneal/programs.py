@@ -616,7 +616,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             return None, None, None
         if np.all(problem.cost == np.floor(problem.cost)):
             return problem.integer_cost(par), par, None
-        return float(problem.cost @ par), par, None
+        # Include prices of columns absent from the rows before rounding the sum.
+        from fractions import Fraction
+        return float(sum(map(Fraction, problem.cost[par != 0]))), par, None
     if expired():
         return late_setup()
     scale = problem.partition()
@@ -1000,12 +1002,15 @@ def _parity_solve(problem, late):
         for p, pr in piv.items():
             basis[k, p] = pr >> f & 1
     cx = problem.cost[xs]
-    whole = np.all(cx == np.floor(cx))
-    if whole:
-        # Every partial sum and flip delta is bounded by the sum of absolute prices.
-        # Use Python integers when a fixed-width dot product could overflow.
+    if np.all(cx == np.floor(cx)):
         prices = list(map(int, cx))
-        cx = np.array(prices, dtype=np.int64 if sum(map(abs, prices)) < 2**63 else object)
+    else:
+        # Binary64 denominators are powers of two. Scale once so every flip is exact.
+        ratios = [v.as_integer_ratio() for v in cx]
+        scale = max(d for _, d in ratios)
+        prices = [n * (scale // d) for n, d in ratios]
+    # The absolute prices bound every partial sum and flip delta.
+    cx = np.array(prices, dtype=np.int64 if sum(map(abs, prices)) < 2**63 else object)
     # Even binary activities can exceed int64. Keep the residual and the division
     # by the row's unique slack coefficient in Python integers through verification.
     rv = np.fromiter(map(int, problem.rv), dtype=object)
@@ -1027,7 +1032,7 @@ def _parity_solve(problem, late):
             k = (g & -g).bit_length() - 1   # Gray code: basis vector k flips
             m = basis[k] == 1
             cost += cx[m] @ (1 - 2 * x[m]); x[m] ^= 1
-        if cost < (best if whole else best - 1e-9):
+        if cost < best:
             full[xs] = x
             y = residual(full) // yco   # even by construction
             if np.all(y >= lo) and np.all(y <= up):
