@@ -61,7 +61,7 @@ typedef struct {
     int pair0, pen0; long tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
                                               // KaHyPar's) the lowest final of its fresh cycles and their count
     int *ord; long *conn; double *acc;
-    int *logv, *logf; long logn, logcap, logbest;
+    RedUndo trail; long logbest;
     long cycles, vcycles, folds, fold_falls, vfalls;
     int fell;   // the walk's last cycle lowered its best
     double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
@@ -238,6 +238,33 @@ static inline void st_move(Hyp *H, St *s, int v, int to) {
     }
 }
 
+static int hp_tie(void *ctx, int u, int b, const TabuMove *m) {
+    (void)u; (void)b;
+    return rng_below(&((Hyp *)ctx)->rng, m->ties) == 0;
+}
+
+// Whether the item is one vertex or a partially split cluster, price every touched block from the
+// profile (if any) and the uncached net weights. Repair alone can fall back to a non-neighbour.
+static long hp_block(Hyp *H, const St *s, int v, long weight, long limit, uint64_t adj,
+                     long base, const long *profile, int *to, int any) {
+    TabuMove m = TABU_EMPTY;
+    for (uint64_t mask = adj; mask; mask &= mask - 1) {
+        int b = __builtin_ctzll(mask);
+        long delta = base - H->conn[b] - (profile ? profile[b] : 0);
+        H->conn[b] = 0;
+        tabu_offer(&m, v, b, 0, (TabuPrice){delta, 0, s->bw[b] + weight > limit}, H, hp_tie);
+    }
+    if (m.a < 0 && any) {
+        Choice c = CHOICE_EMPTY;
+        for (int b = 0; b < s->k; b++)
+            if (b != s->part[v] && !(adj >> b & 1) && s->bw[b] + weight <= limit) choice_rank(&c, b, 0, s->bw[b]);
+        *to = c.value;
+        return *to < 0 ? LONG_MIN : -base;
+    }
+    *to = m.b;
+    return m.a < 0 ? LONG_MIN : -m.best.key;
+}
+
 // the best move of v to a block its nets touch with room for it under lmax: returns the gain (cost saved), *to = -1
 // when there is none (also past the run's end); with any, a block no net of v touches (the lightest) when no touched
 // block has room
@@ -258,45 +285,27 @@ static long st_best(Hyp *H, St *s, int v, long lmax, int *to, int any) {
         while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
     }
     H->work += wk;
-    long best = LONG_MIN, vw = g->vw[v];
-    int bt = -1, ties = 0;
-    for (uint64_t a = adj; a; a &= a - 1) {
-        int b = __builtin_ctzll(a);
-        long gn = ben - (tot - conn[b]);
-        conn[b] = 0;
-        if (s->bw[b] + vw > lmax) continue;
-        if (gn > best) { best = gn; bt = b; ties = 1; }
-        else if (gn == best && rng_below(&H->rng, ++ties) == 0) bt = b;
-    }
-    if (bt < 0 && any) {
-        for (int b = 0; b < k; b++) if (b != from && !(adj >> b & 1) && s->bw[b] + vw <= lmax && (bt < 0 || s->bw[b] < s->bw[bt])) bt = b;
-        if (bt >= 0) best = ben - tot;
-    }
-    *to = bt;
-    return best;
+    return hp_block(H, s, v, g->vw[v], lmax, adj, tot - ben, NULL, to, any);
 }
 
 static void log_push(Hyp *H, int v, int f) {
-    if (H->logn == H->logcap) {
-        H->logcap = H->logcap ? 2 * H->logcap : 1024;
-        H->logv = realloc(H->logv, sizeof(int) * H->logcap); H->logf = realloc(H->logf, sizeof(int) * H->logcap);
-    }
-    H->logv[H->logn] = v; H->logf[H->logn++] = f;
+    int *m = red_record(&H->trail, 2);
+    m[0] = v; m[1] = f;
 }
 
 // The log is exactly the moves since the lowest feasible cost (or the start if none).
 static void log_start(Hyp *H, const St *s) {
-    H->logn = 0;
+    H->trail.len = 0;
     H->logbest = s->over ? LONG_MAX : s->cost;
 }
 
 static inline void log_check(Hyp *H, const St *s) {
-    if (inc_lower(!s->over, s->cost, &H->logbest)) H->logn = 0;
+    if (inc_lower(!s->over, s->cost, &H->logbest)) H->trail.len = 0;
 }
 
-static void log_undo(Hyp *H, St *s) {
-    while (H->logn > 0 && !H->capped) { H->logn--; st_move(H, s, H->logv[H->logn], H->logf[H->logn]); }
-}
+typedef struct { int *oth; long *ow; } GA;
+typedef struct NL NL;
+static void log_undo(Hyp *H, St *s, const GA *a, NL *X);
 
 // annealing sweeps from beta b0 to b1 (in units of the mean net weight), each vertex in a random order offered its best
 // move, then greedy sweeps until one makes no gain; the moves after the lowest feasible cost seen are undone
@@ -327,7 +336,7 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
         }
         if (!hot && gained == 0) break;
     }
-    if (H->logbest < LONG_MAX) log_undo(H, s);
+    if (H->logbest < LONG_MAX) log_undo(H, s, NULL, NULL);
 }
 
 // a max-heap of (gain, vertex, block)
@@ -352,38 +361,10 @@ static HE heap_pop(HE *h, long *n) {
     return top;
 }
 
-// every block brought under lmax: while one is over, the cheapest move out of an overloaded block to a block with room
-// (gains read lazily: a popped move whose gain changed goes back with its new gain; a moved vertex's neighbours in
-// overloaded blocks go in at their new gains)
-static void restore(Hyp *H, St *s, long lmax) {
-    st_limit(s, lmax);
-    if (!s->over) return;
-    HG *g = s->g;
-    HE *h = NULL; long hn = 0, hc = 0;
-    for (int v = 0; v < g->n && !H->capped; v++) {
-        if (s->bw[s->part[v]] <= lmax) continue;
-        int to; long gn = st_best(H, s, v, lmax, &to, 1);
-        if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
-    }
-    while (s->over && hn > 0 && !H->capped) {
-        HE x = heap_pop(h, &hn);
-        if (s->bw[s->part[x.v]] <= lmax) continue;
-        int to; long gn = st_best(H, s, x.v, lmax, &to, 1);
-        if (to < 0) continue;
-        if (gn != x.g || to != x.b) { heap_push(&h, &hn, &hc, (HE){gn, x.v, to}); continue; }
-        st_move(H, s, x.v, to);
-        for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1] && !H->capped; i++) {   // its nets' pins still in overloaded blocks, at their new gains
-            int e = g->vnets[i];
-            if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
-            for (int p = g->eptr[e]; p < g->eptr[e + 1] && !H->capped; p++) {
-                int u = g->pins[p];
-                if (s->bw[s->part[u]] <= lmax || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
-                long gu = st_best(H, s, u, lmax, &to, 1);
-                if (to >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, to});
-            }
-        }
-    }
-    free(h);
+
+static int hp_coin(void *ctx, int a, int b, const TabuMove *m) {
+    (void)a; (void)b; (void)m;
+    return rng_next(&((Hyp *)ctx)->rng) >> 63;
 }
 
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
@@ -392,12 +373,13 @@ static void restore(Hyp *H, St *s, long lmax) {
 // lower (KaHyPar's pass, which runs to its contraction limit). A pair's rating reads each net as contracted so far,
 // as KaHyPar's single-pair contractions leave it: w(e) / (d - 1) for its d distinct clusters (a vertex not yet
 // clustered its own), each cluster on it credited once. Returns the coarse hypergraph's vertex of each vertex in map
-// and the coarse hypergraph in c. When requested, joins holds the attachments in order, then the surviving vertices.
+// and the coarse hypergraph in c. When requested, joins backs a reduction log of the attached vertices.
 // Returns 0 when it shrinks too little or the walk must stop (hp_quit, read every 4096
 // vertices, or a step refused at the run's end).
 static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map, HG *c, int *joins) {
     if (H->capped) return 0;
     int n = g->n;
+    RedUndo attachments = {joins, 0, 2 * (size_t)n};
     int *cl = malloc(sizeof(int) * n), *rep = malloc(sizeof(int) * n), *touched = malloc(sizeof(int) * n);
     int *seen = malloc(sizeof(int) * n), *dk = malloc(sizeof(int) * n), sid = 0;   // a net's clusters read (by stamp)
     long *cw = malloc(sizeof(long) * n);
@@ -438,22 +420,22 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map
             left = n;
             break;
         }
-        int bu = -1, bj = -1; double br = 0, bjr = 0;   // the best single (with pair), the best of all
+        TabuMove single = TABU_EMPTY, all = TABU_EMPTY;
         for (int t = 0; t < nt; t++) {
             int u = touched[t];
             long w = cl[u] < 0 ? g->vw[u] : cw[cl[u]];
             double r = H->pen ? acc[u] / ((double)w * g->vw[v]) : acc[u];
             acc[u] = 0;
-            if (w + g->vw[v] > cmax) continue;
-            if (r > bjr || (r == bjr && bj >= 0 && (rng_next(&H->rng) >> 63))) { bjr = r; bj = u; }
-            if (cl[u] < 0 && (r > br || (r == br && bu >= 0 && (rng_next(&H->rng) >> 63)))) { br = r; bu = u; }
+            TabuPrice p = {0, -r, w + g->vw[v] > cmax};
+            tabu_offer(&all, v, u, 0, p, H, hp_coin);
+            if (cl[u] < 0) tabu_offer(&single, v, u, 0, p, H, hp_coin);
         }
-        if (H->pair == 3) bu = bu >= 0 && br >= bjr ? bu : bj;
-        else if (bu < 0 && H->pair == 2) bu = bj;
+        int bu = single.b;
+        if ((H->pair == 3 && all.best.delta < single.best.delta) || (bu < 0 && H->pair == 2)) bu = all.b;
         if (bu < 0) continue;
         if (cl[bu] < 0) { cl[bu] = ncl; rep[ncl] = bu; cw[ncl] = g->vw[bu]; ncl++; }
         cl[v] = cl[bu]; cw[cl[v]] += g->vw[v];
-        if (joins) joins[n - left] = v;
+        if (joins) *red_record(&attachments, 1) = v;
         left--;
     }
     free(seen); free(dk);
@@ -461,10 +443,6 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map
     // coarse ids: clusters first, then the vertices left alone
     int nc = ncl;
     for (int v = 0; v < n; v++) map[v] = cl[v] >= 0 ? cl[v] : nc++;
-    if (joins) {
-        int j = n - nc;
-        for (int v = 0; v < n; v++) if (cl[v] < 0 || v == rep[cl[v]]) joins[j++] = v;
-    }
     c->n = nc;
     c->vw = calloc(nc, sizeof(long));
     for (int v = 0; v < n; v++) c->vw[map[v]] += g->vw[v];
@@ -670,147 +648,64 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
 }
 
 
-// the cold move: from the boundary, the vertex of the best move (read lazily from a heap: a popped move whose gain
-// changed goes back with its new gain) is moved even at a loss and barred for the rest of the pass; its nets'
-// unbarred pins go into the heap with their gains when the move changed them (its pins in the old block now at most
-// one, or in the new block before at most one). A pass ends after idle moves without a lower feasible cost, then
-// the moves after the lowest are undone. Passes repeat while one lowers the cost.
-static void cold(Hyp *H, St *s, int idle) {
+// Repair takes only sources in overloaded blocks and may use an untouched target. It continues
+// past the deadline until balanced. Cold passes allow any unbarred source but only neighbouring
+// targets and undo the suffix since the last record. Both reprice stale tops before moving.
+static inline int hp_source(const St *s, const char *bar, int v) {
+    return bar ? !bar[v] : s->bw[s->part[v]] > s->lmax;
+}
+
+static void hp_refine(Hyp *H, St *s, int idle, int repair) {
     HG *g = s->g;
     int n = g->n;
-    char *bar = malloc(n);
-    HE *h = NULL; long hn, hc = 0;
-    for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
-        memset(bar, 0, n);
-        hn = 0;
-        long start = s->cost;
-        log_start(H, s);
-        for (int v = 0; v < n && !H->capped; v++) {
-            int to; long gn = st_best(H, s, v, s->lmax, &to, 0);
+    char *bar = repair ? NULL : malloc(n);
+    HE *h = NULL; long hc = 0;
+    for (int pass = 0; pass < 8 && (repair || !hp_done(H)); pass++) {
+        long hn = 0, start = s->cost;
+        if (!repair) { memset(bar, 0, n); log_start(H, s); }
+        for (int v = 0; v < n && !H->capped; v++) if (hp_source(s, bar, v)) {
+            int to; long gn = st_best(H, s, v, s->lmax, &to, repair);
             if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
         }
-        while (hn > 0 && H->logn < idle && !hp_late(H)) {
+        while (hn > 0 && (repair ? s->over && !H->capped : (long)H->trail.len < 3L * idle && !hp_late(H))) {
             HE x = heap_pop(h, &hn);
-            if (bar[x.v]) continue;
-            int to; long gn = st_best(H, s, x.v, s->lmax, &to, 0);
+            if (!hp_source(s, bar, x.v)) continue;
+            int to; long gn = st_best(H, s, x.v, s->lmax, &to, repair);
             if (to < 0) continue;
             if (gn != x.g || to != x.b) { heap_push(&h, &hn, &hc, (HE){gn, x.v, to}); continue; }
             int from = s->part[x.v];
-            log_push(H, x.v, from);
+            if (!repair) log_push(H, x.v, from);
             st_move(H, s, x.v, to);
-            if (H->capped) break;   // the move refused at the run's end: not made
-            bar[x.v] = 1;
-            log_check(H, s);
-            for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1] && !H->capped; i++) {   // nets whose pins' gains changed
+            if (H->capped) break;
+            if (!repair) { bar[x.v] = 1; log_check(H, s); }
+            for (int i = g->vptr[x.v]; i < g->vptr[x.v + 1] && !H->capped; i++) {
                 int e = g->vnets[i];
                 const int *ph = s->phi + (size_t)e * s->k;
-                if (g->eptr[e + 1] - g->eptr[e] > H->rate || (ph[from] > 1 && ph[to] > 2)) continue;
+                if (g->eptr[e + 1] - g->eptr[e] > H->rate || (!repair && ph[from] > 1 && ph[to] > 2)) continue;
                 for (int p = g->eptr[e]; p < g->eptr[e + 1] && !H->capped; p++) {
                     int u = g->pins[p];
-                    if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
-                    int tu; long gu = st_best(H, s, u, s->lmax, &tu, 0);
+                    if (!hp_source(s, bar, u) || g->vptr[u + 1] - g->vptr[u] > H->rate) continue;
+                    int tu; long gu = st_best(H, s, u, s->lmax, &tu, repair);
                     if (tu >= 0) heap_push(&h, &hn, &hc, (HE){gu, u, tu});
                 }
             }
         }
-        if (H->logbest < LONG_MAX) log_undo(H, s);
+        if (repair) break;
+        if (H->logbest < LONG_MAX) log_undo(H, s, NULL, NULL);
         if (s->cost >= start) break;
     }
     free(bar); free(h);
 }
 
-// the cold move at two blocks with each vertex's gain kept (KaHyPar's 2-way FM gain cache, an import): ben, the cost
-// it saves by leaving its block (nets where it is that block's last pin), pen, the cost it pays entering the other
-// (nets the other does not touch), set at each pass's start and updated from the pins of a moved vertex's nets whose
-// counters cross a critical value (in its old block 2 or 1, in its new block 0 or 1 before the move); a gain read in
-// O(1) where cold re-prices the vertex's nets. A heap per target block (KaHyPar's 2-way FM's queue per block, an
-// import): each move is the better of the two tops whose block has room for it, a top that does not fit waits there
-// until the blocks' weights change (it is not dropped for the pass); stale or barred tops are cleaned as read, a
-// critical net's pins pushed after each move
-static void fm2(Hyp *H, St *s, int idle) {
-    if (H->capped) return;
-    HG *g = s->g;
-    int n = g->n;
-    char *bar = malloc(n);
-    long *ben = malloc(sizeof(long) * n), *pen = malloc(sizeof(long) * n), *tot = calloc(n, sizeof(long));
-    for (int v = 0; v < n; v++) for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) tot[v] += g->ew[g->vnets[i]];
-    HE *h[2] = {NULL, NULL}; long hn[2], hc[2] = {0, 0};
-    // u may move: a net of it touches the other block
-#define FM_OPEN(u) (pen[u] < tot[u])
-    for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
-        if (!hp_take(H, (long)g->vptr[n] * MEM_LINE)) break;   // the gains set
-        memset(bar, 0, n);
-        hn[0] = hn[1] = 0;
-        long start = s->cost;
-        log_start(H, s);
-        for (int v = 0; v < n; v++) {
-            int f = s->part[v];
-            ben[v] = pen[v] = 0;
-            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
-                const int *ph = s->phi + 2 * (size_t)g->vnets[i];
-                long w = g->ew[g->vnets[i]];
-                if (ph[f] == 1) ben[v] += w;
-                if (ph[!f] == 0) pen[v] += w;
-            }
-            if (FM_OPEN(v)) heap_push(&h[!f], &hn[!f], &hc[!f], (HE){ben[v] - pen[v], v, !f});
-        }
-        while (hn[0] + hn[1] > 0 && H->logn < idle && !hp_late(H)) {
-            int pick = -1;
-            for (int b = 0; b < 2; b++) {   // each heap's top, its barred, moved or stale entries cleaned first
-                while (hn[b] > 0) {
-                    HE y = h[b][0];
-                    int u = y.v;
-                    if (bar[u] || s->part[u] == b || !FM_OPEN(u)) { heap_pop(h[b], &hn[b]); continue; }
-                    if (y.g != ben[u] - pen[u]) { heap_pop(h[b], &hn[b]); heap_push(&h[b], &hn[b], &hc[b], (HE){ben[u] - pen[u], u, b}); continue; }
-                    break;
-                }
-                if (hn[b] > 0 && s->bw[b] + g->vw[h[b][0].v] <= s->lmax && (pick < 0 || h[b][0].g > h[pick][0].g)) pick = b;
-            }
-            if (pick < 0) break;   // neither top fits
-            HE x = heap_pop(h[pick], &hn[pick]);
-            int v = x.v;
-            int from = s->part[v], to = !from;
-            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the gains of the pins of v's critical nets
-                int e = g->vnets[i];
-                const int *ph = s->phi + 2 * (size_t)e;
-                int pf = ph[from], pt = ph[to];
-                if (pf > 2 && pt > 1) continue;
-                if (!hp_take(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ)) break;
-                long w = g->ew[e];
-                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
-                    int u = g->pins[p];
-                    if (bar[u] || u == v) continue;
-                    if (s->part[u] == from) { if (pt == 0) pen[u] -= w; if (pf == 2) ben[u] += w; }
-                    else { if (pt == 1) ben[u] -= w; if (pf == 1) pen[u] += w; }
-                }
-            }
-            if (H->capped) break;   // past the run's end: the move not made (the pass's gains unread from here)
-            log_push(H, v, from);
-            st_move(H, s, v, to);
-            if (H->capped) break;
-            bar[v] = 1;
-            log_check(H, s);
-            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the critical nets' pins back into the heap
-                int e = g->vnets[i];
-                const int *ph = s->phi + 2 * (size_t)e;
-                if (g->eptr[e + 1] - g->eptr[e] > H->rate || (ph[from] > 1 && ph[to] > 2)) continue;
-                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
-                    int u = g->pins[p];
-                    if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate || !FM_OPEN(u)) continue;
-                    heap_push(&h[!s->part[u]], &hn[!s->part[u]], &hc[!s->part[u]], (HE){ben[u] - pen[u], u, !s->part[u]});
-                }
-            }
-        }
-#undef FM_OPEN
-        if (H->logbest < LONG_MAX) log_undo(H, s);
-        if (s->cost >= start) break;
-    }
-    free(bar); free(ben); free(pen); free(tot); free(h[0]); free(h[1]);
+static void cold(Hyp *H, St *s, int idle) { hp_refine(H, s, idle, 0); }
+
+static void restore(Hyp *H, St *s, long lmax) {
+    st_limit(s, lmax);
+    if (s->over) hp_refine(H, s, 0, 1);
 }
 
 // a hypergraph whose nets all have two distinct pins, read as a graph: per incidence of each vertex (in the order of
 // vnets) the net's other pin and its weight; oth NULL when some net is not so
-typedef struct { int *oth; long *ow; } GA;
 
 static void ga_make(const HG *g, GA *a) {
     a->oth = NULL; a->ow = NULL;
@@ -842,67 +737,114 @@ static inline void st_gmove(Hyp *H, St *s, const GA *a, int v, int to) {
     s->cost += dc;
 }
 
-// fm2 on a graph (a->oth): the same moves, a net's pins read as the other pin of each incidence; a net of two pins
-// has at most one pin in a block, so every net of a moved vertex is critical and its other pin's gains change by its
-// weight. The nets' counters and sets are left stale.
-static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
+static int hp_first(void *ctx, int a, int b, const TabuMove *m) {
+    (void)ctx; (void)a; (void)b; (void)m;
+    return 0;
+}
+
+// One pass bars each moved vertex until the next pass. The model maintains the two-way FM
+// prices (savings from leaving, cost of entering), updating only critical nets. On a graph
+// both changes are the other pin's weight. The graph's one heap drops non-fitting items,
+// whereas two target heaps leave a non-fitting top in place until the block weights change.
+static void fm2(Hyp *H, St *s, int idle, const GA *a) {
     if (H->capped) return;
     HG *g = s->g;
-    int n = g->n;
-    char *bar = malloc(n);
+    int n = g->n, graph = a->oth != NULL;
+    int64_t *stamp = malloc(sizeof(int64_t) * n);
     long *ben = malloc(sizeof(long) * n), *pen = malloc(sizeof(long) * n), *tot = calloc(n, sizeof(long));
     for (int v = 0; v < n; v++) for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) tot[v] += g->ew[g->vnets[i]];
-    HE *h = NULL; long hn, hc = 0;
-    const int big = 2 > H->rate;   // the nets are above the rate: none is read for pushes
-#define FM_OPEN(u) (pen[u] < tot[u] && s->bw[!s->part[u]] + g->vw[u] <= s->lmax)
+    HE *h[2] = {NULL, NULL}; long hc[2] = {0, 0};
     for (int pass = 0; pass < 8 && !hp_done(H); pass++) {
-        if (!hp_take(H, (long)g->vptr[n] * MEM_LINE)) break;   // the gains set
-        memset(bar, 0, n);
-        hn = 0;
-        long start = s->cost;
+        if (!hp_take(H, (long)g->vptr[n] * MEM_LINE)) break;
+        memset(stamp, 0, sizeof(int64_t) * n);
+        TabuWalk walk = {stamp, 1};
+        long hn[2] = {0, 0}, start = s->cost;
         log_start(H, s);
+#define FM_OPEN(u) (pen[u] < tot[u] && (!graph || s->bw[!s->part[u]] + g->vw[u] <= s->lmax))
+#define FM_PUSH(u) do { int b_ = !graph && !s->part[u]; \
+    heap_push(&h[b_], &hn[b_], &hc[b_], (HE){ben[u] - pen[u], u, !s->part[u]}); } while (0)
         for (int v = 0; v < n; v++) {
             int f = s->part[v];
-            long b = 0, p = 0;
-            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the other pin away from f: v is its last pin
-                if (s->part[a->oth[i]] != f) b += a->ow[i]; else p += a->ow[i];
+            ben[v] = pen[v] = 0;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                if (graph) {
+                    if (s->part[a->oth[i]] != f) ben[v] += a->ow[i]; else pen[v] += a->ow[i];
+                } else {
+                    const int *ph = s->phi + 2 * (size_t)g->vnets[i];
+                    if (ph[f] == 1) ben[v] += g->ew[g->vnets[i]];
+                    if (ph[!f] == 0) pen[v] += g->ew[g->vnets[i]];
+                }
             }
-            ben[v] = b; pen[v] = p;
-            if (FM_OPEN(v)) heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, !f});
+            if (FM_OPEN(v)) FM_PUSH(v);
         }
-        while (hn > 0 && H->logn < idle && !hp_late(H)) {
-            HE x = heap_pop(h, &hn);
-            int v = x.v;
-            if (bar[v] || !FM_OPEN(v)) continue;
-            if (x.g != ben[v] - pen[v]) { heap_push(&h, &hn, &hc, (HE){ben[v] - pen[v], v, x.b}); continue; }
-            int from = s->part[v], to = !from;
-            const long dg = g->vptr[v + 1] - g->vptr[v];
-            if (!hp_fits(H, dg * (2 * MEM_SEQ + MEM_LINE))) break;   // the gains' updates and the move: past the run's end, neither made
-            long dc = 0;   // the move's change of the cost (st_gmove's)
-            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the gains of the other pins
-                const int u = a->oth[i];
-                const long w = a->ow[i];
-                if (s->part[u] == from) { dc += w; if (!bar[u]) { pen[u] -= w; ben[u] += w; } }
-                else { dc -= w; if (!bar[u]) { ben[u] -= w; pen[u] += w; } }
+        while (hn[0] + hn[1] && (long)H->trail.len < 3L * idle && !hp_late(H)) {
+            TabuMove best = TABU_EMPTY;
+            for (int b = 0; b < 2; b++) while (hn[b]) {
+                HE x = h[b][0];
+                int u = x.v;
+                if (tabu_active(&walk, u, 1) || !FM_OPEN(u)) heap_pop(h[b], &hn[b]);
+                else if (x.g != ben[u] - pen[u]) { heap_pop(h[b], &hn[b]); FM_PUSH(u); }
+                else {
+                    TabuPrice p = {-x.g, 0, s->bw[x.b] + g->vw[u] > s->lmax};
+                    tabu_offer(&best, u, x.b, b, p, NULL, hp_first);
+                    break;
+                }
+                if (graph) break;   // clock check per pop
             }
-            H->work += dg * 2 * MEM_SEQ;
+            if (best.a < 0) { if (graph) continue; break; }
+            int v = best.a, from = s->part[v], to = best.b;
+            heap_pop(h[best.block], &hn[best.block]);
+            long dg = g->vptr[v + 1] - g->vptr[v];
+            if (graph && !hp_fits(H, dg * (2 * MEM_SEQ + MEM_LINE))) break;
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                int e = g->vnets[i];
+                if (graph) {
+                    int u = a->oth[i];
+                    long d = s->part[u] == from ? a->ow[i] : -a->ow[i];
+                    if (!stamp[u]) { ben[u] += d; pen[u] -= d; }
+                    continue;
+                }
+                const int *ph = s->phi + 2 * (size_t)e;
+                int pf = ph[from], pt = ph[to];
+                if (pf > 2 && pt > 1) continue;
+                if (!hp_take(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ)) break;
+                long w = g->ew[e];
+                for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+                    int u = g->pins[p];
+                    if (stamp[u] || u == v) continue;
+                    if (s->part[u] == from) { if (pt == 0) pen[u] -= w; if (pf == 2) ben[u] += w; }
+                    else { if (pt == 1) ben[u] -= w; if (pf == 1) pen[u] += w; }
+                }
+            }
+            if (H->capped) break;
             log_push(H, v, from);
-            if (st_assign(H, s, v, to)) s->cost += dc;   // fits: checked with the updates above
-            bar[v] = 1;
+            if (graph) {
+                H->work += dg * 2 * MEM_SEQ;
+                if (st_assign(H, s, v, to)) s->cost += best.best.key;
+            } else st_move(H, s, v, to);
+            if (H->capped) break;
+            walk = tabu_commit(walk, v, -1, n, 0);
             log_check(H, s);
-            if (big) continue;
-            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {   // the other pins back into the heap
-                const int u = a->oth[i];
-                if (bar[u] || g->vptr[u + 1] - g->vptr[u] > H->rate || !FM_OPEN(u)) continue;
-                heap_push(&h, &hn, &hc, (HE){ben[u] - pen[u], u, !s->part[u]});
+            for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
+                int e = g->vnets[i];
+                if (g->eptr[e + 1] - g->eptr[e] > H->rate) continue;
+                if (!graph) {
+                    const int *ph = s->phi + 2 * (size_t)e;
+                    if (ph[from] > 1 && ph[to] > 2) continue;
+                }
+                int p = graph ? i : g->eptr[e], end = graph ? i + 1 : g->eptr[e + 1];
+                for (; p < end; p++) {
+                    int u = graph ? a->oth[p] : g->pins[p];
+                    if (!stamp[u] && g->vptr[u + 1] - g->vptr[u] <= H->rate && FM_OPEN(u)) FM_PUSH(u);
+                }
             }
         }
+#undef FM_PUSH
 #undef FM_OPEN
-        if (H->logbest < LONG_MAX)
-            while (H->logn > 0 && !H->capped) { H->logn--; st_gmove(H, s, a, H->logv[H->logn], H->logf[H->logn]); }
+        if (H->logbest < LONG_MAX) log_undo(H, s, graph ? a : NULL, NULL);
         if (s->cost >= start) break;
     }
-    free(bar); free(ben); free(pen); free(tot); free(h);
+    free(stamp); free(ben); free(pen); free(tot); free(h[0]); free(h[1]);
 }
 
 // a net's share of the score of its pin in block 1 for moving to block 0 (c0, c1 its pins in blocks 0 and 1): alg 1 the
@@ -910,6 +852,33 @@ static void fm2_graph(Hyp *H, St *s, int idle, const GA *a) {
 static inline long gshare(int alg, int c0, int c1, long w) {
     if (alg == 1) return c0 > 0 && c1 == 1 ? w : c0 == 0 && c1 > 1 ? -w : 0;
     return alg == 2 ? w * c0 : c0 > 0 ? w : 0;
+}
+
+// The next item for a block comes from its frontier (FIFO or a maintained gain heap), then
+// from the shuffled fallback. Rows with two prices per vertex can suspend a block on overflow.
+typedef struct {
+    int *part, *ord, *q, n, width, head, tail, next;
+    HE **heap; long *count, *gain, *weight, room;
+} HPFront;
+
+static void hp_front(void *arg, int b, int pass, Choice *c) {
+    HPFront *f = arg;
+    int available = f->width == 1 ? 1 : -1;  // draw out of block 1 or from unassigned vertices
+    if (pass) {
+        while (f->next < f->n) {
+            int v = f->ord[f->next];
+            if (f->part[v] == available && (!f->weight || f->weight[v] <= f->room)) {
+                choice_rank(c, v, b, 0); break;
+            }
+            f->next++;
+        }
+    } else if (f->q) {
+        if (f->head < f->tail) choice_rank(c, f->q[f->head++], b, 0);
+    } else while (f->count[b]) {
+        HE x = heap_pop(f->heap[b], &f->count[b]);
+        if (f->part[x.v] != available || x.g != f->gain[x.v * f->width + b]) continue;
+        choice_rank(c, x.v, b, -x.g); break;
+    }
 }
 
 // two blocks grown in turns from all vertices unassigned (KaHyPar's greedy round-robin hypergraph growing with
@@ -955,7 +924,8 @@ static void grow_rr(Hyp *H, HG *g, long lm, int *cur, int mode) {
     heap_push(&h[0], &hn[0], &hc[0], (HE){0, s0, 0});
     if (s1 != s0) heap_push(&h[1], &hn[1], &hc[1], (HE){0, s1, 1});
     long cap[2] = {W / 2, W - W / 2};
-    int on[2] = {1, 1}, turn = 1, released = 0, nr = 0;
+    int on[2] = {1, 1}, turn = 1, released = 0;
+    HPFront front = {cur, ord, NULL, n, 2, .heap = h, .count = hn, .gain = gn};
     for (int done = 0; !done && !H->capped;) {
         int b = -1;
         for (int t = 0; t < 2 && b < 0; t++) { int x = (turn + 1 + t) % 2; if (on[x]) b = x; }
@@ -966,17 +936,8 @@ static void grow_rr(Hyp *H, HG *g, long lm, int *cur, int mode) {
             continue;
         }
         turn = b;
-        int v = -1;
-        while (hn[b] > 0) {
-            HE x = heap_pop(h[b], &hn[b]);
-            if (cur[x.v] >= 0 || x.g != gn[2 * x.v + b]) continue;
-            v = x.v; break;
-        }
-        if (v < 0) {   // an empty frontier: a random unassigned vertex
-            while (nr < n && cur[ord[nr]] >= 0) nr++;
-            if (nr == n) break;
-            v = ord[nr];
-        }
+        int v = choice_complete(&front, b, 0, 2, hp_front, NULL).value;
+        if (v < 0) break;
         if (bw[b] + g->vw[v] > cap[b]) { heap_push(&h[b], &hn[b], &hc[b], (HE){gn[2 * v + b], v, b}); on[b] = 0; continue; }
         cur[v] = b; bw[b] += g->vw[v];
         if (bw[b] >= cap[b]) on[b] = 0;
@@ -999,7 +960,11 @@ static void grow_rr(Hyp *H, HG *g, long lm, int *cur, int mode) {
             }
         }
     }
-    for (int v = 0; v < n; v++) if (cur[v] < 0) { int b = gn[2 * v + 1] > gn[2 * v]; cur[v] = b; bw[b] += g->vw[v]; }
+    for (int v = 0; v < n; v++) if (cur[v] < 0) {
+        Choice c = CHOICE_EMPTY;
+        for (int b = 0; b < 2; b++) choice_rank(&c, b, 0, -gn[2 * v + b]);
+        cur[v] = c.value;
+    }
     free(c0); free(c1); free(q); free(seen); free(eseen); free(inq); free(gn); free(h[0]); free(h[1]);
 }
 
@@ -1043,10 +1008,11 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                         int e = g->vnets[j];
                         sc[0] += g->ew[e] * (c0[e] - (from == 0)); sc[1] += g->ew[e] * (c1[e] - (from == 1));
                     }
-                int to = from;
+                Choice c = CHOICE_EMPTY;
                 for (int b = 0; b < 2; b++)
-                    if (b != from && bw[b] + g->vw[v] <= lm && sc[b] > (to >= 0 ? sc[to] : 0)) to = b;
-                if (to == from) continue;
+                    if (b != from && bw[b] + g->vw[v] <= lm && sc[b] > (from >= 0 ? sc[from] : 0)) choice_rank(&c, b, 0, -sc[b]);
+                int to = c.value;
+                if (to < 0) continue;
                 if (from >= 0) bw[from] -= g->vw[v];
                 bw[to] += g->vw[v]; cur[v] = to; moved = 1;
                 if (!ga->oth) for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) {
@@ -1073,21 +1039,12 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                 if (c1[e] <= H->rate) sc[v] += gshare(1, 0, c1[e], g->ew[e]);
             }
     HE *h = NULL; long hn = 0, hc = 0;
-    int qh = 0, qt = 0, r = 0;
+    HPFront front = {cur, ord, alg ? NULL : q, n, 1, .heap = &h, .count = &hn, .gain = sc, .weight = g->vw};
     long w0 = 0, half = (W + 1) / 2;
     while (w0 < half) {
-        int v = -1;
-        if (alg == 0) { if (qh < qt) v = q[qh++]; }
-        else while (hn > 0) {
-            HE x = heap_pop(h, &hn);
-            if (cur[x.v] == 0 || x.g != sc[x.v]) continue;
-            v = x.v; break;
-        }
-        if (v < 0) {
-            while (r < n && (cur[ord[r]] == 0 || w0 + g->vw[ord[r]] > lm)) r++;
-            if (r == n) break;
-            v = ord[r];
-        }
+        front.room = lm - w0;
+        int v = choice_complete(&front, 0, 0, 2, hp_front, NULL).value;
+        if (v < 0) break;
         if (cur[v] == 0 || w0 + g->vw[v] > lm) continue;
         if (ga->oth && 2 <= H->rate && !hp_take(H, (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ)) break;   // v not added
         cur[v] = 0; w0 += g->vw[v]; seen[v] = 1;
@@ -1096,7 +1053,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
             for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
                 const int u = ga->oth[i];
                 if (cur[u] != 0) {
-                    if (alg == 0) { if (!seen[u]) { seen[u] = 1; q[qt++] = u; } }
+                    if (alg == 0) { if (!seen[u]) { seen[u] = 1; q[front.tail++] = u; } }
                     else {
                         const long d = gshare(alg, 1, 1, ga->ow[i]) - gshare(alg, 0, 2, ga->ow[i]);
                         sc[u] += d;
@@ -1116,7 +1073,7 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
             for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
                 int u = g->pins[p];
                 if (cur[u] == 0) continue;
-                if (alg == 0) { if (!seen[u]) { seen[u] = 1; q[qt++] = u; } continue; }
+                if (alg == 0) { if (!seen[u]) { seen[u] = 1; q[front.tail++] = u; } continue; }
                 sc[u] += d;
                 if (d || !seen[u]) { seen[u] = 1; heap_push(&h, &hn, &hc, (HE){sc[u], u, 0}); }
             }
@@ -1148,10 +1105,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
             s.phi = NULL; s.mask = NULL;
             for (int e = 0; e < g->m; e++) s.cost += g->ew[e] * (cur[g->pins[g->eptr[e]]] != cur[g->pins[g->eptr[e] + 1]]);
         } else { st_nets(&s); restore(H, &s, lmax); }
-        if (H->idle) {
-            if (ga.oth) fm2_graph(H, &s, H->idle, &ga);
-            else fm2(H, &s, H->idle);
-        }
+        if (H->idle) fm2(H, &s, H->idle, &ga);
         if (inc_better(st_rank(&s), best, 0)) { best = st_rank(&s); memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
@@ -1224,10 +1178,12 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
     if (k == 1 || n < 2) { for (int v = 0; v < n; v++) part[v] = 0; return; }
     long W = 0, mw = 0;
     for (int v = 0; v < n; v++) { W += g->vw[v]; if (g->vw[v] > mw) mw = g->vw[v]; }
-    // In deep bisections without a beam, distribute the slack left by earlier splits over the remaining
-    // depths (KaHyPar's adaptive imbalance). A heavy half can already be above its share of the bound.
-    if (H->shortnets && H->k > HP_BEAMK && k < H->k)
-        eps1 = pow(fmax(1, H->lslack / ceil((double)W / k)), 1.0 / __builtin_ctz(k)) - 1;
+    // The capacity for completion and tabu moves spreads the available slack over all remaining
+    // depths. Reprice in deep short-net bisections (KaHyPar's adaptive imbalance).
+    if (k == H->k || (H->shortnets && H->k > HP_BEAMK)) {
+        double ratio = H->lslack / ceil((double)W / k);
+        eps1 = pow(k == H->k ? ratio : fmax(1, ratio), 1.0 / __builtin_ctz(k)) - 1;
+    }
     long lm = (long)((1 + eps1) * ceil(W / 2.0));
     if (lm < mw) lm = mw;
     int *p2 = malloc(sizeof(int) * n);
@@ -1271,10 +1227,7 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
 static void initial(Hyp *H, HG *g, int *part) {
     int k = H->k;
     if ((k & (k - 1)) == 0) {
-        long W = 0;
-        for (int v = 0; v < g->n; v++) W += g->vw[v];
-        double eps = (double)H->lslack / ceil((double)W / k) - 1, eps1 = pow(1 + eps, 1.0 / __builtin_ctz(k)) - 1;
-        bisect(H, g, k, eps1, part);
+        bisect(H, g, k, 0, part);
         if (H->capped) return;   // past the run's end: part left unmade (the callers stop)
         St s; st_init(&s, g, k, part, H->lslack);
         restore(H, &s, H->lslack);
@@ -1282,6 +1235,19 @@ static void initial(Hyp *H, HG *g, int *part) {
         memcpy(part, s.part, sizeof(int) * g->n);
         st_free(&s);
     } else tries(H, g, k, H->lslack, part);
+}
+
+// Add the forced sink side to a residual cut, leaving the forced source side intact.
+static void hp_sink(WFlow *F, int snk, int *tag) {
+    int n = 1;
+    F->qu[0] = snk; tag[snk] = 2;
+    for (int i = 0; i < n; i++) {
+        int y = F->qu[i];
+        for (int ar = F->aoff[y]; ar < F->aoff[y + 1]; ar++) {
+            int x = F->ato[ar];
+            if (!tag[x] && F->cap[F->rev[ar]] > 0) { tag[x] = 2; F->qu[n++] = x; }
+        }
+    }
 }
 
 // the most balanced minimum cut after wflow_cut on F (N nodes, region vertex list[i] at node i < R): the nodes neither
@@ -1295,14 +1261,7 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
     int *tag = malloc(sizeof(int) * N * 9), *comp = tag + N, *idx = comp + N, *low = idx + N, *stk = low + N;
     int *cs = stk + N, *cn = cs + N, *coff = cn + N, *cnt = coff + N, *it = F->it;
     for (int x = 0; x < N; x++) { tag[x] = F->lev[x]; idx[x] = -1; }
-    int qh = 0, qt = 0; F->qu[qt++] = snk; tag[snk] = 2;   // the nodes that reach the sink
-    while (qh < qt) {
-        int y = F->qu[qh++];
-        for (int ar = F->aoff[y]; ar < F->aoff[y + 1]; ar++) {
-            int x = F->ato[ar];
-            if (!tag[x] && F->cap[F->rev[ar]] > 0) { tag[x] = 2; F->qu[qt++] = x; }
-        }
-    }
+    hp_sink(F, snk, tag);
     int ix = 0, sp = 0, nc = 0;   // Tarjan's components of the free nodes (comp -1 while on the stack)
     for (int r = 0; r < N; r++) {
         if (tag[r] || idx[r] >= 0) continue;
@@ -1422,7 +1381,31 @@ static int pierce_copy(Hyp *H, const WFlow *F, int N, int src, int snk, int R) {
     return 1;
 }
 
-// FlowCutter's piercing (HyperFlowCutter's, an import) of the network pierce_copy left in H->P, whose minimum cuts do
+// Draw a batch from the overweight side in distance order and attach it to the other terminal.
+typedef struct {
+    WFlow *flow; int side, *order, *next, *heavy; char *used;
+    const int *list; const long *weight; long excess;
+} HPBatch;
+
+static int hp_draw(void *ctx, int x, int y) {
+    HPBatch *p = ctx;
+    (void)x; (void)y;
+    if (p->excess <= 0) return RUIN_STOP;
+    int i = p->order[(*p->next)++];
+    if (p->used[i] || !p->heavy[i]) return RUIN_SKIP;
+    p->used[i] = 1; p->excess -= p->weight[p->list[i]];
+    return i;
+}
+
+static int hp_attach(void *ctx, int i, int site) {
+    HPBatch *p = ctx;
+    (void)site;
+    int arc = p->flow->aoff[i + 1] - 2;
+    p->flow->cap[p->side ? arc + 1 : p->flow->rev[arc]] = INT64_MAX / 4;
+    return 1;
+}
+
+// FlowCutter's piercing order (HyperFlowCutter) on the network pierce_copy left in H->P, whose minimum cuts do
 // not fit (c0: the current split's cut in it; list, dist: the region's vertices and their distances from the cut).
 // While b stays too heavy with every region node that does not reach the sink in a, nodes that reach it become sources
 // (their arc without limit) up to the excess's weight, a's farthest from the cut first, then b's nearest; while a stays
@@ -1432,7 +1415,6 @@ static int pierce_copy(Hyp *H, const WFlow *F, int N, int src, int snk, int R) {
 static int pierce(Hyp *H, int N, int src, int snk, int R, const int *list, const int *dist, St *s, int a, int b, int64_t c0) {
     HG *g = s->g;
     WFlow *P = &H->P;
-    const int64_t INF = INT64_MAX / 4;
     int md = 0;
     for (int i = 0; i < R; i++) if (dist[i] > md) md = dist[i];
     int *os = malloc(sizeof(int) * (2 * R + 1)), *ot = os + R, *bk = malloc(sizeof(int) * (md + 2)), *tt = malloc(sizeof(int) * N);
@@ -1448,27 +1430,16 @@ static int pierce(Hyp *H, int N, int src, int snk, int R, const int *list, const
     for (int round = 0; round < HP_PIERCES && P->cut && !(P->tstop && !hp_fits(H, MEM_LINE)) && !hp_late_now(H); round++) {
         if (!hp_take(H, 2L * P->aoff[N] * MEM_LINE)) break;   // the nodes that reach the sink (tt), the sides' weights
         for (int x = 0; x < N; x++) tt[x] = 0;
-        int qh = 0, qt = 0; P->qu[qt++] = snk; tt[snk] = 1;
-        while (qh < qt) {
-            int y = P->qu[qh++];
-            for (int ar = P->aoff[y]; ar < P->aoff[y + 1]; ar++) { int x = P->ato[ar]; if (!tt[x] && P->cap[P->rev[ar]] > 0) { tt[x] = 1; P->qu[qt++] = x; } }
-        }
+        hp_sink(P, snk, tt);
         long wt = 0, ws = 0;
         for (int i = 0; i < R; i++) { if (tt[i]) wt += g->vw[list[i]]; if (P->lev[i] == 1) ws += g->vw[list[i]]; }
         int side; long ex;
         if (wb0 + wt > bb) { side = 0; ex = wb0 + wt - bb; }
         else if (wa0 + ws > ba) { side = 1; ex = wa0 + ws - ba; }
         else break;
-        long got = 0;
-        int *o = side ? ot : os, *pp = side ? &pt : &ps;
-        while (*pp < R && got < ex) {
-            int i = o[(*pp)++];
-            if (pd[i] || (side ? P->lev[i] != 1 : !tt[i])) continue;   // not on the side that stays too heavy
-            pd[i] = 1; got += g->vw[list[i]];
-            int sl = P->aoff[i + 1] - 2;   // i's terminal arcs
-            if (side) P->cap[sl + 1] = INF; else P->cap[P->rev[sl]] = INF;
-        }
-        if (!got) break;
+        HPBatch batch = {P, side, side ? ot : os, side ? &pt : &ps, side ? P->lev : tt, pd, list, g->vw, ex};
+        Ruin draw = ruin_draw((Ruin){P->qu}, R - *batch.next, 0, 0, &H->rng, &batch, hp_draw);
+        if (!draw.n || !ruin_rebuild(draw, &batch, hp_attach, NULL)) break;
         P->tend = (H->end > H->work ? (uint64_t)(H->end - H->work) / MEM_LINE : 0) + 1;
         H->work += (long)wflow_cut(P, N, src, snk) * MEM_LINE;
         if ((P->tstop && !hp_fits(H, MEM_LINE)) || !P->cut) break;
@@ -1494,14 +1465,14 @@ typedef struct { int R, N; int64_t c0; int *list, *dist; } PSnap;
 // mbc has already checked the pair's bounds. Only an ordinary cut uses balance on a cost tie.
 static int flow_keep(Hyp *H, St *s, int a, int b, int R, const int *list, const int *lev, int balance) {
     long before = s->cost, heavy = hp_over(s, a, b, s->bw[a], s->bw[b]);
-    H->logn = 0;
+    H->trail.len = 0;
     for (int i = 0; i < R && !H->capped; i++) {
         int v = list[i], to = lev[i] == 1 ? a : b;
         if (to != s->part[v]) { log_push(H, v, s->part[v]); st_move(H, s, v, to); }
     }
     int lighter = balance && hp_over(s, a, b, s->bw[a], s->bw[b]) < heavy;
     if (inc_better((Rank){0, s->cost}, (Rank){0, before}, lighter)) return s->cost != before;
-    log_undo(H, s);
+    log_undo(H, s, NULL, NULL);
     return -1;
 }
 
@@ -1750,7 +1721,7 @@ static void flows(Hyp *H, St *s) {
 // nets when first read after its unit forms (a level begins, a split) and kept by each move's changes to the nets of
 // the unit moved (a block leaving or joining a net, a unit coming to hold or ceasing to hold the net's pins in its
 // block); a read counts the work of reading all its nets.
-typedef struct {
+struct NL {
     int *map, *coff, *ch, *idx, *sp;   // sp[c]: c's last children split off; idx[v]: v's place among its siblings
     int *cnt, *tch, *seen, *bar, *mc, *mt; int stamp;
     int *unit;   // each vertex's unit
@@ -1760,7 +1731,7 @@ typedef struct {
                  // the most pins of net e one unit holds (at most its cluster's at the level's start; cc counts
                  // them); the last move's nets in mt, its pins on each in mn (nmt of them), the other units on the
                  // t-th in order of their first pin at ul[lo[2t]] .. ul[lo[2t + 1]] when it read them (else lo[2t] -1)
-} NL;
+};
 
 // the unit u's level-l vertices: *one holds u when it stands alone
 static inline const int *nl_mem(NL *X, int u, int *one, int *len) {
@@ -1823,7 +1794,7 @@ static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
     H->work += X->wk[u];
     int k = s->k, from = s->part[u];
     const long *C = X->C + (size_t)u * k;
-    long ben = X->ben[u], tot = X->tot[u], cw = X->cw[u], best = LONG_MIN, *conn = H->conn;
+    long ben = X->ben[u], tot = X->tot[u], cw = X->cw[u], *conn = H->conn;
     uint64_t adj = X->A[u], fb = 1ULL << from;
     if (X->hb[u]) {   // its larger nets, once each
         int one, len, nt = 0;
@@ -1844,17 +1815,7 @@ static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
             while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
         }
     }
-    int bt = -1, ties = 0;
-    for (uint64_t a = adj & ~fb; a; a &= a - 1) {
-        int b = __builtin_ctzll(a);
-        long gn = ben - (tot - C[b] - conn[b]);
-        conn[b] = 0;
-        if (s->bw[b] + cw > bound) continue;
-        if (gn > best) { best = gn; bt = b; ties = 1; }
-        else if (gn == best && rng_below(&H->rng, ++ties) == 0) bt = b;
-    }
-    *to = bt;
-    return best;
+    return hp_block(H, s, u, cw, bound, adj & ~fb, tot - ben, C, to, 0);
 }
 
 // unit u moved to block to, the profiles made brought up to date and the unit's nets left in mt (its pins on each in
@@ -1925,7 +1886,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         long gn = nl_best(H, s, X, us[i], s->lmax, &to);
         if (to >= 0) heap_push(h, &hn, hc, (HE){gn, us[i], to});
     }
-    while (hn > 0 && H->logn < idle && !hp_late(H)) {
+    while (hn > 0 && (long)H->trail.len < 3L * idle && !hp_late(H)) {
         HE x = heap_pop(*h, &hn);
         if (X->bar[x.v] == sid) continue;
         long gn = nl_best(H, s, X, x.v, s->lmax, &to);
@@ -1954,8 +1915,20 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         }
         if (H->capped) break;
     }
-    if (H->logbest < LONG_MAX)
-        while (H->logn > 0 && !H->capped) { H->logn--; nl_move(H, s, X, H->logv[H->logn], H->logf[H->logn]); }
+    if (H->logbest < LONG_MAX) log_undo(H, s, NULL, X);
+}
+
+typedef struct { Hyp *H; St *s; const GA *a; NL *X; } HPReplay;
+static void hp_restore(void *p, const int *m) {
+    HPReplay *r = p;
+    if (r->H->capped) return;
+    if (r->X) nl_move(r->H, r->s, r->X, m[0], m[1]);
+    else if (r->a) st_gmove(r->H, r->s, r->a, m[0], m[1]);
+    else st_move(r->H, r->s, m[0], m[1]);
+}
+static void log_undo(Hyp *H, St *s, const GA *a, NL *X) {
+    red_lift(&H->trail, &(HPReplay){H, s, a, X}, hp_restore);
+    H->trail.len = 0;
 }
 
 // level l from l + 1's state in *s by the n-level, then its flows unless past end
@@ -2017,6 +1990,17 @@ static int beam(Hyp *H, HG **lv, int **maps, int L, St *s, double tip, double en
     return l;
 }
 
+// Rebuild each cluster from the end, leaving its representative in front. Replay supplies
+// the local searches with the split order while assigning positions in the unit profiles.
+typedef struct { NL *x; int *at, *order; } HPUnpack;
+static void hp_unpack(void *arg, const int *record) {
+    HPUnpack *p = arg;
+    NL *x = p->x;
+    int v = *record, c = x->map[v], i = --p->at[c];
+    x->idx[v] = i - x->coff[c]; x->ch[i] = v;
+    *p->order++ = c;
+}
+
 // from the coarsest level's state in *s (on lv[L]), level by level down to the finest state in *s (k blocks under
 // bound), split by split; with fl, flow refinement after each level but the finest
 static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl) {
@@ -2049,12 +2033,16 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
         for (int c = 0; c <= nc; c++) X.coff[c] = 0;
         for (int v = 0; v < g->n; v++) X.coff[map[v] + 1]++;
         for (int c = 0; c < nc; c++) X.coff[c + 1] += X.coff[c];
-        memcpy(at, X.coff, sizeof(int) * (nc + 1));
         int *joins = k > 2 && H->ordered ? map + g->n : NULL;
         int no = g->n - nc;
-        // The representative stays at the front. Peel the last attachment first, keeping early pairs together.
-        for (int i = 0; i < g->n; i++) {
-            int v = joins ? joins[i < nc ? no + i : i - nc] : i, c = map[v];
+        memcpy(at, X.coff + !!joins, sizeof(int) * nc);
+        if (joins) {
+            RedUndo log = {joins, 2 * (size_t)no};
+            memset(X.idx, 0, g->n * sizeof(int));
+            red_lift(&log, &(HPUnpack){&X, at, ord}, hp_unpack);
+            for (int v = 0; v < g->n; v++) if (!X.idx[v]) X.ch[X.coff[map[v]]] = v;
+        } else for (int v = 0; v < g->n; v++) {
+            int c = map[v];
             X.idx[v] = at[c] - X.coff[c]; X.ch[at[c]++] = v;
         }
         for (int v = 0; v < g->n; v++) fp[v] = s->part[map[v]];
@@ -2075,9 +2063,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
             X.mm[e] = most;
         }
         memset(X.sp, 0, sizeof(int) * nc);
-        if (joins) {
-            for (int t = 0; t < no; t++) ord[t] = map[joins[no - 1 - t]];
-        } else {
+        if (!joins) {
             int t = 0;
             for (int c = 0; c < nc; c++)
                 for (int j = 1; j < X.coff[c + 1] - X.coff[c]; j++) ord[t++] = c;
@@ -2136,7 +2122,7 @@ static int levels(Hyp *H, HG **lv, int **maps, int **grp, int L, long stop, long
     *stall = 0;
     while (L < 63 && lv[L]->n > stop) {
         HG *c = calloc(1, sizeof(HG));
-        int *map = malloc(sizeof(int) * lv[L]->n * (1 + H->ordered));
+        int *map = malloc(sizeof(int) * lv[L]->n * (1 + 2 * H->ordered));
         int *joins = H->ordered ? map + lv[L]->n : NULL;
         if (!coarsen(H, lv[L], use ? grp[L] : NULL, cmax, stop, map, c, joins)) { free(c); free(map); *stall = 1; break; }
         maps[L] = map;
@@ -2326,7 +2312,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
 void pfa_hp_free(void *h) {
     Hyp *H = h;
     hg_free(&H->g0);
-    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->logv); free(H->logf); free(H->com);
+    free(H->ord); free(H->conn); free(H->acc); free(H->best); free(H->trail.a); free(H->com);
     wflow_free(&H->F); wflow_free(&H->P);
     free(H);
 }
