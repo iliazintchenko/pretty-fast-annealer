@@ -462,7 +462,7 @@ def _next_copy(nxt, j):   # station j's next copy
     return int(nxt[j] - 1)
 
 
-def _charge_seq(cs, xy, st, left, reach, back, chain=False):
+def _charge_seq(cs, xy, st, left, full, back, chain=False):
     """Customers cs (indices into xy, the depot 0) in their order as routes with charges (Zhang, Gajpal and Appadoo's
     insertion; an import): before a customer whose nearest charge the battery left would not reach after it, the charge
     within the battery left from which that customer and its nearest charge are, the least detour, else the charge
@@ -471,14 +471,13 @@ def _charge_seq(cs, xy, st, left, reach, back, chain=False):
     over charges, each hop within the battery, to a charge from which that customer and its nearest charge are
     (_charge_path; Woller, Kozak and Kulich's station paths, an import). Returns the routes, station j as -1 - j, or
     None."""
-    full = reach * (1.0 - 1e-9)
     hubs = np.concatenate([[0], st])
     if chain:
         hx = xy[hubs]
         hd = np.hypot(*(hx[:, None, :] - hx[None, :, :]).transpose(2, 0, 1))   # between the charges, the depot first
     out, seq, pos, bat, at = [], [], 0, full, 0   # at: the charge stood at (0 the depot, j + 1 station j), -1 none
     for c in cs + [0]:
-        if chain and bat - np.hypot(*(xy[c] - xy[pos])) < back[c]:
+        if chain and np.hypot(*(xy[c] - xy[pos])) + back[c] > bat:
             path = _charge_path(hd, np.hypot(*(hx - xy[pos]).T), np.hypot(*(hx - xy[c]).T), at, bat, full, back[c], left)
             if path is None:
                 return None
@@ -489,7 +488,7 @@ def _charge_seq(cs, xy, st, left, reach, back, chain=False):
                     out.append(seq); seq = []
             pos, bat, at = int(hubs[path[-1]]), full, path[-1]
         for _ in range(0 if chain else 4):
-            if bat - np.hypot(*(xy[c] - xy[pos])) >= back[c]:
+            if np.hypot(*(xy[c] - xy[pos])) + back[c] <= bat:
                 break
             dp, dc = np.hypot(*(xy[hubs] - xy[pos]).T), np.hypot(*(xy[hubs] - xy[c]).T)
             ok = dp <= bat
@@ -608,17 +607,16 @@ def _charge_repair(problem, n, owner, first, reach, back, chain, cut):
     nc, m, D = problem.nc, problem.m, problem.D
     nm, N, ns = nc + m, nc + 1, len(first)
     s = n + len(owner)   # the depot's first copy
-    full = reach * (1.0 - 1e-9)
     xy = np.stack([np.concatenate([problem.x[nc:nc + 1], problem.x[:nc]]), np.concatenate([problem.y[nc:nc + 1], problem.y[:nc]])], 1)
 
     def within(r):
-        pos, bat = 0, full
+        pos, bat = 0, reach
         for p in r + [0]:
             bat -= D[pos, p]
             if bat < 0.0 or (not chain and pos >= n and p >= n):
                 return False
             if p >= n or p == 0:
-                bat = full
+                bat = reach
             pos = p
         return True
 
