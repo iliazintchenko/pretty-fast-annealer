@@ -190,6 +190,9 @@ def _cs_section(order, owner, parent, limit, enrol, rng, conf=None, prev=None, e
         if prev is not None and end and time.process_time() >= end:
             break
         old = out[s]
+        before = cost(old)
+        if prev is not None and before == 0:   # only a strict improvement can change these seats
+            continue
         left[old] += 1
         base = list(old)
         for c in enrol[s]:
@@ -214,7 +217,7 @@ def _cs_section(order, owner, parent, limit, enrol, rng, conf=None, prev=None, e
             pick = 0 if len(options) == 1 else _choice_rows(None, np.asarray(prices))[0]
             base.extend(options[pick])
         new = np.array(sorted(base), dtype=np.int64)
-        out[s] = new if prev is None or cost(new) < cost(old) else old
+        out[s] = new if prev is None or cost(new) < before else old
         left[out[s]] -= 1
     return out
 
@@ -300,10 +303,9 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     their times, or the one in its way to its old place), a class with the members of a SameStart, SameTime,
     SameDays or SameWeeks its time would violate and, with share CS_SWAP, a time taken from the one class in its way
     in the room, which takes the old time; cycles, the fold and lanes as timetable()'s. A lane whose best is still
-    infeasible after its share CS_FEAS of the budget goes on from UniTime's iterative forward search (an import) from
-    that best: the classes breaking a required distribution unassigned, then the hardest of a few drawn unassigned
-    takes its value of fewest conflicts weighted by conflict-based statistics, the conflicts unassigned, until all
-    are placed. Returns (cost, time, room,
+    infeasible after its share CS_FEAS of the budget repairs that best by shared constrained choice. Classes breaking
+    a required distribution return to the unassigned list. The hardest of a few drawn takes the time and room
+    minimising UniTime's weighted conflicts, returning displaced classes to the list. Returns (cost, time, room,
     sections): the option chosen per class (room -1: none), the classes of each student; raises when no feasible
     timetable is found. books as timetable()'s.
     """

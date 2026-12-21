@@ -83,6 +83,22 @@ static int tc_fits(Tc *W, long most) {
 static void tc_list(Tc *W, int i) { W->unpos[i] = W->nun; W->un[W->nun++] = i; }
 static void tc_unlist(Tc *W, int i) { int k = W->unpos[i], m = W->un[--W->nun]; W->un[k] = m; W->unpos[m] = k; W->unpos[i] = -1; }
 
+// Complete a fixed order, or sample the live unassigned list. Lift returns
+// displaced items to that list and put retires the winner, even during repair.
+static inline void tc_repair(Tc *W, long rounds, long most, const int *order, int draws, const double *key,
+                             int first, int end, void (*row)(void *, int, int, Choice *), void (*take)(void *, int, Choice)) {
+    for (long it = 0; it < rounds && W->nun && ((it & 63) || !tc_late()) && tc_fits(W, most); it++) {
+        Choice item = CHOICE_EMPTY;
+        for (int k = 0; k < draws; k++) {
+            int j = W->un[rng_below(&W->rng, W->nun)];
+            choice_offer(&item, j, 0, key ? key[j] : 0, NULL);
+        }
+        int i = order ? order[it] : item.value;
+        Choice place = choice_complete(W, i, first, end, row, NULL);
+        if (place.value >= 0) take(W, i, place);
+    }
+}
+
 // the (period, room) state ps, rs of n items, all unassigned; the log, the chain's sides and the tabu over P periods
 static void tc_items(Tc *W, int n, int *ps, int *rs, int P) {
     W->n = n; W->ps = ps; W->rs = rs;
