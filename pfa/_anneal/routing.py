@@ -355,8 +355,9 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     unused ones park in a route of their own at no cost, and a hop between two of them in a route with a customer is
     priced as a trip one battery over (none is in an answer: no two stations in a row). A constructed answer
     (_charge_routes) sets each station's copies (at least its visits there plus one, and EVRP_COPIES' share) and is
-    the pool's first member; after each pull of restarts the infeasible members are repaired into the pool
-    (_charge_repair). When no answer is constructed without two stations in a row (a battery that reaches some
+    the pool's first member when it fits. After each pull of restarts the infeasible members are repaired into the
+    pool (_charge_repair). The best construction or repair needing more slots stays in reserve if the pool finds
+    no answer. When no answer is constructed without two stations in a row (a battery that reaches some
     customers only over a path of stations), stations in a row: the copies of different stations at their distance
     (a hop between two a trip of its own), the depot's copies one per station and one more, each at zero distance from
     every station's copy (the unused copies of a station parked after one of them), only a hop between a depot's copy
@@ -419,6 +420,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     near = np.concatenate([near, np.repeat(near[-1:], problem.K - len(near))])
     problem.nn = np.concatenate([_charge_candidates(pts[:-nd], n - 1, stations, k, problem.K)] + [near] * nd).astype(np.int32)
     problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    problem.reserve = (np.inf, None)
     if made is not None:
         taken = first.copy()
         _charge_offer(problem, n, owner, [[c if c > 0 else _next_copy(taken, -1 - c) for c in r] for r in made])
@@ -439,6 +441,8 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
             return made
         problem.plan = plan
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
+        routes = problem.reserve[1]
     if routes is None:
         raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
     out = []
@@ -574,14 +578,16 @@ def _charge_offer(problem, n, owner, routes):
     nc, m, D = problem.nc, problem.m, problem.D
     N, nm = nc + 1, nc + m
     s = n + len(owner)   # the depot's first copy
-    if len(routes) >= m:
-        return
     used = np.zeros(N, dtype=bool)
     member, L = [], 0.0
     for q, r in enumerate(routes):
         member += [nc + q] + [p - 1 for p in r]
         used[r] = True
         L += D[0, r[0]] + sum(D[a, b] for a, b in zip(r, r[1:])) + D[r[-1], 0]
+    if len(routes) >= m:   # parking the unused copies needs its own slot
+        if L < problem.reserve[0]:
+            problem.reserve = (L, routes)
+        return
     member += [nc + len(routes)]
     for p in range(n, s):
         if p == n or (N - s > 2 and owner[p - n] != owner[p - n - 1]):
