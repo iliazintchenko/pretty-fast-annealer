@@ -336,12 +336,18 @@ def _region_move(problem, rng):
             k, n, d0 = (SPIN_REGION if at["e"] != energy else at["k"]), problem.n, done
             if 4 * k > n:   # past a quarter of the spins, until a new best brings the smallest region back
                 break
-            if not _cap_fits((n if at["e"] != energy else 0) + k * k // n + (k if problem.sparse else 0) + SPIN_REGION_FLIPS * k * k // n):
-                break   # the most a region counts (below) does not fit in what is left of the run
+            setup = (n if at["e"] != energy else 0) + k * k // n + (k if problem.sparse else 0)
+            flips = SPIN_REGION_FLIPS * k
+            cap = _lib.pfa_cap_get()
+            if 0 <= cap < setup + flips * k // n:
+                # This move is optional. Yield without a global refusal if even a short walk
+                # cannot fit. Otherwise charge the remaining work exactly (k <= n / 4).
+                if cap <= setup:
+                    break
+                flips = ((cap - setup) * n + k - 1) // k
             if at["e"] != energy:   # a new best: the losses of its flips, and the smallest region again
                 phi, _ = problem.half_fields(x)
                 at.update(e=energy, k=SPIN_REGION, phi=phi, order=np.argsort(-4.0 * x * phi, kind="stable"))
-                done += problem.n
             S = np.sort(at["order"][: at["k"]])
             if problem.sparse:
                 part = problem.sub(S, x)
@@ -349,7 +355,7 @@ def _region_move(problem, rng):
                 J = np.ascontiguousarray(problem.couplings[np.ix_(S, S)])
                 h = np.ascontiguousarray(2.0 * at["phi"][S] - J @ x[S])
                 part = _Spins(_spin_form(J, len(S)), h, problem.lam, problem.tenure / problem.n)
-            done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
+            done += setup
             if not part.half_fields(x[S])[0].any():
                 e0 = 0.0
                 e, s = _zero_loss_flip(part, x[S])
@@ -361,8 +367,8 @@ def _region_move(problem, rng):
                 walk = cold.walk(x[S], rng)
                 e0 = walk.energy()
                 beta = 1e6 * part.scale(x[S])
-                e, s = walk.step(beta, beta, SPIN_REGION_FLIPS * part.n)
-                done += SPIN_REGION_FLIPS * part.n * len(S) // problem.n
+                e, s = walk.step(beta, beta, flips)
+                done += flips * k // n
             if e < e0 and not np.array_equal(s, x[S]):
                 x = x.copy()
                 x[S] = s
