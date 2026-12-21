@@ -97,7 +97,7 @@ static int cs_viol(const CS *S, int k, int a, int ra, int b, int rb, int pi, int
         if (pi > pj) { int t = a; a = b; b = t; t = ea; ea = eb; eb = t; }
         int wa = lowbit64(S->tw[a]), wb = lowbit64(S->tw[b]);
         if (wa != wb) return wa > wb;
-        int da = __builtin_ctz(S->td[a] | 256), db = __builtin_ctz(S->td[b] | 256);
+        int da = lowbit64(S->td[a]), db = lowbit64(S->td[b]);
         if (da != db) return da > db;
         return ea > S->ts[b];
     }
