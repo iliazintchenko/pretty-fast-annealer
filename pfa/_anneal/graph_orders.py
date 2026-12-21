@@ -144,8 +144,9 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     partner (TWIN_C ones and 8 sharing the most neighbours, GUTHM's) when the largest red degree that leaves is at
     most a threshold, raised to the q-th least seen when a round contracts fewer than q = n / (log2 n * p); p doubles
     from 2 with each sweep; the sweep is kept unless its width is above the best. Every slice is a sweep with fewer
-    than 10000 vertices left after the twins (GUTHM's rule for its sweeps), and with fewer than 100000 and a first
-    width under 64 unless the first sweep is above the best.
+    than 10000 vertices left after the twins (GUTHM's rule), and below 100000 with a first width under 64 unless
+    the first sweep is above the best. Between those cutoffs, if every remaining degree fits the 32-neighbour sample,
+    the first greedy pass also considers the sweep's 8 partners by common neighbours.
     Fresh walks open as lanes (with cpu_limit, a lane opens empty once the first walk's build no longer fits before
     the walks' end). num_steps is the budget in counted work (no pass past it; the first state's excepted);
     cpu_limit > 0 also ends the run after that
