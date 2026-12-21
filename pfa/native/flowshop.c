@@ -30,36 +30,31 @@ typedef struct {
 // Without sum the tables e, q, E, Q are kept by machine (entry i (n + 1) + j: machine i, position j), so the pricing runs
 // over positions in vector lanes; with sum by position (j m + i).
 
-// a job of times pj after machine free times a (departures under blocking) into d: completions, or departures
-static inline void flow_row(int m, int blocking, const int *pj, const int *a, int *d) {
-    int t = blocking ? a[0] : 0;
-    if (blocking)
-        for (int i = 0; i < m; i++) { t += pj[i]; if (i + 1 < m && a[i + 1] > t) t = a[i + 1]; d[i] = t; }
-    else
-        for (int i = 0; i < m; i++) { t = (t > a[i] ? t : a[i]) + pj[i]; d[i] = t; }
+// Blocking profiles in either direction. Reversing machines also gives the tail
+// recurrence: q[i+1] already contains max(r[i], t[i+1]). One machine has no wait.
+static inline void flow_block(int m, const int *pj, int step, const int *a, int *d, long N) {
+    int t = a[0];
+    for (int i = 0; i < m - 1; i++) {
+        int u = t + pj[i * step], v = a[(i + 1) * N];
+        d[i * N] = t = u > v ? u : v;
+    }
+    d[(m - 1) * N] = t + pj[(m - 1) * step];
 }
 
-// a job of times pj after machine free times a (departures under blocking) into d, as flow_row, on tables kept by
-// machine: a and d columns, machine i at i N
+// Completions (departures under blocking) from free times a, machine i at i N.
 static inline void flow_row_t(int m, int blocking, const int *pj, const int *a, int *d, long N) {
-    int t = blocking ? a[0] : 0;
-    if (blocking)
-        for (int i = 0; i < m; i++) { t += pj[i]; if (i + 1 < m && a[(i + 1) * N] > t) t = a[(i + 1) * N]; d[i * N] = t; }
-    else
-        for (int i = 0; i < m; i++) { t = (t > a[i * N] ? t : a[i * N]) + pj[i]; d[i * N] = t; }
+    if (blocking) flow_block(m, pj, 1, a, d, N);
+    else for (int i = 0, t = 0; i < m; i++) { t = (t > a[i * N] ? t : a[i * N]) + pj[i]; d[i * N] = t; }
+}
+static inline void flow_row(int m, int blocking, const int *pj, const int *a, int *d) {
+    flow_row_t(m, blocking, pj, a, d, 1);
 }
 
 // a job of times pj before tails r (from each machine's free time to the end) into q: the tails with the job first; r
 // and q columns of tables kept by machine
 static inline void flow_tail_t(int m, int blocking, const int *pj, const int *r, int *q, long N) {
-    int t = 0;
-    if (blocking)
-        for (int i = m - 1; i >= 0; i--) {
-            t = (i == m - 1 || r[i * N] > t ? r[i * N] : t) + pj[i];
-            q[i * N] = i && r[(i - 1) * N] > t ? r[(i - 1) * N] : t;
-        }
-    else
-        for (int i = m - 1; i >= 0; i--) { t = (t > r[i * N] ? t : r[i * N]) + pj[i]; q[i * N] = t; }
+    if (blocking) flow_block(m, pj + m - 1, -1, r + (m - 1) * N, q + (m - 1) * N, -N);
+    else for (int i = m - 1, t = 0; i >= 0; i--) { t = (t > r[i * N] ? t : r[i * N]) + pj[i]; q[i * N] = t; }
 }
 
 // the makespan of x (times px) at each position j in [lo, hi) into s[j]: heads hd and tails tl kept by machine (column j);
@@ -108,7 +103,10 @@ static long flow_key_t(Flow *F, const int *px, const int *hd, const int *tl, int
 static int flow_pick(Flow *F, const int *px, const int *s, int k, const int *hd, const int *tl, const int *hd2,
                      const int *tl2, int split, long N, long *span) {
     int bp = 0, bs = s[0];
-    for (int j = 1; j <= k; j++) if (s[j] < bs) { bs = s[j]; bp = j; }
+    for (int j = 1; j <= k; j++) if (s[j] < bs) bs = s[j];
+    // A descent uses only strict improvements. No tied position is needed on a failed move.
+    if (F->blocking && split >= 0 && bs == s[split]) { *span = bs; return split; }
+    while (s[bp] != bs) bp++;
     if (F->tie) {
         long bt = -1;
         for (int j = bp + 1; j <= k; j++) {
@@ -334,7 +332,8 @@ static long flow_kmove(Perm *P, const int *seq, int n, int at, int *to) {
     for (int j = at - 1; j >= 0; j--) flow_tail_t(m, b, p + (long)seq[j] * m, j + 1 == at ? Q + at + 1 : q + j + 1, q + j, N);
     const int *px = p + (long)x * m;
     flow_price(m, b, px, E, q, N, 0, at, F->pt, s);
-    flow_price(m, b, px, E, Q + 1, N, at, at + 1, F->pt, s);
+    if (b) s[at] = E[(m - 1) * N + n];   // unchanged order
+    else flow_price(m, b, px, E, Q + 1, N, at, at + 1, F->pt, s);
     flow_price(m, b, px, e, Q + 1, N, at + 1, n, F->pt, s);
     P->work += (2L * n - 1) * m;
     long bs;
@@ -349,33 +348,22 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) { return flow_km
 static long flow_out(Perm *P, const int *seq, int k, int at, long base) { (void)P; (void)seq; (void)k; (void)at; return base; }
 static long flow_cost(Perm *P, const int *seq, int k) { (void)P; (void)seq; (void)k; return 0; }
 
-// profile fitting under blocking (McCormick et al.; Ronconi): from the job of least total time (ties by index), each next
-// job the one whose departures leave the least idle and blocked time on the machines (the sum over machines of its
-// departure less the previous departure less its time), ties by index; into out. a, c, b: m ints each of scratch
-static void flow_pf(Flow *F, int n, const long *tj, int *out, int *a, int *c, int *b) {
-    int m = F->m, x = 0;
-    unsigned char *used = calloc(n, 1);
-    for (int j = 1; j < n; j++) if (tj[j] < tj[x]) x = j;
-    memset(a, 0, sizeof(int) * m);
-    for (int k = 0; k < n; k++) {
+// Profile fitting (McCormick et al.; Ronconi). Price the first job by total
+// processing time, the rest by idle and blocked time after the current departures.
+typedef struct { Flow *f; const long *total; } FlowProfile;
+static void flow_profile(void *ctx, int k, int pass, Choice *c) {
+    FlowProfile *p = ctx;
+    Flow *f = p->f;
+    for (int j = 0; j < f->P.n; j++) if (c->left[j]) {
+        const int *times = f->p + (long)j * f->m;
+        long price = p->total[j];
         if (k) {
-            long bs = LONG_MAX;
-            for (int j = 0; j < n; j++) {
-                if (used[j]) continue;
-                const int *pj = F->p + (long)j * m;
-                flow_row(m, 1, pj, a, c);
-                long s = 0;
-                for (int i = 0; i < m; i++) s += c[i] - a[i] - pj[i];
-                if (s < bs) { bs = s; x = j; memcpy(b, c, sizeof(int) * m); }
-            }
-            memcpy(a, b, sizeof(int) * m);
-        } else {
-            flow_row(m, 1, F->p + (long)x * m, a, a);
+            flow_row(f->m, 1, times, f->e, f->d);
+            price = 0;
+            for (int i = 0; i < f->m; i++) price += f->d[i] - f->e[i] - times[i];
         }
-        used[x] = 1; out[k] = x;
+        choice_rank(c, j, 0, price);
     }
-    free(used);
-    F->P.work += (long)n * n / 2 * m;
 }
 
 // NEH: jobs by decreasing total time (by increasing for the flowtime, sum), ties by index, each put at its best
@@ -411,7 +399,15 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
     for (int j = 0; j < n; j++) sq += (double)tj[j] * tj[j];
     int keep = 0, flat = 100.0 * (n * sq - (double)tot * tot) < (double)tot * tot;   // sd / mean of the totals below 0.1
     if (blocking && (n > 200 || flat)) {
-        flow_pf(F, n, tj, P->rem, F->e, F->e + m, F->e + 2 * m);
+        FlowProfile profile = {F, tj};
+        memset(F->e, 0, sizeof(int) * m);
+        for (int j = 0; j < n; j++) P->tmp[j] = 1;
+        for (int k = 0; k < n; k++) {
+            int x = choice_complete(&profile, k, 0, 1, flow_profile, P->tmp).value;
+            P->rem[k] = x;
+            flow_row(m, 1, p + (long)x * m, F->e, F->e);
+        }
+        P->work += (long)n * n / 2 * m;
         keep = n > 200 ? n - 19 : 1;
     } else {
         for (int j = 0; j < n; j++) P->rem[j] = j;
