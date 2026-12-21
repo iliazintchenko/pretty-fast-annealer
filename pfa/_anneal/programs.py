@@ -427,7 +427,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     program's defined integers (a variable outside 0-1 fixed by an "=" row of integers whose other coefficients and side
     its coefficient divides) are first substituted out of the cost and the other rows, their costs moved onto the
     variables defining them (SCIP's multi-aggregation, an import of method), and every search below runs on that
-    program; the point is carried back exactly.
+    program; the point is carried back exactly. Integer bounds must be representable as doubles. Integer costs,
+    coefficients and sides not representable as doubles require a linear 0-1 program after substitution.
+    The binary tree then runs alone on an exact expansion of those terms.
     Once a feasible point is known (BINARY_STALL, BINARY_KICKS) the walk restarts from the best after twice
     the steps the last restart took to its best, its row weights kept, and three variables of the objective
     are first made one unit cheaper (ejected), the rows they break left to the walk. With BINARY_DEPEND a continuous variable
@@ -550,6 +552,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     _check_budget(num_steps, seed, cpu_limit)
     t0, end = _entry_t0(), _cpu_end()
     expired = _end(cpu_limit, t0)
+    if iter(rows) is rows:
+        rows = list(rows)
     problem = _Binary(c, rows, bounds, continuous, Q)
 
     def late_setup():
@@ -559,13 +563,20 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
 
     if expired():
         return late_setup()
-    agg = _aggregate(problem.cost, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
+    prices = problem.cost
+    if problem.low and not problem.binary:
+        if problem.cont.any() or np.any(prices != np.floor(prices)):
+            raise ValueError("mixed programs require integer terms exactly representable as doubles")
+        prices = np.fromiter(map(int, c), dtype=object)
+    agg = _aggregate(prices, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
     if agg is not None:   # the search on the program without its defined integers, its point carried back
         c2, rows2, bounds2, cont2, off, post = agg
         if expired():
             return late_setup()
         if len(c2):
-            _, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=None if target is None else int(np.ceil(target - off - 1e-9)),
+            if target is not None:
+                target = int(target) - off if isinstance(off, int) else int(np.ceil(target - off - 1e-9))
+            _, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=target,
                                          books=books, bounds=bounds2, cpu_limit=cpu_limit, continuous=cont2)
             if x is None:
                 return None, None, None
@@ -575,12 +586,29 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 books.update(path="aggregate", work=0)
         x = post(x)
         problem.check(x)
-        cost = float(problem.cost @ x)
         whole = np.all(problem.cost == np.floor(problem.cost)) and not problem.cont.any()
-        cost = int(round(cost)) if whole else cost
+        if whole:
+            cost = sum(int(a) * int(v) for a, v in zip(prices, x))
+        elif np.max(np.abs(prices * x)) >= 2**53 / len(x):
+            from fractions import Fraction
+            cost = float(sum(Fraction(a) * Fraction(v) for a, v in zip(prices.tolist(), x.tolist())))
+        else:
+            cost = float(prices @ x)
         if not len(c2):
             return cost, x, cost
-        return cost, x, None if bound is None else bound + (int(round(off)) if whole else off)
+        return cost, x, None if bound is None else bound + off
+    if problem.low:
+        # Only the binary tree compares full sums, including the low parts, exactly.
+        if not problem.binary or Q is not None:
+            raise ValueError("integer terms in this program must be exactly representable as doubles")
+        done, point, work = problem.expanded().tree(int(num_steps), end)
+        if books is not None:
+            books.update(path="tree", tree=(done, work), work=work)
+        if point is None:
+            return None, None, None
+        cost, x = point[0], point[1][:problem.n].copy()
+        problem.check(x)
+        return cost, x, None if not done else cost if isinstance(cost, int) else cost - BINARY_TREE_DELTA
     par = _parity_solve(problem, expired) if BINARY_PARITY else None
     if par is not None:
         if books is not None:
@@ -785,13 +813,26 @@ def _aggregate(c, rows, lo, up, cont):
     paid = gen & (c != 0)
     if not any(r[2] == "=" and paid[np.asarray(r[0])].any() and not cont[np.asarray(r[0])].any() for r in rows):
         return None
-    R = [{j: v for j, v in zip(np.asarray(r[0]).tolist(), np.asarray(r[1], dtype=np.float64).tolist()) if abs(v) >= 1e-9} for r in rows]
-    side = [[float(r[3]) if r[2] != "<=" else -np.inf, float(r[3]) if r[2] != ">=" else np.inf] for r in rows]
+
+    def number(v):
+        if isinstance(v, (int, np.integer)):
+            return int(v)
+        v = float(v)
+        return int(v) if v.is_integer() else v
+
+    def finite(v):
+        return -np.inf < v < np.inf
+
+    R = [{j: number(v) for j, v in zip(np.asarray(cols).tolist(), coef) if abs(float(v)) >= 1e-9} for cols, coef, _, _ in rows]
+    side = [[number(b) if sn != "<=" else -np.inf, number(b) if sn != ">=" else np.inf] for _, _, sn, b in rows]
+    lo, up = (np.fromiter(map(number, ends), dtype=object) for ends in (lo, up))
     at = [set() for _ in range(n)]
     for r, d in enumerate(R):
         for j in d:
             at[j].add(r)
-    cost, off, subs, dead = np.asarray(c, dtype=np.float64).copy(), 0.0, [], np.zeros(n, dtype=bool)
+    # Opposite contributions can cancel long after they exceed binary64 precision.
+    cost = np.fromiter(map(number, c), dtype=object)
+    off, subs, dead = 0, [], np.zeros(n, dtype=bool)
     split = False
     for r in range(len(R)):   # leave any new remainder rows for the pass over the reduced problem
         d = R[r]
@@ -811,7 +852,7 @@ def _aggregate(c, rows, lo, up, cont):
             unit = {k: round(v / amin) for k, v in d.items()}
             rem = {k: int(v) - int(amin) * unit[k] for k, v in d.items() if v % amin}
             rhs = int(b) - int(amin) * round(b / amin)
-            if not rem or any(not np.isfinite(lo[k]) or not np.isfinite(up[k]) for k in rem) \
+            if not rem or any(not finite(lo[k]) or not finite(up[k]) for k in rem) \
                     or abs(rhs) + sum(abs(v) * max(abs(int(lo[k])), abs(int(up[k]))) for k, v in rem.items()) >= amin:
                 continue
             for k in rem:
@@ -824,23 +865,28 @@ def _aggregate(c, rows, lo, up, cont):
             side[r] = [b, b]
         lw = [v * (lo[k] if v > 0 else up[k]) for k, v in d.items()]   # each term's least and greatest value
         hi = [v * (up[k] if v > 0 else lo[k]) for k, v in d.items()]
-        mn, nmn = sum(t for t in lw if np.isfinite(t)), sum(1 for t in lw if not np.isfinite(t))
-        mx, nmx = sum(t for t in hi if np.isfinite(t)), sum(1 for t in hi if not np.isfinite(t))
+        mn, nmn = sum(t for t in lw if finite(t)), sum(1 for t in lw if not finite(t))
+        mx, nmx = sum(t for t in hi if finite(t)), sum(1 for t in hi if not finite(t))
         best = None
         for (j, a), tl, th in zip(d.items(), lw, hi):
             if not gen[j] or abs(a) != amin:
                 continue
-            rmn = -np.inf if nmn - (not np.isfinite(tl)) else mn - (tl if np.isfinite(tl) else 0.0)   # the rest's range
-            rmx = np.inf if nmx - (not np.isfinite(th)) else mx - (th if np.isfinite(th) else 0.0)
-            xl, xu = ((b - rmx) / a, (b - rmn) / a) if a > 0 else ((b - rmn) / a, (b - rmx) / a)
-            imp = np.rint(xl) >= lo[j] and np.rint(xu) <= up[j]   # integers: the rest's range rounded, compared exactly
+            rmn = -np.inf if nmn - (not finite(tl)) else mn - (tl if finite(tl) else 0)
+            rmx = np.inf if nmx - (not finite(th)) else mx - (th if finite(th) else 0)
+            if isinstance(a, int):
+                left, right = sorted([b - a * lo[j], b - a * up[j]])
+                imp = left <= rmn and rmx <= right
+            else:
+                xl, xu = ((b - rmx) / a, (b - rmn) / a) if a > 0 else ((b - rmn) / a, (b - rmx) / a)
+                imp = np.rint(xl) >= lo[j] and np.rint(xu) <= up[j]
             k = len(at[j]) - 1
             if k * (len(d) - 1) - k - (len(d) if imp else 1) <= BINARY_AGGREGATE and (best is None or k < best[2]):
                 best = (j, a, k, imp)
         if best is None:
             continue
         j, a, _, imp = best
-        bj, rest = round(b / a), [(k, round(v / a)) for k, v in d.items() if k != j]
+        bj = b // a if isinstance(a, int) and isinstance(b, int) else round(b / a)
+        rest = [(k, round(v / a)) for k, v in d.items() if k != j]
         subs.append((j, bj, rest))
         off += cost[j] * bj
         for k, q in rest:
@@ -858,7 +904,7 @@ def _aggregate(c, rows, lo, up, cont):
             e = R[i].pop(j)
             side[i] = [side[i][0] - e * bj, side[i][1] - e * bj]
             for k, q in rest:
-                v = R[i].get(k, 0.0) - e * q
+                v = R[i].get(k, 0) - e * q
                 if abs(v) < 1e-9:
                     R[i].pop(k, None); at[k].discard(i)
                 else:
@@ -879,32 +925,37 @@ def _aggregate(c, rows, lo, up, cont):
             continue
         if len(d) == 1:   # a bound
             (k, v), = d.items()
-            lb, ub = (L / v, U / v) if v > 0 else (U / v, L / v)
-            if not cont[k]:
-                lb, ub = np.ceil(lb - 1e-9), np.floor(ub + 1e-9)
+            low, high = (L, U) if v > 0 else (U, L)
+            if cont[k]:
+                lb, ub = low / v, high / v
+            else:
+                lb = -(-low // v) if isinstance(low, int) and isinstance(v, int) else np.ceil(low / v - 1e-9)
+                ub = high // v if isinstance(high, int) and isinstance(v, int) else np.floor(high / v + 1e-9)
             lo2[pos[k]], up2[pos[k]] = max(lo2[pos[k]], lb), min(up2[pos[k]], ub)
             continue
-        cols = np.array(sorted(d)); coef = np.array([d[k] for k in cols])
+        cols = np.array(sorted(d)); coef = [d[k] for k in cols]
         if L == U:
             out.append((pos[cols], coef, "=", L))
             continue
-        if np.isfinite(L):
+        if finite(L):
             out.append((pos[cols], coef, ">=", L))
-        if np.isfinite(U):
+        if finite(U):
             out.append((pos[cols], coef, "<=", U))
     if (lo2 > up2).any():
         return None
     if split and not out and np.array_equal(lo2, up2):
         # The remainder fixed the whole reduced problem. Move the constant cost
         # to the offset so the walk stops at the only point.
-        off += float(cost[keep] @ lo2)
+        off += sum(a * number(v) for a, v in zip(cost[keep], lo2))
         cost[keep] = 0.0
 
     def post(x):
-        full = np.zeros(n, dtype=np.float64); full[keep] = x
+        full = np.zeros(n, dtype=object if not cont.any() else np.float64); full[keep] = x
         for j, bj, rest in reversed(subs):
-            full[j] = bj - sum(q * full[k] for k, q in rest)
-        return full if cont.any() else np.rint(full).astype(np.int64)
+            full[j] = bj - sum(q * int(full[k]) for k, q in rest)
+        if cont.any() or np.any(full < -2**63) or np.any(full >= 2**63):
+            return full
+        return full.astype(np.int64)
 
     return cost[keep], out, (lo2, up2), cont[keep], off, post
 
@@ -1003,6 +1054,9 @@ class _Binary:
         lo, up = (np.zeros(n), np.ones(n)) if bounds is None else (np.asarray(bounds[0], dtype=np.float64), np.asarray(bounds[1], dtype=np.float64))
         if lo.shape != (n,) or up.shape != (n,) or np.isnan(lo).any() or np.isnan(up).any() or (lo == np.inf).any() or (up == -np.inf).any():
             raise ValueError("bounds must be (lower, upper), one number each per variable")
+        if bounds is not None and any(np.any(np.isfinite(v) & (np.abs(v) >= 2**53)) for v in (lo, up)):
+            if any(isinstance(v, (int, np.integer)) and int(v) != int(float(v)) for ends in bounds for v in ends):
+                raise ValueError("integer bounds must be exactly representable as doubles")
         cont = np.zeros(n, dtype=np.uint8) if continuous is None else np.asarray(continuous, dtype=bool).astype(np.uint8)
         if cont.shape != (n,):
             raise ValueError("continuous must be one flag per variable")
@@ -1012,6 +1066,7 @@ class _Binary:
         self.lo, self.up, self.cont = lo, up, cont
         self.binary = bool(np.all(lo == 0) and np.all(up == 1) and not cont.any())
         cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
+        source = rows
         rows = [(np.asarray(cols), np.asarray(coef, dtype=np.float64), sn, float(b)) for cols, coef, sn, b in rows]   # every row's checks at once
         m = len(rows)
         shaped = np.array([cols.ndim == 1 and coef.shape == cols.shape and (not len(cols) or cols.dtype.kind in "iu") for cols, coef, _, _ in rows], dtype=bool)
@@ -1053,6 +1108,19 @@ class _Binary:
             self.lin, self.Q = cost + q.diagonal(), q
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
+        # Keep integer residuals that the conversion to the kernel's doubles would drop.
+        self.low = {}
+        if any(np.max(np.abs(v), initial=0) >= 2**53 for v in (cost, self.rv, self.rhs)):
+            def retain(r, j, a):
+                if isinstance(a, (int, np.integer)) and int(a) != int(float(a)):
+                    self.low[r, j] = int(a) - int(float(a))
+
+            for j, a in enumerate(c):
+                retain(m, j, a)
+            for r, (cols, coef, _, b) in enumerate(source):
+                retain(r, None, b)
+                for j, a in zip(cols, coef):
+                    retain(r, j, a)
         self.agents = 0   # the agents on assignment structure
         self.scope = self.Q is None and self._assignment()
         cost = self.lin
@@ -1229,6 +1297,28 @@ class _Binary:
         pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
         self.agents = len(ag)
         return len(pairs) == self.n == len(np.unique(job)) * len(ag)
+
+    def expanded(self):
+        """Express each integer's residual as a sum of doubles on copies of its bit, or on fixed ones for a side."""
+        cost = self.cost.tolist()
+        rows = []
+        for r in range(self.m):
+            s = slice(self.rb[r], self.rb[r + 1])
+            rows.append((self.rc[s].tolist(), self.rv[s].tolist(), ("<=", ">=", "=")[self.sense[r]], self.rhs[r]))
+        for (r, j), v in self.low.items():
+            while v:
+                k, a = len(cost), float(v)
+                v -= int(a)
+                cost.append(a if r == self.m else 0)
+                if j is None:
+                    cost.append(0)
+                    rows.append(([k, k + 1], [1, 1], "=", 2))
+                else:
+                    rows.append(([j, k], [1, -1], "=", 0))
+                if r != self.m:
+                    rows[r][0].append(k)
+                    rows[r][1].append(-a if j is None else a)
+        return _Binary(cost, rows)
 
     def tree(self, budget, cpu_end):
         """the depth-first search with bound propagation (tree01.c) on a 0-1 program, the objective its last row, each row's
@@ -1458,7 +1548,19 @@ class _Binary:
             raise RuntimeError(f"variable {out[0]} at {x[out[0]]:g} is outside its bounds at the best point")
         if self.m == 0:
             return
-        a = np.add.reduceat(self.rv * x[self.rc], self.rb[:-1]) - self.rhs   # every row has two terms or more
+        terms = self.rv * x[self.rc]
+        a = np.add.reduceat(terms, self.rb[:-1]) - self.rhs   # every row has two terms or more
+        if not self.cont.any() and (self.low or np.max(np.abs(terms)) >= 2**53 / len(terms)):
+            # Even a zero floating residual can hide a violated integer row.
+            from fractions import Fraction
+            wide = np.maximum.reduceat(np.abs(terms), self.rb[:-1]) >= 2**53 / np.diff(self.rb)
+            for r, _ in self.low:
+                if r != self.m:
+                    wide[r] = True
+            for r in np.flatnonzero(wide):
+                s = slice(self.rb[r], self.rb[r + 1])
+                lhs = sum((Fraction(v) + self.low.get((r, j), 0)) * int(x[j]) for j, v in zip(self.rc[s], self.rv[s]))
+                a[r] = lhs - Fraction(self.rhs[r]) - self.low.get((r, None), 0)
         bad = np.flatnonzero(((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0)))
         for r in bad:
             if tree:   # cancellation in the reduction can reject a point checked exactly by tree01
