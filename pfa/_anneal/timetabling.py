@@ -481,7 +481,8 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     Examination timetabling (ITC2007 track 1): exam i is sat by the students students[i] (an array of ids) for
     durations[i]; periods, in time order, lie on days period_days and last period_durations; rooms hold
     room_capacities seats and are shared by exams up to that. Every exam takes a (period, room). Hard: no student in two
-    exams of a period; an exam within its period's duration; a room's seats; after, a k x 2 array of (i, j): i in a later
+    exams of a period unless explicitly paired in coincidence; an exam within its period's duration; a room's seats;
+    after, a k x 2 array of (i, j): i in a later
     period than j; exclusion (i, j): different periods; coincidence (i, j): one period; room_exclusive: exams alone in
     their room. Soft, minimised: two_in_a_row per student of two exams in consecutive periods of a day; two_in_a_day per
     student of two exams of a day not consecutive; 1 per student of two exams at most period_spread periods apart;
@@ -558,6 +559,10 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
         root[find(int(a))] = find(int(b))
     _, g_of = np.unique([find(x) for x in range(E)], return_inverse=True)
     g_of = np.ascontiguousarray(g_of, dtype=np.int32)
+    # Period equality is transitive, but the shared-student exemption is pairwise.
+    direct = co.min(axis=1) * E + co.max(axis=1)
+    if len(co) and not np.isin(key[g_of[u] == g_of[v]], direct).all():
+        raise RuntimeError("no complete timetable possible: coinciding exams share a student without an explicit pair")
     G = int(g_of.max()) + 1
     o = np.argsort(g_of, kind="stable")
     g_off = np.ascontiguousarray(np.concatenate(([0], np.cumsum(np.bincount(g_of, minlength=G)))), dtype=np.int32)
@@ -598,6 +603,8 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     if c is None:   # cycles, lanes and the fold of group, room and Kempe moves
         c = _TtAssign("ex", EX_UNIT, E, data + (np.zeros(5),), (EX_T0, EX_T1, EX_TR, EX_KEMPE, EX_CYCLE), co)
     bp, br = _run(assign=E, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
+    if not np.isin(key[bp[u] == bp[v]], direct).all():
+        raise RuntimeError("the best timetable assigns a student to simultaneous exams")
     return c.result, bp.astype(np.int64), br.astype(np.int64)
 
 
