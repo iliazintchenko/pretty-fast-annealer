@@ -254,52 +254,60 @@ int pfa_dfvs_reduce(int n, int m, const int *src, const int *dst, int core, int 
     return fvred_export(&R, osrc, odst);
 }
 
-// whether the graph (CSR) without the vertices with removed[v] is acyclic
-int pfa_dfvs_acyclic(int n, const int *off, const int *adj, const int *removed) {
-    int *deg = calloc(n, sizeof(int)), *q = malloc(sizeof(int) * (n ? n : 1)), qn = 0, done = 0, kept = 0;
+// Topological order after the removals, or -1 for a cycle.
+static int df_topo(int n, const int *off, const int *adj, const int *removed, int *deg, int *q) {
+    int qn = 0, done = 0, kept = 0;
+    memset(deg, 0, sizeof(int) * n);
     for (int v = 0; v < n; v++) if (!removed[v]) for (int e = off[v]; e < off[v + 1]; e++) if (!removed[adj[e]]) deg[adj[e]]++;
     for (int v = 0; v < n; v++) if (!removed[v]) { kept++; if (!deg[v]) q[qn++] = v; }
     while (done < qn) {
         int v = q[done++];
         for (int e = off[v]; e < off[v + 1]; e++) { int w = adj[e]; if (!removed[w] && !--deg[w]) q[qn++] = w; }
     }
-    free(deg); free(q);
-    return qn == kept;
+    return qn == kept ? qn : -1;
+}
+
+int pfa_dfvs_acyclic(int n, const int *off, const int *adj, const int *removed) {
+    int *d = malloc(sizeof(int) * 2 * (n ? n : 1));
+    int ok = df_topo(n, off, adj, removed, d, d + n) >= 0;
+    free(d);
+    return ok;
 }
 
 #define DF_TOP (1L << 62)
+#define DF_CL 5
 
 typedef struct {
     int n;
     const int *off, *adj, *ioff, *iadj;
-    long *lab;                // a kept vertex's label, increasing along the order; the head (index n) 0
+    long *lab;                // positive in order, negated for tentative openings, zero for the head and the set
     int *nx, *pv;             // the order as a circular list through the head n
     int *rem, *ri, nr;        // the set (removed vertices) and each one's index in rem, -1 when kept
     char *bk, *dirty;         // the best's set; vertices flipped since the best was written
     int *dl, nd;
     long bc;
-    int *ord, *deg;           // scratch of df_load
     long *fl;                 // scratch: (key, vertex) pairs sorted
     uint64_t rng;
     long work, moves, accepted;
     WorkLimit limit;
     int *poff, *padj, *dg;            // 2-cycle neighbours (CSR), degrees
-    char *tx;                         // kept vertices opened in the closing tried
     int *ms, mss, *vs, vss;           // stamps: u's kept predecessors; searched
-    int *dstk, *dit, *cyc, ncyc, *rch, nrch, *op, nop, *vc;
-    int *fpd, *fsc, *fst, fses, *vin, *vout, fvis, *fpar, *fstk, *path;   // the augmenting paths' flow and search
-    int *posc, *posst, poss, *offv, offs, *ost, *onf, onst; char *iscut;
+    int *dit, *cyc, ncyc, *rch, nrch, last, *posc;
+    int *fpd, *fsc, *fst, fses, *vis, fvis, *fpar, *fstk;   // the augmenting paths' flow and search
+    char *iscut;
     int *ps, nps, ips, it, unimp, init, *pool, *pos, npool, *bydeg, dp; char *tried;
     long fstar;
-    double tv, cT, tend, tlen, wbud;
+    double tv, cT, tend, tlen, wbud, prob[DF_CL + 1];
 } Dfvs;
 
 static void df_flip(Dfvs *D, int v) { if (!D->dirty[v]) { D->dirty[v] = 1; D->dl[D->nd++] = v; } }
 
-static void df_unlink(Dfvs *D, int v) {
+static int df_unlink(void *ctx, int v, int site) {
+    Dfvs *D = ctx;
     D->nx[D->pv[v]] = D->nx[v]; D->pv[D->nx[v]] = D->pv[v];
-    D->ri[v] = D->nr; D->rem[D->nr++] = v;
+    D->ri[v] = D->nr; D->rem[D->nr++] = v; D->lab[v] = 0;
     df_flip(D, v);
+    return 1;
 }
 
 static void df_relabel(Dfvs *D, int a) {   // spread the labels after a until the gap after a is at least 2
@@ -342,19 +350,12 @@ static void df_save(Dfvs *D) {
 }
 
 // the order <- a topological order of the vertices with x[v] == 0 (the set: x[v] == 1); returns 0 when they hold a cycle
-static int df_load(Dfvs *D, const char *x) {
-    int n = D->n, *deg = D->deg, *q = D->ord, qn = 0, done = 0, kept = 0;
-    for (int v = 0; v < n; v++) deg[v] = 0;
-    for (int v = 0; v < n; v++) if (!x[v]) for (int e = D->off[v]; e < D->off[v + 1]; e++) if (!x[D->adj[e]]) deg[D->adj[e]]++;
-    for (int v = 0; v < n; v++) if (!x[v]) { kept++; if (!deg[v]) q[qn++] = v; }
-    while (done < qn) {
-        int v = q[done++];
-        for (int e = D->off[v]; e < D->off[v + 1]; e++) { int w = D->adj[e]; if (!x[w] && !--deg[w]) q[qn++] = w; }
-    }
+static int df_load(Dfvs *D, const int *x) {
+    int n = D->n, *q = D->rch, qn = df_topo(n, D->off, D->adj, x, D->dit, q);
     D->work += n + D->off[n];
-    if (qn != kept) return 0;
+    if (qn < 0) return 0;
     D->nx[n] = D->pv[n] = n; D->lab[n] = 0; D->nr = 0;
-    for (int v = 0; v < n; v++) if (x[v]) { D->ri[v] = D->nr; D->rem[D->nr++] = v; }
+    for (int v = 0; v < n; v++) if (x[v]) { D->ri[v] = D->nr; D->rem[D->nr++] = v; D->lab[v] = 0; }
     int prev = n;
     for (int i = 0; i < qn; i++) {
         int v = q[i];
@@ -370,16 +371,15 @@ static int df_load(Dfvs *D, const char *x) {
 // The closing walk (an import: Zhang, Du, Su, Li, Xu, Chen and Lu's threshold-based responsive simulated
 // annealing, TRSA, AAAI 2024; its move made exact and polynomial). A closing takes u out of the set: its kept 2-cycle
 // neighbours open (join the set), then further kept vertices open until no cycle runs through u, at most l in all. The
-// openings past the 2-cycle neighbours are those of a depth-first backtracking over the vertices of each cycle found
-// (in a drawn order: shuffled, or by descending degree), decided by the minimum vertex cut between u's successors and
-// predecessors (unit-capacity augmenting paths), so the backtracking never searches. u then goes in right after its
+// remaining batch is drawn by constrained choice, one vertex per cycle in shuffled or descending degree order.
+// The price of each choice is the minimum cut still needed between u's successors and predecessors.
+// Only the complete batch leaves the order. u then goes in right after its
 // last kept predecessor, the vertices it reaches below that one right after it, in their order. Passes over the set
 // (shuffled, or by ascending degree): l is 1 while the size is at or above the threshold tv = best + DF_CL +
 // (DF_CTA + DF_CTB best) x the budget's fraction left, else the largest c in DF_CL .. 1 with e^-(c - 1)/T above a
 // uniform draw; after each DF_CITER passes T falls by DF_CALPHA when the best fell, and rises by DF_CALPHA^-DF_CGAMMA
 // after DF_CUNIMP such rounds without. The first state: each vertex tried once (drawn at random or by ascending degree,
 // half each) and closed when no cycle runs through it.
-#define DF_CL 5
 #define DF_CITER 20
 #define DF_CUNIMP 50
 #define DF_CGAMMA 5
@@ -387,57 +387,50 @@ static int df_load(Dfvs *D, const char *x) {
 #define DF_CTA 30.0
 #define DF_CTB 0.004
 
-static int df_bump(int *a, int *s, int n) {   // a's next stamp (a cleared when it would overflow)
+static int df_bump(int *a, int *s, size_t n) {   // a's next stamp (a cleared when it would overflow)
     if (++*s == 0x7fffffff) { memset(a, 0, sizeof(int) * n); *s = 1; }
     return *s;
 }
 
-static inline int df_out(Dfvs *D, int w) { return D->ri[w] >= 0 || D->tx[w]; }   // in the set or opened
+static inline int df_prefix(Dfvs *D, int w, long R) { return (unsigned long)D->lab[w] - 1 < (unsigned long)R; }
 
-// u's kept predecessors stamped (ms == mss); returns the largest of their labels, -1 when none
+// Stamp u's kept predecessors and remember the last one for insertion.
 static long df_marks(Dfvs *D, int u) {
     WORK_ADD(D, D->ioff[u + 1] - D->ioff[u] + 1L);
     int s = df_bump(D->ms, &D->mss, D->n);
-    long R = -1;
+    long R = 0;
+    D->last = D->n;
     for (int e = D->ioff[u]; e < D->ioff[u + 1]; e++) {
         int w = D->iadj[e];
-        if (!df_out(D, w)) { D->ms[w] = s; if (D->lab[w] > R) R = D->lab[w]; }
+        if (D->lab[w] > 0) { D->ms[w] = s; if (D->lab[w] > R) { D->last = w; R = D->lab[w]; } }
     }
     return R;
 }
 
-// a cycle through u (u's set membership ignored): depth first from u over kept vertices labelled up to R, the largest
-// label of u's kept predecessors; cyc = u, ..., a predecessor (ncyc) and 1, else 0 with rch the vertices searched (want)
-static int df_cycle(Dfvs *D, int u, int want) {
+// Search up to the last predecessor. Keep the DFS stack for detours or the reachable prefix for insertion.
+static int df_cycle(Dfvs *D, int u) {
     long R = df_marks(D, u);
     D->ncyc = D->nrch = 0;
-    if (R < 0) return 0;
-    int s = df_bump(D->vs, &D->vss, D->n), sp = 0;
-    D->dstk[sp] = u; D->dit[sp++] = D->off[u]; D->vs[u] = s;
+    if (!R) return 0;
+    int s = df_bump(D->vs, &D->vss, D->n), sp = 1;
+    D->cyc[0] = u; D->dit[0] = D->off[u];
     while (sp) {
-        int v = D->dstk[sp - 1];
-        if (D->dit[sp - 1] == D->off[v + 1]) { sp--; continue; }
-        WORK_ADD(D, 1);
-        int w = D->adj[D->dit[sp - 1]++];
-        if (w == u || df_out(D, w) || D->vs[w] == s || D->lab[w] > R) continue;
+        int end = D->off[D->cyc[sp - 1] + 1], e = D->dit[sp - 1], w = -1;
+        while (e < end) {
+            int x = D->adj[e++];
+            if (df_prefix(D, x, R) && D->vs[x] != s) { w = x; break; }
+        }
+        WORK_ADD(D, e - D->dit[sp - 1]);
+        if (w < 0) { sp--; continue; }
+        D->dit[sp - 1] = e;
         D->vs[w] = s;
-        if (D->ms[w] == D->mss) { memcpy(D->cyc, D->dstk, sizeof(int) * sp); D->cyc[sp] = w; D->ncyc = sp + 1; return 1; }
-        if (want) D->rch[D->nrch++] = w;
-        D->dstk[sp] = w; D->dit[sp++] = D->off[w];
+        D->cyc[sp] = w;
+        if (D->ms[w] == D->mss) { D->ncyc = sp; return 1; }
+        D->rch[D->nrch++] = w;
+        D->dit[sp++] = D->off[w];
     }
     return 0;
 }
-
-static void df_draw(Dfvs *D, const int *c, int m) {   // vc <- c shuffled, or (half the time) by descending degree, stable
-    if (rng_below(&D->rng, 2)) { memcpy(D->vc, c, sizeof(int) * m); rng_shuffle(&D->rng, D->vc, m); return; }
-    WORK_ADD(D, m);
-    for (int i = 0; i < m; i++) { D->fl[2 * i] = -(long)D->dg[c[i]] * m + i; D->fl[2 * i + 1] = c[i]; }
-    qsort(D->fl, m, 2 * sizeof(long), df_cmp);
-    for (int i = 0; i < m; i++) D->vc[i] = (int)D->fl[2 * i + 1];
-}
-
-static void df_open(Dfvs *D, int v) { D->tx[v] = 1; D->op[D->nop++] = v; }
-static void df_unopen(Dfvs *D, int v) { D->tx[v] = 0; D->nop--; }
 
 #define DF_SRC (-2)
 #define DF_SNK (-3)
@@ -450,127 +443,131 @@ static inline void df_fset(Dfvs *D, int v) { if (D->fst[v] != D->fses) { D->fst[
 static int df_flow(Dfvs *D, int u, int cap) {
     df_bump(D->fst, &D->fses, D->n);
     long R = df_marks(D, u);
-    if (R < 0) return 0;
+    if (!R) return 0;
     int mk = D->mss;
     for (int paths = 0; paths < cap; paths++) {
-        if (++D->fvis == 0x7fffffff) { memset(D->vin, 0, sizeof(int) * D->n); memset(D->vout, 0, sizeof(int) * D->n); D->fvis = 1; }
-        int vs = D->fvis, sp = 0, end = -1;
+        int vs = df_bump(D->vis, &D->fvis, 2L * D->n), sp = 0, end = -1;
+        int *in = D->vis, *out = in + D->n;
         WORK_ADD(D, D->off[u + 1] - D->off[u]);
         for (int e = D->off[u]; e < D->off[u + 1]; e++) {
             int w = D->adj[e];
-            if (w == u || df_out(D, w) || D->lab[w] > R || df_fp(D, w) == DF_SRC || D->vin[w] == vs) continue;
-            D->vin[w] = vs; D->fpar[2 * w] = -1; D->fstk[sp++] = 2 * w;
+            if (!df_prefix(D, w, R) || df_fp(D, w) == DF_SRC || in[w] == vs) continue;
+            in[w] = vs; D->fpar[2 * w] = -1; D->fstk[sp++] = 2 * w;
         }
         while (sp && end < 0) {
             int st = D->fstk[--sp], v = st >> 1;
             if (!(st & 1)) {   // v in: to v out, or back along the flow into v
                 int p = df_fp(D, v);
-                if (p == -1) { if (D->vout[v] != vs) { D->vout[v] = vs; D->fpar[2 * v + 1] = st; D->fstk[sp++] = 2 * v + 1; } }
-                else if (p >= 0 && D->vout[p] != vs) { D->vout[p] = vs; D->fpar[2 * p + 1] = st; D->fstk[sp++] = 2 * p + 1; }
+                if (p == -1) p = v;
+                if (p >= 0 && out[p] != vs) { out[p] = vs; D->fpar[2 * p + 1] = st; D->fstk[sp++] = 2 * p + 1; }
             } else {           // v out: the sink, a successor's in, or back to v in when v carries flow
                 int f = df_fs(D, v);
                 if (D->ms[v] == mk && f != DF_SNK) { end = st; break; }
                 WORK_ADD(D, D->off[v + 1] - D->off[v]);
                 for (int e = D->off[v]; e < D->off[v + 1]; e++) {
                     int w = D->adj[e];
-                    if (w == u || df_out(D, w) || D->lab[w] > R || w == f || D->vin[w] == vs) continue;
-                    D->vin[w] = vs; D->fpar[2 * w] = st; D->fstk[sp++] = 2 * w;
+                    if (!df_prefix(D, w, R) || w == f || in[w] == vs) continue;
+                    in[w] = vs; D->fpar[2 * w] = st; D->fstk[sp++] = 2 * w;
                 }
-                if (df_fp(D, v) != -1 && D->vin[v] != vs) { D->vin[v] = vs; D->fpar[2 * v] = st; D->fstk[sp++] = 2 * v; }
+                if (df_fp(D, v) != -1 && in[v] != vs) { in[v] = vs; D->fpar[2 * v] = st; D->fstk[sp++] = 2 * v; }
             }
         }
         if (end < 0) return paths;
-        int np = 0;
-        for (int st = end; st != -1; st = D->fpar[st]) D->path[np++] = st;
-        int s0 = D->path[np - 1] >> 1;
-        df_fset(D, s0); D->fpd[s0] = DF_SRC;
-        for (int i = np - 1; i > 0; i--) {   // the path from the source side
-            int a = D->path[i], c = D->path[i - 1], va = a >> 1, vc = c >> 1;
+        df_fset(D, end >> 1); D->fsc[end >> 1] = DF_SNK;
+        for (; D->fpar[end] != -1; end = D->fpar[end]) {   // augment back to the source
+            int a = D->fpar[end], va = a >> 1, vc = end >> 1;
             if (va == vc) continue;   // v in <-> v out
-            if ((a & 1) && !(c & 1)) { df_fset(D, va); D->fsc[va] = vc; df_fset(D, vc); D->fpd[vc] = va; }   // arc va -> vc
-            else if (!(a & 1) && (c & 1)) {   // the flow on vc -> va cancelled
-                if (df_fp(D, va) == vc) { df_fset(D, va); D->fpd[va] = -1; }
-                if (df_fs(D, vc) == va) { df_fset(D, vc); D->fsc[vc] = -1; }
+            if (a & 1) { df_fset(D, va); D->fsc[va] = vc; df_fset(D, vc); D->fpd[vc] = va; }   // arc va -> vc
+            else {   // the flow on vc -> va cancelled
+                if (df_fp(D, va) == vc) D->fpd[va] = -1;
+                if (df_fs(D, vc) == va) D->fsc[vc] = -1;
             }
         }
-        df_fset(D, end >> 1); D->fsc[end >> 1] = DF_SNK;
+        df_fset(D, end >> 1); D->fpd[end >> 1] = DF_SRC;
     }
     return cap;
 }
 
-// k opened, c the cut through u (<= l - k): opens the backtracking's vertices; returns 1 (c is never above the budget)
-static int df_descend(Dfvs *D, int u, int l, int k, int c) {
-    if (!c) return 1;
-    df_cycle(D, u, 0);
-    int m = D->ncyc - 1, r = l - k;
-    df_draw(D, D->cyc + 1, m);
-    if (c < r) {   // any vertex of the cycle leaves a cut within the budget less one
-        df_open(D, D->vc[0]);
-        return df_descend(D, u, l, k + 1, df_flow(D, u, r));
-    }
-    int my = df_bump(D->onf, &D->onst, D->n);   // at the budget: only a vertex on the flow's paths can lower the cut
-    for (int i = 0; i < m; i++) if (df_fp(D, D->vc[i]) != -1) D->onf[D->vc[i]] = my;
+// One opening left. A path vertex cuts all cycles iff no earlier detour bypasses it.
+// Resume each DFS row after its path arc. Completed subtrees reach no predecessor.
+static int df_one(Dfvs *D) {
+    int m = D->ncyc, s = D->vss, reach = 0, ncut = 0;
+    long R = D->lab[D->last];
+    for (int i = 1; i <= m; i++) { D->posc[D->cyc[i]] = i; D->vs[D->cyc[i]] = -s; }
     for (int i = 0; i < m; i++) {
-        int v = D->vc[i];
-        if (D->onf[v] != my) continue;
-        df_open(D, v);
-        int c2 = df_flow(D, u, r);
-        if (c2 <= r - 1) return df_descend(D, u, l, k + 1, c2);
-        df_unopen(D, v);
+        int v = D->cyc[i], e = D->dit[i], sp = 0;
+        for (;;) {
+            int end = D->off[v + 1];
+            WORK_ADD(D, end - e);
+            for (; e < end; e++) {
+                int w = D->adj[e];
+                if (!df_prefix(D, w, R) || D->vs[w] == s) continue;
+                if (D->vs[w] == -s) { if (D->posc[w] > reach) reach = D->posc[w]; continue; }
+                if (D->ms[w] == D->mss) { memset(D->iscut + i + 1, 0, m - i); return ncut; }
+                D->vs[w] = s; D->rch[sp++] = w;
+            }
+            if (!sp) break;
+            v = D->rch[--sp]; e = D->off[v];
+        }
+        ncut += (D->iscut[i + 1] = reach <= i + 1);
     }
-    return 0;
+    return ncut;
 }
 
-// one opening left: the cycle u, p1 .. pm found holds every vertex whose opening alone breaks all cycles through u;
-// p_i is one iff no detour from u, p1 .. p(i-1) off the cycle reaches a vertex beyond p_i or a predecessor of u. The
-// first in the drawn order opens; returns whether u closes
-static int df_one(Dfvs *D, int u) {
-    if (!df_cycle(D, u, 0)) return 1;
-    int m = D->ncyc - 1, *cyc = D->cyc;
-    int ps = df_bump(D->posst, &D->poss, D->n), os = df_bump(D->offv, &D->offs, D->n);
-    for (int i = 1; i <= m; i++) { D->posc[cyc[i]] = i; D->posst[cyc[i]] = ps; }
-    long R = df_marks(D, u);
-    int reach = 0, ncut = 0;
-    for (int i = 0; i <= m; i++) {
-        if (i >= 1) {
-            D->iscut[i] = reach <= i; ncut += D->iscut[i];
-            if (reach > m) { for (int j = i + 1; j <= m; j++) D->iscut[j] = 0; break; }
-        }
-        int sp = 0;
-        if (i >= 1 && D->ms[cyc[i]] == D->mss && reach < m + 1) reach = m + 1;
-        D->ost[sp++] = cyc[i];
-        while (sp && reach <= m) {
-            int v = D->ost[--sp];
-            WORK_ADD(D, D->off[v + 1] - D->off[v]);
-            for (int e = D->off[v]; e < D->off[v + 1]; e++) {
-                int w = D->adj[e];
-                if (w == u || df_out(D, w) || D->lab[w] > R) continue;
-                if (D->posst[w] == ps) { if (D->posc[w] > reach) reach = D->posc[w]; continue; }
-                if (D->ms[w] == D->mss) { reach = m + 1; break; }
-                if (D->offv[w] == os) continue;
-                D->offv[w] = os; D->ost[sp++] = w;
-            }
-        }
+typedef struct { Dfvs *D; int u, left, tight, shuffle; } DfCut;
+// With slack every opening fits. At a tight budget, try the next choice if the cut does not shrink.
+static void df_offer(void *ctx, int u, int pass, Choice *c) {
+    DfCut *p = ctx;
+    Dfvs *D = p->D;
+    for (int i = 1; i <= D->ncyc; i++) {
+        int v = D->cyc[i];
+        if (v < 0 || (p->left == 1 && !D->iscut[D->posc[v]])) continue;
+        choice_rank(c, v, i, p->shuffle ? i : -D->dg[v]);
+        if (p->shuffle) break;
     }
-    if (!ncut) return 0;
-    df_draw(D, cyc + 1, m);
-    for (int i = 0; i < m; i++) if (D->iscut[D->posc[D->vc[i]]]) { df_open(D, D->vc[i]); return 1; }
-    return 0;
+    int v = c->value;
+    if (v < 0) return;
+    D->lab[v] = -D->lab[v];
+    if (p->tight && df_flow(D, u, p->left) >= p->left) {
+        D->lab[v] = -D->lab[v];
+        D->cyc[c->detail] = c->value = -1;
+    }
+}
+
+static int df_take(void *ctx, int x, int y) {
+    DfCut *p = ctx;
+    Dfvs *D = p->D;
+    int m = D->ncyc;
+    if (!m) return RUIN_STOP;
+    if (p->left == 1) {
+        if (!df_one(D)) return RUIN_STOP;
+        p->tight = 0;
+    } else {
+        int cut = df_flow(D, p->u, p->left + 1);
+        if (cut > p->left) return RUIN_STOP;
+        p->tight = cut == p->left;
+        // Only a flow vertex can lower the cut. Filter before repricing changes the flow.
+        if (p->tight) for (int i = 1; i <= m; i++) if (df_fp(D, D->cyc[i]) == -1) D->cyc[i] = -1;
+    }
+    p->shuffle = rng_below(&D->rng, 2);
+    if (p->shuffle) ruin_block(D->cyc + 1, m, 0, &D->rng, rng_below);
+    else WORK_ADD(D, m);
+    Choice c = choice_complete(p, p->u, 0, m, df_offer, NULL);
+    if (c.value < 0) return RUIN_STOP;
+    p->left--;
+    df_cycle(D, p->u);
+    return c.value;
 }
 
 // u (of the set) into the order right after its last kept predecessor (first without one), the kept vertices it
 // reaches below that one moved, in their order, to right after it
-static void df_place(Dfvs *D, int u, int searched) {   // searched: rch holds the search of u (df_cycle) as it stands
-    int n = D->n, a = n;
-    long R = -1;
-    if (!searched) df_cycle(D, u, 1);
-    for (int e = D->ioff[u]; e < D->ioff[u + 1]; e++) { int w = D->iadj[e]; if (D->ri[w] < 0 && D->lab[w] > R) { R = D->lab[w]; a = w; } }
+static void df_place(Dfvs *D, int u) {
     int k = D->nrch;
     WORK_ADD(D, k + 1);
     for (int i = 0; i < k; i++) { D->fl[2 * i] = D->lab[D->rch[i]]; D->fl[2 * i + 1] = D->rch[i]; }
     if (k > 1) qsort(D->fl, k, 2 * sizeof(long), df_cmp);
     for (int i = 0; i < k; i++) { int x = (int)D->fl[2 * i + 1]; D->nx[D->pv[x]] = D->nx[x]; D->pv[D->nx[x]] = D->pv[x]; }
-    df_insert_after(D, a, u);
+    df_insert_after(D, D->last, u);
     for (int i = 0, b = u; i < k; i++) {   // back in after u, as kept vertices
         int x = (int)D->fl[2 * i + 1];
         D->ri[x] = D->nr; D->rem[D->nr++] = x;
@@ -581,19 +578,24 @@ static void df_place(Dfvs *D, int u, int searched) {   // searched: rch holds th
 
 // a closing of u with at most l openings; made when it succeeds (returns 1)
 static int df_close(Dfvs *D, int u, int l) {
-    int np = 0;
-    for (int e = D->poff[u]; e < D->poff[u + 1]; e++) np += D->ri[D->padj[e]] < 0;
-    if (np > l) return 0;
-    D->nop = 0;
-    for (int e = D->poff[u]; e < D->poff[u + 1]; e++) if (D->ri[D->padj[e]] < 0) df_open(D, D->padj[e]);
-    int ok, c;
-    if (l - np == 1) ok = df_one(D, u);
-    else { c = df_flow(D, u, l - np + 1); ok = c <= l - np && df_descend(D, u, l, np, c); }
+    int opened[DF_CL];
+    Ruin b = {opened};
+    for (int e = D->poff[u]; e < D->poff[u + 1]; e++) if (D->ri[D->padj[e]] < 0) {
+        if (b.n == l) return 0;
+        b.item[b.n++] = D->padj[e];
+    }
     D->moves++;
-    for (int i = 0; i < D->nop; i++) D->tx[D->op[i]] = 0;
-    if (!ok) return 0;
-    for (int i = 0; i < D->nop; i++) df_unlink(D, D->op[i]);
-    df_place(D, u, 0);
+    for (int i = 0; i < b.n; i++) D->lab[opened[i]] = -D->lab[opened[i]];
+    if (df_cycle(D, u)) {
+        DfCut p = {D, u, l - b.n};
+        b = ruin_draw(b, p.left, 0, 0, &D->rng, &p, df_take);
+        if (D->ncyc) {
+            for (int i = 0; i < b.n; i++) D->lab[opened[i]] = -D->lab[opened[i]];
+            return 0;
+        }
+    }
+    ruin_rebuild(b, D, df_unlink, NULL);
+    df_place(D, u);
     D->accepted++;
     if (D->nr < D->bc) df_save(D);
     return 1;
@@ -613,6 +615,7 @@ static void df_pass(Dfvs *D) {   // the next pass: its threshold and its order o
         if (D->bc < D->fstar) { D->fstar = D->bc; D->cT *= DF_CALPHA; D->unimp = 0; }
         else if (++D->unimp >= DF_CUNIMP) { D->cT *= pow(DF_CALPHA, -DF_CGAMMA); D->unimp = 0; }
     }
+    if (!D->it) for (int c = 2; c <= DF_CL; c++) D->prob[c] = exp(-(c - 1.0) / D->cT);
     D->it++;
     D->tv = D->bc + DF_CL + (DF_CTA + DF_CTB * D->bc) * df_left(D);
     D->nps = D->ips = 0;
@@ -633,7 +636,7 @@ static void df_close_slice(Dfvs *D, long until) {
             D->tried[u] = 1;
             int i = D->pos[u], last = D->pool[--D->npool];
             D->pool[i] = last; D->pos[last] = i;
-            if (!df_cycle(D, u, 1)) { df_place(D, u, 1); if (D->nr < D->bc) df_save(D); }
+            if (!df_cycle(D, u)) { df_place(D, u); if (D->nr < D->bc) df_save(D); }
             if (!D->npool) { D->init = 0; D->fstar = D->bc; D->ips = D->nps = 0; }
             continue;
         }
@@ -643,7 +646,7 @@ static void df_close_slice(Dfvs *D, long until) {
         int l = 1;
         if (D->nr < D->tv) {
             double p = 1.0 - rng_unit(&D->rng);
-            for (int c = DF_CL; c > 1; c--) if (exp(-(c - 1.0) / D->cT) > p) { l = c; break; }
+            for (int c = DF_CL; c > 1; c--) if (D->prob[c] > p) { l = c; break; }
         }
         df_close(D, u, l);
     }
@@ -660,23 +663,21 @@ void *pfa_dfvs_new(int n, const int *off, const int *adj, const int *ioff, const
     if (!pfa_cap_fits(setup)) return D;
     cap_close(setup);
     D->work = setup;
-    D->lab = malloc(sizeof(long) * (n + 1)); D->nx = malloc(sizeof(int) * (n + 1)); D->pv = malloc(sizeof(int) * (n + 1));
+    D->lab = calloc(n + 1, sizeof(long)); D->nx = malloc(sizeof(int) * (n + 1)); D->pv = malloc(sizeof(int) * (n + 1));
     D->rem = malloc(sizeof(int) * n); D->ri = malloc(sizeof(int) * n);
     D->dirty = calloc(n, 1); D->dl = malloc(sizeof(int) * n);
-    D->ord = malloc(sizeof(int) * n); D->deg = malloc(sizeof(int) * n); D->fl = malloc(sizeof(long) * 2 * n);
+    D->fl = malloc(sizeof(long) * 2 * n);
     D->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&D->rng);
     D->cT = T0; D->tend = tend; D->tlen = tlen; D->wbud = wbud;
     D->nx[n] = D->pv[n] = n; D->lab[n] = 0; D->nr = n;
     D->dg = malloc(sizeof(int) * n); D->poff = malloc(sizeof(int) * (n + 1));
-    D->tx = calloc(n, 1); D->ms = calloc(n, sizeof(int)); D->vs = calloc(n, sizeof(int));
-    D->dstk = malloc(sizeof(int) * n); D->dit = malloc(sizeof(int) * n); D->cyc = malloc(sizeof(int) * (n + 1));
-    D->rch = malloc(sizeof(int) * n); D->op = malloc(sizeof(int) * n); D->vc = malloc(sizeof(int) * n);
+    D->ms = calloc(n, sizeof(int)); D->vs = calloc(n, sizeof(int));
+    D->rch = malloc(sizeof(int) * n); D->dit = malloc(sizeof(int) * n); D->cyc = malloc(sizeof(int) * n);
     D->fpd = malloc(sizeof(int) * n); D->fsc = malloc(sizeof(int) * n); D->fst = calloc(n, sizeof(int));
-    D->vin = calloc(n, sizeof(int)); D->vout = calloc(n, sizeof(int));
-    D->fpar = malloc(sizeof(int) * 2 * n); D->fstk = malloc(sizeof(int) * 2 * n); D->path = malloc(sizeof(int) * 2 * n);
-    D->posc = malloc(sizeof(int) * n); D->posst = calloc(n, sizeof(int)); D->offv = calloc(n, sizeof(int));
-    D->ost = malloc(sizeof(int) * n); D->onf = calloc(n, sizeof(int)); D->iscut = malloc(n + 2);
+    D->vis = calloc(2L * n, sizeof(int));
+    D->fpar = malloc(sizeof(int) * 2 * n); D->fstk = malloc(sizeof(int) * 2 * n);
+    D->posc = malloc(sizeof(int) * n); D->iscut = malloc(n);
     D->ps = malloc(sizeof(int) * n); D->pool = malloc(sizeof(int) * n); D->pos = malloc(sizeof(int) * n);
     D->bydeg = malloc(sizeof(int) * n); D->tried = calloc(n, 1);
     D->padj = malloc(sizeof(int) * (off[n] ? off[n] : 1));
@@ -698,14 +699,11 @@ void *pfa_dfvs_new(int n, const int *off, const int *adj, const int *ioff, const
 
 void pfa_dfvs_free(void *h) {
     Dfvs *D = h;
-    free(D->lab); free(D->nx); free(D->pv); free(D->rem); free(D->ri); free(D->bk); free(D->dirty); free(D->dl);
-    free(D->ord); free(D->deg); free(D->fl);
-    {
-        void *c[] = {D->dg, D->poff, D->padj, D->tx, D->ms, D->vs, D->dstk, D->dit, D->cyc, D->rch, D->op, D->vc, D->fpd,
-                     D->fsc, D->fst, D->vin, D->vout, D->fpar, D->fstk, D->path, D->posc, D->posst, D->offv, D->ost, D->onf,
-                     D->iscut, D->ps, D->pool, D->pos, D->bydeg, D->tried};
-        for (size_t i = 0; i < sizeof c / sizeof *c; i++) free(c[i]);
-    }
+    void *c[] = {D->lab, D->nx, D->pv, D->rem, D->ri, D->bk, D->dirty, D->dl, D->fl,
+                 D->dg, D->poff, D->padj, D->ms, D->vs, D->dit, D->cyc, D->rch, D->fpd,
+                 D->fsc, D->fst, D->vis, D->fpar, D->fstk, D->posc, D->iscut,
+                 D->ps, D->pool, D->pos, D->bydeg, D->tried};
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) free(c[i]);
     free(D);
 }
 
@@ -741,11 +739,7 @@ int pfa_dfvs_take(void *h, const int *x, long s) {
     long load = (long)D->n + D->off[D->n];
     if (!pfa_cap_fits(load)) return 0;
     cap_close(load);
-    char *c = malloc(D->n);
-    for (int v = 0; v < D->n; v++) c[v] = x[v] != 0;
-    int ok = df_load(D, c);
-    free(c);
-    if (!ok) return 0;
+    if (!df_load(D, x)) return 0;
     for (int v = 0; v < D->n; v++) if (D->bk[v] != (D->ri[v] >= 0)) df_flip(D, v);   // the flips since the best
     if (D->nr < D->bc) df_save(D);
     if (D->init) { D->init = 0; D->fstar = D->bc; }   // the first state given up for x

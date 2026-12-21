@@ -403,12 +403,12 @@ def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: fl
     components are dropped, and so are arcs on no 2-cycle between the components of the graph without its 2-cycles,
     and dominated arcs (DOME, DFVS_DOME); a vertex whose arcs are all on 2-cycles, with neighbours pairwise on 2-cycles,
     leaves and puts its neighbours in the set (CORE, DFVS_CORE). (Levy and Low; Lin and Jou.)
-    The search on what is left (an import: Zhang et al.'s threshold-based responsive annealing, TRSA, AAAI 2024) keeps the
-    vertices outside the set in a topological order. A closing takes a vertex u of the set out of it: its 2-cycle
-    neighbours join the set, then vertices anywhere that break every cycle still through u, at most l in all (those a
-    depth-first backtracking over the vertices of each cycle found opens, its success decided exactly by the minimum
-    vertex cut between u's successors and predecessors); u goes in after its last predecessor, the vertices it reaches below that
-    one right after it. Passes over the set: l is 1 while the size is at or above a threshold that narrows to the best
+    The search uses constrained completion with the order and threshold of Zhang et al.'s responsive annealing (TRSA,
+    AAAI 2024). The vertices outside the set stay in a topological order. To remove u from the set, first add its kept
+    2-cycle neighbours. For each cycle still through u, choose a vertex whose addition leaves a completion within l
+    additions in all. A minimum cut prices the remaining choices, or a single detour pass with one choice left.
+    Place u after its last predecessor, followed by the earlier vertices it reaches, in order.
+    In each pass over the set, l is 1 while the size is at or above a threshold that narrows to the best
     plus 5 as the budget runs out, else drawn at a temperature from DFVS_T0, lowered after rounds that found a smaller
     best and raised after long stalls. The first state closes each vertex once, where no cycle runs through it. Fresh
     walks (own seeds) open as lanes of the loop.
