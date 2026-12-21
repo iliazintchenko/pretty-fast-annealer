@@ -209,13 +209,13 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     def best(h):
         bx = np.empty(hn, dtype=np.int32)
         b = _lib.pfa_hp_best(h, bx)
-        return (np.inf if b >= 2**62 else b), bx
+        return (np.inf if b == 2**63 - 1 else b), bx   # LONG_MAX alone means no feasible partition
 
     def fold(h, e, x, left):   # V-cycles until there is a run best, then folds until the slice or the deadline
         w0 = _lib.pfa_hp_work(h)
         while _lib.pfa_hp_work(h) - w0 < left:
             w1 = _lib.pfa_hp_work(h)
-            if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(min(e, 2**62))):
+            if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e)):
                 _lib.pfa_hp_slice(h, left - (w1 - w0))
             if _lib.pfa_hp_work(h) == w1:
                 break
