@@ -36,6 +36,7 @@ typedef struct {
     int *rdeg, *cdeg;             // live columns of a live row; live rows of a live column
     int *mk, stamp;               // markers (by column for R2, by row for R3: sized max(m, n))
     long r1, r2, r3, czero; uint64_t work, wcap; int bad;   // wcap: the work at which the tests stop (0: none)
+    int passes, changed, cand_cap, mutant;
     double cpu_end; int late, tick; uint64_t wseen;   // the process CPU time at which the tests stop (0: none), read by pre_over
     char *rd, *cd;                // rows (R2) and columns (R3) marked since their last test
     char *fd, *fmod;              // columns marked for the fold test; columns whose rows a fold rewrote
@@ -129,39 +130,35 @@ static void pre_fix_col(Pre *P, int j) {
     P->work += (uint64_t)(P->ce[j] - P->cb[j]) * (MEM_SEQ + MEM_LINE);
 }
 
-static int pre_r1(Pre *P) {
-    int ch = 0;
+static void pre_r1(Pre *P) {
     for (int i = 0; i < P->m && !pre_over(P); i++) {
         if (!P->rlive[i] || P->rdeg[i] != 1) continue;
         int j = -1;
         for (int t = P->roff[i]; t < P->roff[i + 1]; t++) if (P->cst[P->rcol[t]] == 1) { j = P->rcol[t]; break; }
         P->work += (uint64_t)(P->roff[i + 1] - P->roff[i]) * MEM_SEQ;
         if (j < 0) { P->bad = 1; continue; }
-        pre_fix_col(P, j); P->r1++; ch = 1;
+        pre_fix_col(P, j); P->r1++; P->changed = 1;
     }
-    return ch;
 }
 
-static int pre_r2(Pre *P, int cand_cap, int mutant) {
-    int ch = 0;
+static void pre_r2(Pre *P) {
     for (int i2 = 0; i2 < P->m && !pre_over(P); i2++) {
-        if (!P->rlive[i2] || P->rdeg[i2] < 1) continue;
-        if (!P->rd[i2]) continue; P->rd[i2] = 0;   // untouched since a test that found nothing
-        int p = -1, s = 0; uint64_t sig2 = 0;   // s: i2's stamped columns; sig2 their bits
-        P->stamp++;
+        if (!P->rlive[i2] || P->rdeg[i2] < 1 || !P->rd[i2]) continue;
+        P->rd[i2] = 0; P->stamp++;
+        Choice pivot = CHOICE_EMPTY; int s = 0; uint64_t sig2 = 0;
         for (int t = P->roff[i2]; t < P->roff[i2 + 1]; t++) {
             int k = P->rcol[t];
             if (P->cst[k] != 1) continue;
             P->mk[k] = P->stamp; s++; sig2 |= pre_bit(k);
-            if (p < 0 || P->cdeg[k] < P->cdeg[p]) p = k;
+            choice_rank(&pivot, k, 0, P->cdeg[k]);
         }
         P->work += (uint64_t)(P->roff[i2 + 1] - P->roff[i2]) * (MEM_SEQ + 2 * MEM_LINE);
+        int p = pivot.value, seen = 0;
         if (p < 0) continue;
-        int seen = 0;
         // a bit of sig2 missing from rsig[i] means a column of i2 not in i; the count stops once it cannot reach rdeg[i2]
         // or, when s = rdeg[i2], once it has
         const int need = P->rdeg[i2], exact = s == need;
-        for (int t = P->cb[p]; t < P->ce[p] && seen < cand_cap; t++) {
+        for (int t = P->cb[p]; t < P->ce[p] && seen < P->cand_cap; t++) {
             int i = P->crow[t];
             if (i == i2 || !P->rlive[i]) continue;
             if (P->rdeg[i] < P->rdeg[i2] || (P->rdeg[i] == P->rdeg[i2] && i < i2)) continue;
@@ -176,31 +173,28 @@ static int pre_r2(Pre *P, int cand_cap, int mutant) {
             }
             P->work += (uint64_t)(u - u0) * (MEM_SEQ + 2 * MEM_LINE);
             if (cnt == P->rdeg[i2]) {                         // cols(i2) within cols(i): row i implied
-                if (mutant) { pre_remove_row(P, i2); P->r2++; ch = 1; break; }   // planted fault: the wrong row
-                pre_remove_row(P, i); P->r2++; ch = 1;
+                pre_remove_row(P, P->mutant ? i2 : i); P->r2++; P->changed = 1;
+                if (P->mutant) break;
             }
         }
     }
-    return ch;
 }
 
-static int pre_r3(Pre *P, int cand_cap) {
-    int ch = 0;
+static void pre_r3(Pre *P) {
     for (int j = 0; j < P->n && !pre_over(P); j++) {
-        if (P->cst[j] != 1) continue;
-        if (!P->cd[j]) continue; P->cd[j] = 0;    // untouched since a test that found nothing
-        int q = -1;
-        P->stamp++;
+        if (P->cst[j] != 1 || !P->cd[j]) continue;
+        P->cd[j] = 0; P->stamp++;
+        Choice pivot = CHOICE_EMPTY;
         for (int t = P->cb[j]; t < P->ce[j]; t++) {
             int r = P->crow[t];
             if (!P->rlive[r]) continue;
             P->mk[r] = P->stamp;
-            if (q < 0 || P->rdeg[r] < P->rdeg[q]) q = r;
+            choice_rank(&pivot, r, 0, P->rdeg[r]);
         }
         P->work += (uint64_t)(P->ce[j] - P->cb[j]) * (MEM_SEQ + 2 * MEM_LINE);
+        int q = pivot.value, seen = 0;
         if (q < 0) continue;
-        int seen = 0;
-        for (int t = P->roff[q]; t < P->roff[q + 1] && seen < cand_cap; t++) {
+        for (int t = P->roff[q]; t < P->roff[q + 1] && seen < P->cand_cap; t++) {
             int k = P->rcol[t];
             if (k == j || P->cst[k] != 1) continue;
             if (P->cdeg[k] < P->cdeg[j] || P->c[k] > P->c[j]) continue;
@@ -209,7 +203,7 @@ static int pre_r3(Pre *P, int cand_cap) {
             int cnt = 0;
             for (int u = P->cb[k]; u < P->ce[k]; u++) { int r = P->crow[u]; if (P->rlive[r] && P->mk[r] == P->stamp) cnt++; }
             P->work += (uint64_t)(P->ce[k] - P->cb[k]) * (MEM_SEQ + 2 * MEM_LINE);
-            if (cnt == P->cdeg[j]) { pre_remove_col(P, j); P->r3++; ch = 1; break; }
+            if (cnt == P->cdeg[j]) { pre_remove_col(P, j); P->r3++; P->changed = 1; break; }
         }
     }
     if (P->touch) {
@@ -222,14 +216,12 @@ static int pre_r3(Pre *P, int cand_cap) {
         }
         free(P->touch); P->touch = NULL;
     }
-    return ch;
 }
 
-static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns in order, each fold applied at once
-    int ch = 0;
+static void pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns in order, each fold applied at once
     for (int s = 0; s < P->n && !pre_over(P); s++) {
-        if (P->cst[s] != 1) continue;
-        if (!P->fd[s]) continue; P->fd[s] = 0;   // untouched since a test that found nothing
+        if (P->cst[s] != 1 || !P->fd[s]) continue;
+        P->fd[s] = 0;
         if (P->cdeg[s] < 2) continue;
         int a = -1, b = -1, many = 0, thin = 0;
         for (int t = P->cb[s]; t < P->ce[s] && !many; t++) {   // s's neighbours: at most two, else many
@@ -279,9 +271,17 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
         P->cbw[s] = (int)beg; P->cew[s] = (int)P->used; P->cdeg[s] = (int)(P->used - beg); P->fmod[s] = 1;
         P->flog[3 * P->folds] = s; P->flog[3 * P->folds + 1] = a; P->flog[3 * P->folds + 2] = b; P->folds++;
         pre_col_gone(P, s); PRE_MARKC(P, s);   // s' as it now stands: its rows, the columns on them, two hops
-        ch = 1;
+        P->changed = 1;
     }
-    return ch;
+}
+
+// Global reduction pass. The marks retain the prescribed index order within each rule.
+static int pre_pass(void *state, int round) {
+    Pre *P = state;
+    if (pre_over(P)) return 0;
+    P->passes = round + 1; P->changed = 0;
+    pre_r1(P); pre_r2(P); pre_r1(P); pre_r3(P); pre_fold(P);
+    return P->changed;
 }
 
 // The presolve. rlive (m) and cst (n) are written: rows 1 live / 0 removed; columns 1 live / 2 fixed in / 0 removed / 3 folded
@@ -295,7 +295,7 @@ static int pre_fold(Pre *P) {   // R4 (the header): one scan of the live columns
 int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
                      int mutant, int max_passes, int cand_cap, double cpu_end, char *rlive, char *cst, int *flog, int *fr,
                      int *fc, double *stats, uint64_t work_cap) {
-    Pre P = {0};
+    Pre P = {.cand_cap = cand_cap, .mutant = mutant, .changed = 1};
     P.m = m; P.n = n; P.roff = roff; P.c = c; P.rlive = rlive; P.cst = cst; P.wcap = work_cap; P.cpu_end = cpu_end;
     P.rdeg = malloc((size_t)m * sizeof(int)); P.cdeg = malloc((size_t)n * sizeof(int));
     P.mk = calloc((size_t)(m > n ? m : n), sizeof(int));
@@ -316,17 +316,8 @@ int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *
     for (int i = 0; i < m; i++) { uint64_t g = 0; for (int t = roff[i]; t < roff[i + 1]; t++) g |= pre_bit(rcol[t]); P.rsig[i] = g; }
     P.work += (uint64_t)roff[m] * MEM_SEQ + (uint64_t)m * MEM_SEQ8;
     for (int j = 0; j < n; j++) { P.cdeg[j] = coff[j + 1] - coff[j]; cst[j] = P.cdeg[j] > 0; if (!P.cdeg[j]) P.czero++; }
-    double t0 = wall_now(); int passes = 0, stopped = 0;
-    for (;;) {
-        if (passes >= max_passes || pre_over(&P)) { stopped = 1; break; }
-        passes++;
-        int ch = pre_r1(&P);
-        ch |= pre_r2(&P, cand_cap, mutant);
-        ch |= pre_r1(&P);
-        ch |= pre_r3(&P, cand_cap);
-        ch |= pre_fold(&P);
-        if (!ch) break;
-    }
+    double t0 = wall_now();
+    if (max_passes > 0) red_fixpoint(&P, &(RedQueue){0}, NULL, pre_pass, max_passes);
     long live_rows = 0, live_cols = 0, nf = 0;
     for (int i = 0; i < m; i++) live_rows += rlive[i];
     for (int j = 0; j < n; j++) live_cols += cst[j] == 1;
@@ -336,7 +327,7 @@ int pfa_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *
     }
     if (stats) {
         stats[0] = (double)P.r1; stats[1] = (double)P.r2; stats[2] = (double)P.r3; stats[3] = (double)P.czero;
-        stats[4] = passes; stats[5] = (double)P.work; stats[6] = wall_now() - t0; stats[7] = stopped; stats[8] = P.bad;
+        stats[4] = P.passes; stats[5] = (double)P.work; stats[6] = wall_now() - t0; stats[7] = P.changed; stats[8] = P.bad;
         stats[9] = (double)live_rows; stats[10] = (double)P.folds; stats[11] = (double)nf; stats[12] = (double)P.used;
     }
     free(P.rdeg); free(P.cdeg); free(P.mk); free(P.rd); free(P.cd); free(P.rsig);

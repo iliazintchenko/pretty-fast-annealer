@@ -569,12 +569,10 @@ long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, co
     return scs_exchange(m, n, nnz, ri, cj, cost, seed, budget, target, start, best_out, stats);
 }
 
-// The most columns in one connected part of the kernel of m rows and n columns given by nnz entries (ri[e], cj[e]): the parts by
-// union-find over each row's columns.
+// Union-find over the columns of each row. Return the part ids of the n columns followed by those of the m rows.
 static int scs_root(int *up, int j) { while (up[j] != j) j = up[j] = up[up[j]]; return j; }
-long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int *cj) {
-    int *up = malloc((n ? n : 1) * sizeof(int)), *first = malloc((m ? m : 1) * sizeof(int));
-    long *size = calloc(n ? n : 1, sizeof(long)), most = 0;
+static int *scs_parts(int m, int n, long nnz, const int *ri, const int *cj) {
+    int *up = malloc(((size_t)n + m + 1) * sizeof(int)), *first = up + n;
     for (int j = 0; j < n; j++) up[j] = j;
     for (int i = 0; i < m; i++) first[i] = -1;
     for (long e = 0; e < nnz; e++) {
@@ -583,58 +581,62 @@ long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int 
         int r = scs_root(up, first[ri[e]]);
         if (r != k) up[k] = r;
     }
-    for (int j = 0; j < n; j++) { long t = ++size[scs_root(up, j)]; if (t > most) most = t; }
-    free(up); free(first); free(size);
+    for (int j = 0; j < n; j++) up[j] = scs_root(up, j);
+    for (int i = 0; i < m; i++) if (first[i] >= 0) first[i] = up[first[i]];
+    return up;
+}
+long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int *cj) {
+    int *part = scs_parts(m, n, nnz, ri, cj);
+    long *size = calloc(n ? n : 1, sizeof(long)), most = 0;
+    for (int j = 0; j < n; j++) { long t = ++size[part[j]]; if (t > most) most = t; }
+    free(part); free(size);
     return most;
 }
 
-// Small parts solved exactly (Root's exact solve of small components, an import, by depth-first search): each connected part of at
-// most k <= 64 columns, its rows as bit masks over its columns. A node takes the uncovered row with the fewest columns still allowed
-// and branches on each (a column tried is barred from its later siblings); it is cut when its size plus a bound (uncovered rows
-// pairwise disjoint in their allowed columns, scanned fewest-first) reaches the best. A part whose search passes `nodes` nodes stays
-// open, and no part is searched once the parts' nodes pass `total` or the deadline (pfa_setcover_deadline) has passed. out[j]:
-// 0 open, 1 closed and in its part's optimum, 2 closed and out. Returns the parts closed.
-typedef struct { const uint64_t *mk; int nr; long nodes, cap; int best; uint64_t bestc; WorkClock clock; } Sxp;
-static void sxp_dfs(Sxp *X, uint64_t C, uint64_t F, int k) {
-    if (++X->nodes > X->cap) return;
-    // Charge a full row scan per node for clock polling. A cut leaves the whole part open.
-    if (work_late(&X->clock, (uint64_t)X->nodes * X->nr)) { X->cap = 0; return; }
-    int pick = -1, pc = 65, lb = 0; uint64_t used = 0;
+// The stack holds (depth, column) pairs. A prefix stays live until its last child,
+// so a child can bar its earlier siblings without copying a path onto the stack.
+typedef struct { uint64_t chosen, barred, choices; } ScPrefix;
+typedef struct {
+    const uint64_t *mk; int nr; WorkClock clock; long nodes, cap; RedQueue q;
+    Decision d; int path[64]; ScPrefix prefix[65];
+} ScPart;
+static void scs_prefix(void *state, int token) {
+    ScPart *X = state; int k = token / 64;
+    if (++X->nodes > X->cap || work_late(&X->clock, (uint64_t)X->nodes * X->nr)) {
+        X->q.items.len = 0; X->cap = 0; return;
+    }
+    ScPrefix *p = X->prefix + k;
+    if (k) {
+        uint64_t b = 1ULL << (X->path[k - 1] = token % 64);
+        p->chosen = p[-1].chosen | b;
+        p->barred = p[-1].barred | (p[-1].choices & (b - 1));
+    }
+    Choice row = CHOICE_EMPTY; int lb = 0; uint64_t used = 0;
     for (int r = 0; r < X->nr; r++) {
-        if (X->mk[r] & C) continue;
-        uint64_t av = X->mk[r] & ~F;
-        if (!av) return;   // a row no allowed column covers
-        int c = __builtin_popcountll(av);
-        if (c < pc) { pc = c; pick = r; }
+        if (X->mk[r] & p->chosen) continue;
+        uint64_t av = X->mk[r] & ~p->barred;
+        if (!av) return;
+        choice_rank(&row, r, 0, __builtin_popcountll(av));
         if (!(av & used)) { lb++; used |= av; }
     }
-    if (pick < 0) { if (k < X->best) { X->best = k; X->bestc = C; } return; }
-    if (k + lb >= X->best) return;
-    for (uint64_t av = X->mk[pick] & ~F; av && X->nodes <= X->cap; av &= av - 1) {
-        uint64_t b = av & -av;
-        sxp_dfs(X, C | b, F, k + 1);
-        F |= b;
+    if (row.value < 0) { decision_record(&X->d, k, X->path); return; }
+    if (k + lb > decision_target(&X->d)) return;
+    p->choices = X->mk[row.value] & ~p->barred;
+    for (uint64_t v = p->choices; v;) {
+        int j = 63 - __builtin_clzll(v);
+        red_push(&X->q, 64 * (k + 1) + j); v ^= 1ULL << j;
     }
 }
+// Exact small components (Root). Only a completed search replaces 0 (open) by 1 (in) or 2 (out).
 long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *cj, int k, long nodes, long total, int *out) {
-    int *up = malloc((n ? n : 1) * sizeof(int)), *first = malloc((m ? m : 1) * sizeof(int));
-    for (int j = 0; j < n; j++) { up[j] = j; out[j] = 0; }
-    for (int i = 0; i < m; i++) first[i] = -1;
-    for (long e = 0; e < nnz; e++) {
-        int r = scs_root(up, cj[e]);
-        if (first[ri[e]] < 0) { first[ri[e]] = r; continue; }
-        int q = scs_root(up, first[ri[e]]);
-        if (q != r) up[r] = q;
-    }
+    int *part = scs_parts(m, n, nnz, ri, cj), *row = part + n;
     long *cs = calloc((size_t)n + 1, sizeof(long)), *rs = calloc((size_t)n + 1, sizeof(long));   // per root: columns, rows (offsets)
-    for (int j = 0; j < n; j++) cs[scs_root(up, j) + 1]++;
-    for (int i = 0; i < m; i++) if (first[i] >= 0) rs[scs_root(up, first[i]) + 1]++;
+    for (int j = 0; j < n; j++) { out[j] = 0; cs[part[j]]++; }
+    for (int i = 0; i < m; i++) if (row[i] >= 0) rs[row[i]]++;
     for (int j = 0; j < n; j++) { cs[j + 1] += cs[j]; rs[j + 1] += rs[j]; }
-    int *pc = malloc((n ? n : 1) * sizeof(int)), *pr = malloc((m ? m : 1) * sizeof(int)), *loc = malloc((n ? n : 1) * sizeof(int));
-    long *ac = malloc(((size_t)n + 1) * sizeof(long)), *ar = malloc(((size_t)n + 1) * sizeof(long));
-    memcpy(ac, cs, ((size_t)n + 1) * sizeof(long)); memcpy(ar, rs, ((size_t)n + 1) * sizeof(long));
-    for (int j = 0; j < n; j++) { int r = scs_root(up, j); loc[j] = (int)(ac[r] - cs[r]); pc[ac[r]++] = j; }
-    for (int i = 0; i < m; i++) if (first[i] >= 0) { int r = scs_root(up, first[i]); pr[ar[r]++] = i; }
+    int *pc = malloc(((size_t)n + m + 1) * sizeof(int)), *pr = pc + n, *loc = part;
+    for (int j = n; j-- > 0;) pc[--cs[part[j]]] = j;
+    for (int i = m; i-- > 0;) if (row[i] >= 0) pr[--rs[row[i]]] = i;
     long *roff = calloc((size_t)m + 1, sizeof(long));
     for (long e = 0; e < nnz; e++) roff[ri[e] + 1]++;
     for (int i = 0; i < m; i++) roff[i + 1] += roff[i];   // entries ascending by row: row i is [roff[i], roff[i + 1])
@@ -644,6 +646,7 @@ long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *
         long nc = cs[r + 1] - cs[r], nr = rs[r + 1] - rs[r];
         if (nc == 0 || nc > k || nc > 64) continue;
         if (scs_late()) break;
+        for (int j = 0; j < nc; j++) loc[pc[cs[r] + j]] = j;
         // Stable counting sort by mask size keeps the first row of each size first in the search.
         int end[65] = {0};
         uint64_t *raw = mk + nr;
@@ -655,13 +658,16 @@ long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *
         }
         for (int i = 1; i <= nc; i++) end[i] += end[i - 1];
         for (long t = nr; t-- > 0;) mk[--end[__builtin_popcountll(raw[t])]] = raw[t];
-        Sxp X = { mk, (int)nr, 0, nodes, (int)nc + 1, 0, {scs_cpu_end, 65536} };
-        sxp_dfs(&X, 0, 0, 0);
+        int best[64]; ScPart X = {mk, (int)nr, {scs_cpu_end, 65536}, 0, nodes, red_queue(64, RED_STACK)};
+        X.d = (Decision){nc + 1, 0, 1, best, X.path, (int)nc};
+        red_push(&X.q, 0);
+        red_fixpoint(&X, &X.q, scs_prefix, NULL, 0);
         spent += X.nodes;
-        if (X.nodes > X.cap || X.best > nc) continue;
-        for (long t = 0; t < nc; t++) out[pc[cs[r] + t]] = (X.bestc >> t & 1) ? 1 : 2;
+        if (X.nodes > X.cap || X.d.best > nc) continue;
+        for (int j = 0; j < nc; j++) out[pc[cs[r] + j]] = 2;
+        for (int j = 0; j < X.d.best; j++) out[pc[cs[r] + best[j]]] = 1;
         closed++;
     }
-    free(up); free(first); free(cs); free(rs); free(pc); free(pr); free(loc); free(ac); free(ar); free(roff); free(mk);
+    free(part); free(cs); free(rs); free(pc); free(roff); free(mk);
     return closed;
 }
