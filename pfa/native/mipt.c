@@ -1813,6 +1813,21 @@ static int mp_bound(double *l, double *u, int j, int integ, int side, double v, 
 static inline uint64_t mp_mix(uint64_t h) { h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL; return h ^ (h >> 33); }
 static int mp_cmp(const void *a, const void *b) { uint64_t x = ((const uint64_t *)a)[0], y = ((const uint64_t *)b)[0]; return x < y ? -1 : x > y; }
 
+// Compare exact cross products, including the low bits recovered by fma.
+// Nonzero coefficients here have magnitude >= 1e-12, so the tails cannot underflow.
+static int mp_parallel(double a, double a0, double b, double b0) {
+    if (a0 == b0) return a == b;
+    if (a0 == -b0) return a == -b;
+    double p = a * b0;
+    return isfinite(p) && p == b * a0 && fma(a, b0, -p) == fma(b, a0, -p);
+}
+
+// FastTwoSum with the larger magnitude first: the subtraction has no tail.
+static int mp_exact_diff(double a, double b, double *d) {
+    *d = a - b;
+    return isfinite(*d) && (fabs(a) >= fabs(b) ? a - *d == b : b + *d == a);
+}
+
 static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                           const double *cost, const double *lo, const double *up, const uint8_t *isint, int64_t wlim, clock_t end,
                           int64_t *work) {
@@ -1972,15 +1987,32 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
             if (e - g > 1) {
                 int r = (int)hs[g][1], k = 0, j0 = n; double a0 = 0;
                 for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) { k++; if (rc[q] < j0) { j0 = rc[q]; a0 = a[q]; } }
-                for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) scr[rc[q]] = a[q] / a0;
+                for (int q = rb[r]; q < rb[r + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) scr[rc[q]] = a[q];
                 for (int t = g + 1; t < e && !bad; t++) {
-                    int r2 = (int)hs[t][1], k2 = 0, same = 1; double b0 = 0; int i0 = n;
+                    int r2 = (int)hs[t][1], k2 = 0, diff = -1; double b0 = 0; int i0 = n;
                     for (int q = rb[r2]; q < rb[r2 + 1]; q++) if (!cdead[rc[q]] && a[q] != 0) { k2++; if (rc[q] < i0) { i0 = rc[q]; b0 = a[q]; } }
-                    for (int q = rb[r2]; q < rb[r2 + 1] && same; q++)
-                        if (!cdead[rc[q]] && a[q] != 0) same = fabs(a[q] / b0 - scr[rc[q]]) <= 1e-9 * fabs(scr[rc[q]]);
                     w += 2 * (int64_t)(rb[r2 + 1] - rb[r2]);
-                    if (!same || k2 != k || i0 != j0) continue;
-                    double lam = b0 / a0, p = rl[r2] / lam, s = ru[r2] / lam;   // row r2 = lam row r
+                    if (k2 != k || i0 != j0) continue;
+                    for (int q = rb[r2]; q < rb[r2 + 1]; q++)
+                        if (!cdead[rc[q]] && a[q] != 0 && !mp_parallel(scr[rc[q]], a0, a[q], b0)) {
+                            if (diff >= 0 || !scr[rc[q]]) { diff = -2; break; }
+                            diff = q;
+                        }
+                    if (diff != -1) {
+                        // Scaling can hide the only difference between two equalities from the LP.
+                        // Subtract them exactly to expose a singleton for the next pass.
+                        if (diff < 0 || fabs(a0) != fabs(b0) || rl[r] != ru[r] || rl[r2] != ru[r2]) continue;
+                        double sg = a0 == b0 ? 1 : -1, c, d, v = scr[rc[diff]] / a0;
+                        if (!(fabs(a[diff] / b0 - v) <= 1e-9 * fabs(v)) ||
+                            !mp_exact_diff(a[diff], sg * scr[rc[diff]], &c) || fabs(c) < 1e-12 ||
+                            !mp_exact_diff(rl[r2], sg * rl[r], &d)) continue;
+                        for (int q = rb[r2]; q < rb[r2 + 1]; q++) a[q] = q == diff ? c : 0;
+                        rl[r2] = ru[r2] = d; ch = 1;
+                        continue;
+                    }
+                    double lam = b0 / a0;   // row r2 = lam row r
+                    if (!isfinite(lam) || lam == 0) continue;
+                    double p = rl[r2] / lam, s = ru[r2] / lam;
                     if (lam < 0) { double t2 = p; p = s; s = t2; }
                     if (p > rl[r]) rl[r] = p;
                     if (s < ru[r]) ru[r] = s;
