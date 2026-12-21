@@ -745,6 +745,7 @@ _bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], 
 # maximum k-defective clique, gamma-quasi-clique (kdc.c): the clique walk with the missing edges priced against a budget
 # by size, the reductions
 _bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+      ("upper", [_I, _i64, _L], _I),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
       ("reduce", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))

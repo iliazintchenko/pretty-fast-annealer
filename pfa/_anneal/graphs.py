@@ -377,7 +377,8 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     last (size L) and peel every vertex of degree below L - k, which lies in no larger set; on the kernel left,
     clique()'s walk with the missing edges priced (kdc.c: a vertex addable while the total stays within k, swaps priced
     by the misses they leave, drops, each new best peeling the walk's graph again) runs under the loop, fresh walks as
-    lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the kernel's size.
+    lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the largest size the kernel's
+    edge count permits.
     Returns (size, x), x one 0/1 per vertex, checked to miss at most k edges. books gets "kdc" (vertices, kernel
     vertices, the greedy size), "spent", "log", "lanes".
     """
@@ -395,8 +396,8 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     neighbours for any set above L peeled) and its walk with the missing edges priced, each move read against the
     budget at the size it leaves (where the budget allows a miss per eight members, or from a restart on none, one above
     the best: one above the best since its last restart, ties by NuQClq's subscore, NuQClq's restarts; imports), under
-    the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the kernel's
-    size. Returns (size, x), x one 0/1 per vertex, checked against gamma.
+    the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the largest
+    size the kernel's edge count permits. Returns (size, x), x one 0/1 per vertex, checked against gamma.
     books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
     """
     return _relaxed_clique("qclique", edges, gamma, vertices, num_steps, seed, cpu_limit, books)
@@ -453,10 +454,14 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     nk = len(K)
     if books is not None:
         books[name] = (V, nk, L)
+    upper = nk
     if nk > L:
         koff, kadj = (off, adj) if nk == V else _clique_csr(nk, *_induced_edges(V, e, K))
+        if not plex:
+            upper = _lib.pfa_kd_upper(nk, bound, len(kadj) // 2)
+    if upper > L:
         c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, end)
-        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-nk, books=books)
+        xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-upper, books=books)
         if xb is not None and -c.result > L:
             members, L = K[xb != 0], -c.result
     x = np.zeros(V, dtype=np.int32)

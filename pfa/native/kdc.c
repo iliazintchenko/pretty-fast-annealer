@@ -49,7 +49,7 @@
 #define KD_EP 4000
 
 typedef struct {
-    int V, nc, na, ns, nbest, dmin, grow, wide;   // dmin: the least degree; grow: the budget grows with the size; wide:
+    int V, upper, nc, na, ns, nbest, dmin, grow, wide;   // dmin: the least degree; grow: the budget grows with the size; wide:
                                                   // it grows and allows a miss per eight members one above the best
                                                   // (or, read at a restart, none)
     const int64_t *kb;   // the missing edges allowed at each size 0 .. V + 1 (nondecreasing)
@@ -169,7 +169,19 @@ static void kd_sets(KDC *R) {
     }
 }
 
-// the fewest neighbours a member of a set larger than b has: min over s > b of s - 1 - kb[s] (b - k at a fixed k)
+// The required edge count is nondecreasing for both budgets. Even using every edge in the
+// graph, no larger set could meet its requirement.
+int pfa_kd_upper(int V, const int64_t *kb, int64_t edges) {
+    int lo = 1, hi = V;
+    while (lo < hi) {
+        int s = lo + (hi - lo + 1) / 2;
+        if ((int64_t)s * (s - 1) / 2 - kb[s] <= edges) lo = s;
+        else hi = s - 1;
+    }
+    return lo;
+}
+
+// the fewest neighbours in any possible improvement: min over b < s <= upper of s - 1 - kb[s]
 static int64_t kd_need(const int64_t *kb, int b, int V) {
     if (b >= V) return b - kb[V];
     int64_t need = INT64_MAX;
@@ -183,7 +195,7 @@ static int64_t kd_need(const int64_t *kb, int b, int V) {
 // peels every live vertex of fewer than kd_need live neighbours (in no larger set), iteratively; stops where the walk
 // is capped
 static void kd_peel_live(KDC *R) {
-    int64_t need = kd_need(R->kb, R->nbest, R->V);
+    int64_t need = kd_need(R->kb, R->nbest, R->upper);
     int nq = 0, *q = R->cand;
     if (need <= 0 || !kd_fits(R, R->nlive)) return;
     for (int i = 0; i < R->nlive; i++) if (R->adeg[R->live[i]] < need) { q[nq++] = R->live[i]; R->adeg[R->live[i]] = -1; }
@@ -202,7 +214,9 @@ static void kd_record(KDC *R) {
     if (R->nc <= R->nseg || R->miss > R->kb[R->nc]) return;
     R->nseg = R->nc; memcpy(R->seg, R->S, sizeof(int) * R->nc); R->grew = R->step;
     if (R->nc > R->nbest) {   // a larger set within its budget
-        R->nbest = R->nc; memcpy(R->best, R->S, sizeof(int) * R->nc); R->last = R->step; kd_peel_live(R);
+        R->nbest = R->nc; memcpy(R->best, R->S, sizeof(int) * R->nc); R->last = R->step;
+        if (R->nbest == R->upper) return;
+        kd_peel_live(R);
         if (!R->wide && R->grow && 8 * R->kb[R->nbest + 1] >= R->nbest + 1) {   // wide from here on: subscores start
             R->wide = 1;
             for (int v = 0; v < R->V; v++) kd_moved(R, v);
@@ -280,6 +294,7 @@ static void kd_restart(KDC *R) {
 void *pfa_kd_open(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, uint64_t seed) {
     KDC *R = calloc(1, sizeof(KDC));
     R->V = V; R->kb = kb; R->off = off; R->adj = adj; R->rng = seed; R->grow = kb[V + 1] > kb[0]; R->cend = LONG_MAX;
+    R->upper = pfa_kd_upper(V, kb, off[V] / 2);
     double dens = V > 1 ? (double)off[V] / ((double)V * (V - 1)) : 1.0;
     R->stall = (uint64_t)(KD_STALL * (dens > 0.1 ? dens : 0.1));
     if (V <= KD_BITS) {
@@ -319,12 +334,13 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
     uint64_t end = R->work + left, w0 = R->work;
     R->cend = cap_open((long)R->work); R->capped = 0;
     int t = R->bits ? 1 : 9;   // the work of a pair's test
-    while (R->work < end && !R->capped) {
+    while (R->work < end && !R->capped && R->nbest < R->upper) {
         if (R->cpu_end > 0 && R->step % KD_TICK == KD_TICK - 1 && cpu_now() >= R->cpu_end) break;
         R->step++;
         if (R->wide ? R->step - R->grew > KD_EP
             : R->step - R->last > R->stall || (R->grow && R->nc > R->nbest && R->step - R->above > KD_EPI && R->step - R->last > KD_EPI))
             kd_restart(R);
+        if (R->nbest == R->upper) break;
         int rec = R->wide ? R->nseg : R->nbest;   // the record the walk goes one above
         if (!R->capped) kd_sets(R);
         if (R->capped) break;
@@ -464,8 +480,9 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb,
 // core of kd_need(L) (the (L - k)-core at a fixed k). keep out (0/1), the best greedy set in best (its size returned).
 int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
     int *ord = malloc(sizeof(int) * V);
+    int upper = pfa_kd_upper(V, kb, off[V] / 2);
     int L = kd_peel(V, off, adj, kb, ord, best, 0);   // ord: the peeling order, best: the suffix
-    if (L == V) goto solved;
+    if (L == upper) goto solved;
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
     {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
         int *at = malloc(sizeof(int) * V), *loc = malloc(sizeof(int) * V), *vs = malloc(sizeof(int) * V);
@@ -478,7 +495,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         int32_t *oa = malloc(sizeof(int32_t) * (off[V] / 2 + 1));
         oo[0] = 0;
         for (int v = 0; v < V; v++) { oo[v + 1] = oo[v]; for (int64_t q = off[v]; q < off[v + 1]; q++) if (at[adj[q]] > at[v]) oa[oo[v + 1]++] = adj[q]; }
-        for (int i = 0; L < V && i < V && spent < cap; i++) {
+        for (int i = 0; L < upper && i < V && spent < cap; i++) {
             int u = ord[i], s = 0;
             for (int64_t q = oo[u]; q < oo[u + 1]; q++) { loc[oa[q]] = s; vs[s++] = oa[q]; }
             spent += oo[u + 1] - oo[u];
@@ -500,12 +517,12 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         }
         free(at); free(loc); free(vs); free(lo); free(lb); free(eo); free(ea); free(oo); free(oa);
     }
-    if (L == V) goto solved;
+    if (L == upper) goto solved;
     KDC *R = pfa_kd_open(V, kb, off, adj, seed);
-    for (int s = 0; L < V && s < starts && s < V; s++) {
+    for (int s = 0; L < upper && s < starts && s < V; s++) {
         while (R->nc > 0) kd_drop(R, R->S[R->nc - 1]);
         kd_add(R, ord[s]);
-        while (R->nc < V) {
+        while (R->nc < upper) {
             kd_sets(R);
             int pick = -1, pc = -1;
             for (int i = 0; i < R->na; i++) if (R->cnt[R->addl[i]] > pc) { pc = R->cnt[R->addl[i]]; pick = R->addl[i]; }
@@ -515,8 +532,8 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         if (R->nc > L) { L = R->nc; memcpy(best, R->S, sizeof(int) * L); }
     }
     pfa_kd_close(R);
-    if (L == V) goto solved;
-    int64_t need = kd_need(kb, L, V);
+    if (L == upper) goto solved;
+    int64_t need = kd_need(kb, L, upper);
     int64_t *deg = malloc(sizeof(int64_t) * V);
     for (int v = 0; v < V; v++) { keep[v] = 1; deg[v] = off[v + 1] - off[v]; }
     red_core(V, off, adj, NULL, deg, need - 1, keep);
