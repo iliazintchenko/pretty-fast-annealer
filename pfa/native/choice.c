@@ -86,6 +86,27 @@ static inline int choice_connect(ChoiceForest *f, void *ctx, void (*row)(void *,
     return 1;
 }
 
+// Repair a stack of unplaced items. Pass k displaces k items, written by put in
+// stack order. Charge a failed direct placement even if no displacement works.
+// Restart the stall counters on a new minimum. Close to completion only the
+// absolute work limit applies alongside the step limit and deadline.
+static inline int choice_chain(void *ctx, int *stack, int n, int passes, int *charge,
+                               int *low, int cap, int near, const long *work, long limit, long patience,
+                               int (*late)(void), void (*row)(void *, int, int, Choice *),
+                               void (*put)(void *, int, Choice, int *), void (*kick)(void *)) {
+    *low = n;
+    long last = *work;
+    for (int stall = 0; n && stall < cap && *work < limit && (*low <= near || *work - last < patience) && !late(); ) {
+        int x = stack[--n];
+        Choice c = choice_complete(ctx, x, 0, passes, row, NULL);
+        if (c.value < 0) stack[n++] = x;
+        else { put(ctx, x, c, stack + n); n += c.pass; }
+        if (c.pass) { charge[x]++; stall++; kick(ctx); }
+        if (n < *low) { *low = n; stall = 0; last = *work; }
+    }
+    return n;
+}
+
 // Vectorised models supply prices by row (infinity excludes an alternative).
 typedef struct { const int *off; const double *cost; } ChoiceTable;
 static void choice_row(void *ctx, int i, int pass, Choice *c) {
