@@ -391,7 +391,7 @@ _lib.pfa_ttp_beam.restype = ctypes.c_double
 _lib.pfa_route_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_double, ctypes.c_int, _i32,
                                 ctypes.c_int, ctypes.c_uint64, ctypes.c_double, ctypes.c_int, _i32, _f64, _i32, ctypes.c_void_p, ctypes.c_int,
                                 ctypes.c_void_p, _f64, _f64, _i32, _f64, _f64, ctypes.c_void_p, ctypes.c_void_p,
-                                ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+                                ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_loop.restype = ctypes.c_int
 _lib.pfa_route_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctypes.c_int, _i32, ctypes.c_int, ctypes.c_int, _i32,
                                     ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -399,7 +399,8 @@ _lib.pfa_route_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctyp
 _lib.pfa_route_ils_open.restype = ctypes.c_void_p
 _lib.pfa_route_ils_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_route_ils_close.restype = None
-_lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, _f64]
+_lib.pfa_route_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, ctypes.c_int, _i32, _f64, _i32, _f64, _f64,
+                               ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_route_ils.restype = ctypes.c_int
 _lib.pfa_route_paths.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
                                  _i32, _i32, _f64]

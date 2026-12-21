@@ -515,10 +515,12 @@ static void route_steer(double *st, double target, int period, int mode, double 
 // floor 0.01 or its value when that is lower (a penalty that starts below the floor is never raised to it). With
 // vehicles (pfa_route_vehicles, no windows) their overtime is that time warp, and Split's trips go to them (vt_assign).
 // full, when given, records groups with every slot in use for expansion between pulls.
+// The diversity distance ignores depots and direction. Keep the cheapest full cycle
+// across both searches when those choices affect cost, even if it is no new parent.
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                    int K, const int *nn, int restarts, uint64_t seed, double share, int P, int *pool, double *plen, int *cnt, const double *dist,
                    int repair, const short *d16, const double *par, double *st, int *ipool, double *ilen, double *iex,
-                   const double *tw, double *itw, const int *cdep, int nd, int *full) {
+                   const double *tw, double *itw, const int *cdep, int nd, int *full, int *incumbent, double *minimum) {
     const int n = nc + m, PI = (int)par[2], md = cdep != NULL;
     const double target = par[0], rshare = par[1];
     const double srex = tw ? par[3] : 0.0;   // with time windows: this share of the children by route exchange, not order crossover and Split
@@ -530,6 +532,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     mu = 1.0;
 #endif
     Population V = route_pool(P, nc, m, pool, plen, cnt);
+    V.incumbent = incumbent; V.minimum = minimum;
     Population I = {.cap=PI, .width=sizeof(int) * n, .rows=ipool, .cost=ilen, .ex=iex, .warp=W ? itw : NULL};
     int *order = malloc(sizeof(int) * nc), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
     unsigned char *taken = malloc(nc);
@@ -736,7 +739,8 @@ static int ils_put(void *model, int c, int site) {
     ls_insert(&S->R[r], j, &c, 1); ls_update(S, r);
     return 1;
 }
-int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *par, double *st) {
+int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *plen, int *cnt, const double *par, double *st,
+                  int *incumbent, double *minimum) {
     RIls *I = h;
     LS *S = &I->S;
     S->ntr = &route_tries;   // (this call's thread)
@@ -761,6 +765,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     const double fleet = A && S->rq ? A[12] : 0.0;
     const double ideal = fleet ? fleet : 30.0 * pow(0.5, share), eta = fleet ? 0.2 : pow(0.01, share);
     Population V = route_pool(P, nc, m, pool, plen, cnt);
+    V.incumbent = incumbent; V.minimum = minimum;
     uint64_t rng = seed | 1;
     int improved = 0, *out = malloc(sizeof(int) * ((A ? nc : I->kmax) + 1));
     for (int it = 0; it < iters && !route_late(); it++) {

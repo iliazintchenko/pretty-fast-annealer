@@ -212,6 +212,7 @@ typedef struct {
     void (*encode)(int, int, const int *, int *);
     double (*distance)(int, const int *, const int *);
     double best, *score; int *id; unsigned char *used;   // pre-replacement scores and eligible slots
+    int *incumbent; double *minimum;   // optional answer kept independently of the parents
 } Population;
 static void *pop_member(const Population *p, int i) { return pop_row((PopColumn){p->rows, p->width}, i); }
 static const void *pop_parent(const Population *p, const Population *other, int i) {
@@ -242,6 +243,10 @@ static void pop_put(Population *p, int i, const void *x, double c) {
     if (p->cnt) p->cnt[2*i] = p->cnt[2*i+1] = 0;
 }
 static void pop_offer(Population *p, const void *x, double c) {
+    if (p->incumbent && c < *p->minimum) {
+        memcpy(p->incumbent, x, p->width);
+        *p->minimum = c;
+    }
     int n = p->cap, m = n + 1;
     double *d = p->D ? p->D + n*m : NULL;
     for (int i = 0; i < n; i++) {

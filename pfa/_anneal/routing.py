@@ -1077,6 +1077,7 @@ class _Routes:
     cpu_end = 0.0   # the loop's and the local search's process-CPU deadline (pfa_route_deadline); 0: none
     ih = None   # the iterated local search's kernel state (pfa_route_ils_open), ils_low the pool's best after its last call
     cdep = None   # with depots (_Depots): per copy its depot
+    incumbent = None   # full cycle when an undirected edge match can have a different cost
     nt, restart_clock = 0, True   # number of depots or types, and whether restarts poll the CPU clock
     slots = full = ca = None   # expandable copies per group, groups using the last copy, optional per-copy rates
     adapt = None   # the iterated local search's adaptive mode (pfa_route_adapt): its state, its first entry the budget's
@@ -1127,6 +1128,8 @@ class _Routes:
     def _pool(self, restarts, exchange):
         n = self.nc + self.m
         self.P, self.pool, self.plen, self.cnt = _route_pool(n, restarts if self.tw is None else None)
+        if self.cdep is not None or getattr(self, "cum", False):
+            self.incumbent, self.minimum = np.empty(n, np.int32), np.full(1, np.inf)
         PI = ROUTE_INFEASIBLE if self.P == ROUTE_POOL else int(round(ROUTE_INFEASIBLE * self.P / ROUTE_POOL))
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIRED, PI, exchange, 0, 0], dtype=np.float64)
         PI = max(PI, 1)
@@ -1172,6 +1175,8 @@ class _Routes:
 
         self.pool = extend(self.pool, self.plen)
         self.ipool = extend(self.ipool, self.ilen)
+        if self.incumbent is not None:
+            self.incumbent = extend(self.incumbent, self.minimum)
         self.x, self.y, self.demand = (np.repeat(a, width) for a in (self.x, self.y, self.demand))
         self.m = int(counts.sum())
         self._slots(counts, self.limit)
@@ -1235,6 +1240,15 @@ class _Routes:
     def _assigned(self, i, offset):
         """Nonempty routes of member i, each with the copy that serves it."""
         return self._tour_routes(self.pool.reshape(self.P, -1)[i], offset)
+
+    def _record(self):
+        return (None, None) if self.incumbent is None else (self.incumbent.ctypes.data, self.minimum.ctypes.data)
+
+    def _best_assignment(self, offset):
+        i = self.plen.argmin()
+        if self.incumbent is not None and self.minimum[0] < self.plen[i] - 1e-9:
+            return self._tour_routes(self.incumbent, offset)
+        return self._assigned(i, offset)
 
     def _tour_routes(self, t, offset):
         first = int(np.flatnonzero(t >= self.nc)[0])
@@ -1340,7 +1354,7 @@ class _Routes:
             return self._k("pfa_route_loop")(self.nc, self.m, self.x, self.y, self.round_mode, self.demand, self.Q, self.lam, self.K, self.nn,
                                        restarts, int(rng.integers(1, 2**63)), WALK_SHARE, self.P, self.pool, self.plen, self.cnt, ptr(self.D),
                                        ROUTE_REPAIR, ptr(self.D16), self.par, st, self.ipool, self.ilen, self.iex,
-                                       ptr(self.tw), ptr(self.itw), ptr(self.cdep), self.nt, ptr(self.full))
+                                       ptr(self.tw), ptr(self.itw), ptr(self.cdep), self.nt, ptr(self.full), *self._record())
         finally:
             self._resources(False)
             _lib.pfa_route_deadline(0.0)
@@ -1365,7 +1379,8 @@ class _Routes:
             P, pool, plen, cnt = (self.P, self.pool, self.plen, self.cnt) if start is None else (1,) + start
             _lib.pfa_route_deadline(self.cpu_end)
             _lib.pfa_route_adapt(None if self.adapt is None else self.adapt.ctypes.data)
-            return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), P, pool, plen, cnt, ipar, self.st)
+            return self._k("pfa_route_ils")(self.ih, iters, int(rng.integers(1, 2**63)), P, pool, plen, cnt, ipar, self.st,
+                                             *self._record())
         finally:
             self.ils_low = float(self.plen.min())
             self._resources(False)
@@ -1379,7 +1394,7 @@ class _Routes:
     __del__ = _close
 
     def best_routes(self):
-        return [r for _, r in self._assigned(self.plen.argmin(), 1)]
+        return [r for _, r in self._best_assignment(1)]
 
 
 class _Trips(_Routes):
@@ -1505,12 +1520,13 @@ class _Depots(_Routes):
         self.restart_st = self.st.copy()   # only offspring steer the penalties for Split and repair
 
     def best_routes(self):
-        return [(int(self.cdep[q]), r) for q, r in self._assigned(self.plen.argmin(), self.k)]
+        return [(int(self.cdep[q]), r) for q, r in self._best_assignment(self.k)]
 
     def region(self, rng, left):
         """Reoptimise whole routes near a sampled midpoint. Spare vehicles
         can join from any depot. The fixed routes reserve their original vehicles."""
-        routes = self.best_routes()
+        # A region replaces a parent, so its source and its price must both come from the pool.
+        routes = [(int(self.cdep[q]), r) for q, r in self._assigned(self.plen.argmin(), self.k)]
         xy = np.column_stack((self.x, self.y))
         centres = np.array([xy[np.array(r) - self.k].mean(0) for d, r in routes])
         # Sampling midpoints favours groups that can span multiple depots.
@@ -1540,6 +1556,7 @@ class _Depots(_Routes):
                       None if self.tw is None else self.tw[0, 1], None if self.tw is None else self.tw[cities + 1, 2])
         # A fresh population can change the assignments of several routes at once.
         sub.region_move = False
+        sub.incumbent = None
         result = _run(routes=sub.nc, cost=sub, num_steps=steps, seed=rng)
         sub._close()
         delta = sub.plen.min() - total
@@ -1726,7 +1743,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
                 _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, left, int(r.integers(1, 2**63)),
                                     WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, p.par,
                                     p.st, p.ipool, p.ilen, p.iex, None, None, p.cdep.ctypes.data, p.k,
-                                    None if p.full is None else p.full.ctypes.data)
+                                    None if p.full is None else p.full.ctypes.data, None, None)
             finally:
                 _lib.pfa_route_types(None, None, None)
                 _lib.pfa_route_depots(None, None, 0, None)
