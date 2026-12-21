@@ -1680,6 +1680,8 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         raise ValueError("points must be n x 2 with a demand each, the depots first, at least three customers; a capacity and opening cost per depot")
     if (q[:k] != 0).any() or (q[k:] <= 0).any() or (q[k:] > capacity).any() or (W <= 0).any() or (O < 0).any() or vehicle_cost < 0:
         raise ValueError("the depots' demands must be zero, every customer's between one and the capacity, capacities positive, costs non-negative")
+    # Total demand fits the native load type. Keep representable capacities for fleet sizing.
+    W = np.where(W > np.iinfo(np.int32).max, q.sum(), W)
     if W.sum() < q.sum() or q[k:].max() > W.max():
         raise ValueError("the depots cannot hold the demand")
     rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
