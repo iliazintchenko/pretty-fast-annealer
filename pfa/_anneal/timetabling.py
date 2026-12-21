@@ -6,7 +6,7 @@ import numpy as np
 
 from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _u64
 from .choice import _check_choices, _choice_rows, _offsets
-from .drive import _Move
+from .drive import _Move, _opening
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books
 from .run import _Assign, _planned, _run
 
@@ -44,6 +44,7 @@ class _TtAssign(_Assign):
         self.best, self.fold = _tt_best(pre, n), _tt_fold(pre)
 
     held = None   # a walk made before the run (lane 0's first)
+    prior = 0     # work of a discarded rate probe
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the annealing and the fold
         if k == 0 and self.held is not None:
@@ -60,7 +61,7 @@ class _TtAssign(_Assign):
 
     def first(self, hs):
         e, x = self.best(hs[0])
-        return e, x, int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
+        return e, x, self.prior + int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
 
     def check(self, x, e):
         bp, br = x
@@ -584,6 +585,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
             g_of, g_off, g_mem, excl, large, w)
     goal = 0 if target is None else int(target)
     c = None
+    prior = 0
     # A Kempe chain needs two distinct periods, including during the timed probe and its adaptive walk.
     kempe, tkempe, kwork = (EX_KEMPE, EX_TKEMPE, EX_KWORK) if P > 1 else (0.0, 0.0, 0.0)
     if cpu_limit > 0:   # the timed walk, kept when its first slice's rate says the budget is not many moves an exam
@@ -591,21 +593,28 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
         c = _TtAssign("ex", EX_UNIT, E, data + (mv,), (EX_T0, EX_T1, EX_TR, tkempe, EX_CYCLE), co)
         c.timed, c.lanes, c.fold = (EX_TT0, EX_TT1), False, None
         h = c.new(0, seed, num_steps, cpu_limit)
+        e, _, start = c.first([h])
+        left = int(num_steps) - start
         t1 = time.process_time()
-        _lib.pfa_ex_slice(h, int(EX_PROBE))
+        if e > goal and left > 0:
+            with _opening(left):
+                _lib.pfa_ex_slice(h, min(int(EX_PROBE), left))
         bk = np.zeros(7, dtype=np.int64)
         _lib.pfa_ex_books(h, bk)
         many = bk[0] / max(time.process_time() - t1, 1e-6) * cpu_limit / E
         if books is not None:
             books["many"] = many
-        if many <= EX_MANY:   # from here its Kempe draws follow their work (the probe's rate was at EX_TKEMPE)
+        # Keep a solved probe, and never restart unless another greedy start fits.
+        if many <= EX_MANY or left < EX_PROBE or bk[5] > left or c.best(h)[0] <= goal:
             _lib.pfa_ex_kwork(h, kwork)
             c.held = h
         else:
+            prior = int(bk[5])
             _lib.pfa_ex_free(h)
             c = None
     if c is None:   # cycles, lanes and the fold of group, room and Kempe moves
         c = _TtAssign("ex", EX_UNIT, E, data + (np.zeros(5),), (EX_T0, EX_T1, EX_TR, kempe, EX_CYCLE), co)
+        c.prior = prior
     bp, br = _run(assign=E, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=float(goal), books=books)
     if not np.isin(key[bp[u] == bp[v]], direct).all():
         raise RuntimeError("the best timetable assigns a student to simultaneous exams")

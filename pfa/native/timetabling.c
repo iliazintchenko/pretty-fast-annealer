@@ -251,7 +251,8 @@ static long tc_slice(Tc *W, long left) {
         if (work_late(&timer, W->work)) { W->capped = 1; break; }
         tc_step(W);
     }
-    if (W->work < until && !W->capped) W->work = until < W->end ? until : W->end;
+    // Only a work-based cycle advances to the slice boundary. A timed walk pays for completed steps.
+    if (!W->clk1 && W->work < until && !W->capped) W->work = until < W->end ? until : W->end;
     cap_close(W->work - w0);
     W->end = LONG_MAX;
     return W->beste;
