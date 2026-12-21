@@ -465,6 +465,7 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb,
 int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
     int *ord = malloc(sizeof(int) * V);
     int L = kd_peel(V, off, adj, kb, ord, best, 0);   // ord: the peeling order, best: the suffix
+    if (L == V) goto solved;
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
     {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
         int *at = malloc(sizeof(int) * V), *loc = malloc(sizeof(int) * V), *vs = malloc(sizeof(int) * V);
@@ -477,7 +478,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         int32_t *oa = malloc(sizeof(int32_t) * (off[V] / 2 + 1));
         oo[0] = 0;
         for (int v = 0; v < V; v++) { oo[v + 1] = oo[v]; for (int64_t q = off[v]; q < off[v + 1]; q++) if (at[adj[q]] > at[v]) oa[oo[v + 1]++] = adj[q]; }
-        for (int i = 0; i < V && spent < cap; i++) {
+        for (int i = 0; L < V && i < V && spent < cap; i++) {
             int u = ord[i], s = 0;
             for (int64_t q = oo[u]; q < oo[u + 1]; q++) { loc[oa[q]] = s; vs[s++] = oa[q]; }
             spent += oo[u + 1] - oo[u];
@@ -499,11 +500,12 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         }
         free(at); free(loc); free(vs); free(lo); free(lb); free(eo); free(ea); free(oo); free(oa);
     }
+    if (L == V) goto solved;
     KDC *R = pfa_kd_open(V, kb, off, adj, seed);
-    for (int s = 0; s < starts && s < V; s++) {
+    for (int s = 0; L < V && s < starts && s < V; s++) {
         while (R->nc > 0) kd_drop(R, R->S[R->nc - 1]);
         kd_add(R, ord[s]);
-        for (;;) {
+        while (R->nc < V) {
             kd_sets(R);
             int pick = -1, pc = -1;
             for (int i = 0; i < R->na; i++) if (R->cnt[R->addl[i]] > pc) { pc = R->cnt[R->addl[i]]; pick = R->addl[i]; }
@@ -513,10 +515,16 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         if (R->nc > L) { L = R->nc; memcpy(best, R->S, sizeof(int) * L); }
     }
     pfa_kd_close(R);
+    if (L == V) goto solved;
     int64_t need = kd_need(kb, L, V);
     int64_t *deg = malloc(sizeof(int64_t) * V);
     for (int v = 0; v < V; v++) { keep[v] = 1; deg[v] = off[v + 1] - off[v]; }
     red_core(V, off, adj, NULL, deg, need - 1, keep);
     free(deg); free(ord);
+    return L;
+solved:
+    // No vertex needs to survive for a search for something larger.
+    memset(keep, 0, sizeof(int32_t) * V);
+    free(ord);
     return L;
 }
