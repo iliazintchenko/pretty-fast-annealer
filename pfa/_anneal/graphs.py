@@ -28,7 +28,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
     is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
     the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations, no
-    generation or fresh start made whose searches could pass it; cpu_limit > 0 also ends the run after that many
+    generation or fresh start made whose searches could pass it. The best of the eight initial colourings is kept
+    even if no generation fits. cpu_limit > 0 also ends the run after that many
     seconds of process CPU from the call, read after each generation; a legal colouring returns early. Returns
     (conflicts, colours), colours one per vertex in 0 .. k - 1.
     """
@@ -55,6 +56,10 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
         d["c"] = _lib.pfa_colour_start(V, k, off, nbr, int(rng.integers(1, 2**63)), d["pool"], d["fit"], d["state"], d["best"])
         d["state"][6] = crossover
         duets.append(d)
+
+    # Keep the cheapest start outside the race so it cannot change either duet's stall or crossover decisions.
+    c0, i, j = min((int(d["fit"][i]), i, j) for j, d in enumerate(duets) for i in range(4))
+    x0 = duets[j]["pool"][i * V:(i + 1) * V].copy()
 
     trace = []   # the second duet races only the first run of the first duet
 
@@ -89,6 +94,8 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
                 not _fits((1 + (k > 1)) * int(d["state"][3]), num_steps - count[0]):
             _report(count[0])
             w = min(duets, key=lambda d: d["c"])
+            if c0 < w["c"]:
+                return c0, x0
             return int(w["c"]), w["best"]
         d["c"] = _lib.pfa_colour_fresh(V, k, off, nbr, d["pool"], d["fit"], d["state"], int(d["c"]), d["best"], count)
 

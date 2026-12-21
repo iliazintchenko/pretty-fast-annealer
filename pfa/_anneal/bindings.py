@@ -464,8 +464,8 @@ _lib.pfa_openshop_lcg_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_openshop_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, ctypes.c_uint64, _i32]
 _lib.pfa_openshop_start.restype = ctypes.c_int
 # the colouring loop's first state and its move, one generation: vertices, colours, neighbour ranges and neighbours, then (start) the seed,
-# (both) the pool of four colourings, their conflicts, the loop's five words of state, (move) the best conflicts so far, (both) the best
-# colouring, (move) the counts added to: kernel iterations, elite swaps, kicks. Each returns the best conflicts.
+# (both) the pool of four colourings, their conflicts, the loop's seven words of state, (move) the best conflicts so far, (both) the
+# duet's incumbent (initially the first parent), (move) the counts added to: kernel iterations, elite swaps, kicks.
 _lib.pfa_colour_start.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_uint64, _i32, _i64, _u64, _i32]
 _lib.pfa_colour_start.restype = ctypes.c_long
 _lib.pfa_colour_gen.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i64, _u64, ctypes.c_long, _i32, _f64]

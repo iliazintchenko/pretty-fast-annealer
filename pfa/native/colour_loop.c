@@ -29,7 +29,7 @@ static int col_proxi(int V, int k, const int *a, const int *b, int *work) {
 // and st, seven words: the generator, the generation, the current elite, the length, the generation of the best, the
 // stall (parents 99 % the same after the last generation), the crossover (0: GPX by the largest class, 1: by random
 // classes; the caller's, 0 from the start).
-// pfa_colour_start fills them from the seed and returns the best conflicts, the best colouring in best_out.
+// The race starts from the first parent. The caller keeps the best of both initial pools separately.
 long pfa_colour_start(int V, int k, const int *off, const int *nbr, uint64_t seed, int *pop, long *fit, uint64_t *st, int *best_out) {
     uint64_t rng = (seed << 1) | 1;
     for (int i = 0; i < 4; i++) { pfa_colour_random(V, k, rng_next(&rng), pop + (size_t)i * V); fit[i] = pfa_colour_conflicts(V, off, nbr, pop + (size_t)i * V); }
