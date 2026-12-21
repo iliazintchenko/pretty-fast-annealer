@@ -322,26 +322,34 @@ def _clock(unit, cpu_limit, t0):
 KICK_LANE_STALL = 8   # a lane of _kick_lanes starts over from an unbiased walk after this many pulls without a lower best
 
 
-def _kick_lanes(energy, best, kick, walk):
+def _kick_lanes(energy, best, kick, walk, *, advance=None):
     """Kick and walk in the loop's lanes (_drive's lanes(k)): lane 0 from (energy, best), a later lane from
     walk(None, rng), an unbiased walk; each lane kicks and walks from a best of its own, a pull each, and its new best
     is the run's when lower. A lane whose best has not fallen for KICK_LANE_STALL pulls and is not the run's starts over
-    from an unbiased walk."""
+    from an unbiased walk. A persistent search supplies advance(k, cost, state, rng)
+    for one slice starting on the first pull. It handles its own stalls, and lane 0
+    takes the run's best. Its first slice counts as a fall to open the next lane."""
     def lane(k):
-        own = {"e": energy, "x": best, "idle": 0} if k == 0 else {"e": np.inf, "x": None, "idle": 0}
+        oe, ox, idle = (np.inf if k or advance else energy), (None if k else best), 0
 
         def go(f):
             def g(e, x, rng):
-                le, lx = f(own["x"], rng) if own["x"] is not None else walk(None, rng)
-                if le < own["e"]:
-                    own["e"], own["x"], own["idle"] = le, lx, 0
-                else:
-                    own["idle"] += 1
-                if own["idle"] >= KICK_LANE_STALL and own["e"] > min(e, le):   # never the lane holding the run's best
-                    own["e"], own["x"], own["idle"] = np.inf, None, 0
+                nonlocal oe, ox, idle
+                le, lx = walk(None, rng) if ox is None else (oe, ox)
+                if advance:
+                    oe, ox = le, lx
+                    le, lx = advance(k, oe if k else e, ox if k else x, rng)
+                elif ox is not None:
+                    le, lx = f(ox, rng)
+                if le < oe:
+                    oe, ox, idle = le, lx, 0
+                elif not advance:
+                    idle += 1
+                    if idle >= KICK_LANE_STALL and oe > min(e, le):
+                        oe, ox, idle = np.inf, None, 0
                 return (le, lx, 1) if le < e else (e, x, 1)
-            return _Move(g, own=lambda: own["e"])
-        return [go(kick), go(walk)]
+            return _Move(g, own=lambda: oe)
+        return [go(kick)] if advance else [go(kick), go(walk)]
     return lane
 
 

@@ -13,32 +13,34 @@ static double gtsp_len(int m, const double *x, const double *y, int rm, const in
     return L;
 }
 
+typedef struct { const double *x, *y; int rm; const int *from, *cv; } GtEdges;
+static inline double gtsp_transition(void *ctx, int i, int j) {
+    const GtEdges *p = ctx;
+    return tour_dist(p->x, p->y, p->rm, p->from[i], p->cv[j]);
+}
+
 // The cluster optimisation: for the clusters in the tour's order, the city of each that makes the shortest cycle, by
 // a shortest path over the clusters from each city of the smallest one. t: in, the tour; out, its cities replaced.
 // Only complete cycles can replace the incumbent at the deadline.
 double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *cs, const int *cv, const int *cl, int *t) {
     if (tour_late()) return gtsp_len(m, x, y, rm, t);
-    int tick = 1 << 15;
-    int *ord = malloc(sizeof(int) * m), s0 = 0, nmax = 0;
-    for (int p = 0; p < m; p++) {
-        int c = cl[t[p]], size = cs[c + 1] - cs[c];
-        if (size < cs[cl[t[s0]] + 1] - cs[cl[t[s0]]]) s0 = p;
-        if (size > nmax) nmax = size;
-    }
-    for (int p = 0; p < m; p++) ord[p] = cl[t[(s0 + p) % m]];
-    double *f = malloc(sizeof(double) * nmax), *g = malloc(sizeof(double) * nmax);
-    int *par = malloc(sizeof(int) * cs[m]);   // one predecessor per city, indexed like cv
+    int tick = 1 << 15, s0 = 0;
+    for (int p = 1; p < m; p++)
+        if (cs[cl[t[p]] + 1] - cs[cl[t[p]]] < cs[cl[t[s0]] + 1] - cs[cl[t[s0]]]) s0 = p;
+    double *f = malloc(sizeof(double) * cs[m]);
+    int *par = malloc(sizeof(int) * cs[m]), *bt = malloc(sizeof(int) * m);
+    GtEdges edges = {x, y, rm, NULL, cv};
     double best = INFINITY;
-    int *bt = malloc(sizeof(int) * m);
-    const int c0 = ord[0];
+    const int c0 = cl[t[s0]];
     for (int a = cs[c0]; a < cs[c0 + 1]; a++) {
-        const int s = cv[a];
-        int n1 = cs[ord[1] + 1] - cs[ord[1]];
-        for (int k = 0; k < n1; k++) f[k] = GD(s, cv[cs[ord[1]] + k]);
-        for (int p = 2; p < m; p++) {
-            const int cp = ord[p - 1], cc = ord[p], np = cs[cp + 1] - cs[cp], nc = cs[cc + 1] - cs[cc];
-            for (int k = 0; k < nc; k++) {
-                if (tour_cpu_end && (tick -= np) <= 0) {
+        int from = a, n = 1;
+        f[a] = 0;
+        for (int p = 1; p <= m; p++) {   // close to a singleton copy of the first city
+            const int c = cl[t[(s0 + p) % m]], lo = p < m ? cs[c] : a, hi = p < m ? cs[c + 1] : a + 1;
+            edges.from = cv + from;
+            ChoiceLinks links = {.prefix = f + from, .n = n, .ctx = &edges, .price = gtsp_transition};
+            for (int k = lo; k < hi; k++) {
+                if (p > 1 && p < m && tour_cpu_end && (tick -= n) <= 0) {
                     if (tour_late()) {
                         double incumbent = gtsp_len(m, x, y, rm, t);
                         if (incumbent <= best) { best = incumbent; goto done; }
@@ -46,27 +48,20 @@ double pfa_gtsp_co(int m, const double *x, const double *y, int rm, const int *c
                     }
                     tick = 1 << 15;
                 }
-                const int w = cv[cs[cc] + k];
-                double bv = INFINITY; int bk = 0;
-                for (int j = 0; j < np; j++) { double v = f[j] + GD(cv[cs[cp] + j], w); if (v < bv) { bv = v; bk = j; } }
-                g[k] = bv; par[cs[cc] + k] = bk;
+                f[k] = choice_link(&links, k, par + k);
+                par[k] += from;
             }
-            double *tmp = f; f = g; g = tmp;
+            from = lo; n = hi - lo;
         }
-        const int cl_ = ord[m - 1], nl = cs[cl_ + 1] - cs[cl_];
-        double bv = INFINITY; int bk = 0;
-        for (int j = 0; j < nl; j++) { double v = f[j] + GD(cv[cs[cl_] + j], s); if (v < bv) { bv = v; bk = j; } }
-        if (bv < best) {
-            best = bv;
-            bt[0] = s;
-            for (int p = m - 1; p > 1; p--) { int k = cs[ord[p]] + bk; bt[p] = cv[k]; bk = par[k]; }
-            bt[1] = cv[cs[ord[1]] + bk];
+        if (f[a] < best) {
+            best = f[a]; bt[0] = cv[a];
+            for (int p = m - 1, k = a; p; p--) { k = par[k]; bt[p] = cv[k]; }
         }
     }
 publish:
     memcpy(t, bt, sizeof(int) * m);
 done:
-    free(ord); free(f); free(g); free(par); free(bt);
+    free(f); free(par); free(bt);
     return best;
 }
 

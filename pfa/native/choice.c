@@ -120,13 +120,19 @@ void pfa_choice_rows(int n, const int *off, const double *cost, int *out) {
 
 // Linked choices. Complete one row per possible next value, pricing a predecessor
 // by the best prefix ending there plus the transition to the next value.
-typedef struct { const double *prefix, *edge; long stride; int n; } ChoiceLinks;
+typedef struct {
+    const double *prefix, *edge; long stride; int n;
+    void *ctx; double (*price)(void *, int, int);   // on-demand transitions instead of a dense matrix
+} ChoiceLinks;
+static inline double choice_edge(const ChoiceLinks *p, int i, int j) {
+    return p->price ? p->price(p->ctx, i, j) : p->edge[i * p->stride + j];
+}
 static inline void choice_prior(void *ctx, int j, int pass, Choice *c) {
     const ChoiceLinks *p = ctx;
     // Layers are nonempty. Seed with the first predecessor to keep first ties,
     // including the unreachable case, without testing every cost against infinity.
-    c->cost = p->prefix[0] + p->edge[j]; c->value = 0;
-    for (int i = 1; i < p->n; i++) choice_offer(c, i, 0, p->prefix[i] + p->edge[i * p->stride + j], NULL);
+    c->cost = p->prefix[0] + choice_edge(p, 0, j); c->value = 0;
+    for (int i = 1; i < p->n; i++) choice_offer(c, i, 0, p->prefix[i] + choice_edge(p, i, j), NULL);
 }
 static inline double choice_link(ChoiceLinks *links, int j, int *back) {
     Choice c = choice_complete(links, j, 0, 1, choice_prior, NULL);

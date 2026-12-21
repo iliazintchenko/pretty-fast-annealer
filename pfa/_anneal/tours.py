@@ -911,34 +911,23 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
         _report(1, why="cpu_limit")
         return best.astype(np.int64)
     kick = max(2, int(round(GTSP_KICK * m)))
-    handles = []
+    handles = {}
 
-    def lane(j):   # lane 0 from the first tour, taking the run's best when lower; a later lane from a first tour of its own
-        own = {"e": np.inf, "t": best if j == 0 else None, "h": None}   # a lane's first slice is a fall of its own best,
-                                                                        # so the next lane opens even if it never falls again
+    def advance(j, e, state, rng):
+        if j not in handles:
+            if j and end and time.process_time() >= end:
+                return e, state
+            handles[j] = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, Kc, cn, cd, min(GTSP_ILS_NEAR, m - 1),
+                                                GTSP_ILS_H, GTSP_ILS_K, GTSP_ILS_STALL, kick, state)
+        t = np.array(state, dtype=np.int32)
+        return _lib.pfa_gtsp_ils(handles[j], GTSP_ILS, int(rng.integers(1, 2**63)), t, e, ctypes.byref(work), end), t
 
-        def go(e, state, rng):
-            if own["h"] is None:
-                if j:
-                    own["e"], own["t"] = first_tour(rng)
-                    if end and time.process_time() >= end:
-                        return (own["e"], own["t"], 1) if own["e"] < e else (e, state, 1)
-                own["h"] = _lib.pfa_gtsp_ils_open(m, n, x, y, rm, cs, cv, cl, Kc, cn, cd, min(GTSP_ILS_NEAR, m - 1),
-                                                  GTSP_ILS_H, GTSP_ILS_K, GTSP_ILS_STALL, kick, own["t"])
-                handles.append(own["h"])
-            t = np.array(state if j == 0 else own["t"], dtype=np.int32)   # a copy: written in place
-            le = _lib.pfa_gtsp_ils(own["h"], GTSP_ILS, int(rng.integers(1, 2**63)), t, e if j == 0 else own["e"],
-                                   ctypes.byref(work), end)
-            if le < own["e"]:
-                own["e"], own["t"] = le, t
-            return (le, t, 1) if le < e else (e, state, 1)
-        return [_Move(go, own=lambda: own["e"])]
-
+    lane = _kick_lanes(energy, best, None, lambda _, r: first_tour(r), advance=advance)
     try:
         plan = dict(first=(energy, best, 1), moves=lane(0), end=stop, lanes=lane)
         return _run(order=len(best), cost=_Cycle(len(best), plan), cycle=True, num_steps=num_steps, seed=rng)
     finally:
-        for h in handles:
+        for h in handles.values():
             _lib.pfa_gtsp_ils_close(h)
 
 
