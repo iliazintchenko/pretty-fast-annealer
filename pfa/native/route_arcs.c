@@ -7,7 +7,7 @@
 // their new edges: relocate and swap put a moved customer in its better orientation, the pair relocate and the
 // 2-opt moves flip what they reverse, and a customer may flip in place. Every move is O(1), as route.c's.
 static inline double arc_d(const double *DA, int nc, int a, int oa, int b, int ob) { return DA[(long)(2 * a + oa) * (2 * nc + 2) + 2 * b + ob]; }
-static inline int arc_o(const LS *S, int c) { return c ? S->ori[c] : 0; }
+static inline int arc_o(const LS *S, int c) { return S->ori[c]; }   // the depot keeps its initial zero
 static inline double arc_f(const LS *S, int a, int oa, int b, int ob) { return arc_d(S->DA, S->nc, a, oa, b, ob); }
 static inline double arc_e(const LS *S, int a, int b) { return arc_f(S, a, arc_o(S, a), b, arc_o(S, b)); }
 // u between a and b (their orientations as they stand) in its better orientation, out in *o
@@ -21,24 +21,7 @@ static inline double arc_ins(const LS *S, int a, int u, int b, int *o) {
 // The least length of the route seq[0 .. len) (customers 1 .. nc) over its orientations, from the depot and back;
 // the orientations out in ori (by customer) when given. back: scratch, 2 len.
 static double arc_orient(const double *DA, int nc, const int *seq, int len, int *ori, int *back) {
-    if (len == 0) return 0.0;
-    double f0 = arc_d(DA, nc, 0, 0, seq[0], 0), f1 = arc_d(DA, nc, 0, 0, seq[0], 1);
-    for (int i = 1; i < len; i++) {
-        const int a = seq[i - 1], b = seq[i];
-        double g[2];
-        for (int o = 0; o < 2; o++) {
-            const double x0 = f0 + arc_d(DA, nc, a, 0, b, o), x1 = f1 + arc_d(DA, nc, a, 1, b, o);
-            g[o] = x1 < x0 ? x1 : x0; back[2 * i + o] = x1 < x0;
-        }
-        f0 = g[0]; f1 = g[1];
-    }
-    const int z = seq[len - 1];
-    const double e0 = f0 + arc_d(DA, nc, z, 0, 0, 0), e1 = f1 + arc_d(DA, nc, z, 1, 0, 0);
-    if (ori) {
-        int o = e1 < e0;
-        for (int i = len - 1; i >= 0; i--) { ori[seq[i]] = o; if (i) o = back[2 * i + o]; }
-    }
-    return e1 < e0 ? e1 : e0;
+    return choice_path(DA, 2L * (nc + 1), 2, seq, len, ori, back);
 }
 
 static inline void arc_flip(LS *S, const Route *R, int lo, int hi) { for (int q = lo; q <= hi; q++) S->ori[R->seq[q]] ^= 1; }
@@ -148,77 +131,4 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         }
     }
     return 0;
-}
-
-// SWAP* with orientations: as ls_swapstar_pair_, each insertion in the customer's better orientation
-static void arc_ins3(const LS *S, int u, const Route *R, Ins3 *I) {
-    for (int q = 0; q < 3; q++) { I->p[q] = -2; I->c[q] = INFINITY; }
-    int o;
-    for (int p = -1; p < R->len; p++) {
-        double c = arc_ins(S, ls_city(R, p), u, ls_city(R, p + 1), &o) - R->e[p + 1];
-        if (c < I->c[2]) {
-            int q = 2;
-            while (q > 0 && c < I->c[q - 1]) { I->p[q] = I->p[q - 1]; I->c[q] = I->c[q - 1]; q--; }
-            I->p[q] = p; I->c[q] = c;
-        }
-    }
-}
-static inline double arc_best_ins(const LS *S, int u, const Route *R, const Ins3 *I, int j, double dpn, int *pos) {
-    double best = INFINITY;
-    int o;
-    for (int q = 0; q < 3; q++) if (I->p[q] != -2 && I->p[q] != j && I->p[q] != j - 1 && I->c[q] < best) { best = I->c[q]; *pos = I->p[q]; }
-    const double inplace = arc_ins(S, ls_city(R, j - 1), u, ls_city(R, j + 1), &o) - dpn;
-    if (inplace < best) { best = inplace; *pos = j - 1; }
-    return best;
-}
-static void ls_ins3c(LS *S, int u, int r, Ins3 *I);
-static int arc_swapstar_pair_(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
-    Route *A = &S->R[r1], *B = &S->R[r2];
-    if (A->len == 0 || B->len == 0) return 0;
-    for (int i = 0; i < A->len; i++) ls_ins3c(S, A->seq[i], r2, &I1[i]);
-    for (int j = 0; j < B->len; j++) ls_ins3c(S, B->seq[j], r1, &I2[j]);
-    double best = -S->eps, *remB = S->sw, *pnB = S->sw + S->nc + 1;
-    int bi = -1, bj = -1, bpu = 0, bpv = 0, o;
-    for (int j = 0; j < B->len; j++) { pnB[j] = arc_e(S, ls_city(B, j - 1), ls_city(B, j + 1)); remB[j] = B->e[j] + B->e[j + 1] - pnB[j]; }
-    for (int i = 0; i < A->len; i++) {
-        const int u = A->seq[i], Pu = ls_city(A, i - 1), Nu = ls_city(A, i + 1);
-        const double pnA = arc_e(S, Pu, Nu), rem_u = A->e[i] + A->e[i + 1] - pnA;
-        for (int j = 0; j < B->len; j++) {
-            const int v = B->seq[j], Pv = ls_city(B, j - 1), Nv = ls_city(B, j + 1);
-            const double pen = ls_pen(S, A->load - S->dem[u] + S->dem[v]) + ls_pen(S, B->load - S->dem[v] + S->dem[u]) - ls_pen(S, A->load) - ls_pen(S, B->load);
-            const double inpl_u = arc_ins(S, Pv, u, Nv, &o) - pnB[j], inpl_v = arc_ins(S, Pu, v, Nu, &o) - pnA;
-            const double bound = -rem_u - remB[j] + pen + (inpl_u < I1[i].c[0] ? inpl_u : I1[i].c[0]) + (inpl_v < I2[j].c[0] ? inpl_v : I2[j].c[0]);
-            if (bound >= best) continue;
-            int pu, pv;
-            const double g = -rem_u - remB[j] + pen + arc_best_ins(S, u, B, &I1[i], j, pnB[j], &pu) + arc_best_ins(S, v, A, &I2[j], i, pnA, &pv);
-            if (g < best) { best = g; bi = i; bj = j; bpu = pu; bpv = pv; }
-        }
-    }
-    int reloc = 0;
-    for (int i = 0; i < A->len; i++) {
-        const int u = A->seq[i];
-        const double g = arc_e(S, ls_city(A, i - 1), ls_city(A, i + 1)) - A->e[i] - A->e[i + 1] + I1[i].c[0]
-                         + ls_pen(S, A->load - S->dem[u]) + ls_pen(S, B->load + S->dem[u]) - ls_pen(S, A->load) - ls_pen(S, B->load);
-        if (g < best) { best = g; bi = i; bj = -1; bpu = I1[i].p[0]; reloc = 1; }
-    }
-    for (int j = 0; j < B->len; j++) {
-        const int v = B->seq[j];
-        const double g = pnB[j] - B->e[j] - B->e[j + 1] + I2[j].c[0]
-                         + ls_pen(S, B->load - S->dem[v]) + ls_pen(S, A->load + S->dem[v]) - ls_pen(S, A->load) - ls_pen(S, B->load);
-        if (g < best) { best = g; bj = j; bi = -1; bpv = I2[j].p[0]; reloc = 2; }
-    }
-    if (bi < 0 && bj < 0) return 0;
-    // the orientations at the chosen places, read with the moved customers out (their neighbours' orientations stand)
-    if (reloc == 1) { const int u = A->seq[bi]; arc_ins(S, ls_city(B, bpu), u, ls_city(B, bpu + 1), &S->ori[u]); ls_remove(A, bi, 1); ls_insert(B, bpu + 1, &u, 1); ls_update(S, r1); ls_update(S, r2); S->moves++; return 1; }
-    if (reloc == 2) { const int v = B->seq[bj]; arc_ins(S, ls_city(A, bpv), v, ls_city(A, bpv + 1), &S->ori[v]); ls_remove(B, bj, 1); ls_insert(A, bpv + 1, &v, 1); ls_update(S, r1); ls_update(S, r2); S->moves++; return 1; }
-    const int u = A->seq[bi], v = B->seq[bj];
-    ls_remove(A, bi, 1); ls_remove(B, bj, 1);
-    if (bpv >= bi) bpv--;
-    if (bpu >= bj) bpu--;
-    int ou, ov;
-    arc_ins(S, ls_city(A, bpv), v, ls_city(A, bpv + 1), &ov); arc_ins(S, ls_city(B, bpu), u, ls_city(B, bpu + 1), &ou);
-    S->ori[u] = ou; S->ori[v] = ov;
-    ls_insert(A, bpv + 1, &v, 1); ls_insert(B, bpu + 1, &u, 1);
-    ls_update(S, r1); ls_update(S, r2); S->moves++;
-    return 1;
 }

@@ -2932,17 +2932,11 @@ class _Arcs(_Routes):
 
     def best_routes(self):
         out = []
+        ori = np.empty(self.nc + 1, dtype=np.int32)
+        back = np.empty(2 * self.nc, dtype=np.int32)
         for r in super().best_routes():   # customers 1 .. nc: each route's best orientations, as the kernel's
-            f = [self.D[0, 2 * r[0] + o] for o in (0, 1)]
-            back = []
-            for a, b in zip(r, r[1:]):
-                g = [min((f[o] + self.D[2 * a + o, 2 * b + p], o) for o in (0, 1)) for p in (0, 1)]
-                back.append([g[0][1], g[1][1]]); f = [g[0][0], g[1][0]]
-            o = int(f[1] + self.D[2 * r[-1] + 1, 0] < f[0] + self.D[2 * r[-1], 0])
-            ori = [o]
-            for bk in reversed(back): o = bk[o]; ori.append(o)
-            ori.reverse()
-            out.append([tuple(int(z) for z in (self.ends[c - 1] if o == 0 else self.ends[c - 1][::-1])) for c, o in zip(r, ori)])
+            _lib.pfa_choice_path(self.D, len(self.D), 2, np.ascontiguousarray(r, np.int32), len(r), ori, back)
+            out.append([tuple(map(int, self.ends[c - 1][::-1] if ori[c] else self.ends[c - 1])) for c in r])
         return out
 
 

@@ -117,3 +117,49 @@ void pfa_choice_rows(int n, const int *off, const double *cost, int *out) {
     ChoiceTable table = {off, cost};
     for (int i = 0; i < n; i++) out[i] = choice_complete(&table, i, 0, 1, choice_row, NULL).value;
 }
+
+// Linked choices. Complete one row per possible next value, pricing a predecessor
+// by the best prefix ending there plus the transition to the next value.
+typedef struct { const double *prefix, *edge; long stride; int n; } ChoiceLinks;
+static inline void choice_prior(void *ctx, int j, int pass, Choice *c) {
+    const ChoiceLinks *p = ctx;
+    // Layers are nonempty. Seed with the first predecessor to keep first ties,
+    // including the unreachable case, without testing every cost against infinity.
+    c->cost = p->prefix[0] + p->edge[j]; c->value = 0;
+    for (int i = 1; i < p->n; i++) choice_offer(c, i, 0, p->prefix[i] + p->edge[i * p->stride + j], NULL);
+}
+static inline double choice_link(ChoiceLinks *links, int j, int *back) {
+    Choice c = choice_complete(links, j, 0, 1, choice_prior, NULL);
+    if (back) *back = c.value;
+    return c.cost;
+}
+static inline void choice_layer(const double *cost, long stride, int a, int n, int b, int m,
+                                const double *prefix, double *next, int *back) {
+    ChoiceLinks links = {prefix, cost + a * stride + b, stride, n};
+    for (int j = 0; j < m; j++) next[j] = choice_link(&links, j, back ? back + j : NULL);
+}
+
+// A fixed order of distinct items between two copies of state 0. Item x has
+// states width*x + [0,width). Optional output by item, scratch width*len.
+static inline double choice_path(const double *cost, long stride, int width, const int *order, int len, int *out, int *back) {
+    if (!len) return 0.0;
+    double f[width], g[width], total;
+    f[0] = 0.0;
+    int a = 0, last;
+    for (int i = 0; i < len; i++) {
+        int b = width * order[i];
+        choice_layer(cost, stride, a, i ? width : 1, b, width, f, g, out ? back + i * width : NULL);
+        for (int j = 0; j < width; j++) f[j] = g[j];
+        a = b;
+    }
+    choice_layer(cost, stride, a, width, 0, 1, f, &total, &last);
+    if (out) for (int i = len - 1; i >= 0; i--) {
+        out[order[i]] = last;
+        last = back[i * width + last];
+    }
+    return total;
+}
+
+double pfa_choice_path(const double *cost, long stride, int width, const int *order, int len, int *out, int *back) {
+    return choice_path(cost, stride, width, order, len, out, back);
+}
