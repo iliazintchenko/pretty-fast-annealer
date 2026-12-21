@@ -19,12 +19,18 @@ static inline void choice_rank(Choice *c, int value, int detail, long key) {
     }
 }
 
-// Stable minimum, or a uniform draw on ties. The first minimum consumes no draw.
-static inline void choice_offer(Choice *c, int value, int detail, double cost, uint64_t *rng) {
-    if (c->left && c->left[value] <= 0) return;
-    if (cost < c->cost) { c->cost = cost; c->ties = 1; }
-    else if (!rng || cost == INFINITY || cost != c->cost || rng_below(rng, ++c->ties)) return;
+// Stable minimum by price then integral key. A draw on ties changes the selected
+// alternative, retaining the price that started the current tolerance band.
+static inline int choice_price(Choice *c, int value, int detail, double cost, long key, uint64_t *rng,
+                               double eps, int (*draw)(uint64_t *, int)) {
+    if ((!eps && cost == INFINITY) || (c->left && c->left[value] <= 0)) return 0;
+    if (cost < c->cost - eps || (cost <= c->cost + eps && key < c->key)) { c->cost = cost; c->key = key; c->ties = 1; }
+    else if (!rng || !(cost <= c->cost + eps) || key != c->key || draw(rng, ++c->ties)) return 0;
     c->value = value; c->detail = detail;
+    return 1;
+}
+static inline void choice_offer(Choice *c, int value, int detail, double cost, uint64_t *rng) {
+    choice_price(c, value, detail, cost, c->key, rng, 0, rng_below);
 }
 
 static inline Choice choice_complete(void *ctx, int item, int first, int end,

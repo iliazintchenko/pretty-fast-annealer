@@ -567,7 +567,34 @@ def _lower(energy, state, work, b, y=None):
 
 
 class _Elite:
-    """Live pool with Hamming distance. Keep selected tuples valid across replacements and suspended moves."""
+    """Live pool with Hamming distance or one parent and a separate all-time elite."""
+
+    @staticmethod
+    def generations(trial, stop, *, initial=None, patience=0, until=np.inf, rounds=np.inf):
+        """Retain level offspring. A seeded walk follows the current parent and price.
+        A multistart walk retains its record price on ties, restarts after patience
+        failures and commits to the all-time elite at the deadline. A dropped trial
+        returns None as its state. A fresh walk always obtains one state."""
+        parent, price = best, low = initial or (None, np.inf)
+        idle = done = 0
+        while done < rounds and (best is None or not stop() and (until == np.inf or time.process_time() < until)):
+            child, cost = trial(parent, price, idle, low)
+            if child is None:
+                break
+            if initial is None and not np.isfinite(cost):
+                return (child, cost, False) if best is None else (best, low, False)
+            result = 1 if parent is None else _lib.pfa_pop_contest(price, cost, 1e-9 * abs(price))
+            if result >= 0:
+                parent = child
+                if result or initial is not None:
+                    price = cost
+            if cost < low:
+                best, low = child, cost
+            idle = 0 if result > 0 else idle + 1
+            if patience and idle >= patience:
+                parent, price, idle = None, np.inf, 0
+            done += 1
+        return (parent, price, True) if initial is not None else (best, low, True)
 
     def __init__(self, size, rng):
         self.cost, self.members, self.rng = np.full(size, np.inf), [], rng

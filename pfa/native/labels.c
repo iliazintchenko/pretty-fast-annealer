@@ -50,14 +50,13 @@ __attribute__((constructor)) static void lab_gumbel_init(void) {
     }
 }
 
+static int lab_draw(uint64_t *rng, int n) { return rng_next(rng) % (uint64_t)n; }
 static void lab_shuffle(int *order, int n, const int *runs, uint64_t *rng) {
-    if (!runs) {
-        for (int i = n - 1; i > 0; i--) { int j = (int)(rng_next(rng) % (uint64_t)(i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
-        return;
-    }
+    int all[] = {0, n};
+    if (!runs) runs = all;
     for (int k = 0; runs[k] < n; k++)
         for (int s = runs[k], i = runs[k + 1] - 1; i > s; i--) {
-            int j = s + (int)(rng_next(rng) % (uint64_t)(i - s + 1)), t = order[i]; order[i] = order[j]; order[j] = t;
+            int j = s + lab_draw(rng, i - s + 1), t = order[i]; order[i] = order[j]; order[j] = t;
         }
 }
 
@@ -150,8 +149,7 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         }
         const double wa = va[a].seen == t ? va[a].acc : 0.0;
         const double base = -wa - lab_dot(Ur, S + a * ss, f) + uu[r];
-        int pick = a, tied = 1;
-        double low = 0.0;   // the stay's dE
+        Choice pick = {.value = a, .ties = 1};   // staying costs zero
         const uint64_t zs = beta > 0.0 ? rng_next(&rng) >> 11 : 0;   // the stay's draw
         double key = beta > 0.0 ? lab_glb[zs >> LAB_GSHIFT] : 0.0;
         int exact = 0;   // whether key is the stay's key itself (or a candidate's), not its bucket's lower end
@@ -163,10 +161,9 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 if (h_ > key && !exact) { key = -log(-log(((double)zs + 0.5) * 0x1.0p-53)); exact = 1; } \
                 if (h_ > key) { \
                     const double k_ = t_ - log(-log(((double)z_ + 0.5) * 0x1.0p-53)); \
-                    if (k_ > key) { key = k_; pick = (b); low = d_; } \
+                    if (k_ > key) { key = k_; pick.value = (b); pick.cost = d_; } \
                 } \
-            } else if (d_ < low - 1e-12) { low = d_; pick = (b); tied = 1; } \
-            else if (ties && d_ <= low + 1e-12 && rng_next(&rng) % (uint64_t)++tied == 0) pick = (b); }
+            } else choice_price(&pick, b, 0, d_, 0, ties ? &rng : NULL, 1e-12, lab_draw); }
         if (all) {
             for (int b = 0; b < q; b++) {
                 if (b == a) continue;
@@ -200,14 +197,14 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
             }
         }
 #undef LAB_TRY
-        if (pick == a) continue;
-        const int b = pick;
+        if (pick.value == a) continue;
+        const int b = pick.value;
         if (cnt[b] == 0) top--;   // b is the unused value on top
         x[r] = b; cnt[a]--; cnt[b]++;
         if (cnt[a] == 0) empty[top++] = a;
         double *Sa = S + a * ss, *Sb = S + b * ss;
         for (int i = 0; i < f; i++) { Sa[i] -= Ur[i]; Sb[i] += Ur[i]; }
-        E += low;
+        E += pick.cost;
         if (sweeps == 0)
             for (int e = ptr[r]; e < ptr[r + 1]; e++) {
                 const int s = idx[e];
@@ -583,214 +580,190 @@ long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, co
     return merges;
 }
 
-// Kicks with repair (f = 0, or f = 1 with U and Sig given, else NULL): each kick moves a random variable and up to width - 1
-// of its neighbours at its value to one value (a neighbour's, or an unused one), then descends at zero temperature from
-// a queue of the moved variables and their neighbours (each takes its lowest move among its neighbours' values and one
-// unused value while that lowers the energy; at most cap variables queued a kick; a kicked variable may not return to its
-// old value, so the repair cannot undo the kick); the kick is undone unless the energy is not higher. A variable with more
-// than big couplings is neither kicked with another nor re-priced (pricing a hub reads more than the rest of the kick).
-// The call ends after the kick whose couplings read pass work (0: none), before a kick whose most steps (2 width + cap)
-// would take the steps past most (> 0), or once the process CPU reaches cpu_end (> 0; read at the start and every
-// LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; done the kicks
-// made. Returns the steps (variables priced).
+// Kicks and displacements share one reversible label assignment. Scan a variable
+// once for all destinations. Only displacement needs each value's member list.
+typedef struct {
+    const int *ptr, *idx;
+    const double *w, *u;
+    int *x, *cnt, *list, *head, *prev, *next, big;
+    double *sig, *acc, delta;
+    long *seen, steps, read;
+    RedList empty;
+    RedUndo log;
+    uint64_t rng;
+} LabRepair;
+
+static LabRepair lab_open(int n, const int *ptr, const int *idx, const double *w, const double *u, int q, int *x,
+                          int *cnt, double *sig, uint64_t seed) {
+    LabRepair s = {ptr, idx, w, u, x, cnt, malloc((n + 1L) * sizeof(int)), .sig = sig, .rng = seed | 1};
+    s.seen = calloc(q, sizeof(long)); s.acc = malloc(q * sizeof(double));
+    for (int v = 0; v < q; v++) if (!cnt[v]) red_append(&s.empty, v);
+    return s;
+}
+static long lab_close(LabRepair *s) {
+    free(s->acc); free(s->seen); free(s->list); free(s->log.a); free(s->empty.a);
+    free(s->head); free(s->prev); free(s->next);
+    return s->steps;
+}
+static int lab_unused(LabRepair *s) {
+    RedList *l = &s->empty;
+    while (l->len && s->cnt[l->a[l->len - 1]]) l->len--;
+    return l->len ? l->a[l->len - 1] : -1;
+}
+static void lab_link(LabRepair *s, int r, int b) {
+    s->prev[r] = -1; s->next[r] = s->head[b];
+    if (s->head[b] >= 0) s->prev[s->head[b]] = r;
+    s->head[b] = r;
+}
+static void lab_set(LabRepair *s, int r, int b) {
+    int a = s->x[r];
+    if (s->head) {
+        int p = s->prev[r], t = s->next[r];
+        if (p >= 0) s->next[p] = t; else s->head[a] = t;
+        if (t >= 0) s->prev[t] = p;
+        lab_link(s, r, b);
+    }
+    s->x[r] = b; s->cnt[b]++;
+    if (!--s->cnt[a]) red_append(&s->empty, a);
+    if (s->u) { s->sig[a] -= s->u[r]; s->sig[b] += s->u[r]; }
+}
+static void lab_restore(void *ctx, const int *v) { lab_set(ctx, v[0], v[1]); }
+static void lab_move(LabRepair *s, int r, int b, double cost) {
+    int *v = red_record(&s->log, 2);
+    v[0] = r; v[1] = s->x[r]; s->delta += cost;
+    lab_set(s, r, b);
+}
+static void lab_accept(LabRepair *s, double *E) {
+    if (s->delta > 1e-9 * (1.0 + fabs(*E))) red_lift(&s->log, s, lab_restore);
+    else *E += s->delta;
+    s->log.len = 0; s->delta = 0;
+}
+static int lab_scan(LabRepair *s, int r) {
+    int m = 0;
+    s->steps++; s->read += s->ptr[r + 1] - s->ptr[r];
+    for (int i = s->ptr[r]; i < s->ptr[r + 1]; i++) {
+        int b = s->x[s->idx[i]];
+        if (s->seen[b] != s->steps) { s->seen[b] = s->steps; s->acc[b] = 0; s->list[m++] = b; }
+        s->acc[b] += s->w[i];
+    }
+    return m;
+}
+static double lab_delta(LabRepair *s, int r, int b) {
+    int a = s->x[r];
+    return (s->seen[b] == s->steps ? s->acc[b] : 0.0) - (s->seen[a] == s->steps ? s->acc[a] : 0.0)
+         + (s->u ? s->u[r] * (s->sig[b] - s->sig[a] + s->u[r]) : 0.0);
+}
+
+// A nonnegative limit restricts destinations to occupied values of at most that
+// size. Repair also sees one vacant value. A kick bars the original and requires
+// strict descent, while displacement samples ties among the alternatives.
+static Choice lab_best(LabRepair *s, int r, int limit, int barred) {
+    int m = lab_scan(s, r), a = s->x[r];
+    Choice c = CHOICE_EMPTY;
+    if (!s->head) c.cost = -1e-9;
+    if (limit < 0 && (s->head || s->cnt[a] > 1)) {
+        int f = lab_unused(s);
+        if (f >= 0) s->list[m++] = f;
+    }
+    for (int i = 0; i < m; i++) {
+        int b = s->list[i];
+        if (b == a || b == barred || (limit >= 0 && s->cnt[b] > limit)) continue;
+        double d = lab_delta(s, r, b);
+        if (s->head) choice_price(&c, b, 0, d, c.key, &s->rng, 1e-9, lab_draw);
+        else choice_offer(&c, b, 0, d, NULL);
+    }
+    return c;
+}
+
+// Kick a variable and up to width - 1 of its neighbours at its value to one other
+// value. Reprice at most cap queued items (plus kicked variables) per attempt.
+// Hubs above big can seed kicks but are skipped when expanding and repairing.
 long pfa_labels_kicks(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
                       double *Sig, long kicks, int width, long cap, int big, uint64_t seed, double *E_io, long work, long *done,
                       long most, double cpu_end) {
-    uint64_t rng = seed | 1;
-    double *acc = calloc(q, sizeof(double));
-    long *seen = malloc(sizeof(long) * q), stamp = 0;
-    int *list = malloc(sizeof(int) * (n + 1)), *logr = NULL, *loga = NULL, *queue = malloc(sizeof(int) * (cap > n ? cap : n));
+    LabRepair s = lab_open(n, ptr, idx, w, U, q, x, cnt, Sig, seed);
+    int *queue = malloc(sizeof(int) * (cap > n ? cap : n)), *was = malloc(n * sizeof(int));
     char *queued = calloc(n, 1);
-    int *was = malloc(sizeof(int) * n), *kicked = malloc(sizeof(int) * (width > 0 ? width : 1));   // a kicked variable's old value
     for (int r = 0; r < n; r++) was[r] = -1;
-    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0, read = 0, k = 0, tick = 0;
-    int *empty = malloc(sizeof(int) * ecap);   // unused values, lazily (a value is checked when taken)
-    for (int v = 0; v < q; v++) { seen[v] = -1; if (cnt[v] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = v; } }
-    double E = *E_io;
-#define LK_U(r) (U ? U[r] : 0.0)
-#define LK_FRESH(out) { while (top > 0 && cnt[empty[top - 1]] != 0) top--; out = top > 0 ? empty[top - 1] : -1; }
-#define LK_MOVE(r, b) { const int a_ = x[r]; \
-        if (len == lcap) { lcap = lcap * 2 + 64; logr = realloc(logr, sizeof(int) * lcap); loga = realloc(loga, sizeof(int) * lcap); } \
-        logr[len] = (r); loga[len] = a_; len++; \
-        x[r] = (b); cnt[a_]--; cnt[b]++; if (U) { Sig[a_] -= U[r]; Sig[b] += U[r]; } \
-        if (cnt[a_] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = a_; } }
-    // the dE of moving r to b, J(r, .) in acc for the values seen at stamp
-#define LK_DE(r, b) ((seen[b] == stamp ? acc[b] : 0.0) - (seen[x[r]] == stamp ? acc[x[r]] : 0.0) \
-                     + (U ? U[r] * (Sig[b] - Sig[x[r]] + U[r]) : 0.0))
-#define LK_SCAN(r) { stamp++; int m_ = 0; read += ptr[(r) + 1] - ptr[r]; \
-        for (int e = ptr[r]; e < ptr[(r) + 1]; e++) { const int b_ = x[idx[e]]; \
-            if (seen[b_] != stamp) { seen[b_] = stamp; acc[b_] = 0.0; list[m_++] = b_; } acc[b_] += w[e]; } \
-        list[n] = m_; }
-    for (k = 0; k < kicks && !(work > 0 && read >= work) && !(most > 0 && steps + 2L * width + cap > most); k++) {
-        if (cpu_end > 0 && read >= tick) {
+    long k, tick = 0;
+    for (k = 0; k < kicks && !(work > 0 && s.read >= work) && !(most > 0 && s.steps + 2L * width + cap > most); k++) {
+        if (cpu_end > 0 && s.read >= tick) {
             if (cpu_now() >= cpu_end) break;
-            tick = read + LAB_CLOCK;
+            tick = s.read + LAB_CLOCK;
         }
-        len = 0;
-        double d = 0.0;
-        const int r = (int)(rng_next(&rng) % (uint64_t)n), a = x[r], deg = ptr[r + 1] - ptr[r];
-        int b = -1;
-        if (deg > 0 && rng_next(&rng) % 2) { b = x[idx[ptr[r] + (int)(rng_next(&rng) % (uint64_t)deg)]]; if (b == a) b = -1; }
-        if (b < 0) { if (cnt[a] == 1) continue; LK_FRESH(b) if (b < 0) continue; }
-        const int many = 1 + (int)(rng_next(&rng) % (uint64_t)width);
-        int qh = 0, qt = 0, moved = 0;
-        const int off = deg > 0 ? (int)(rng_next(&rng) % (uint64_t)deg) : 0;
-        for (int i = -1; i < deg && moved < many; i++) {   // r, then neighbours at a from a random offset
-            const int s = i < 0 ? r : idx[ptr[r] + (off + i) % deg];
-            if (x[s] != a || (i >= 0 && (s == r || ptr[s + 1] - ptr[s] > big))) continue;
-            if (cnt[x[s]] == 1 && cnt[b] == 0) continue;
-            LK_SCAN(s)
-            d += LK_DE(s, b);
-            LK_MOVE(s, b)
-            was[s] = a;
-            kicked[moved++] = s; steps++;
-            if (!queued[s]) { queued[s] = 1; queue[qt++] = s; }
-            for (int e = ptr[s]; e < ptr[s + 1] && qt < cap; e++) if (!queued[idx[e]]) { queued[idx[e]] = 1; queue[qt++] = idx[e]; }
+        int r = lab_draw(&s.rng, n), a = x[r], deg = ptr[r + 1] - ptr[r], b = -1;
+        if (deg && lab_draw(&s.rng, 2)) b = x[idx[ptr[r] + lab_draw(&s.rng, deg)]];
+        if ((b < 0 || b == a) && (cnt[a] == 1 || (b = lab_unused(&s)) < 0)) continue;
+        int many = 1 + lab_draw(&s.rng, width), off = deg ? lab_draw(&s.rng, deg) : 0, qt = 0;
+        for (int i = -1; i < deg && many; i++) {
+            int v = i < 0 ? r : idx[ptr[r] + (off + i) % deg];
+            if (x[v] != a || (i >= 0 && (v == r || ptr[v + 1] - ptr[v] > big))) continue;
+            if (cnt[a] == 1 && !cnt[b]) continue;
+            lab_scan(&s, v);
+            lab_move(&s, v, b, lab_delta(&s, v, b));
+            was[v] = a; many--;
+            if (!queued[v]) { queued[v] = 1; queue[qt++] = v; }
+            for (int e = ptr[v]; e < ptr[v + 1] && qt < cap; e++) if (!queued[idx[e]]) { queued[idx[e]] = 1; queue[qt++] = idx[e]; }
         }
-        while (qh < qt) {
-            const int s = queue[qh++];
-            queued[s] = 0;
-            if (ptr[s + 1] - ptr[s] > big) continue;
-            steps++;
-            LK_SCAN(s)
-            const int sa = x[s];
-            int pick = -1;
-            double low = -1e-9;
-            for (int i = 0; i < list[n]; i++) { const int c = list[i]; if (c == sa || c == was[s]) continue; const double t = LK_DE(s, c); if (t < low) { low = t; pick = c; } }
-            if (cnt[sa] > 1) { int f; LK_FRESH(f) if (f >= 0 && f != was[s]) { const double t = LK_DE(s, f); if (t < low) { low = t; pick = f; } } }
-            if (pick < 0) continue;
-            d += low;
-            LK_MOVE(s, pick)
-            for (int e = ptr[s]; e < ptr[s + 1]; e++) {
-                const int t = idx[e];
-                if (!queued[t] && qt < cap) { queued[t] = 1; queue[qt++] = t; }
-            }
+        for (int h = 0; h < qt; h++) {
+            int v = queue[h];
+            queued[v] = 0;
+            if (ptr[v + 1] - ptr[v] > big) continue;
+            Choice c = lab_best(&s, v, -1, was[v]);
+            if (c.value < 0) continue;
+            lab_move(&s, v, c.value, c.cost);
+            for (int e = ptr[v]; e < ptr[v + 1] && qt < cap; e++) if (!queued[idx[e]]) { queued[idx[e]] = 1; queue[qt++] = idx[e]; }
         }
-        for (int i = qh; i < qt; i++) queued[queue[i]] = 0;
-        for (int i = 0; i < moved; i++) was[kicked[i]] = -1;
-        if (d > 1e-9 * (1.0 + fabs(E))) {
-            for (long i = len - 1; i >= 0; i--) {
-                const int s = logr[i], c = x[s], o = loga[i];
-                x[s] = o; cnt[c]--; cnt[o]++; if (U) { Sig[c] -= U[s]; Sig[o] += U[s]; }
-                if (cnt[c] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = c; }
-            }
-        } else E += d;
+        for (int i = 0; i < qt; i++) was[queue[i]] = -1;
+        lab_accept(&s, E_io);
     }
-#undef LK_U
-#undef LK_FRESH
-#undef LK_MOVE
-#undef LK_DE
-#undef LK_SCAN
-    *E_io = E;
     *done = k;
-    free(acc); free(seen); free(list); free(logr); free(loga); free(queue); free(queued); free(empty); free(was); free(kicked);
-    return steps;
+    free(queue); free(queued); free(was);
+    return lab_close(&s);
 }
 
-// Swaps (f = 0, or f = 1 with U and Sig given, else NULL), over the variables in index order from `start` (wrapping):
-// r moves to its lowest value among its neighbours' other than its own held by at most most variables (ties at
-// random), even where that raises the energy; then each other variable at that value, in random order, to its lowest
-// value among its neighbours' and one unused one, other than that value, where that lowers the energy, or leaves it
-// level with probability 1/2; the whole kept unless it raised the energy (KaPoCE's node swapper). A variable with more
-// than big couplings is not priced as one at the value r joined. The call ends after `passes` passes of n variables,
-// after a pass that lowered the energy by at most stall, before a variable once the steps reach most (> 0), or once the
-// process CPU reaches cpu_end (> 0; read at the start and every LAB_CLOCK couplings). x, cnt (Sig) in place; E_io the energy, updated; next the variable the next
-// call would start from. Returns the steps (variables priced).
+static int lab_displaced(void *ctx, int v, int site) {
+    LabRepair *s = ctx;
+    if (s->ptr[v + 1] - s->ptr[v] > s->big) return 1;
+    Choice c = lab_best(s, v, -1, -1);
+    if (c.value >= 0 && c.cost <= 1e-9 && (c.cost < -1e-9 || !lab_draw(&s->rng, 2)))
+        lab_move(s, v, c.value, c.cost);
+    return 1;
+}
+
+// Displace a small value's previous members in random order. The entering
+// variable may raise the energy. Test the price of the entire repaired batch.
 long pfa_labels_swaps(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
                       double *Sig, int passes, long cap, int start, int most, int big, double stall, uint64_t seed, double *E_io,
                       int *next, double cpu_end) {
-    uint64_t rng = seed | 1;
-    double *acc = calloc(q, sizeof(double));
-    long *seen = malloc(sizeof(long) * q), stamp = 0;
-    int *list = malloc(sizeof(int) * (n + 1)), *logr = NULL, *loga = NULL, *mem = malloc(sizeof(int) * (n + 1));
-    int *head = malloc(sizeof(int) * q), *nxt = malloc(sizeof(int) * n), *prv = malloc(sizeof(int) * n);   // members of each value
-    long lcap = 0, len = 0, steps = 0, ecap = 64, top = 0, read = 0, tick = 0;
-    int *empty = malloc(sizeof(int) * ecap);   // unused values, lazily (a value is checked when taken)
-    for (int v = 0; v < q; v++) { seen[v] = -1; head[v] = -1; if (cnt[v] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = v; } }
-    for (int r = n - 1; r >= 0; r--) { const int a = x[r]; prv[r] = -1; nxt[r] = head[a]; if (head[a] >= 0) prv[head[a]] = r; head[a] = r; }
-    double E = *E_io;
-    int pass = 0;
-#define LS_FRESH(out) { while (top > 0 && cnt[empty[top - 1]] != 0) top--; out = top > 0 ? empty[top - 1] : -1; }
-#define LS_SET(r, b) { const int a_ = x[r]; \
-        if (prv[r] >= 0) nxt[prv[r]] = nxt[r]; else head[a_] = nxt[r]; if (nxt[r] >= 0) prv[nxt[r]] = prv[r]; \
-        prv[r] = -1; nxt[r] = head[b]; if (head[b] >= 0) prv[head[b]] = (r); head[b] = (r); \
-        x[r] = (b); cnt[a_]--; cnt[b]++; if (U) { Sig[a_] -= U[r]; Sig[b] += U[r]; } \
-        if (cnt[a_] == 0) { if (top == ecap) { ecap *= 2; empty = realloc(empty, sizeof(int) * ecap); } empty[top++] = a_; } }
-#define LS_MOVE(r, b) { if (len == lcap) { lcap = lcap * 2 + 64; logr = realloc(logr, sizeof(int) * lcap); loga = realloc(loga, sizeof(int) * lcap); } \
-        logr[len] = (r); loga[len] = x[r]; len++; LS_SET(r, b) }
-#define LS_DE(r, b) ((seen[b] == stamp ? acc[b] : 0.0) - (seen[x[r]] == stamp ? acc[x[r]] : 0.0) \
-                     + (U ? U[r] * (Sig[b] - Sig[x[r]] + U[r]) : 0.0))
-#define LS_SCAN(r) { stamp++; int m_ = 0; read += ptr[(r) + 1] - ptr[r]; \
-        for (int e = ptr[r]; e < ptr[(r) + 1]; e++) { const int b_ = x[idx[e]]; \
-            if (seen[b_] != stamp) { seen[b_] = stamp; acc[b_] = 0.0; list[m_++] = b_; } acc[b_] += w[e]; } \
-        list[n] = m_; }
-    int r = start < 0 || start >= n ? 0 : start, stop = 0;
-    for (; pass < passes && !stop; pass++) {
-        const double before = E;
+    LabRepair s = lab_open(n, ptr, idx, w, U, q, x, cnt, Sig, seed);
+    s.big = big; s.head = malloc(q * sizeof(int)); s.next = malloc(n * sizeof(int)); s.prev = malloc(n * sizeof(int));
+    for (int v = 0; v < q; v++) s.head[v] = -1;
+    for (int r = n - 1; r >= 0; r--) lab_link(&s, r, x[r]);
+    int *mem = malloc(n * sizeof(int)), r = start < 0 || start >= n ? 0 : start;
+    long tick = 0;
+    for (int pass = 0; pass < passes; pass++) {
+        double before = *E_io;
         for (int left = n; left > 0; left--, r = r + 1 == n ? 0 : r + 1) {
-            if (cpu_end > 0 && read >= tick) {
-                if (cpu_now() >= cpu_end) { stop = 1; break; }
-                tick = read + LAB_CLOCK;
+            if (cpu_end > 0 && s.read >= tick) {
+                if (cpu_now() >= cpu_end) goto finish;
+                tick = s.read + LAB_CLOCK;
             }
-            if (cap > 0 && steps >= cap) { stop = 1; break; }
-            const int a = x[r];
-            steps++;
-            LS_SCAN(r)
-            int b = -1, tied = 0;
-            double low = INFINITY;
-            for (int i = 0; i < list[n]; i++) {
-                const int c = list[i];
-                if (c == a || cnt[c] > most) continue;
-                const double t = LS_DE(r, c);
-                if (t < low - 1e-9) { low = t; b = c; tied = 1; }
-                else if (t <= low + 1e-9 && rng_next(&rng) % (uint64_t)++tied == 0) b = c;
-            }
-            if (b < 0) continue;
-            len = 0;
-            double d = low;
-            int m = 0;
-            for (int s = head[b]; s >= 0; s = nxt[s]) mem[m++] = s;
-            LS_MOVE(r, b)
-            for (int i = m - 1; i > 0; i--) { const int j = (int)(rng_next(&rng) % (uint64_t)(i + 1)), t = mem[i]; mem[i] = mem[j]; mem[j] = t; }
-            for (int i = 0; i < m; i++) {
-                const int s = mem[i];
-                if (ptr[s + 1] - ptr[s] > big) continue;
-                steps++;
-                LS_SCAN(s)
-                int pick = -1, tie = 0;
-                double lo = INFINITY;
-                for (int j = 0; j < list[n]; j++) {
-                    const int c = list[j];
-                    if (c == b) continue;
-                    const double t = LS_DE(s, c);
-                    if (t < lo - 1e-9) { lo = t; pick = c; tie = 1; }
-                    else if (t <= lo + 1e-9 && rng_next(&rng) % (uint64_t)++tie == 0) pick = c;
-                }
-                int f; LS_FRESH(f)
-                if (f >= 0) {
-                    const double t = LS_DE(s, f);
-                    if (t < lo - 1e-9) { lo = t; pick = f; tie = 1; }
-                    else if (t <= lo + 1e-9 && rng_next(&rng) % (uint64_t)++tie == 0) pick = f;
-                }
-                if (pick < 0 || lo > 1e-9 || (lo >= -1e-9 && rng_next(&rng) % 2)) continue;
-                d += lo;
-                LS_MOVE(s, pick)
-            }
-            if (d > 1e-9 * (1.0 + fabs(E)))
-                for (long i = len - 1; i >= 0; i--) { const int s = logr[i]; LS_SET(s, loga[i]) }
-            else E += d;
+            if (cap > 0 && s.steps >= cap) goto finish;
+            Choice c = lab_best(&s, r, most, -1);
+            if (c.value < 0) continue;
+            Ruin batch = {mem};
+            for (int v = s.head[c.value]; v >= 0; v = s.next[v]) mem[batch.n++] = v;
+            lab_move(&s, r, c.value, c.cost);
+            lab_shuffle(mem, batch.n, NULL, &s.rng);
+            ruin_rebuild(batch, &s, lab_displaced, NULL);
+            lab_accept(&s, E_io);
         }
-        if (!stop && before - E <= stall) stop = 1;
+        if (before - *E_io <= stall) break;
     }
-#undef LS_FRESH
-#undef LS_SET
-#undef LS_MOVE
-#undef LS_DE
-#undef LS_SCAN
-    *E_io = E;
-    *next = r;
-    free(acc); free(seen); free(list); free(logr); free(loga); free(mem); free(head); free(nxt); free(prv); free(empty);
-    return steps;
+finish:
+    free(mem); *next = r;
+    return lab_close(&s);
 }
 
 // The sum of the couplings w of the pairs at the same value (x[r] == x[idx[j]] in r's row), in CSR order, by numpy's

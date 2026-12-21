@@ -179,6 +179,12 @@ static int pop_biased(int n, const double *cost, const double *D) {
     return worst == n - 1 ? -1 : worst;
 }
 
+// A parent contest distinguishes improvements, level offspring and losses.
+// The pool requires a strict win against the worst but accepts ties with a neighbour.
+int pfa_pop_contest(double parent, double child, double eps) {
+    return child < parent - eps ? 1 : child <= parent + eps ? 0 : -1;
+}
+
 // A live pool. INFINITY marks vacancies. Reject duplicates even when there is room.
 // Without a diversity matrix replace the first worst, or the nearest no better member
 // if distances are supplied. The candidate must strictly beat the worst in either case.
@@ -188,10 +194,10 @@ static int pop_slot(int n, const double *cost, double value, const double *dist,
         if (cost[i] > cost[worst]) worst = i;
         if (!dist || cost[i] == INFINITY) continue;
         if (dist[i] == 0) return -1;
-        if (cost[i] >= value && (near < 0 || dist[i] < dist[near])) near = i;
+        if (pfa_pop_contest(cost[i], value, 0) >= 0 && (near < 0 || dist[i] < dist[near])) near = i;
     }
     if (!n || cost[worst] == INFINITY) return n ? worst : -1;
-    if (!D) return value < cost[worst] ? (dist ? near : worst) : -1;
+    if (!D) return pfa_pop_contest(cost[worst], value, 0) > 0 ? (dist ? near : worst) : -1;
     double all[n + 1];
     memcpy(all, cost, n * sizeof(double)); all[n] = value;
     return pop_biased(n + 1, all, D);
