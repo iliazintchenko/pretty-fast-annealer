@@ -77,6 +77,33 @@ static void red_lift(const RedUndo *u, void *solution, void (*restore)(void *, c
     red_unwind(&copy, solution, restore, NULL);
 }
 
+// Reversible labels. Record the edge and its predecessor at update time so a witness remains
+// valid across subsequent updates. Each id counts whole records in this uniform log.
+typedef struct { RedUndo log; int *last; int64_t *value; } RedPaths;
+enum { RED_EDGE, RED_PREV, RED_TO, RED_OLD, RED_VALUE, RED_STRIDE = RED_VALUE + sizeof(int64_t) / sizeof(int) + 1 };
+static inline const int *red_path(const RedPaths *r, int id) { return r->log.a + (size_t)id * RED_STRIDE; }
+static inline void red_extend(RedPaths *r, int src, int dst, int edge, int64_t value) {
+    int id = r->log.len / RED_STRIDE;
+    int *p = red_record(&r->log, RED_STRIDE - 1);
+    p[RED_EDGE] = edge; p[RED_PREV] = r->last[src]; p[RED_TO] = dst; p[RED_OLD] = r->last[dst];
+    memcpy(p + RED_VALUE, r->value + dst, sizeof(value));
+    r->last[dst] = id; r->value[dst] = value;
+}
+static void red_restore_path(void *ctx, const int *p) {
+    RedPaths *r = ctx;
+    r->last[p[RED_TO]] = p[RED_OLD];
+    memcpy(r->value + p[RED_TO], p + RED_VALUE, sizeof(int64_t));
+}
+static inline void red_rewind(RedPaths *r, size_t mark) {
+    if (mark == r->log.len) return;
+    RedUndo suffix = {.a = r->log.a + mark, .len = r->log.len - mark};
+    red_lift(&suffix, r, red_restore_path);
+    r->log.len = mark;
+}
+static inline void red_explain(const RedPaths *r, int id, void *ctx, void (*emit)(void *, int)) {
+    while (id >= 0) { const int *p = red_path(r, id); emit(ctx, p[RED_EDGE]); id = p[RED_PREV]; }
+}
+
 // Threshold peeling. A deletion lowers each surviving neighbour's bound by its weight (unit by default).
 // Peel when the resulting bound is at most the cutoff.
 typedef struct {
