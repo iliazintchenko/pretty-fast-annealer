@@ -152,8 +152,8 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     Minimum vertex cover: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to one more
     than the largest index); the smallest set of vertices touching every edge is sought. The graph is first reduced
     exactly (pfa_mis_reduce: degrees 0, 1 and 2 with folding, domination and the unconfined rule, to a
-    fixed point); the kernel is searched and its cover lifted back. A kernel with no edges is
-    solved by the reductions alone.
+    fixed point, then maximum matching on every remaining bipartite component). The kernel is searched and
+    its cover lifted back. A kernel with no edges is solved by the reductions alone.
     Three moves share the budget under one loop, from the greedy cover, each taking the others' better cover: the
     two-stage exchange with edge weights at zero temperature (fixed set size, one vertex dropped whenever every edge is
     covered); Andrade, Resende and Werneck's iterated local search on the complement; and the Konig region

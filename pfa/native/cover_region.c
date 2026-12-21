@@ -625,3 +625,52 @@ void pfa_combine_close(void *h) {
     free(K->off); free(K->nbr); free(K->side); free(K->z); free(K->mate); free(K->dist); free(K->itp); free(K->qu); free(K->sk);
     free(K);
 }
+
+// After the unit-weight reductions, two-colour each live component. The queue retains just the
+// bipartite components. Their two colour classes are covers whose symmetric difference is the
+// entire retained graph, so the crossover gives a minimum cover of each in one matching call.
+static void mis_bipartite(Mis *M) {
+    int *col = M->mark, *ids = M->buf, n = 0;
+    memset(col, 0, M->n * sizeof(int));
+    for (int v = 0; v < M->n; v++) {
+        if (!M->alive[v] || col[v]) continue;
+        int start = n, bip = 1;
+        col[v] = 1; ids[n++] = v;
+        for (int head = start; head < n && bip; head++) {
+            int x = ids[head];
+            for (int64_t j = M->st[x], e = j + M->ln[x]; j < e; j++) {
+                int y = M->pool[j];
+                if (!M->alive[y]) continue;
+                if (!col[y]) { col[y] = 3 - col[x]; ids[n++] = y; }
+                else if (col[y] == 3 || col[y] == col[x]) { bip = 0; break; }
+            }
+        }
+        // Every vertex queued here connects to an odd cycle. Later roots can stop on contact.
+        if (!bip) while (n > start) col[ids[--n]] = 3;
+    }
+    if (!n) return;
+    int *at = M->cnt, *ca = M->ins2, *cb = M->nsl, *child = M->dirty;
+    int64_t m = 0;
+    for (int i = 0; i < n; i++) {
+        int v = ids[i];
+        at[v] = i; ca[i] = col[v] == 1; cb[i] = !ca[i];
+        if (ca[i]) m += M->deg[v];
+    }
+    if (m > INT_MAX / 2) return;   // the crossover's adjacency has int offsets
+    int *eu = malloc(m * sizeof(int)), *ev = malloc(m * sizeof(int)), p = 0;
+    for (int i = 0; i < n; i++) if (ca[i]) {
+        int v = ids[i];
+        for (int64_t j = M->st[v], e = j + M->ln[v]; j < e; j++) {
+            int y = M->pool[j];
+            if (M->alive[y]) { eu[p] = i; ev[p++] = at[y]; }
+        }
+    }
+    void *comb = pfa_combine_open(n, (int)m, eu, ev);
+    free(eu); free(ev);
+    pfa_combine(comb, ca, cb, child);
+    pfa_combine_close(comb);
+    for (int i = 0; i < n; i++) {
+        M->alive[ids[i]] = 0;
+        if (!child[i]) { mis_record(M, ids[i], NULL, 0); M->nt++; }
+    }
+}

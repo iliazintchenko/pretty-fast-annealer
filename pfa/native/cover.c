@@ -654,6 +654,8 @@ static int mis_pass(void *state, int round) {
     return M->c_dom + M->c_unc > before;
 }
 
+static void mis_bipartite(Mis *M);   // cover_region.c, with the exact crossover
+
 static Mis *mis_reduce(int V, int E, const int *eu, const int *ev, const int64_t *vw, RedRule rule, RedPass pass) {
     Mis *M = calloc(1, sizeof *M);
     int nmax = V + V / 2 + 2;
@@ -676,6 +678,7 @@ static Mis *mis_reduce(int V, int E, const int *eu, const int *ev, const int64_t
         for (int v = 0; v < V; v++) if (M->deg[v] <= 2) red_push(&M->todo, v);
     }
     red_fixpoint(M, &M->todo, rule, pass, 0);
+    if (!vw) mis_bipartite(M);
     // the kernel: the vertices left in index order, renumbered; its edges (u < v) in order
     int *at = M->buf; M->ids = malloc((M->n + 1) * sizeof(int));
     for (int v = 0; v < M->n; v++) if (M->alive[v]) { at[v] = M->k; M->ids[M->k++] = v; }

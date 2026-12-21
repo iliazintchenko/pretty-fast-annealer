@@ -418,11 +418,14 @@ for seed in range(300):
     for target in (0, want):
         size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
         assert checked(e, n, size, x) >= want, f"cover() with the presolve, seed {seed}: {size} below {want}"
-for label, n, e in (("the Petersen graph", 10, PETERSEN), ("a torus 8 x 8", 64, torus_edges(8))):
+for label, n, e in (("the Petersen graph", 10, PETERSEN), ("a torus 9 x 9", 81, torus_edges(9))):
     e = np.array(e, dtype=np.int64)
     a = whole(e, num_steps=3000, seed=3, vertices=n)
     b = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: nothing reduces, yet the search differs from the whole graph's"
+for side in (8, 44, 50):
+    e, counts, x = reduced(side * side, torus_edges(side))
+    assert counts[0] == 0 and x.sum() == side * side // 2, "even torus solved in presolve"
 print(f"6. the presolve: exact on 600 small graphs (settled whole on {settled_whole}), forests and cycles settled whole")
 
 # 7a. the region move alone reaches the minimum cover of connected bipartite graphs within 20 steps at the whole scale
@@ -939,19 +942,19 @@ for seed in range(40):
         continue
     a, b = default(e, len(G), 4000, seed), single(e, len(G), 4000, seed)
     assert same_cover(a, b) and "pool" not in a[2], f"the lower gate, small graph {seed}: the default is not the single run"
-G = torus(44)
+G = torus(43)   # odd so the matching presolve leaves it for search
 e, eu, ev = arrays(G)
 a, b = default(e, len(G), 100_000, 5), single(e, len(G), 100_000, 5)
 assert a[2]["presolve"][0] == len(G), f"the lower gate: the presolve kept {a[2]['presolve'][0]} of the torus's {len(G)} vertices"
-assert same_cover(a, b) and "pool" not in a[2], "the lower gate, the torus 44 x 44: the default is not the single run"
+assert same_cover(a, b) and "pool" not in a[2], "the lower gate, the torus 43 x 43: the default is not the single run"
 with switched(COVER_POOL_MIN=0):
     c = default(e, len(G), 100_000, 5)
-assert "pool" in c[2], "the lower gate's control: COVER_POOL_MIN = 0 does not make the tree on the torus 44 x 44"
+assert "pool" in c[2], "the lower gate's control: COVER_POOL_MIN = 0 does not make the tree on the torus 43 x 43"
 print("12h. the lower gate: the single run below it, the tree with it at 0")
 
 # 12i. the upper gate: its step is pfa_cover_step_work at the all-ones cover; below N* steps the single run, opening no
 # more; at N* the tree; with COVER_POOL_SHARE infinite the tree at N* - 1
-G = torus(50)
+G = torus(49)
 n = len(G)
 e, eu, ev = arrays(G)
 steps_at = {}
