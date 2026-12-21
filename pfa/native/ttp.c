@@ -307,7 +307,7 @@ int pfa_ttp_take(void *h, const int *x, double s) {
     return 1;
 }
 
-// The beam construction (beam.c) of a schedule, round by round and in each round team by team: the lowest team not
+// The beam construction (pop_grow) of a schedule, round by round and in each round team by team: the lowest team not
 // yet placed meets an opponent not yet placed, at either venue, where the pair still has a game there, no repeater,
 // no fourth home or away game in a row, and the home and away games left can still alternate in runs of three; a node
 // where a team not yet placed in the round has no such game left in it has no children. The key adds to the travel so
@@ -340,7 +340,7 @@ typedef struct {
     long ns;                        // 2^(n-1): a team's subsets of the other venues
     float *g, *a1, *a2;             // per team g[S][k]; per team and venue a1[loc][S][k], a2[loc][S][k] (one or two away games made)
     size_t so;                      // the schedule's offset in a node
-    Beam B;
+    PopGrowth B;
 } TtpBeam;
 
 // An away trip has already visited loc, which differs from home t. Drop both bits from the subset index
@@ -383,7 +383,7 @@ double pfa_ttp_beam(void *h, long width, double noise, uint64_t seed, int *out, 
     void *x = calloc(1, T->B.size), *b = calloc(1, T->B.size);
     const double hsum = n <= 16 ? tb_root16(T, x) : tb_root18(T, x);
     uint64_t rng = seed | 1;
-    const double c = beam_run(&T->B, T, x, width, noise * hsum, &rng, b, work);
+    const double c = pop_grow(&T->B, T, x, width, noise * hsum, &rng, b, work);
     const int8_t *S = (const int8_t *)b + T->so;
     if (c < INFINITY) for (long q = 0; q < (long)n * R; q++) out[q] = S[q];
     free(x); free(b);

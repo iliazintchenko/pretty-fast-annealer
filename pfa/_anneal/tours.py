@@ -629,7 +629,7 @@ def ttp(dist, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0
     swap teams; shares TTP_P), each re-pricing only the rows of the teams it touches; the two constraints are counted
     (a run of L home or away games counts L - 3, a repeater one for each team) under a penalty that each walk steers
     towards TTP_TARGET of its states keeping them all. With n <= 18 (its bound tables built within TTP_BEAM of
-    cpu_limit) a beam construction (beam.c) first builds schedules round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
+    cpu_limit) a beam construction (population.c) first builds schedules round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
     at most three venues covering the venues it has still to visit, a capacitated VRP over their subsets, over the trip
     counts its home games left allow), each child ranked with a noise of deviation TTP_NOISE of the root's bound, its
     width doubled from BEAM_FIRST while TTP_BEAM of the budget lasts, then beams of the last width while one more fits

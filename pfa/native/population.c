@@ -88,40 +88,73 @@ static int pop_promote(PopSimilarity p, long *cost, int elite, uint64_t *rng) {
     return i;
 }
 
-// Batch survival. Rank exact integer costs stably, starting ties at first. The first
-// 'keys' columns identify a state at a given cost. Gather all columns in lockstep.
-typedef struct { long cost; int tie, i; } PopRank;
+// Batch survival for stored members or proposed moves. Keep exact integer costs
+// for stored rows. A proposal keeps its unperturbed price until materialisation.
+typedef struct {
+    union { long cost; double key; };
+    double price;
+    int i, move;
+    uint32_t tie;
+} PopRank;
+static inline int pop_less(PopRank a, PopRank b, int exact) {
+    if (exact) return a.cost == b.cost ? a.tie < b.tie : a.cost < b.cost;
+    if (a.key != b.key) return a.key < b.key;
+    if (a.tie != b.tie) return a.tie < b.tie;
+    return a.i != b.i ? a.i < b.i : a.move < b.move;
+}
 static int pop_rank(const void *a, const void *b) {
     const PopRank *x = a, *y = b;
-    return x->cost == y->cost ? x->tie - y->tie : x->cost < y->cost ? -1 : 1;
+    return pop_less(*y, *x, 1) - pop_less(*x, *y, 1);
 }
+static inline void pop_exchange(PopRank *a, PopRank *b) {
+    PopRank t = *a; *a = *b; *b = t;
+}
+// Partition around the last survivor. Only ordered pools need to sort the survivors.
+static inline long pop_limit(PopRank *r, long total, long cap, int exact) {
+    long lo = 0, hi = total - 1, keep = total < cap ? total : cap;
+    while (total > cap && hi > lo) {
+        long mid = lo + (hi - lo) / 2, i = lo, j = hi;
+        if (pop_less(r[mid], r[lo], exact)) pop_exchange(r + mid, r + lo);
+        if (pop_less(r[hi], r[lo], exact)) pop_exchange(r + hi, r + lo);
+        if (pop_less(r[hi], r[mid], exact)) pop_exchange(r + hi, r + mid);
+        PopRank pivot = r[mid];
+        while (i <= j) {
+            while (pop_less(r[i], pivot, exact)) i++;
+            while (pop_less(pivot, r[j], exact)) j--;
+            if (i <= j) pop_exchange(r + i++, r + j--);
+        }
+        if (keep - 1 <= j) hi = j; else if (keep - 1 >= i) lo = i; else break;
+    }
+    if (exact) qsort(r, keep, sizeof(*r), pop_rank);
+    return keep;
+}
+// Deduplicate in tie order, starting at first. The first 'keys' columns
+// identify a state at a given cost. Gather all columns in lockstep.
 static int pop_survive(int cap, int total, int first, PopColumn cost, PopColumn *fields, int keys, int columns) {
     int keep = 0, size = 4;
-    while (size < 2 * cap) size *= 2;
+    while (size < 2 * total) size *= 2;
     int *tab = calloc(size, sizeof(int));
     PopRank *r = malloc(sizeof(*r) * total);
-    for (int i = 0; i < total; i++) {
+    for (int t = 0; t < total; t++) {
+        int i = (first + t) % total;
         long v = cost.width == sizeof(int) ? ((int *)cost.data)[i] : ((long *)cost.data)[i];
-        r[i] = (PopRank){v, i < first ? i + total : i, i};
-    }
-    qsort(r, total, sizeof(*r), pop_rank);
-    for (int i = 0; i < total && keep < cap; i++) {
-        uint64_t h = 0xCBF29CE484222325ULL ^ r[i].cost;
+        uint64_t h = 0xCBF29CE484222325ULL ^ v;
         for (int k = 0; k < keys; k++) {   // FNV-1a over integer keys, collisions checked in full
-            const int *x = pop_row(fields[k], r[i].i);
+            const int *x = pop_row(fields[k], i);
             for (size_t j = 0; j < fields[k].width / sizeof(int); j++) h = (h ^ (uint32_t)x[j]) * 0x100000001B3ULL;
         }
         int q = (int)(h >> 7) & (size - 1);
         while (tab[q]) {
             PopRank a = r[tab[q] - 1];
-            int same = a.cost == r[i].cost;
+            int same = a.cost == v;
             for (int k = 0; k < keys && same; k++)
-                same = !memcmp(pop_row(fields[k], a.i), pop_row(fields[k], r[i].i), fields[k].width);
+                same = !memcmp(pop_row(fields[k], a.i), pop_row(fields[k], i), fields[k].width);
             if (same) break;
             q = (q + 1) & (size - 1);
         }
-        if (!tab[q]) { r[keep++] = r[i]; tab[q] = keep; }
+        if (!tab[q]) { r[keep++] = (PopRank){.cost=v, .i=i, .tie=t}; tab[q] = keep; }
     }
+    keep = pop_limit(r, keep, cap, 1);
     for (int k = -1; k < columns; k++) {
         PopColumn c = k < 0 ? cost : fields[k], tmp = {malloc(c.width * keep), c.width};
         for (int i = 0; i < keep; i++) memcpy(pop_row(tmp, i), pop_row(c, r[i].i), c.width);
@@ -146,6 +179,47 @@ static int pool_best(int n, const double *cost) {
     int b = 0;
     for (int i = 1; i < n; i++) if (cost[i] < cost[b]) b = i;
     return b;
+}
+
+// Grow partial members by one move per generation. Draw noisy ranks for
+// all proposals but decode only survivors. Return the cheapest final member.
+typedef struct {
+    size_t size;
+    int depth, maxkids;
+    int (*kids)(void *, const void *, int *, double *);
+    void (*make)(void *, const void *, int, void *);
+} PopGrowth;
+static double pop_grow(const PopGrowth *g, void *ctx, const void *root, long cap, double sigma,
+                       uint64_t *rng, void *best, long *work) {
+    PopColumn cur = {malloc(g->size * cap), g->size}, next = {malloc(g->size * cap), g->size};
+    PopRank *r = malloc(sizeof(*r) * cap * g->maxkids);
+    int *mv = malloc(sizeof(int) * g->maxkids), held = 1;
+    double *price = malloc(sizeof(double) * g->maxkids), *cost = malloc(sizeof(double) * cap);
+    memcpy(cur.data, root, g->size); cost[0] = 0;
+    for (int d = 0; d < g->depth && held; d++) {
+        long n = 0;
+        for (int i = 0; i < held; i++) {
+            int count = g->kids(ctx, pop_row(cur, i), mv, price);
+            for (int k = 0; k < count; k++) {
+                uint64_t u = rng_next(rng);
+                double z = (double)(u >> 32) + (double)(uint32_t)u - 4294967295.0;
+                r[n++] = (PopRank){.key=price[k] + sigma * 2.449489742783178 * z / 4294967296.0,
+                                   .price=price[k], .i=i, .move=mv[k], .tie=rng_next(rng) >> 32};
+            }
+        }
+        int kept = pop_limit(r, n, cap, 0);
+        for (int j = 0; j < kept; j++) {
+            g->make(ctx, pop_row(cur, r[j].i), r[j].move, pop_row(next, j));
+            cost[j] = r[j].price;
+        }
+        *work += held + kept; held = kept;
+        PopColumn tmp = cur; cur = next; next = tmp;
+    }
+    int i = pool_best(held, cost);
+    double value = held ? cost[i] : INFINITY;
+    if (value < INFINITY) memcpy(best, pop_row(cur, i), g->size);
+    free(cur.data); free(next.data); free(r); free(mv); free(price); free(cost);
+    return value;
 }
 
 // Vidal's biased fitness. Rank the newcomer too, protect the cheapest, break ties by slot.

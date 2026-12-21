@@ -257,7 +257,6 @@ uint64_t pfa_route_tries(void) { return route_tries; }
 #include "route_pairs.c"
 #include "route_prize.c"
 #include "tsptw.c"
-#include "beam.c"
 #include "ttp.c"
 #include "shop.c"
 #include "fjsp.c"
