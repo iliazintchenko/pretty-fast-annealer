@@ -2154,10 +2154,12 @@ static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, doub
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
 #define MT_STALL 10
+typedef struct { int64_t work, patience; clock_t end; double seconds; } MtBudget;
+
 static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                   const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                   double delta, int64_t wlim, int64_t wpat, clock_t end, double spat, int rounds, uint64_t seed, double *x, double *xlp,
-                  double *out, int *fix, int *nfix, int flips) {
+                  double *out, int *fix, int *nfix, int flips, const MtBudget *extend) {
     clock_t c0 = clock(), cpt = c0;
     if (end && c0 >= end) { out[0] = best; return 0; }
     int64_t wpt = 0, first_work = 0;   // work at the tree's last point and at the first point saved before branching
@@ -2246,6 +2248,10 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         lost |= st == -1;
         if (root) {
             root = 0;
+            if (st == 0 && extend) {   // continue the solved probe without resetting its clocks or basis
+                L->wlim = wlim = extend->work; wpat = extend->patience;
+                end = extend->end; spat = extend->seconds;
+            }
             if (st == 0) { rootz = z; if (xlp) for (int j = 0; j < n; j++) { xlp[j] = mt_val(L, j); xlp[n + j] = L->dj[j]; } }
             if (!isinf(pe) && spat > 0 && clock() - c0 > (clock_t)(spat * CLOCKS_PER_SEC)) cpt = clock();   // a root past the patience: as long again
             if (st == 0 && !L->loose && !isinf(pe) && !fix) {
@@ -2338,7 +2344,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
 static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                     const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                     double delta, int64_t wlim, int64_t wpat, clock_t end, double spat, int rounds, int rens, uint64_t seed,
-                    double *x, double *xlp, double *out, int flips) {
+                    double *x, double *xlp, double *out, int flips, MtBudget *extend) {
     clock_t c0 = clock();
     for (int k = 1; k < 7; k++) out[k] = 0;
     out[0] = best; out[3] = -INFINITY;
@@ -2348,13 +2354,14 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
     int n2 = P->n, m2 = P->m, st = 2;
     double b2 = best - P->off;
     int64_t wl = wlim - pw;   // what the presolve left of the work
+    if (extend) extend->work -= pw;
     if (P->bad || n2 == 0) {   // no point, or every column fixed
         double v = 0;
         for (int j = 0; j < n; j++) v += cost[j] * P->fixv[j];
         if (!P->bad && v < best - 1e-9) { memcpy(x, P->fixv, sizeof(double) * n); out[0] = v; }
     } else if (wl < 1 || (end && clock() >= end)) st = 0;
     else if (m2 == 0) {   // free columns left alone: the program as given, in what the presolve left
-        st = mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wl, wpat, end, spat, rounds, seed, x, xlp, out, NULL, NULL, flips);
+        st = mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wl, wpat, end, spat, rounds, seed, x, xlp, out, NULL, NULL, flips, extend);
         out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;
         mp_free(P);
         return st;
@@ -2363,12 +2370,12 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
         for (int j = 0; j < n2; j++) xl2[j] = NAN;
         if (x0) { x02 = malloc(sizeof(double) * n2); for (int j = 0; j < n; j++) if (P->cmap[j] >= 0) x02[P->cmap[j]] = x0[j]; }
         if (!rens) st = mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, wpat, end, spat,
-                               rounds, seed, x2, xl2, out, NULL, NULL, flips);
+                               rounds, seed, x2, xl2, out, NULL, NULL, flips, extend);
         else {
             int *fix = malloc(sizeof(int) * 2 * n2), nf = 0;
             // Keep the fixing LP's point in x (n2 <= n), separate from the children's cutoff and guide.
             mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, 0, end, 0, rounds, seed,
-                   x, xl2, out, fix, &nf, flips);
+                   x, xl2, out, fix, &nf, flips, NULL);
             double saved = out[0], when = out[5];
             out[0] = b2; out[5] = 0; st = 0;
             double *bl = malloc(sizeof(double) * n2), *bu = malloc(sizeof(double) * n2), o[7];
@@ -2383,7 +2390,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                 if (spat > 0 && 2 * el >= spat) break;
                 int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl - used,
                                   wpat ? (wpat > 2 * used ? wpat - 2 * used : 1) : 0, end,
-                                  spat > 0 ? spat - 2 * el : 0, rounds, 0, seed, x2, NULL, o, flips);
+                                  spat > 0 ? spat - 2 * el : 0, rounds, 0, seed, x2, NULL, o, flips, NULL);
                 out[1] += o[1]; out[2] += o[2]; out[4] += o[4];
                 if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
                 if (s3 != 2 || k == 0) break;
@@ -2409,12 +2416,16 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
 
 // n variables of costs `cost` in [lo, up] (isint: integer), m rows rlo <= a x <= rup (CSR rb, rc, rv), searched by
 // mp_solve: presolved, then the LP tree (mt_run); rens: RENS's neighbourhood of the root LP's point alone (no proof).
+// extend, if present, gives the total work, patience, deadline and CPU patience after the root solves.
 // Returns and out as mt_run's.
 int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
              const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
              double delta, int64_t wlim, int64_t wpat, double deadline, double spat, int rounds, int rens, uint64_t seed, double *x, double *xlp, double *out,
-             int flips) {
+             int flips, const double *extend) {
     if (wlim < 1) abort();   // a work limit is a positive count (the caller skips a search left less than a unit)
     clock_t end = deadline > 0 ? (clock_t)ceil(deadline * CLOCKS_PER_SEC) : 0;
-    return mp_solve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, end, spat, rounds, rens, seed, x, xlp, out, flips);
+    MtBudget limits;
+    if (extend) limits = (MtBudget){(int64_t)extend[0], (int64_t)extend[1], (clock_t)ceil(extend[2] * CLOCKS_PER_SEC), extend[3]};
+    return mp_solve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, end, spat, rounds, rens, seed, x, xlp, out, flips,
+                    extend ? &limits : NULL);
 }

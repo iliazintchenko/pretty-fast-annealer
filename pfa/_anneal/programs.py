@@ -477,7 +477,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     the search follows and the better point is returned (books "tree": (exhausted, counted work)).
     With BINARY_LPTREE a program off assignment structure (no Q; a 0-1 program off packing structure only past BINARY_TREE
     variables and with fewer rows than variables, once its root LP solves within BINARY_LPTREE_ROOT of the run: books
-    "lproot"), while the setup has not spent cpu_limit, first runs the LP tree (mipt.c: the program presolved (activity
+    "lproot" includes the continued tree when the rows need no cuts), while the setup has not spent cpu_limit,
+    first runs the LP tree (mipt.c: the program presolved (activity
     bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
     and dual-fixed columns, parallel rows; an import of method; on a 0-1 program first, with BINARY_MERGE, each
@@ -668,7 +669,12 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     if share and problem.binary and not problem.packing:
         now = time.process_time() if end else 0.0
         span = BINARY_LPTREE_ROOT * (end - now)
-        pr = problem.lptree(unit, unit, now + span, span, seed)
+        # With no new cuts the probe can branch from its own basis under the full tree limits.
+        problem.merged()
+        extend = None if problem.rins_children is not None else (
+            BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
+            now + BINARY_LPTREE_CAP * (end - now), share * (end - now))
+        pr = problem.lptree(unit, unit, now + span, span, seed, extend=extend)
         if books is not None:
             books.update(lproot=pr[2])
         if pr[2]["exhausted"]:   # its point optimal, or none exists
@@ -683,15 +689,18 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         left = end - now
         # After the probe merges cliques, tighten the root used by branching and RINS.
         cuts = int(problem.rins_children is not None)
-        lp = problem.lptree(BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
-                            now + BINARY_LPTREE_CAP * left, share * left, seed, cuts=cuts)
+        if pr is not None and not cuts:
+            lp = pr   # already charged for the whole tree
+        else:
+            lp = problem.lptree(BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
+                                now + BINARY_LPTREE_CAP * left, share * left, seed, cuts=cuts)
+            num_steps = max(1, int(num_steps - lp[3] / BINARY_LPTREE_UNIT))
         if books is not None:
             books.update(lptree=lp[2])
         if lp[2]["exhausted"]:   # its point optimal, or none exists
             if books is not None:
                 books.update(path="lptree", work=int(lp[3]))
             return lp[0], lp[1], lp[0] if isinstance(lp[0], int) else None
-        num_steps = max(1, int(num_steps - lp[3] / BINARY_LPTREE_UNIT))
         if lp[4] is not None and int(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT) >= 1 and not expired():
             now = time.process_time() if end else 0.0
             left = end - now
@@ -1304,10 +1313,11 @@ class _Binary:
                         np.concatenate([rlo[keep], np.full(k, -np.inf)]), np.concatenate([rup[keep], np.zeros(k)]))
         return self._merged
 
-    def lptree(self, work, patience, end, spat, seed, start=None, bounds=None, cuts=0, rens=False):
+    def lptree(self, work, patience, end, spat, seed, start=None, bounds=None, cuts=0, rens=False, extend=None):
         """the LP tree (mipt.c) for at most `work` (>= 1) or until absolute process CPU `end` (0: no limit), stopped past
         `patience` of work (`spat` of CPU, when > 0; half of it given no point) once that is twice the work (CPU) at its last point; start (cost, x)
-        a known point, its cutoff and guide; bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
+        a known point, its cutoff and guide; extend: total (work, patience, end, spat) once the root solves;
+        bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
         implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
         presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted" (the point optimal, or none exists), "nodes", "pivots",
@@ -1320,9 +1330,13 @@ class _Binary:
         if int(work) < 1:   # no "unlimited": a search with no unit of work is the caller's to skip
             raise ValueError(f"lptree: work {work} is below one unit")
         x, xlp, out = np.zeros(self.n), np.full(2 * self.n, np.nan), np.zeros(7)
+        if extend is not None:
+            w, p, t, s = extend
+            extend = np.array([min(w, 2**62), min(p, 2**62), t, s], dtype=np.float64)
         st = _lib.pfa_mipt(self.n, len(rb) - 1, rb, rc, rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
-                           end, spat, int(cuts), int(rens), seed, x, xlp, out, int(BINARY_FLIPS > 0 and self.binary and not self.packing))
+                           end, spat, int(cuts), int(rens), seed, x, xlp, out, int(BINARY_FLIPS > 0 and self.binary and not self.packing),
+                           None if extend is None else extend.ctypes.data)
         books = dict(exhausted=st == 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
         xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
