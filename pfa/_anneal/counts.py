@@ -79,6 +79,44 @@ def _swap_kernels(count, n, q, held, pairs):
 
 
 def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
+    """Check the returned state independently of the exchange walk's accumulated energy."""
+    x = _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
+    if start is not None and not np.array_equal(x, start):
+        start = start.astype(np.int64)
+        if _swap_worse(couplings, fields, table, start, x):
+            return start
+    return x
+
+
+def _swap_worse(A, fields, table, start, x):
+    """Compare fields and actual pair costs. Singleton diagonals can distort the cached fields."""
+    def terms():
+        rows = np.arange(len(x))
+        yield np.ones(len(x)), fields[rows, x], fields[rows, start]
+        block = len(x) if hasattr(A, "tocsr") else 256
+        for i in range(0, len(x), block):
+            r, s, w = _entries(A if block >= len(x) else A[i:i + block])
+            r += i
+            keep = r < s
+            r, s = r[keep], s[keep]
+            yield w[keep], table[x[r], x[s]], table[start[r], start[s]]
+
+    # Bound the error of subtraction, multiplication and summation, including underflow.
+    change = mass = n = 0
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        for w, a, b in terms():
+            d = w * (a - b)
+            change += d.sum()
+            mass += np.abs(d).sum()
+            n += len(d)
+    if abs(change) > 8 * n * (np.finfo(float).eps * mass + np.finfo(float).tiny):
+        return change > 0
+    from fractions import Fraction
+    return sum(Fraction(v) * (Fraction(u) - Fraction(t))
+               for w, a, b in terms() for v, u, t in zip(w, a, b) if u != t) > 0
+
+
+def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, until):
     """run() with counts, on validated input: the value of each variable. until > 0: the process CPU time at which the
     run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_kernels)
     buys fewer steps than num_steps and than RUN_FIT's gate, size the scan and restarts to that forecast
