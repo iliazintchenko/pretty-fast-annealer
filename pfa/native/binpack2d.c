@@ -23,7 +23,8 @@ typedef struct {
     long before; int forcing;    // work before the attempt, and which cost to refresh after repricing
     const int *iw, *ih;
     long *area, *wt, abin;
-    long *used, *miss;
+    int64_t *used;                // bin loads, or pair stamps in a skyline repair
+    long *miss;
     int *seq2;                    // a scratch order
     int *pl, *tq;                  // a decode's placement, with the failed fit's work for an omitted item; a tabu swap's order
     Bp2Rect **fr;                  // maximal free rectangles per bin
@@ -37,7 +38,7 @@ typedef struct {
     Bp2Seg *seg2;                  // the skyline decode: a put's scratch (2 n + 4 segments)
     int *solpl;                    // the best packing's placement (per item bin, x, y, turned; bins 0 .. goal.best - 1 all used)
     int *fp, *fq, *uq;             // the squeeze: the packing it improves, a sub-packing, the items it repacks
-    int *tl, ntl;                  // the squeeze's tabu list: (item, item, until) triples
+    double *priority;             // stable repair order by area or longest side
     int iter, sqnew, nforce, shot; // the squeeze's tabu iterations; a force due at once (a new count); forces made;
                                    // forces left at the bound before the walk
     long sqw, sqc, sqmax;          // the work at the last force, the work it took; the most a squeeze took
@@ -122,19 +123,19 @@ static void bp2_mr_put(Bp2 *B, int b, int x, int y, int w, int h) {
 // flush against a segment exactly its height (a wall side counts when its top is at the bin's top). The first ff
 // items of the order go one by one to the position of least (another remaining item fits there, waste, -fn, bin, y,
 // x) over all K bins; then, repeatedly, of every remaining item and every position, the pair of least (the
-// position holds no other remaining item, waste, -fn, the item's place in the order, bin, y, x) is placed, until
+// position holds another remaining item, waste, -fn, the item's place in the order, bin, y, x) is placed, until
 // none fits. A well narrower than every remaining item is raised to its lower neighbour first (no placement lost).
 typedef struct { int i, x, y, fn; long waste; } Bp2Cand;   // i: the item's place in the order
 typedef struct { int side, c0, nc, d0, nd; } Bp2Pos;       // candidates c[c0 .. c0 + nc), right ends' twins d[d0 ..)
+typedef struct { Rank fit; int fn, i, b, y, x; } Bp2Fit;   // fit: another item fits, waste. b < 0: no placement
 typedef struct Bp2Sky {
     Bp2Seg *s; int ns, scap;
     Bp2Pos *p; int np, pcap;
     Bp2Cand *c; int nc, ccap;
     int *d; int nd, dcap;
     char valid, dead, empty;       // empty: no item placed (every empty bin alike: only the first one priced)
-    char bval, bhave;              // the bin's best pair kept (bk, at bx, by, of item bi); one found
-    long bk[7];
-    int bx, by, bi, stamp;         // stamp: its lists' mark in the items' membership (mem)
+    char bval; Bp2Fit best;
+    int stamp;                     // its lists' mark in the items' membership (mem)
 } Bp2Sky;
 
 #define BP2_GROW(ptr, cap, need) do { if ((need) > (cap)) { int c_ = (cap) ? (cap) : 16; while (c_ < (need)) c_ *= 2; \
@@ -165,7 +166,11 @@ static void bp2_sky_raise(Bp2Sky *S, int wmin, int H) {
 }
 
 // w x h at (x0, y0) on the skyline: the segments it covers cut, its top one segment (o: room for ns + 2)
-static void bp2_sky_put(Bp2Sky *S, Bp2Seg *o, int x0, int y0, int w, int h) {
+static void bp2_sky_put(Bp2 *B, Bp2Fit f, const int *seq, int *out) {
+    Bp2Sky *S = &B->sk[f.b]; Bp2Seg *o = B->seg2;
+    int x0 = f.x, y0 = f.y, w = B->sw[f.i], h = B->sh[f.i];
+    S->empty = S->valid = 0;
+    if (out) { int *p = out + 4 * seq[f.i]; p[0] = f.b; p[1] = x0; p[2] = y0; p[3] = 0; }
     int xe = x0 + w, m = 0, put = 0, k = S->ns;
     const Bp2Seg *s = S->s;
     for (int t = 0; t < k; t++) {
@@ -262,10 +267,11 @@ static int bp2_sky_eval(const Bp2Seg *s, int k, int j, int side, int w, int h, i
     return 1;
 }
 
-// keys compared in order, the least first
-static inline int bp2_key_less(const long *a, const long *b) {
-    for (int t = 0; t < 7; t++) if (a[t] != b[t]) return a[t] < b[t];
-    return 0;
+// Prefer a unique fit and less waste, then more contacts, earlier items and earlier positions.
+static inline void bp2_offer(Bp2Fit *best, Bp2Fit f) {
+    int pos = inc_better((Rank){f.b, f.y}, (Rank){best->b, best->y}, f.x < best->x);
+    int item = inc_better((Rank){-f.fn, f.i}, (Rank){-best->fn, best->i}, pos);
+    if (best->b < 0 || inc_better(f.fit, best->fit, item)) *best = f;
 }
 
 // the skyline decode of seq[0 .. k) into B->K bins, its first ff items by the first fitness; the cost of the items left
@@ -294,8 +300,8 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
         int wmin = W + 1, hmin = H + 1;
         for (int i = 0; i < k; i++) if (!done[i] && i != t) { wmin = bp2_imin(wmin, SW[i]); hmin = bp2_imin(hmin, SH[i]); }
         work += k;
-        int wa = bp2_imin(wmin, SW[t]), have = 0, e1 = 0, bb = -1, bx = 0, by = 0;
-        long best[7];
+        int wa = bp2_imin(wmin, SW[t]), e1 = 0;
+        Bp2Fit best = {.b = -1};
         for (int b = 0; b < K; b++) {
             Bp2Sky *S = &B->sk[b];
             if (S->empty && e1) continue;
@@ -315,15 +321,12 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
                 int other = 0;
                 for (int i = 0; i < k && !other; i++) other = !done[i] && i != t && SW[i] <= wm && SH[i] <= hm;
                 work += k;
-                long key[7] = {other, waste, -fn, b, y, x, 0};
-                if (!have || bp2_key_less(key, best)) { memcpy(best, key, sizeof best); have = 1; bb = b; bx = x; by = y; }
+                bp2_offer(&best, (Bp2Fit){{other, waste}, fn, t, b, y, x});
             }
         }
         done[t] = 1;
-        if (have) {
-            bp2_sky_put(&B->sk[bb], B->seg2, bx, by, SW[t], SH[t]); B->sk[bb].empty = 0;
-            if (out) { out[4 * seq[t]] = bb; out[4 * seq[t] + 1] = bx; out[4 * seq[t] + 2] = by; out[4 * seq[t] + 3] = 0; }
-        } else c += B->wt[seq[t]] * B->area[seq[t]];
+        if (best.b >= 0) bp2_sky_put(B, best, seq, out);
+        else c += B->wt[seq[t]] * B->area[seq[t]];
     }
     // the rest: the best pair of a remaining item and a position, until none fits; a bin's lists kept until it takes an
     // item or the remaining minima change (an item placed leaves every list)
@@ -340,8 +343,8 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
             for (int b = 0; b < K; b++) B->sk[b].valid = 0;
             cw[0] = w1; cw[1] = w2; cw[2] = iw1; cw[3] = h1; cw[4] = h2; cw[5] = ih1;
         }
-        long best[7];
-        int have = 0, bb = -1, bx = 0, by = 0, bi = -1, e1 = 0;
+        Bp2Fit best = {.b = -1};
+        int e1 = 0;
         for (int b = 0; b < K; b++) {
             Bp2Sky *S = &B->sk[b];
             if (S->empty && e1) continue;
@@ -384,7 +387,7 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
                 for (int r = 0; r < S->nd; r++) mb[S->d[r]] = S->stamp;
             }
             if (!S->bval) {   // the bin's best pair, kept until its lists change or an item they hold is placed
-                S->bval = 1; S->bhave = 0;
+                S->bval = 1; S->best = (Bp2Fit){.b = -1};
                 for (int q = 0; q < S->np; q++) {
                     const Bp2Pos *p = &S->p[q];
                     const Bp2Cand *cc = S->c + p->c0;
@@ -395,28 +398,21 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
                     if (p->side == 1) for (int r = 0; r < p->nd; r++) live += !done[S->d[p->d0 + r]];
                     for (int r = 0; r < p->nc; r++) {
                         if (done[cc[r].i]) continue;
-                        long key[7] = {live == 1 ? 0 : 1, cc[r].waste, -cc[r].fn, cc[r].i, b, cc[r].y, cc[r].x};
-                        if (!S->bhave || bp2_key_less(key, S->bk)) {
-                            memcpy(S->bk, key, sizeof key); S->bhave = 1; S->bx = cc[r].x; S->by = cc[r].y; S->bi = cc[r].i;
-                        }
+                        bp2_offer(&S->best, (Bp2Fit){{live > 1, cc[r].waste}, cc[r].fn, cc[r].i, b, cc[r].y, cc[r].x});
                     }
                 }
             }
             work++;
-            if (S->bhave && (!have || bp2_key_less(S->bk, best))) {
-                memcpy(best, S->bk, sizeof best); have = 1; bb = b; bx = S->bx; by = S->by; bi = S->bi;
-            }
+            if (S->best.b >= 0) bp2_offer(&best, S->best);
         }
-        if (!have) break;
-        bp2_sky_put(&B->sk[bb], B->seg2, bx, by, SW[bi], SH[bi]); B->sk[bb].empty = 0;
-        B->sk[bb].valid = 0;
-        done[bi] = 1; left--;
+        if (best.b < 0) break;
+        bp2_sky_put(B, best, seq, out);
+        done[best.i] = 1; left--;
         for (int b = 0; b < K; b++) {   // bins whose lists hold the item placed: their best pairs read again
             Bp2Sky *S = &B->sk[b];
-            if (S->valid && S->bval && B->mem[(long)b * k + bi] == S->stamp) S->bval = 0;
+            if (S->valid && S->bval && B->mem[(long)b * k + best.i] == S->stamp) S->bval = 0;
         }
         work += K;
-        if (out) { out[4 * seq[bi]] = bb; out[4 * seq[bi] + 1] = bx; out[4 * seq[bi] + 2] = by; out[4 * seq[bi] + 3] = 0; }
     }
     for (int i = ff; i < k; i++) if (!done[i]) c += B->wt[seq[i]] * B->area[seq[i]];
     // The number of candidate pairs varies even for two orders of the same
@@ -483,7 +479,13 @@ static int bp2_brief(Bp2 *B) {
     return B->K > 2 && !B->shot && B->P.n > 16 * B->K && B->nforce < 9;
 }
 
-// GDA's TabuPack (imported; for nb <= 2 bins: no force inside): the items U[0 .. m) by decreasing area
+// Stable priorities. Both measures are at most the bin area, below 2^31.
+static void bp2_order(Bp2 *B, int *a, int n, int longest) {
+    for (int i = 0; i < n; i++) B->priority[i] = -(longest ? bp2_imax(B->iw[a[i]], B->ih[a[i]]) : B->area[a[i]]);
+    ruin_rank(a, B->priority, n, n, 1);
+}
+
+// GDA's TabuPack on the shared swap walk (for nb <= 2 bins): the items U[0 .. m) by decreasing area
 // (stable) decoded into nb fresh bins with each first-fitness share 0, m / 2, m in turn; from each, `iter` steps of
 // its tabu search: of up to 10 drawn swaps of two items of different sizes (200 draws at most) not tabu, the best
 // decode taken, its pair tabu for 3 m steps. The least cost (weight times area left out) found goes to out (per
@@ -494,39 +496,37 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
     int brief = bp2_brief(B);
     long best = -1;
     B->K = nb;
-    for (int a = 1; a < m; a++) {   // insertion sort: decreasing area, stable
-        int x = U[a], b = a;
-        while (b > 0 && B->area[U[b - 1]] < B->area[x]) { U[b] = U[b - 1]; b--; }
-        U[b] = x;
-    }
+    bp2_order(B, U, m, 0);
     for (int r = 0; r < (brief ? 1 : 3) && best != 0 && !P->late; r++) {
         int ff = r == 0 ? 0 : r == 1 ? m / 2 : m;
         memcpy(seq, U, sizeof(int) * m);
         long c = bp2_sky(B, seq, m, ff, B->fq);
         if (best < 0 || c < best) { best = c; for (int q = 0; q < m; q++) memcpy(out + 4 * seq[q], B->fq + 4 * seq[q], 4 * sizeof(int)); }
-        B->ntl = 0;
-        for (int it = 1; it <= iter && best != 0 && m >= 2; it++) {
-            int made = 0, ba = -1, bb = -1;
-            long bc = -1;
+        // Store only committed unordered pairs in the permutation scratch (iter <= m).
+        TabuWalk walk = {.stamp = B->used};
+        while (walk.step < iter && best != 0 && m >= 2) {
+            TabuMove move = TABU_EMPTY;
+            int made = 0;
             for (int tries = 0; made < (brief ? 2 : 10) && tries < 200; tries++) {
                 int a = rng_below(&P->rng, m), b = rng_below(&P->rng, m);
                 if (a == b) continue;
                 int ia = seq[a], ib = seq[b];
                 if (B->iw[ia] == B->iw[ib] && B->ih[ia] == B->ih[ib]) continue;
-                int lo = ia < ib ? ia : ib, hi = ia ^ ib ^ lo, tabu = 0;
-                for (int t = 0; t < B->ntl && !tabu; t++) tabu = B->tl[3 * t] == lo && B->tl[3 * t + 1] == hi && B->tl[3 * t + 2] > it;
-                if (tabu) continue;
+                int lo = bp2_imin(ia, ib), hi = bp2_imax(ia, ib), t = 0;
+                for (; t < walk.step; t++) if (P->pa[t] == lo && P->pb[t] == hi && tabu_active(&walk, t, 0)) break;
+                if (t < walk.step) continue;
                 made++;
                 memcpy(s2, seq, sizeof(int) * m); s2[a] = ib; s2[b] = ia;
                 long c2 = bp2_sky(B, s2, m, ff, B->fq);
                 if (c2 < best) { best = c2; for (int q = 0; q < m; q++) memcpy(out + 4 * s2[q], B->fq + 4 * s2[q], 4 * sizeof(int)); }
                 if (best == 0 || (m > 12 && bp2_late(B))) break;
-                if (bc < 0 || c2 < bc) { bc = c2; ba = a; bb = b; }
+                tabu_offer(&move, a, b, 0, (TabuPrice){.key = c2}, NULL, NULL);
             }
-            if (best == 0 || ba < 0 || P->late) break;
-            int t = seq[ba]; seq[ba] = seq[bb]; seq[bb] = t;
-            int lo = seq[ba] < seq[bb] ? seq[ba] : seq[bb], hi = seq[ba] ^ seq[bb] ^ lo;
-            B->tl[3 * B->ntl] = lo; B->tl[3 * B->ntl + 1] = hi; B->tl[3 * B->ntl + 2] = it + 3 * m; B->ntl++;
+            if (best == 0 || move.a < 0 || P->late) break;
+            P->pa[walk.step] = bp2_imin(seq[move.a], seq[move.b]);
+            P->pb[walk.step] = bp2_imax(seq[move.a], seq[move.b]);
+            walk = tabu_commit(walk, walk.step, -1, 3L * m, 0);
+            perm_block(seq, move.a, move.b, 0);
         }
     }
     B->K = K;
@@ -634,14 +634,8 @@ static int bp2_squeeze(Bp2 *B, int b1, int b2, int iter, long *c) {
 // Longest side first favours items that cannot fit between most neighbours.
 static long bp2_start_force(Bp2 *B, long c) {
     int n = B->P.n, *q = B->seq2;
-    for (int i = 0; i < n; i++) {
-        int a = B->P.best[i], j = i;
-        int length = bp2_imax(B->iw[a], B->ih[a]);
-        while (j && bp2_imax(B->iw[q[j - 1]], B->ih[q[j - 1]]) < length) {
-            q[j] = q[j - 1]; j--;
-        }
-        q[j] = a;
-    }
+    memcpy(q, B->P.best, sizeof(int) * n);
+    bp2_order(B, q, n, 1);
     // On a jump also try placing the larger half in order before matching pairs.
     int extra = B->shot != 0;
     for (int k = -extra; k <= extra && c && !bp2_late(B); k++) {
@@ -719,11 +713,12 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
     Perm *P = &B->P;
     perm_init(P, n, 1, seed);
     B->W = W; B->H = H; B->rot = rot; B->iw = w; B->ih = h; B->abin = (long)W * H; B->ffr = ffr;
-    B->used = malloc(sizeof(long) * n);
+    B->used = malloc(sizeof(*B->used) * n);
     B->area = malloc(sizeof(long) * n); B->wt = malloc(sizeof(long) * n); B->seq2 = malloc(sizeof(int) * n);
     B->pl = malloc(sizeof(int) * 4 * n); B->miss = malloc(sizeof(long) * n); B->tq = malloc(sizeof(int) * n);
     B->nf = malloc(sizeof(int) * n); B->fr = calloc(n, sizeof(Bp2Rect *)); B->fcp = calloc(n, sizeof(int));
     if (ffr >= 0) {
+        B->priority = malloc(sizeof(*B->priority) * n);
         B->sk = calloc(n, sizeof(Bp2Sky)); B->sw = malloc(sizeof(int) * n); B->sh = malloc(sizeof(int) * n);
         B->done = malloc(n); B->seg2 = malloc(sizeof(Bp2Seg) * (2 * n + 4));
     }
@@ -731,11 +726,7 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
     for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; P->ord[i] = i; }
     P->T = Tp * mean / n;
     if (shuffle) rng_shuffle(&P->rng, P->ord, n);
-    else if (ffr >= 0) for (int a = 1; a < n; a++) {   // insertion sort: decreasing area, stable
-        int x = P->ord[a], b = a;
-        while (b > 0 && B->area[P->ord[b - 1]] < B->area[x]) { P->ord[b] = P->ord[b - 1]; b--; }
-        P->ord[b] = x;
-    }
+    else if (ffr >= 0) bp2_order(B, P->ord, n, 0);
     else for (int a = 1; a < n; a++) {   // insertion sort: decreasing height, then width, stable
         int x = P->ord[a], b = a;
         while (b > 0 && (h[P->ord[b - 1]] < h[x] || (h[P->ord[b - 1]] == h[x] && w[P->ord[b - 1]] < w[x]))) { P->ord[b] = P->ord[b - 1]; b--; }
@@ -753,7 +744,7 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
         else B->K = k;
     }
     B->solpl = malloc(sizeof(int) * 4 * n); B->fp = malloc(sizeof(int) * 4 * n); B->fq = malloc(sizeof(int) * 4 * n);
-    B->uq = malloc(sizeof(int) * n); B->tl = malloc(sizeof(int) * 3 * n); B->iter = 1; B->sqnew = 1;
+    B->uq = malloc(sizeof(int) * n); B->iter = 1; B->sqnew = 1;
     bp2_decode(B, P->ord, n, B->pl);
     B->goal = (Decision){INFINITY, lb, 1, malloc(sizeof(int) * n), P->best, n};
     int k = bp2_store(B, B->pl, B->K);   // both decoders use the first empty bin
@@ -772,7 +763,7 @@ void pfa_bp2_free(void *h) {
     for (int b = 0; b < B->P.n; b++) free(B->fr[b]);
     perm_release(&B->P);
     free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->goal.saved); free(B->pl); free(B->miss); free(B->tq); free(B->nf);
-    free(B->fr); free(B->fcp); free(B->solpl); free(B->fp); free(B->fq); free(B->uq); free(B->tl);
+    free(B->fr); free(B->fcp); free(B->solpl); free(B->fp); free(B->fq); free(B->uq); free(B->priority);
     if (B->sk) {
         for (int b = 0; b < B->P.n; b++) { free(B->sk[b].s); free(B->sk[b].p); free(B->sk[b].c); free(B->sk[b].d); }
         free(B->sk); free(B->sw); free(B->sh); free(B->done); free(B->seg2); free(B->mem);
