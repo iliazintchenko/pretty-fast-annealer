@@ -4,22 +4,13 @@
 // when it misses k members and meets every saturated one (out: a member it misses, drawn) or misses one saturated
 // member and at most k members in all (out: that member). Every such vertex is a neighbour of one of any k + 1 members,
 // so both sets are read from the neighbours of S's k + 1 members of least degree (all vertices, drawn, while |S| <= k).
-// The walk is Nukplex's (Sun et al., IJCAI 2024), an import: a step adds the allowed addable vertex of most neighbours
-// in S; else swaps in the allowed swappable vertex of most momentum (a draw of KP_SECOND in 10 takes the second
-// level); else drops a drawn member. Configuration checking (an import): a vertex's deposit counts the neighbours
-// added since it last moved, and it is allowed when its deposit reaches its threshold (an add also when it moved more
-// than KP_TENURE steps ago, or when it would beat the best); the threshold rises by one at each add and at 3 is reset
-// to 1 if the vertex has moved more often than KP_BMS_HI of KP_BMS drawn vertices, else to 0. Every KP_CYCLE steps the
-// walk restarts: each vertex's momentum gains its neighbours in the cycle's best set, deposits and thresholds return
-// to 1, and a greedy k-plex is grown from the least moved of KP_DRAWS drawn vertices, each time adding the least moved
-// addable neighbour of the start (drawn among the live vertices). Each new best peels the walk's graph to the
-// (best + 1 - k)-core: a peeled vertex lies in no larger k-plex and is no longer a candidate (kdc()'s peel; Nukplex
-// reduces its graph at each restart). On a graph of at least half density held as bits (the dense form) every vertex's
-// misses and saturated misses are kept, updated over the complement at each move, with the addable and
-// swappable vertices as lists: a move costs the complements of the vertices it touches, not their neighbourhoods.
-// There the add takes the allowed vertex that entered the add list last (Nukplex's add, an import: its score
-// comparison picks the last allowed vertex of its list, most often the one the last move freed), and after k x best
-// adds and swaps with no drop and no new best Nukplex's perturbation (an import) drops saturated members and re-adds.
+// The tabu walk uses Nukplex's prices and configuration checking (Sun et al., IJCAI 2024, import).
+// Add by most neighbours in S or, on dense graphs, latest entry into the add list. Failing that, swap by
+// momentum (KP_SECOND chances in ten of taking the second distinct level), else drop a random member.
+// A vertex earns a deposit for each neighbouring add. A deposit below threshold bans a swap, and also
+// bans an add through KP_TENURE steps unless it would set a new record. Every KP_CYCLE steps a restart
+// credits each vertex's momentum with its neighbours in the cycle's best set. Each record triggers peeling.
+// On dense graphs a streak of more than k x best adds and swaps without a record triggers ruin and repair.
 // Reductions (pfa_kp_reduce): greedy k-plexes grown from the vertices of highest core
 // number give a size L; a vertex of degree below L + 1 - k lies in no larger k-plex and is peeled, iteratively (the
 // (L + 1 - k)-core). Past end (process CPU seconds; 0: none) no further start begins. A slice makes no step past the
@@ -46,7 +37,7 @@ typedef struct {
     uint16_t *non;   // dense form: non-neighbours in vertex order, where the lists fit
     int *S, *pos, *cnt, *addl, *swl, *swo, *best, *sat, *cand, nbest;
     int *freq, *dep, *thr, *lb, nlb, built;   // moves, deposits, thresholds; the cycle's best set
-    int64_t *ts, *mom, cyc;   // the step each vertex last moved; momentum; the cycle's first step
+    int64_t *ts, *mom, cyc;   // last banned add step, momentum, cycle's first step
     int dense, maxcd, *miss, *satm, *cls, *p1, *p2;   // the dense form: members missed, saturated members missed, class
     uint64_t *inb, *satb; int64_t depa, *nadd, *dofs;   // members and saturated members as bits; deposits by counts
     int *live, *adeg, nlive, dmin;   // the walk's live vertices, live degrees (-1: peeled), their least
@@ -99,7 +90,6 @@ static inline int kp_nonoff(KPlex *R, int u) { return u * (R->V - 1) - (int)R->o
 
 static inline int64_t kp_depv(KPlex *R, int v) { return R->dense ? R->depa - R->nadd[v] - R->dofs[v] : R->dep[v]; }
 static inline void kp_depset(KPlex *R, int v, int64_t x) { if (R->dense) R->dofs[v] = R->depa - R->nadd[v] - x; else R->dep[v] = (int)x; }
-static inline int kp_cnt(KPlex *R, int v) { return R->dense ? R->nc - R->miss[v] : R->cnt[v]; }
 static inline int64_t kp_mcost(KPlex *R, int v) { return R->dense ? (int64_t)(R->k + 2) * (R->words + R->maxcd) : R->off[v + 1] - R->off[v]; }
 
 static void kp_list(KPlex *R, int w, int c) {   // w into list c (-1: none)
@@ -149,18 +139,30 @@ static void kp_dense_drop(KPlex *R, int v) {
     kp_reclass(R, v);
 }
 
-// the member a swappable v leaves out (dense form): the saturated member it misses, else a drawn member it misses
-static int kp_dense_out(KPlex *R, int v) {
-    int u = -1, nm = 0;
+// A swap removes the saturated member v misses, else draws a member it misses.
+// Ruin (v = -1) draws from all saturated members in set order.
+static int kp_out(KPlex *R, int v, int slot) {
+    TabuMove out = {.a = -1};   // tied from the first candidate, including its draw
+    if (v < 0 || !R->dense) {
+        if (v >= 0 && R->swo[slot] >= 0) return R->swo[slot];
+        if (!kp_fits(R, (int64_t)R->nc * (R->bits ? 1 : 9))) return -1;
+        for (int i = 0; i < R->nc; i++) {
+            int u = R->S[i];
+            if (v < 0 ? R->miss[u] == R->k - 1 : !kp_adj(R, u, v))
+                tabu_rank(&out, NULL, u, -1, (TabuPrice){0}, &R->rng);
+        }
+        R->work += R->nc;
+        return out.a;
+    }
     for (int64_t i = 0; i < R->words; i++) {
         uint64_t x = ~R->bits[(int64_t)v * R->words + i] & R->inb[i];
         if (R->satm[v] > 0) x &= R->satb[i];
         while (x) { int w = (int)(i * 64 + __builtin_ctzll(x)); x &= x - 1;
             if (R->satm[v] > 0) { R->work += i + 1; return w; }
-            if (split_next(&R->rng) % (uint64_t)++nm == 0) u = w; }
+            tabu_rank(&out, NULL, w, -1, (TabuPrice){0}, &R->rng); }
     }
-    R->work += R->words + nm;
-    return u;
+    R->work += R->words + out.ties;
+    return out.a;
 }
 
 // v enters S; with `deposit`, each neighbour's deposit grows by one
@@ -196,6 +198,11 @@ static inline int kp_candidate(KPlex *R, int n, int v) {
         R->mark[v] = R->stamp;
     }
     return n;
+}
+
+static inline int kp_draw(KPlex *R) {
+    int j = (int)(split_next(&R->rng) % (uint64_t)(R->nlive ? R->nlive : R->V));
+    return R->nlive ? R->live[j] : j;
 }
 
 // v outside S: 0 addable, 1 swappable (*out: the saturated member it misses, or -1: any member it misses), -1 neither
@@ -245,13 +252,7 @@ static void kp_sets(KPlex *R, int kk) {
         for (int64_t q = R->off[c]; q < R->off[c + 1]; q++) nca = kp_candidate(R, nca, R->adj[q]);
         R->work += kp_deg(R, c);
     }
-    if (R->nc < kk) {
-        int live = R->live && R->nlive > 0;
-        for (int d = 0; d < KP_SAMPLE; d++) {
-            int v = (int)(split_next(&R->rng) % (uint64_t)(live ? R->nlive : R->V));
-            nca = kp_candidate(R, nca, live ? R->live[v] : v);
-        }
-    }
+    if (R->nc < kk) for (int d = 0; d < KP_SAMPLE; d++) nca = kp_candidate(R, nca, kp_draw(R));
     for (int i = 0; i < nca; i++) {
         int v = R->cand[i], o = -1, c = kp_class(R, v, &o);
         if (R->capped) return;
@@ -295,20 +296,30 @@ static void kp_threshold(KPlex *R, int v) {
     R->thr[v] = c > KP_BMS_HI;
 }
 
-// Nukplex's perturbation (an import; the dense form): saturated members dropped, drawn, until none is left, then
-// addable vertices added, drawn by a fair coin from the dropped ones or the others while both are addable; stops where
-// the walk is capped
-static void kp_shake(KPlex *R, int64_t st) {
+// A swap earns no deposit. Perturbations count as one step and record only after repair.
+static int kp_move(KPlex *R, int u, int v, int shake) {
+    if (!kp_fits(R, (u < 0 ? KP_BMS : kp_mcost(R, u)) + (v < 0 ? 0 : kp_mcost(R, v)))) return 0;
+    if (u >= 0) { kp_drop(R, u); kp_depset(R, u, 0); }
+    if (v >= 0) {
+        kp_add(R, v, u < 0);
+        if (u < 0) { kp_depset(R, v, 0); kp_threshold(R, v); }
+        if (!shake) { R->freq[v]++; if (u >= 0) R->freq[u]++; R->calm++; kp_record(R); }
+    } else R->calm = 0;
+    tabu_commit((TabuWalk){R->ts, R->step}, u < 0 ? v : u, u < 0 ? -1 : v, KP_TENURE, KP_TENURE);
+    return 1;
+}
+
+static int kp_take(void *p, int x, int y) {
+    KPlex *R = p;
+    int u = kp_out(R, -1, -1);
+    return u >= 0 && kp_move(R, u, -1, 1) ? u : RUIN_STOP;
+}
+
+// Nukplex perturbation. Ruin saturated members, repair from dropped and other addable vertices with equal probability.
+static void kp_shake(KPlex *R) {
     R->calm = 0; R->stamp++;
-    for (;;) {
-        if (!kp_fits(R, R->nc)) return;
-        int n = 0, u = -1;
-        for (int i = 0; i < R->nc; i++) if (R->miss[R->S[i]] == R->k - 1 && split_next(&R->rng) % (uint64_t)++n == 0) u = R->S[i];
-        R->work += R->nc;
-        if (u < 0) break;
-        if (!kp_fits(R, kp_mcost(R, u))) return;
-        kp_drop(R, u); kp_depset(R, u, 0); R->ts[u] = st; R->mark[u] = R->stamp;
-    }
+    Ruin b = ruin_draw((Ruin){R->cand}, R->nc + 1, 0, 0, &R->rng, R, kp_take);
+    for (int i = 0; i < b.n; i++) R->mark[b.item[i]] = R->stamp;
     for (;;) {
         if (!kp_fits(R, 2 * (int64_t)R->na)) return;
         int n[2] = {0, 0}, v = -1;
@@ -318,8 +329,7 @@ static void kp_shake(KPlex *R, int64_t st) {
         int side = (int)(split_next(&R->rng) & 1), r = (int)(split_next(&R->rng) % (uint64_t)n[side]);
         for (int i = 0; v < 0; i++) if ((R->mark[R->addl[i]] == R->stamp) == side && r-- == 0) v = R->addl[i];
         R->work += R->na;
-        if (!kp_fits(R, kp_mcost(R, v) + KP_BMS)) return;
-        kp_add(R, v, 1); kp_depset(R, v, 0); kp_threshold(R, v); R->ts[v] = st;
+        if (!kp_move(R, -1, v, 1)) return;
     }
     kp_record(R);
 }
@@ -338,31 +348,27 @@ static void kp_restart(KPlex *R) {
     }
     while (R->nc > 0) { if (!kp_fits(R, kp_mcost(R, R->S[R->nc - 1]))) return; kp_drop(R, R->S[R->nc - 1]); }
     if (!kp_fits(R, 3 * (int64_t)R->V)) return;
-    for (int v = 0; v < R->V; v++) { kp_depset(R, v, 1); R->thr[v] = 1; R->ts[v] = R->step; }
+    for (int v = 0; v < R->V; v++) { kp_depset(R, v, 1); R->thr[v] = 1; R->ts[v] = R->step + KP_TENURE; }
     R->work += 3 * (uint64_t)R->V;
     R->cyc = R->step; R->calm = 0;
-    int s = -1, lf = 0, nt = 0;
+    TabuMove add = TABU_EMPTY;
     for (int d = 0; d < KP_DRAWS; d++) {
-        int v = R->nlive > 0 ? R->live[split_next(&R->rng) % (uint64_t)R->nlive] : (int)(split_next(&R->rng) % (uint64_t)R->V);
-        if (s < 0 || R->freq[v] < lf) { s = v; lf = R->freq[v]; nt = 1; }
-        else if (R->freq[v] == lf && split_next(&R->rng) % (uint64_t)++nt == 0) s = v;
+        int v = kp_draw(R);
+        tabu_rank(&add, NULL, v, -1, (TabuPrice){R->freq[v]}, &R->rng);
     }
-    if (!kp_fits(R, kp_mcost(R, s))) return;
-    kp_add(R, s, 1); kp_depset(R, s, 0); R->thr[s] = (R->thr[s] + 1) % 3;
-    for (;;) {
+    int s = add.a;
+    while (add.a >= 0) {
+        int v = add.a;
+        if (!kp_fits(R, kp_mcost(R, v))) return;
+        kp_add(R, v, 1); kp_depset(R, v, 0); R->thr[v] = (R->thr[v] + 1) % 3;
         if (!R->dense) kp_sets(R, R->k + 1);
-        if (R->capped || !kp_fits(R, (int64_t)R->na * (R->bits ? 2 : 10))) return;
-        int pick = -1; nt = 0;
+        if (!kp_fits(R, (int64_t)R->na * (R->bits ? 2 : 10))) return;
+        add = TABU_EMPTY;
         for (int i = 0; i < R->na; i++) {
-            int v = R->addl[i];
-            if (!kp_adj(R, s, v)) continue;
-            if (pick < 0 || R->freq[v] < lf) { pick = v; lf = R->freq[v]; nt = 1; }
-            else if (R->freq[v] == lf && split_next(&R->rng) % (uint64_t)++nt == 0) pick = v;
+            int w = R->addl[i];
+            if (kp_adj(R, s, w)) tabu_rank(&add, NULL, w, -1, (TabuPrice){R->freq[w]}, &R->rng);
         }
         R->work += 2 * (uint64_t)R->na;
-        if (pick < 0) break;
-        if (!kp_fits(R, kp_mcost(R, pick))) return;
-        kp_add(R, pick, 1); kp_depset(R, pick, 0); R->thr[pick] = (R->thr[pick] + 1) % 3;
     }
     while (R->nc < R->k && R->nc < R->V) {
         int v = (int)(split_next(&R->rng) % (uint64_t)R->V);
@@ -445,57 +451,25 @@ int64_t pfa_kp_slice(void *p, uint64_t left) {
         if (R->step - R->cyc > KP_CYCLE) { kp_restart(R); if (R->capped) break; }
         if (!R->dense) kp_sets(R, R->k + 1);
         if (R->capped || !kp_fits(R, (int64_t)R->na + R->ns + R->words + R->nc)) break;   // the choice and a swap's out
-        int64_t st = (int64_t)R->step;
-        if (R->dense && R->calm > (int64_t)R->k * R->nbest) { kp_shake(R, st); continue; }
-        int pick = -1, pc = -1, nt = 0;
-        int64_t pe = -1;
-        for (int i = 0; i < R->na; i++) {   // an add: the allowed vertex of most neighbours in S, ties drawn; on the
-            int v = R->addl[i];             // dense form the allowed vertex last to enter the add list
-            if (!(kp_depv(R, v) >= R->thr[v] || st - R->ts[v] > KP_TENURE || R->nc + 1 > R->nbest)) continue;
-            if (R->dense) { if (R->ent[v] > pe) { pe = R->ent[v]; pick = v; } continue; }
-            int c = kp_cnt(R, v);
-            if (c > pc) { pick = v; pc = c; nt = 1; }
-            else if (c == pc && split_next(&R->rng) % (uint64_t)++nt == 0) pick = v;
-        }
-        R->work += R->na;
-        if (pick >= 0) {
-            if (!kp_fits(R, kp_mcost(R, pick) + KP_BMS)) break;
-            kp_add(R, pick, 1); kp_depset(R, pick, 0); kp_threshold(R, pick);
-            R->ts[pick] = st; R->freq[pick]++; R->calm++;
-            kp_record(R);
-            continue;
-        }
-        int64_t m1 = INT64_MIN, m2 = INT64_MIN;   // a swap: the allowed vertices of the two highest momenta
-        int c1 = 0, c2 = 0, i1 = -1, i2 = -1;
-        for (int i = 0; i < R->ns; i++) {
-            int v = R->swl[i];
-            if (kp_depv(R, v) < R->thr[v]) continue;
-            int64_t m = R->mom[v];
-            if (m > m1) { m2 = m1; c2 = c1; i2 = i1; m1 = m; c1 = 1; i1 = i; }
-            else if (m == m1) { if (split_next(&R->rng) % (uint64_t)++c1 == 0) i1 = i; }
-            else if (m > m2) { m2 = m; c2 = 1; i2 = i; }
-            else if (m == m2) { if (split_next(&R->rng) % (uint64_t)++c2 == 0) i2 = i; }
-        }
-        R->work += R->ns;
-        if (i1 >= 0) {
-            int j = (i2 >= 0 && split_next(&R->rng) % 10 < KP_SECOND) ? i2 : i1, v = R->swl[j], u = R->dense ? kp_dense_out(R, v) : R->swo[j];
-            if (u < 0) {   // a drawn member v misses
-                if (!kp_fits(R, (int64_t)R->nc * (R->bits ? 1 : 9))) break;
-                int nm = 0;
-                for (int i = 0; i < R->nc; i++) if (!kp_adj(R, R->S[i], v) && split_next(&R->rng) % (uint64_t)++nm == 0) u = R->S[i];
-                R->work += R->nc;
+        if (R->dense && R->calm > (int64_t)R->k * R->nbest) { kp_shake(R); continue; }
+        TabuWalk walk = {R->ts, R->step};
+        TabuMove move = TABU_EMPTY, second = TABU_EMPTY;
+        for (int swap = 0; swap <= 1 && move.a < 0; swap++) {
+            int n = swap ? R->ns : R->na;
+            for (int i = 0; i < n; i++) {
+                int v = swap ? R->swl[i] : R->addl[i];
+                int64_t score = swap ? R->mom[v] : R->dense ? R->ent[v] : R->cnt[v];
+                int ban = kp_depv(R, v) < R->thr[v] && (swap || tabu_active(&walk, v, 1));
+                TabuPrice p = {-score, 0, ban, !swap && R->nc + 1 > R->nbest};
+                tabu_rank(&move, swap ? &second : NULL, v, swap ? i : -1, p, &R->rng);
             }
-            if (!kp_fits(R, kp_mcost(R, u) + kp_mcost(R, v))) break;
-            kp_drop(R, u); kp_depset(R, u, 0); R->ts[u] = st; R->freq[u]++;
-            kp_add(R, v, 0); R->ts[v] = st; R->freq[v]++; R->calm++;
-            kp_record(R);
-            continue;
+            R->work += n;
         }
-        if (R->nc > 0) {   // a drop: a drawn member
-            int u = R->S[split_next(&R->rng) % (uint64_t)R->nc];
-            if (!kp_fits(R, kp_mcost(R, u))) break;
-            kp_drop(R, u); kp_depset(R, u, 0); R->ts[u] = st; R->calm = 0;
-        }
+        if (second.a >= 0 && split_next(&R->rng) % 10 < KP_SECOND) move = second;
+        if (move.a < 0 && !R->nc) continue;
+        int u = move.a < 0 ? R->S[split_next(&R->rng) % (uint64_t)R->nc] :
+                move.b < 0 ? -1 : kp_out(R, move.a, move.b);
+        if (!kp_move(R, u, move.a, 0)) break;
     }
     cap_close((long)(R->work - w0));
     return (int64_t)R->V - R->nbest;

@@ -37,3 +37,16 @@ static inline TabuWalk tabu_commit(TabuWalk w, long a, long b, long ta, long tb)
     if (b >= 0) w.stamp[b] = w.step + tb;
     return (TabuWalk){w.stamp, w.step + 1, a, b};
 }
+
+// Integral prices with SplitMix ties. An optional second distinct price keeps
+// its own reservoir, inheriting the entire first one when a new price wins.
+static int tabu_draw(void *rng, int a, int b, const TabuMove *m) {
+    return split_next(rng) % (uint64_t)m->ties == 0;
+}
+static inline void tabu_rank(TabuMove *m, TabuMove *second, int a, int b, TabuPrice p, uint64_t *rng) {
+    if (second && (!p.blocked || p.record)) {
+        if (p.key < m->best.key) *second = *m;
+        else if (p.key > m->best.key) m = second;
+    }
+    tabu_offer(m, a, b, 0, p, rng, tabu_draw);
+}
