@@ -1358,19 +1358,19 @@ static void mp_dives(MpS *s) {
 // weight e^-r) and a descent (ADD and SWAP in turn, first improvement in random order). Each iteration: an item added at
 // random to the local best (the hyperplane k + 1); the n_f densest selected items fixed (n_f = k_LB + (k - k_LB)(1 -
 // 1 / (0.008 n)), k_LB the most of the heaviest items that fit); a tabu search over swaps of the free items among points
-// of objective below the local best, least excess first, then lowest objective, the reverse elimination method's tabu
-// pairs, ended 300 moves past its last feasible point; again from each better local best; then s = min(3, t) of the
-// t = min(10, k - n_f) least dense selected items removed, banned for 1..s iterations, the construction and the descent
-// from there the next local best. Each new best is the run's best. The tabu search keeps a dense row of couplings per
+// of objective below the local best, least excess first, then lowest objective. Each infeasible swap must touch an
+// item unmoved since the last feasible improvement. Repeat from each better local best, then remove
+// s = min(3, t) of the t = min(10, k - n_f) least dense selected items, ban them for 1..s iterations and restart
+// the construction and descent. Each new best is the run's best. The tabu search keeps a dense row of couplings per
 // free selected item (a swap replaces one), so a swap is priced in O(1).
 typedef struct { unsigned char *x; double *g, f, W; size_t k; } HxS;   // a point, its field (cost plus couplings to the items at 1), objective, weight, size
 typedef struct { double d; size_t v; } HxK;
 struct MpHx {
-    size_t n, kLB, it, *ban, *l0, *l1, n0, n1, *RL, nrl, *rcs, *inr, *tp, ntp, cap1; double *wt, cap, *row, *buf;
-    HxS xp, xb, bk, y; unsigned char *fix, *tm; HxK *key;
+    size_t n, kLB, it, *ban, *l0, *l1, n0, n1, cap1; double *wt, cap, *row, *buf;
+    HxS xp, xb, bk, y; int64_t *stamp; HxK *key;
 };
 #define HX_RCL 20
-#define HX_RUN 300
+#define HX_RUN 150   // maximum swaps without a feasible improvement
 static void hx_new(MpHx *H, HxS *a) { a->x = calloc(H->n, 1); a->g = malloc(H->n * sizeof(double)); }
 static void hx_copy(MpS *s, HxS *d, const HxS *a) {
     memcpy(d->x, a->x, s->nv); memcpy(d->g, a->g, s->nv * sizeof(double)); d->f = a->f; d->W = a->W; d->k = a->k; s->work += s->nv;
@@ -1450,52 +1450,47 @@ static void hx_row(MpS *s, size_t slot, size_t v, double sc) {   // v's coupling
     for (size_t q = s->qb[v]; q < s->qb[v + 1]; q++) r[s->qc[q]] = sc * s->qv[q];
     s->work += s->qb[v + 1] - s->qb[v];
 }
-// the tabu search from xp over swaps of its free items (fix 0), below bk's objective; bk takes each feasible point below it
+// Search swaps of xp's free items (initial stamp 0) below bk's objective. Keep every feasible improvement.
 static void hx_tabu(MpS *s, HxS *a, HxS *bk) {
     MpHx *H = s->hx; size_t n = H->n; double fmin = bk->f;
     H->n0 = H->n1 = 0;
-    for (size_t v = 0; v < n; v++) { if (!a->x[v]) H->l0[H->n0++] = v; else if (!H->fix[v]) H->l1[H->n1++] = v; }
+    for (size_t v = 0; v < n; v++) { if (!a->x[v]) H->l0[H->n0++] = v; else if (!H->stamp[v]) H->l1[H->n1++] = v; }
     if (H->n1 > H->cap1) { H->cap1 = H->n1; H->row = realloc(H->row, H->n1 * n * sizeof(double)); }
     memset(H->row, 0, H->n1 * n * sizeof(double)); s->work += n + H->n1 * n;
     for (size_t r = 0; r < H->n1; r++) {
         if (!(r & 31) && mp_past(s)) return;
         hx_row(s, r, H->l1[r], 1.0);
     }
-    H->nrl = 0; H->ntp = 0;
-    while (!mp_late(s, 16)) {
-        double vmin = HUGE_VAL, fb = HUGE_VAL; size_t bi = SIZE_MAX, bj = SIZE_MAX;
+    TabuWalk walk = {H->stamp, 1};
+    int left = HX_RUN;
+    while (left && !mp_late(s, 16)) {
+        TabuMove move = TABU_EMPTY;
         for (size_t r = 0; r < H->n1; r++) {
             if (!(r & 31) && mp_past(s)) { s->work += r * H->n0; return; }
             size_t j = H->l1[r]; const double *rj = H->row + r * n; double base = a->f - a->g[j], wb = a->W - H->wt[j] - H->cap;
             for (size_t p = 0; p < H->n0; p++) {
                 size_t i = H->l0[p]; double fr = base + a->g[i] - rj[i];
                 if (fr >= fmin - MP_OPT) continue;
-                double v = wb + H->wt[i]; if (v < MP_FEAS) v = 0;
-                if (v > vmin || (v == vmin && fr >= fb)) continue;
-                if (H->tm[i] && H->tm[j]) { int t = 0; for (size_t k = 0; k < H->ntp && !t; k++) t = (H->tp[2 * k] == i && H->tp[2 * k + 1] == j) || (H->tp[2 * k] == j && H->tp[2 * k + 1] == i);
-                    if (t) continue; }
-                vmin = v; fb = fr; bi = p; bj = r;
+                double v = wb + H->wt[i]; int64_t key = 0;
+                if (v >= MP_FEAS) memcpy(&key, &v, sizeof key);   // positive binary64 bits preserve fractional excess order
+                int blocked = tabu_active(&walk, j, 0) && tabu_active(&walk, i, 0);
+                tabu_offer(&move, p, r, 0, (TabuPrice){key, fr, blocked, !key}, NULL, NULL);
             }
         }
         s->work += H->n0 * H->n1 + 1;
-        if (bi == SIZE_MAX) return;   // every swap tabu or not below the local best
+        if (move.a < 0) return;
+        size_t bi = move.a, bj = move.b;
         size_t i = H->l0[bi], j = H->l1[bj];
         hx_flip(s, a, j); hx_flip(s, a, i);
         H->l0[bi] = j; H->l1[bj] = i; hx_row(s, bj, j, 0.0); hx_row(s, bj, i, 1.0);
-        for (size_t k = 0; k < 2 * H->ntp; k++) H->tm[H->tp[k]] = 0;
-        H->ntp = 0;
-        if (vmin == 0) { H->nrl = 0; fmin = a->f; hx_copy(s, bk, a); continue; }
-        H->RL[H->nrl++] = i; H->RL[H->nrl++] = j;
-        size_t nr = 0;   // the reverse elimination method: the residual cancellation sequence back along the running list
-        for (size_t t = H->nrl; t-- > 0;) {
-            size_t u = H->RL[t];
-            if (H->inr[u] != SIZE_MAX) { size_t p = H->inr[u], last = H->rcs[--nr]; H->rcs[p] = last; H->inr[last] = p; H->inr[u] = SIZE_MAX; }
-            else { H->inr[u] = nr; H->rcs[nr++] = u; }
-            if (nr == 2) { H->tp[2 * H->ntp] = H->rcs[0]; H->tp[2 * H->ntp + 1] = H->rcs[1]; H->ntp++; H->tm[H->rcs[0]] = H->tm[H->rcs[1]] = 1; }
+        if (move.best.record) {
+            fmin = a->f; hx_copy(s, bk, a);
+            walk.step += left; left = HX_RUN;   // all stamps expire at the same step
+        } else {
+            walk = tabu_commit(walk, i, j, left, left);
+            // Limit failed swaps to one per free position so small hyperplanes get more starts.
+            if (HX_RUN - --left >= H->n1) return;
         }
-        for (size_t k = 0; k < nr; k++) H->inr[H->rcs[k]] = SIZE_MAX;
-        s->work += H->nrl;
-        if (H->nrl >= HX_RUN) return;
     }
 }
 static int hx_best(MpS *s, const HxS *a) {   // a feasible point as the run's best when below it; 0 once the stop is reached
@@ -1564,14 +1559,13 @@ static void hx_build(MpS *s) {
     free(ws);
     hx_new(H, &H->xp); hx_new(H, &H->xb); hx_new(H, &H->bk); hx_new(H, &H->y);
     H->ban = calloc(n, sizeof(size_t)); H->l0 = malloc(n * sizeof(size_t)); H->l1 = malloc(n * sizeof(size_t));
-    H->RL = malloc((HX_RUN + 2) * sizeof(size_t)); H->rcs = malloc((HX_RUN + 2) * sizeof(size_t)); H->tp = malloc((HX_RUN + 2) * sizeof(size_t));
-    H->inr = malloc(n * sizeof(size_t)); for (size_t v = 0; v < n; v++) H->inr[v] = SIZE_MAX;
-    H->buf = calloc(n, sizeof(double)); H->fix = calloc(n, 1); H->tm = calloc(n, 1); H->key = malloc(n * sizeof(HxK));
+    H->stamp = malloc(n * sizeof(*H->stamp));
+    H->buf = calloc(n, sizeof(double)); H->key = malloc(n * sizeof(HxK));
 }
 static void hx_free(MpS *s) {
     MpHx *H = s->hx; if (!H) return;
     HxS *p[] = {&H->xp, &H->xb, &H->bk, &H->y}; for (int i = 0; i < 4; i++) { free(p[i]->x); free(p[i]->g); }
-    void *q[] = {H->wt, H->ban, H->l0, H->l1, H->RL, H->rcs, H->tp, H->inr, H->buf, H->fix, H->tm, H->key, H->row};
+    void *q[] = {H->wt, H->ban, H->l0, H->l1, H->stamp, H->buf, H->key, H->row};
     for (size_t i = 0; i < sizeof q / sizeof *q; i++) free(q[i]);
     free(H);
 }
@@ -1585,7 +1579,8 @@ static int hx_iterate(MpS *s) {   // one iteration (cut at the deadline); 0 once
     MpHx *H = s->hx;
     for (;;) {
         size_t m = hx_sorted(s, &H->xp), nf = hx_nfix(H, m);
-        memset(H->fix, 0, H->n); for (size_t r = 0; r < nf; r++) H->fix[H->key[r].v] = 1;
+        memset(H->stamp, 0, H->n * sizeof(*H->stamp));
+        for (size_t r = 0; r < nf; r++) H->stamp[H->key[r].v] = INT64_MAX;
         s->work += H->n;
         hx_copy(s, &H->bk, &H->xb);
         hx_tabu(s, &H->xp, &H->bk);
