@@ -68,7 +68,6 @@ static void pc_rebuild(void *h, double target) {
     for (int j = 0; j < m; j++) memcpy(S->rcol + S->roff[j], P->ordU + (long)j * n, (S->roff[j + 1] - S->roff[j]) * sizeof(int));
     for (int i = 0; i < n; i++) memcpy(S->crow + S->coff[i], P->ordF + (long)i * m, (S->coff[i + 1] - S->coff[i]) * sizeof(int));
     S->work += (uint64_t)(m + n) * lg * MEM_LINE + (uint64_t)nnz * (4 * MEM_SEQ);
-    for (int j = 0; j < m; j++) S->w[j] = SCS_W0;
     scs_rescore(S);
 }
 

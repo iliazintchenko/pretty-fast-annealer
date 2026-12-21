@@ -165,7 +165,7 @@ static inline void scs_change(Scs *S, int j, int remove) {
 static void scs_add(Scs *S, int j) { scs_change(S, j, 0); }
 static void scs_remove(Scs *S, int j) { scs_change(S, j, 1); }
 
-// cnt, csum, the uncovered list, every score and the heap from inc.
+// Start a fresh cover walk from inc, including after a radius change. Reset weights as we price each row.
 static void scs_rescore(Scs *S) {
     WORK_ADD(S, (uint64_t)S->m * (MEM_SEQ8 + 3 * MEM_SEQ) + (uint64_t)S->roff[S->m] * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)S->n * MEM_SEQ8);
     for (int j = 0; j < S->n; j++) S->sc[j] = 0;
@@ -173,6 +173,7 @@ static void scs_rescore(Scs *S) {
     for (int i = 0; i < S->m; i++) {
         int c = 0; int64_t s = 0;
         for (long q = S->roff[i]; q < S->roff[i + 1]; q++) { int k = S->rcol[q]; if (S->inc[k]) { c++; s += k; } }
+        S->w[i] = SCS_W0;
         S->cnt[i] = c; S->csum[i] = s; S->upos[i] = -1;
         if (c == 0) { scs_uncover(S, i); for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += S->w[i]; }
         else if (c == 1) S->sc[s] -= S->w[i];
@@ -402,7 +403,6 @@ static void scs_workspace(Scs *S, int maxrow, uint64_t seed) {
     S->csum = calloc(m, sizeof(int64_t));
     S->sc = calloc(n, sizeof(int64_t));
     S->w = malloc((m ? m : 1) * sizeof(int64_t));
-    for (int i = 0; i < m; i++) S->w[i] = SCS_W0;
     S->walk = (TabuWalk){calloc(n, sizeof(int64_t)), 0, -1, -1};
     S->heap = malloc(n * sizeof(int)); S->hpos = malloc(n * sizeof(int));
     S->rmark = calloc(n ? n : 1, sizeof(long)); S->ramt = calloc(n ? n : 1, sizeof(int64_t)); S->rlist = malloc((n ? n : 1) * sizeof(int));
