@@ -95,6 +95,13 @@ static inline int64_t kd_rate(KDC *R, int u) { return R->pos[u] >= 0 ? (R->off[u
 static inline int64_t kd_sc(KDC *R, int u) { return R->acc[u] + kd_rate(R, u) * (int64_t)(R->step - R->at[u]); }
 static inline void kd_moved(KDC *R, int v) { R->acc[v] = 0; R->at[v] = R->step; }
 
+// Keep the first draw unless wide. Then prefer a higher subscore entering, a lower one leaving.
+static int kd_tie(void *ctx, int v, int u, const TabuMove *pick) {
+    KDC *R = ctx;
+    if (!R->wide) return 0;
+    return R->pos[v] < 0 ? kd_sc(R, v) > kd_sc(R, pick->a) : kd_sc(R, v) < kd_sc(R, pick->a);
+}
+
 static void kd_add(KDC *R, int v) {
     R->miss += R->nc - R->cnt[v];
     if (R->wide) for (int64_t q = R->off[v]; q < R->off[v + 1]; q++) { int u = R->adj[q]; R->acc[u] = kd_sc(R, u); R->at[u] = R->step; R->cnt[u]++; }
@@ -203,6 +210,13 @@ static void kd_record(KDC *R) {
     }
 }
 
+static void kd_swap(KDC *R, TabuWalk walk, int u, int v, int64_t tt) {
+    if (!kd_fits(R, kd_deg(R, u) + kd_deg(R, v))) return;
+    kd_drop(R, u); kd_add(R, v);
+    tabu_commit(walk, u, v, tt, KD_TABU);
+    kd_record(R);
+}
+
 // the walk's best since its last restart joins the pool (in place of its smallest, when not smaller); where the budget
 // grows but allows no miss one above the best, the walk turns wide from here on; then a fresh
 // start, every other one from the members the best shares with a drawn pool set (OBMA's backbone crossover, an import;
@@ -230,25 +244,23 @@ static void kd_restart(KDC *R) {
                 kd_add(R, v); } }
         if (R->nc > 0) { R->last = R->step; return; }
     }
-    if (R->wide && R->nlive > 0) {   // NuQClq's start (an import): the least moved live vertex, then while the budget holds
-        int nl = R->nlive, o = (int)(split_next(&R->rng) % (uint64_t)nl), v = -1;   // the least moved next to S, or
-        if (!kd_fits(R, nl)) return;                                                  // at rate 0.2 a random one
-        for (int i = 0; i < nl; i++) { int u = R->live[(o + i) % nl]; if (v < 0 || R->freq[u] < R->freq[v]) v = u; }
-        R->work += nl;
-        if (!kd_fits(R, kd_deg(R, v))) return;
-        kd_add(R, v);
+    if (R->wide && R->nlive > 0) {   // NuQClq's start: least moved, after the first next to S and at rate 0.2 random
+        int nl = R->nlive, o = (int)(split_next(&R->rng) % (uint64_t)nl), rnd = 0;
+        if (!kd_fits(R, nl)) return;
         for (;;) {
-            int pick = -1, nb = 0, rnd = (split_next(&R->rng) >> 11) * 0x1p-53 >= 0.8;
+            Choice pick = CHOICE_EMPTY;
+            for (int i = 0; i < nl; i++) { int u = R->live[(o + i) % nl];
+                if (R->nc && (R->pos[u] >= 0 || R->cnt[u] == 0)) continue;
+                if (!rnd) choice_rank(&pick, u, 0, R->freq[u]);
+                else if (split_next(&R->rng) % (uint64_t)++pick.ties == 0) pick.value = u;
+            }
+            R->work += nl;
+            if (pick.value < 0 || R->miss + R->nc - R->cnt[pick.value] > R->kb[R->nc + 1]) break;
+            if (!kd_fits(R, kd_deg(R, pick.value))) return;
+            kd_add(R, pick.value);
+            rnd = (split_next(&R->rng) >> 11) * 0x1p-53 >= 0.8;
             if (!kd_fits(R, nl)) return;
             o = (int)(split_next(&R->rng) % (uint64_t)nl);
-            for (int i = 0; i < nl; i++) { int u = R->live[(o + i) % nl];
-                if (R->pos[u] >= 0 || R->cnt[u] == 0) continue;
-                nb++;
-                if (rnd ? split_next(&R->rng) % (uint64_t)nb == 0 : (pick < 0 || R->freq[u] < R->freq[pick])) pick = u; }
-            R->work += nl;
-            if (pick < 0 || R->miss + R->nc - R->cnt[pick] > R->kb[R->nc + 1]) break;
-            if (!kd_fits(R, kd_deg(R, pick))) return;
-            kd_add(R, pick);
         }
         R->last = R->step;
         kd_record(R);
@@ -316,54 +328,45 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
         int rec = R->wide ? R->nseg : R->nbest;   // the record the walk goes one above
         if (!R->capped) kd_sets(R);
         if (R->capped) break;
-        int64_t st = (int64_t)R->step;
-        int pick = -1, pc = -1, sub = R->wide;   // sub: ties go to the larger subscore (the smaller for a member out)
-        int64_t ps = INT64_MIN;
+        TabuWalk walk = {R->tabu, R->step};
+        TabuMove pick = TABU_EMPTY;
         int draws = R->na <= KD_SAMPLE ? R->na : KD_SAMPLE, o = R->na > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->na) : 0;
         for (int d = 0; d < draws; d++) {
             int v = R->na <= KD_SAMPLE ? R->addl[(o + d) % R->na] : R->addl[split_next(&R->rng) % (uint64_t)R->na];
-            if (R->tabu[v] > st && R->nc + 1 <= rec) continue;
-            if (R->cnt[v] > pc || (sub && R->cnt[v] == pc && kd_sc(R, v) > ps)) { pick = v; pc = R->cnt[v]; if (sub) ps = kd_sc(R, v); }
+            tabu_offer(&pick, v, -1, 0, (TabuPrice){-R->cnt[v], 0, tabu_active(&walk, v, 0), R->nc + 1 > rec}, R, kd_tie);
         }
-        if (pick >= 0) { if (!kd_fits(R, kd_deg(R, pick))) break; kd_add(R, pick); kd_record(R); continue; }
+        if (pick.a >= 0) { if (!kd_fits(R, kd_deg(R, pick.a))) break; kd_add(R, pick.a); kd_record(R); continue; }
         if (R->nc == rec && R->ns > 0) {   // one above the record: the candidate of most neighbours in S enters,
             if (!kd_fits(R, R->ns)) break;
             for (int i = 0; i < R->ns; i++) { int v = R->swl[i];   // the swaps then price the excess away
-                if (R->tabu[v] <= st && (R->cnt[v] > pc || (sub && R->cnt[v] == pc && kd_sc(R, v) > ps))) { pick = v; pc = R->cnt[v]; if (sub) ps = kd_sc(R, v); } }
+                tabu_offer(&pick, v, -1, 0, (TabuPrice){-R->cnt[v], 0, tabu_active(&walk, v, 0)}, R, kd_tie); }
             R->work += R->ns;
-            if (pick >= 0) { if (!kd_fits(R, kd_deg(R, pick))) break; kd_add(R, pick); R->above = R->step; continue; }
+            if (pick.a >= 0) { if (!kd_fits(R, kd_deg(R, pick.a))) break; kd_add(R, pick.a); R->above = R->step; continue; }
         }
         int64_t tt = R->grow ? KD_TABU + (int64_t)(split_next(&R->rng) % (KD_TABU + 1)) : 0;
         if (R->grow && R->nc > rec && R->nlive > R->nc   // above the record, a random swap at rate min(KD_NOISE, (miss + 2) / V)
             && (double)(split_next(&R->rng) >> 11) * 0x1p-53 * R->V < (R->miss + 2 < KD_NOISE * R->V ? R->miss + 2 : KD_NOISE * R->V)) {
             int u = R->S[split_next(&R->rng) % (uint64_t)R->nc], v;
             do v = R->live[split_next(&R->rng) % (uint64_t)R->nlive]; while (R->pos[v] >= 0);
-            if (!kd_fits(R, kd_deg(R, u) + kd_deg(R, v))) break;
-            kd_drop(R, u); kd_add(R, v);
-            R->tabu[u] = st + tt; R->tabu[v] = st + KD_TABU;
-            kd_record(R);
+            kd_swap(R, walk, u, v, tt);
             continue;
         }
         // a swap: v in for the member u whose leaving frees most, misses after = miss - m(u) - [u, v apart] + m(v)
-        int mu = -1, free_tabu = 0;   // a member swapped in may not leave for KD_TABU steps, unless all did
+        int mu = -1, all = -1;   // most misses among free members, or among all members if every one is tabu
         if (!kd_fits(R, R->nc)) break;
         for (int i = 0; i < R->nc; i++) {
-            int m = R->nc - 1 - R->cnt[R->S[i]];
-            if (R->tabu[R->S[i]] <= st && m > mu) mu = m;
+            int u = R->S[i], m = R->nc - 1 - R->cnt[u];
+            if (m > all) all = m;
+            if (m > mu && !tabu_active(&walk, u, 0)) mu = m;
         }
-        if (mu < 0) {
-            free_tabu = 1;
-            for (int i = 0; i < R->nc; i++) { int m = R->nc - 1 - R->cnt[R->S[i]]; if (m > mu) mu = m; }
-        }
+        int free_tabu = mu < 0;
+        if (free_tabu) mu = all;
         R->work += R->nc;
-        int sv = -1, su = -1, nt = 0, *top = R->cand, r = R->nc > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->nc) : 0;
-        int64_t sm = INT64_MAX;
-        int sf = 0;   // the chosen pair is apart
-        ps = INT64_MIN;
+        int nt = 0, *top = R->cand, r = R->nc > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->nc) : 0;
         if (!kd_fits(R, R->nc)) break;
         for (int i = 0; i < R->nc; i++) {   // the members freeing mu
             int w = R->S[(r + i) % R->nc];
-            if (R->nc - 1 - R->cnt[w] == mu && (free_tabu || R->tabu[w] <= st)) top[nt++] = w;
+            if (R->nc - 1 - R->cnt[w] == mu && (free_tabu || !tabu_active(&walk, w, 0))) top[nt++] = w;
         }
         R->work += R->nc;
         int mask = R->bits && nt > R->words;   // then v's non-neighbours among them are read a word at a time
@@ -387,33 +390,26 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
             R->work += i;
             int64_t after = R->miss - free_ + mv;
             int ok = after <= R->kb[R->nc];   // above the record any swap goes, a tabu one only to a new best
-            if ((R->tabu[v] > st && !(ok && R->nc > rec)) || (!ok && R->nc <= rec)) continue;
-            if (after < sm || (sub && after == sm && kd_sc(R, v) > ps)) { sm = after; sv = v; su = u; sf = free_ > mu; if (sub) ps = kd_sc(R, v); }
+            if (ok || R->nc > rec)
+                tabu_offer(&pick, v, u, free_ > mu, (TabuPrice){after, 0, tabu_active(&walk, v, 0), ok && R->nc > rec}, R, kd_tie);
         }
         if (R->capped) break;
         if (!R->grow) tt = KD_TABU + (int64_t)(split_next(&R->rng) % (KD_TABU + 1));
-        if (sv >= 0 && sub) {   // the member out: of those freeing as much with sv in, the least subscore
+        if (pick.a >= 0 && R->wide) {   // least subscore among tied members out, non-neighbours only if the pair is apart
             int64_t us = INT64_MAX;
             if (!kd_fits(R, (int64_t)nt * t)) break;
             for (int i = 0; i < nt; i++) { int w = top[i];
-                if ((!sf || !kd_adj(R, w, sv)) && kd_sc(R, w) < us) { us = kd_sc(R, w); su = w; } }
+                if ((!pick.block || !kd_adj(R, w, pick.a)) && kd_sc(R, w) < us) { us = kd_sc(R, w); pick.b = w; } }
             R->work += nt;
         }
-        if (sv >= 0) {
-            if (!kd_fits(R, kd_deg(R, su) + kd_deg(R, sv))) break;
-            kd_drop(R, su); kd_add(R, sv);
-            R->tabu[su] = st + tt; R->tabu[sv] = st + KD_TABU;
-            kd_record(R);
-            continue;
-        }
-        int du = -1, dm = -1;   // a drop: the member of most misses, ties to the least subscore, else to a drawn first
+        if (pick.a >= 0) { kd_swap(R, walk, pick.b, pick.a, tt); continue; }
+        // A drop: the member of most misses (fewest neighbours).
         o = R->nc > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->nc) : 0;
         if (!kd_fits(R, R->nc)) break;
-        int64_t ds = INT64_MAX;
-        for (int i = 0; i < R->nc; i++) { int u = R->S[(o + i) % R->nc], m = R->nc - 1 - R->cnt[u];
-            if (m > dm || (sub && m == dm && kd_sc(R, u) < ds)) { dm = m; du = u; if (sub) ds = kd_sc(R, u); } }
+        for (int i = 0; i < R->nc; i++) { int u = R->S[(o + i) % R->nc];
+            tabu_offer(&pick, u, -1, 0, (TabuPrice){R->cnt[u]}, R, kd_tie); }
         R->work += R->nc;
-        if (du >= 0) { if (!kd_fits(R, kd_deg(R, du))) break; kd_drop(R, du); R->tabu[du] = st + tt; }
+        if (pick.a >= 0) { if (!kd_fits(R, kd_deg(R, pick.a))) break; kd_drop(R, pick.a); tabu_commit(walk, pick.a, -1, tt, 0); }
         if (R->nc == 0) kd_restart(R);
         if (R->capped) break;
     }
