@@ -417,6 +417,36 @@ static int mt_bkcmp(const void *a, const void *b) {
     return x->r < y->r ? -1 : x->r > y->r ? 1 : x->t - y->t;
 }
 
+// Each pass offers one Harris group. If the whole group cannot close the deficit,
+// reserve its flips for the next pass. Commit the prefix only after checking the pivot.
+typedef struct { const Mt *L; const struct MtBk *bk; double limit, deficit; int first; } MtRatio;
+static inline void mt_harris(void *ctx, int n, int pass, Choice *c) {
+    MtRatio *r = ctx;
+    const Mt *L = r->L;
+    const double *cd = L->cnd;
+    int end = n;
+    if (r->bk) {
+        double gain = 0;
+        end = r->first;
+        while (end < n && r->bk[end].r <= r->bk[r->first].h) {
+            int t = r->bk[end++].t, j = L->cl[t];
+            gain += cd[2 * t] * (L->ub[j] - L->lb[j]);
+        }
+        if (end < n && (r->deficit -= gain) > 0) { r->first = end; return; }
+    }
+    for (int k = r->first; k < end; k++) {
+        int t = r->bk ? r->bk[k].t : k, j = L->cl[t];
+        double a = cd[2 * t];
+        if (!r->bk && !(cd[2 * t + 1] / a <= r->limit)) continue;
+        long key = LONG_MAX;   // Recover row order only for tied columns.
+        if (L->colw && -a == c->cost) {
+            if (c->key == LONG_MAX) c->key = mt_first(L, c->value);
+            key = mt_first(L, j);
+        }
+        choice_price(c, j, r->first, -a, key, NULL, 0, NULL);
+    }
+}
+
 // the dual simplex until x_B is within its bounds: 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
 static int mt_dual(Mt *L, clock_t end) {
     if (!L->fresh) mt_duals(L);
@@ -454,7 +484,6 @@ static int mt_dual(Mt *L, clock_t end) {
             L->cl[nc] = j; cd[2 * nc] = a; cd[2 * nc + 1] = d; nc++;
             if ((d + 1e-9) / a < tmax) tmax = (d + 1e-9) / a;
         }
-        int q = -1, nf = 0, t0 = 0, t1 = nc; double ba = 0; int64_t fq = 0;
         struct MtBk *bk = NULL;
         double slope = L->bfrt && nc > 1 ? fabs(L->xb[r] - bv) : 0;
         if (slope > 0) {   // the first group passed only when the leaving row stays infeasible past it (else as without flips)
@@ -470,23 +499,11 @@ static int mt_dual(Mt *L, clock_t end) {
             qsort(bk, nc, sizeof(struct MtBk), mt_bkcmp);
             double h = INFINITY;
             for (int k = nc - 1; k >= 0; k--) { double v = (cd[2 * bk[k].t + 1] + 1e-9) / cd[2 * bk[k].t]; if (v < h) h = v; bk[k].h = h; }
-            for (int p = 0;;) {
-                double tm = bk[p].h, ds = 0; int p2 = p;
-                while (p2 < nc && bk[p2].r <= tm) { int t = bk[p2++].t; ds += cd[2 * t] * (L->ub[L->cl[t]] - L->lb[L->cl[t]]); }
-                if (p2 == nc || !(slope - ds > 0)) { nf = p; t0 = p; t1 = p2; tmax = tm; break; }
-                slope -= ds; p = p2;
-            }
             L->work += 8 * (int64_t)nc;
         }
-        for (int k = t0; k < t1; k++) {   // Harris: the largest alpha within the bound, the first in row-wise order
-            int t = bk ? bk[k].t : k;
-            if (!(cd[2 * t + 1] / cd[2 * t] <= tmax)) continue;
-            if (cd[2 * t] > ba) { ba = cd[2 * t]; q = L->cl[t]; fq = -1; continue; }
-            if (!L->colw || cd[2 * t] != ba) continue;
-            if (fq < 0) fq = mt_first(L, q);
-            int64_t f = mt_first(L, L->cl[t]);
-            if (f < fq) { q = L->cl[t]; fq = f; }
-        }
+        MtRatio ratio = {L, bk, tmax, slope, 0};
+        Choice pivot = choice_complete(&ratio, nc, 0, bk ? nc : 1, mt_harris, NULL);
+        int q = pivot.value, nf = pivot.detail;
         L->work += 4 * (int64_t)nt;
         if (q < 0) {
             if (L->fresh == 2) return 2;

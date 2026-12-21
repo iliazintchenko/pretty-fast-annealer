@@ -9,6 +9,7 @@ from .bindings import _lib
 from .drive import _Move
 from .graphs import CLIQUE_DENSE, cover
 from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _tree_move
+from .reduction import _lift_vertices, _reduce_vertices, _spans
 from .run import _Subset, _planned, _run
 from .sat import setcover
 
@@ -1385,48 +1386,56 @@ class _Binary:
         self._merged = own
         if not (BINARY_MERGE and self.binary and self.m):
             return own
-        size = np.diff(self.rb)
-        first = self.rb[:-1]
+        size, first = np.diff(self.rb), self.rb[:-1]
+        a, ge = self.rv[first], self.sense == 1
+        two = np.flatnonzero((size == 2) & (self.sense != 2) & (self.rhs == 0) & (a == -self.rv[first + 1]))
+        if not len(two):
+            return own
+        # The positive term after orienting the inequality towards <= is the child.
+        second = (a < 0) != ge
+        child, parent = self.rc[first + second], self.rc[first + ~second]
         par = {}   # child -> {parent: row}
-        two = np.flatnonzero((size == 2) & (self.sense != 2) & (self.rhs == 0))
         for r in two:
-            u, v = int(self.rc[first[r]]), int(self.rc[first[r] + 1])
-            au, av = self.rv[first[r]], self.rv[first[r] + 1]
-            if au != -av:
-                continue
-            if self.sense[r] == 1:
-                au = -au
-            c, q = (u, v) if au > 0 else (v, u)   # au x_u + av x_v <= 0 with av = -au: the positive term's variable is the child
-            par.setdefault(c, {})[q] = r
-        if not par:
-            return own
-        sg = np.where(self.sense == 1, -1.0, 1.0)
-        rows, drop = [], set()
-        for r in range(self.m):
-            if size[r] < 2:
-                continue
-            t = self.rv[self.rb[r]:self.rb[r + 1]] * sg[r]
-            if not (t[0] > 0 and np.all(t == t[0]) and self.rhs[r] * sg[r] == t[0]):
-                continue
+            par.setdefault(child[r], {})[parent[r]] = r
+        live, lengths, start = np.ones(self.m, bool), [], 0
+
+        def fold(r):
+            nonlocal start
+            s = slice(self.rb[r], self.rb[r + 1])
+            if not np.all(self.rv[s] == a[r]):
+                return
+            # A covered implication can still participate in another at-most-one row.
             g = {}
-            for c in self.rc[self.rb[r]:self.rb[r + 1]]:
-                for q, k in par.get(int(c), {}).items():
-                    g.setdefault(q, []).append((int(c), k))
-            for q, S in g.items():
-                if len(S) >= 2:
-                    rows.append((q, [c for c, _ in S])); drop.update(k for _, k in S)
-        if not rows:
+            for c in self.rc[s]:
+                for q, k in par.get(c, {}).items():
+                    g.setdefault(q, []).append(k)
+            groups = [(q, ids) for q, ids in g.items() if len(ids) > 1]
+            if not groups:
+                return
+            # Allocate from the end while the number of surviving rows is unknown.
+            end = start
+            for _, ids in reversed(groups):
+                live[ids] = False
+                lengths.append(len(ids) + 1)
+                start -= len(ids) + 1
+            return slice(start, end or None), groups
+
+        def expand(_, groups):
+            return [v for q, ids in groups for v in (*child[ids], q)]
+
+        candidates = np.flatnonzero((a == self.rhs) & ((a < 0) == ge))
+        undo = _reduce_vertices(candidates.tolist(), fold)
+        if not undo:
             return own
+        # Lift the grouped implications in input order. Primal columns retain their original IDs.
         self.rins_children = np.fromiter(par, dtype=np.int32)
-        keep = np.setdiff1d(np.arange(self.m), np.fromiter(drop, dtype=np.int64, count=len(drop)))
-        rb, rc, rv = [0], [], []
-        for r in keep:
-            rc.append(self.rc[self.rb[r]:self.rb[r + 1]]); rv.append(self.rv[self.rb[r]:self.rb[r + 1]]); rb.append(rb[-1] + size[r])
-        for q, S in rows:
-            rc.append(np.array(S + [q])); rv.append(np.append(np.ones(len(S)), -1.0)); rb.append(rb[-1] + len(S) + 1)
-        k = len(rows)
-        self._merged = (np.array(rb, dtype=np.int32), np.concatenate(rc).astype(np.int32), np.concatenate(rv).astype(np.float64),
-                        np.concatenate([rlo[keep], np.full(k, -np.inf)]), np.concatenate([rup[keep], np.zeros(k)]))
+        keep, k = np.flatnonzero(live), len(lengths)
+        rb = np.cumsum(np.r_[0, size[keep], lengths[::-1]], dtype=np.int32)
+        rc = _lift_vertices(np.empty(rb[-1], np.int32), slice(start), _spans(self.rb, self.rc, keep), undo, expand)
+        rv = np.ones(len(rc))
+        rv[:start] = _spans(self.rb, self.rv, keep)
+        rv[rb[-k:] - 1] = -1
+        self._merged = (rb, rc, rv, np.r_[rlo[keep], np.full(k, -np.inf)], np.r_[rup[keep], np.zeros(k)])
         return self._merged
 
     def lptree(self, work, patience, end, spat, seed, start=None, bounds=None, cuts=0, rens=False, extend=None):

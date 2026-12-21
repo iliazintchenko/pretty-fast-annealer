@@ -1,21 +1,12 @@
-// 0-1 programs as pseudo-Boolean clauses: NuPBO's local search (Chu, Cai, Luo, Lei and Peng, CP 2023; the authors'
-// code, an import), transcribed into C. A hard clause is sum w l >= d over literals (x or not x) of positive integer
-// weights w, sorted by weight, heaviest first; the objective is one unit soft clause per variable of nonzero cost.
-//   - the start: every variable 0; a hard clause's weight 1, a soft clause's 0;
-//   - the scores, kept for every variable as moves apply: a hard clause's term is its weight over its mean literal
-//     weight (rounded, at least 1) times the violation the flip ends or makes, a soft clause's its weight times its
-//     cost over the mean |cost| (rounded, at least 1);
-//   - each step: with every hard clause met, a new best when lower; then, among the variables of positive score, a
-//     random one with probability 0.01, else the best of all of them (fewer than 15, 50 past 2000 variables) or of
-//     that many drawn (BMS), ties to the older; with none, the weights rise (every violated hard clause by 1; with
-//     none violated, every soft clause by 1) and the variable is drawn from a random violated hard clause (random
-//     with probability 0.1, else its best, ties to the older, then at random), or a random violated soft clause's;
-//   - a fresh start (the weights too) after 10^7 steps without a new best.
+// 0-1 rows as weighted literal thresholds (NuPBO, Chu, Cai, Luo, Lei and Peng, CP 2023).
+// Price a flip by the drop in weighted shortfall. Unit objective clauses use cost
+// relative to the mean cost. Start at zero with only hard rows carrying weight.
 // Entry point: pfa_pbw_run(): the search until its counted work (literals touched and scores read) passes `budget`,
 // the process CPU reads `cpu_end` (0: none) or, once a point is known, `soft_end` (0: none), or the soft weight unmet
 // reaches `stop`, or past `probe_work` of counted work or the CPU second `probe_end` (0: none) while no point leaves
 // less than `probe_stop` unmet (the probation; -1: none); the best point into `best`.
 #include "common.c"
+#include "fw.c"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -29,15 +20,16 @@
 typedef struct {
     int n, nc, nh; const int32_t *cb, *cv; const int64_t *cw; const uint8_t *cs; const int64_t *deg;   // the clauses
     int32_t *vb, *oc; int64_t *ow; uint8_t *os;   // each variable's literals: clause, weight, sense
-    int64_t *sat; double *uw, *tw, *avg, *tune;   // a clause's true weight, unit weight, tuned weight, mean literal weight; a soft clause's cost share
+    int64_t *sat; uint64_t *uw; double *tw, *avg, *tune;   // a clause's true weight, unit weight, tuned weight, mean literal weight; a soft clause's cost share
     double *hs, *ss; int64_t *ts; uint8_t *x;     // the scores, the time stamps, the point
     int *good, *gpos, ng, *hu, *hpos, nhu, *su, *spos, nsu, *tmp;   // the positive-score stack, the violated hard and soft clauses
     int64_t soft; uint64_t rng, work;
 } Pbw;
 
 static void pbw_push(Pbw *P, int v) { if (P->gpos[v] < 0 && P->hs[v] + P->ss[v] > 0) { P->gpos[v] = P->ng; P->good[P->ng++] = v; } }
-static void pbw_pop(Pbw *P, int v) {
-    if (P->gpos[v] >= 0 && P->hs[v] + P->ss[v] <= 0) { int t = P->good[--P->ng]; P->good[P->gpos[v]] = t; P->gpos[t] = P->gpos[v]; P->gpos[v] = -1; }
+static inline void pbw_pop(Pbw *P, int v) {
+    if (P->gpos[v] < 0 || P->hs[v] + P->ss[v] > 0) return;
+    int t = P->good[--P->ng]; P->good[P->gpos[v]] = t; P->gpos[t] = P->gpos[v]; P->gpos[v] = -1;
 }
 static void pbw_unsat(Pbw *P, int c) {
     if (c < P->nh) { P->hpos[c] = P->nhu; P->hu[P->nhu++] = c; }
@@ -48,9 +40,14 @@ static void pbw_satisfy(Pbw *P, int c) {
     else { int t = P->su[--P->nsu]; P->su[P->spos[c]] = t; P->spos[t] = P->spos[c]; }
 }
 static inline int64_t pbw_min(int64_t a, int64_t b) { return a < b ? a : b; }
-static inline int64_t pbw_max(int64_t a, int64_t b) { return a > b ? a : b; }
 
-static void pbw_start(Pbw *P) {   // NuPBO's init_local_search: the zero point, the weights, the scores, the stacks
+// Shortfall removed by making a literal true, or incurred by making it false.
+static inline int64_t pbw_gain(int64_t g, int64_t w, int on) {
+    if (on) return g >= 0 ? -w : g > -w ? -(g + w) : 0;
+    return g > 0 ? pbw_min(g, w) : 0;
+}
+
+static void pbw_start(Pbw *P) {
     for (int c = 0; c < P->nh; c++) { P->uw[c] = 1; P->tw[c] = 1 / P->avg[c]; }
     for (int c = P->nh; c < P->nc; c++) P->uw[c] = 0;
     memset(P->x, 0, P->n); memset(P->ts, 0, sizeof(int64_t) * P->n);
@@ -62,113 +59,115 @@ static void pbw_start(Pbw *P) {   // NuPBO's init_local_search: the zero point, 
         if (s < P->deg[c]) { pbw_unsat(P, c); if (c >= P->nh) P->soft += P->cw[P->cb[c]]; }
     }
     for (int v = 0; v < P->n; v++) {
-        double h = 0, f = 0;
+        double h = 0;
         for (int i = P->vb[v]; i < P->vb[v + 1]; i++) {
-            int c = P->oc[i]; int64_t w = P->ow[i], g = P->deg[c] - P->sat[c]; int same = P->os[i] == P->x[v];
-            if (c < P->nh) {
-                if (g > 0) h += same ? -P->tw[c] * w : P->tw[c] * pbw_min(g, w);
-                else if (same) h -= P->tw[c] * pbw_max(0, g + w);
-            } else if (g > 0) f += same ? -P->uw[c] * P->tune[c] : P->uw[c] * P->tune[c];
-            else if (same) f -= P->uw[c] * P->tune[c];
+            int c = P->oc[i];
+            if (c < P->nh) h += P->tw[c] * pbw_gain(P->deg[c] - P->sat[c], P->ow[i], !P->os[i]);
         }
-        P->hs[v] = h; P->ss[v] = f; P->gpos[v] = -1;
+        P->hs[v] = h; P->ss[v] = 0; P->gpos[v] = -1;
         pbw_push(P, v);
     }
 }
 
-static void pbw_flip(Pbw *P, int f) {   // NuPBO's flip_no_neighbor: every score the flip changes, the stacks
-    double oh = P->hs[f], os = P->ss[f];
+// The marginal varies over shortfalls [0,w] for a false literal and [-w,0]
+// for a true one. Intersect with the interval swept by the flip. Descending
+// weights let us stop as soon as neither interval reaches the nearer endpoint.
+static inline void pbw_update(Pbw *P, int c, int f, int64_t g, int64_t next) {
+    int down = next < g;
+    int64_t lo = down ? next : g, hi = down ? g : next;
+    int64_t cut = lo > 0 ? lo : hi <= 0 ? -hi : 0;
+    for (int j = P->cb[c]; j < P->cb[c + 1] && P->cw[j] > cut; j++) {
+        int v = P->cv[j], on = P->cs[j] == P->x[v];
+        if (v == f || (on ? lo > 0 : hi <= 0)) continue;
+        double d = P->tw[c] * (pbw_min(on ? -lo : hi, P->cw[j]) - cut);
+        if (on == down) { P->hs[v] += d; pbw_push(P, v); }
+        else { P->hs[v] -= d; pbw_pop(P, v); }
+    }
+    if (g > 0 && next <= 0) pbw_satisfy(P, c);
+    if (g <= 0 && next > 0) pbw_unsat(P, c);
+}
+
+static void pbw_flip(Pbw *P, int f) {
     P->x[f] ^= 1;
     for (int i = P->vb[f]; i < P->vb[f + 1]; i++) {
-        int c = P->oc[i]; int64_t w = P->ow[i], g = P->deg[c] - P->sat[c]; double t = P->tw[c];
-        int b = P->cb[c], e = P->cb[c + 1]; P->work += e - b;
-        if (c >= P->nh) {
-            if (P->x[f] == P->os[i]) { P->soft -= w; pbw_satisfy(P, c); P->sat[c] += w; }
-            else { P->soft += w; pbw_unsat(P, c); P->sat[c] -= w; }
-            continue;
+        int c = P->oc[i];
+        int64_t w = P->x[f] == P->os[i] ? P->ow[i] : -P->ow[i];
+        P->work += P->cb[c + 1] - P->cb[c];
+        if (c < P->nh) {
+            int64_t g = P->deg[c] - P->sat[c];
+            pbw_update(P, c, f, g, g - w);
+        } else {
+            P->soft -= w;
+            if (w > 0) pbw_satisfy(P, c); else pbw_unsat(P, c);
         }
-        if (P->x[f] == P->os[i]) {   // the literal made true
-            if (P->sat[c] + w < P->deg[c]) {   // violated to violated
-                for (int j = b; j < e; j++) { int v = P->cv[j]; if (v == f || P->cs[j] == P->x[v]) continue;
-                    double d = t * (pbw_min(g, P->cw[j]) - pbw_min(g - w, P->cw[j])); if (d == 0) break; P->hs[v] -= d; pbw_pop(P, v); }
-            } else if (P->sat[c] < P->deg[c]) {   // violated to met
-                for (int j = b; j < e; j++) { int v = P->cv[j]; if (v == f) continue;
-                    if (P->cs[j] != P->x[v]) { P->hs[v] -= t * pbw_min(g, P->cw[j]); pbw_pop(P, v); }
-                    else { P->hs[v] += t * (P->cw[j] - pbw_max(0, g - w + P->cw[j])); pbw_push(P, v); } }
-                pbw_satisfy(P, c);
-            } else {   // met to met
-                for (int j = b; j < e; j++) { int v = P->cv[j]; if (v == f || P->cs[j] != P->x[v]) continue;
-                    double d = t * (pbw_max(0, g + P->cw[j]) - pbw_max(0, g - w + P->cw[j])); if (d == 0) break; P->hs[v] += d; pbw_push(P, v); }
-            }
-            P->sat[c] += w;
-        } else {   // the literal made false
-            if (P->sat[c] - w >= P->deg[c]) {   // met to met
-                for (int j = b; j < e; j++) { int v = P->cv[j]; if (v == f || P->cs[j] != P->x[v]) continue;
-                    double d = t * (pbw_max(0, g + w + P->cw[j]) - pbw_max(0, g + P->cw[j])); if (d == 0) break; P->hs[v] -= d; pbw_pop(P, v); }
-            } else if (P->sat[c] >= P->deg[c]) {   // met to violated
-                for (int j = b; j < e; j++) { int v = P->cv[j]; if (v == f) continue;
-                    if (P->cs[j] == P->x[v]) { P->hs[v] -= t * (P->cw[j] - pbw_max(0, g + P->cw[j])); pbw_pop(P, v); }
-                    else { P->hs[v] += t * pbw_min(P->cw[j], g + w); pbw_push(P, v); } }
-                pbw_unsat(P, c);
-            } else {   // violated to violated
-                for (int j = b; j < e; j++) { int v = P->cv[j]; if (v == f || P->cs[j] == P->x[v]) continue;
-                    double d = t * (pbw_min(P->cw[j], g + w) - pbw_min(P->cw[j], g)); if (d == 0) break; P->hs[v] += d; pbw_push(P, v); }
-            }
-            P->sat[c] -= w;
-        }
+        P->sat[c] += w;
     }
-    P->hs[f] = -oh; P->ss[f] = -os;
-    if (P->gpos[f] >= 0) { int t = P->good[--P->ng]; P->good[P->gpos[f]] = t; P->gpos[t] = P->gpos[f]; P->gpos[f] = -1; }
+    P->hs[f] = -P->hs[f]; P->ss[f] = -P->ss[f];
+    pbw_pop(P, f);
 }
 
-static void pbw_weigh(Pbw *P) {   // NuPBO's increase_weights
-    for (int k = 0; k < P->nhu; k++) {
-        int c = P->hu[k]; int64_t g = P->deg[c] - P->sat[c];
-        P->uw[c] += 1; P->tw[c] = P->uw[c] / P->avg[c]; P->work += P->cb[c + 1] - P->cb[c];
-        for (int j = P->cb[c]; j < P->cb[c + 1]; j++) {
-            int v = P->cv[j];
-            if (P->cs[j] != P->x[v]) { P->hs[v] += pbw_min(g, P->cw[j]) / P->avg[c]; pbw_push(P, v); }
-            else { P->hs[v] -= P->cw[j] / P->avg[c]; pbw_pop(P, v); }
-        }
-    }
-    if (P->nhu) return;
-    P->work += P->nc - P->nh;
-    for (int c = P->nh; c < P->nc; c++) {
-        int j = P->cb[c], v = P->cv[j];
-        P->uw[c] += 1;
-        if (P->cs[j] != P->x[v]) { P->ss[v] += P->tune[c]; pbw_push(P, v); }
-        else { P->ss[v] -= P->tune[c]; pbw_pop(P, v); }
+static void pbw_hard(void *ctx, uint32_t c, uint64_t inc) {
+    Pbw *P = ctx;
+    int64_t g = P->deg[c] - P->sat[c];
+    P->tw[c] = P->uw[c] / P->avg[c];
+    P->work += P->cb[c + 1] - P->cb[c];
+    for (int j = P->cb[c]; j < P->cb[c + 1]; j++) {
+        int v = P->cv[j], on = P->cs[j] == P->x[v];
+        P->hs[v] += pbw_gain(g, P->cw[j], on) / P->avg[c];
+        if (on) pbw_pop(P, v); else pbw_push(P, v);
     }
 }
 
-static int pbw_pick(Pbw *P, int hd) {   // NuPBO's pick_var with select_var_after_update_weight_2
-    if (P->ng) {
-        if (rng_unit(&P->rng) < PBW_RDPROB) return P->good[rng_mod(&P->rng, P->ng)];
-        int k = P->ng < hd ? P->ng : hd, b = P->ng < hd ? P->good[0] : P->good[rng_mod(&P->rng, P->ng)];
+static void pbw_soft(void *ctx, uint32_t row, uint64_t inc) {
+    Pbw *P = ctx;
+    int c = P->nh + row, j = P->cb[c], v = P->cv[j];
+    if (P->cs[j] != P->x[v]) { P->ss[v] += P->tune[c]; pbw_push(P, v); }
+    else { P->ss[v] -= P->tune[c]; pbw_pop(P, v); }
+}
+
+static int pbw_older(void *ctx, int v, int b, const TabuMove *m) {
+    Pbw *P = ctx;
+    return P->ts[v] < P->ts[m->a];
+}
+
+// Try improving flips first. A stalled walk raises the violated hard rows
+// or, when feasible, all objective rows before choosing a repair.
+static inline void pbw_row(void *ctx, int hd, int pass, Choice *pick) {
+    Pbw *P = ctx;
+    if (!pass) {
+        if (!P->ng) return;
+        if (rng_unit(&P->rng) < PBW_RDPROB) { pick->value = P->good[rng_mod(&P->rng, P->ng)]; return; }
+        int k = P->ng < hd ? P->ng : hd;
         P->work += k;
-        for (int i = 1; i < k; i++) {
-            int v = P->ng < hd ? P->good[i] : P->good[rng_mod(&P->rng, P->ng)];
-            double s = P->hs[v] + P->ss[v], sb = P->hs[b] + P->ss[b];
-            if (s > sb || (s == sb && P->ts[v] < P->ts[b])) b = v;
+        TabuMove m = TABU_EMPTY;
+        for (int i = 0; i < k; i++) {
+            int v = P->good[P->ng < hd ? i : rng_mod(&P->rng, P->ng)];
+            tabu_offer(&m, v, -1, 0, (TabuPrice){0, -(P->hs[v] + P->ss[v])}, P, pbw_older);
         }
-        return b;
+        pick->value = m.a;
+        return;
     }
-    pbw_weigh(P);
-    if (P->nhu) {
-        int c = P->hu[rng_mod(&P->rng, P->nhu)], l = 0;
-        for (int j = P->cb[c]; j < P->cb[c + 1]; j++) if (P->cs[j] != P->x[P->cv[j]]) P->tmp[l++] = P->cv[j];
-        if (rng_unit(&P->rng) < PBW_RWPROB) return P->tmp[rng_mod(&P->rng, l)];
-        int nb = 1; double sb = P->hs[P->tmp[0]] + P->ss[P->tmp[0]];
-        for (int i = 1; i < l; i++) {
-            int v = P->tmp[i]; double s = P->hs[v] + P->ss[v]; int64_t t0 = P->ts[P->tmp[0]];
-            if (s > sb) { P->tmp[0] = v; nb = 1; sb = s; }
-            else if (s == sb && P->ts[v] < t0) { P->tmp[0] = v; nb = 1; }
-            else if (s == sb && P->ts[v] == t0) P->tmp[nb++] = v;
+    if (!P->nhu) {
+        int n = P->nc - P->nh;
+        P->work += n;
+        fw_rise(&(FW){.w = P->uw + P->nh}, NULL, n, 1, NULL, pbw_soft, P);
+        pick->value = P->nsu ? P->cv[P->cb[P->su[rng_mod(&P->rng, P->nsu)]]] : rng_mod(&P->rng, P->n);
+        return;
+    }
+    fw_rise(&(FW){.w = P->uw}, (const uint32_t *)P->hu, P->nhu, 1, NULL, pbw_hard, P);
+    int c = P->hu[rng_mod(&P->rng, P->nhu)], n = 0;
+    int random = rng_unit(&P->rng) < PBW_RWPROB;
+    for (int j = P->cb[c]; j < P->cb[c + 1]; j++) {
+        int v = P->cv[j];
+        if (P->cs[j] == P->x[v]) continue;
+        if (!random) {
+            double price = -(P->hs[v] + P->ss[v]);
+            if (choice_price(pick, v, 0, price, P->ts[v], NULL, 0, NULL)) n = 0;
+            else if (price != pick->cost || P->ts[v] != pick->key) continue;
         }
-        return P->tmp[rng_mod(&P->rng, nb)];
+        P->tmp[n++] = v;
     }
-    if (P->nsu) return P->cv[P->cb[P->su[rng_mod(&P->rng, P->nsu)]]];
-    return rng_mod(&P->rng, P->n);
+    pick->value = P->tmp[rng_mod(&P->rng, n)];   // one draw among equal oldest repairs
 }
 
 // n variables; nc clauses, the first nh hard, the rest soft with one literal each; clause c's literals cb[c]..cb[c+1):
@@ -185,7 +184,7 @@ int pfa_pbw_run(int n, int nc, int nh, const int32_t *cb, const int32_t *cv, con
     uint64_t sm = seed; P->rng = split_next(&sm) | 1;
     int L = cb[nc];
     P->vb = calloc(n + 1, sizeof(int32_t)); P->oc = malloc(sizeof(int32_t) * (L + 1)); P->ow = malloc(sizeof(int64_t) * (L + 1)); P->os = malloc(L + 1);
-    P->sat = malloc(sizeof(int64_t) * nc); P->uw = malloc(sizeof(double) * nc); P->tw = calloc(nc, sizeof(double));
+    P->sat = malloc(sizeof(int64_t) * nc); P->uw = malloc(sizeof(uint64_t) * nc); P->tw = calloc(nc, sizeof(double));
     P->avg = calloc(nc, sizeof(double)); P->tune = calloc(nc, sizeof(double));
     P->hs = malloc(sizeof(double) * n); P->ss = malloc(sizeof(double) * n); P->ts = malloc(sizeof(int64_t) * n); P->x = malloc(n);
     P->good = malloc(sizeof(int) * n); P->gpos = malloc(sizeof(int) * n); P->tmp = malloc(sizeof(int) * (n + 1));
@@ -210,7 +209,7 @@ int pfa_pbw_run(int n, int nc, int nh, const int32_t *cb, const int32_t *cv, con
         pbw_start(P);
         int64_t until = PBW_TRY, step;
         for (step = 1; step < until; step++, steps++) {
-            if (P->nhu == 0 && (!found || P->soft < opt)) {
+            if (inc_better((Rank){P->nhu, P->soft}, (Rank){0, opt}, !found)) {
                 found = 1; opt = P->soft; memcpy(best, P->x, n); until = step + PBW_TRY;
                 if (opt <= stop) break;
             }
@@ -222,9 +221,9 @@ int pfa_pbw_run(int n, int nc, int nh, const int32_t *cb, const int32_t *cv, con
                 if ((cpu_end > 0 && t >= cpu_end) || (found && soft_end > 0 && t >= soft_end)) goto done;
                 if (open && probe_end > 0 && t > probe_end) { probed = 1; goto done; }
             }
-            int v = pbw_pick(P, hd);
+            int v = choice_complete(P, hd, 0, 2, pbw_row, NULL).value;
             pbw_flip(P, v);
-            P->ts[v] = step;
+            tabu_commit((TabuWalk){P->ts, step}, v, -1, 0, 0);
         }
     }
 done:
