@@ -450,14 +450,25 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     A_S = _sub(A, S, S)
     if not isinstance(A_S, np.ndarray):
         A_S.sort_indices()
-    f = np.ascontiguousarray(fields[S] + _sub(A, S, T) @ table[x0[T]])
-    m = len(S)
-    lay = _swap_layout(A_S, np.bincount(x0[S], minlength=q), tabu_tenure)
+    local = np.bincount(x0[S], minlength=q)
+    lay = _swap_layout(A_S, local, tabu_tenure)
     val, pos = lay.val, _swap_pos(lay, x0[S])
+    held = np.flatnonzero(local)
+    # Select the kernel before compacting. Sparse sampling trees depend on absolute label indices.
+    if not lay.sparse and len(held) < q:
+        # Slice both axes at once so the fixed interactions never span all labels.
+        f = fields[np.ix_(S, held)] + _sub(A, S, T) @ table[np.ix_(x0[T], held)]
+        table = table[np.ix_(held, held)]
+        lay.val = np.searchsorted(held, val).astype(np.int32)
+        lay.tenure = lay.tenure[held]
+        q = len(held)
+    else:
+        f = fields[S] + _sub(A, S, T) @ table[x0[T]]
+    m = len(S)
     if not lay.sparse:
         A_S = lay.A
     x = np.empty(m, dtype=np.int32)
-    x[pos] = val
+    x[pos] = lay.val
     rows = np.arange(m)
     F = np.ascontiguousarray(f + A_S @ table[x])                 # F[r, k] = f_r(k) + sum_s A_rs table(k, x_s)
     energy = float(f[rows, x].sum() + 0.5 * (F[rows, x] - f[rows, x]).sum())
