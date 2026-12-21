@@ -39,13 +39,9 @@ typedef struct {
     int seg;                 // block moves carry segments of 1 .. seg jobs from one end to the other
     int lmax;                // with the RVND: its run insertions move runs of 1 .. lmax jobs
     int span;                // blocks of at most span positions (0: any)
-    int *nb;                 // with the RVND (wt_vnd): its neighbourhoods not yet tried since the last gain
-    long thr[17];            // with the RVND, per neighbourhood: the largest setup variation of a move it prices
-    long *lv[17];            // with the RVND, while it learns: the setup variations of the moves it applied
-    int ln[17], lc[17];      // their counts and capacities
+    ChoiceFilter filter[17]; // setup variation of accepted moves, by neighbourhood
     long learn;              // the walk's kicks before the thresholds are set (the RVND prices every move until then)
-    int learned;             // the thresholds are set
-    int started;             // the walk's first descent is made (its best is set)
+    int learned, started;    // thresholds set, first descent made
     double quant;            // a threshold: this quantile of the learned variations
     int64_t *shared;         // the run's thresholds (17) and whether set ([17]): the first walk to learn sets them, the
                              // later walks take them
@@ -193,151 +189,94 @@ static long wt_suf(Wt *W, int q, long sh) {
 static long wt_cost(Perm *P, const int *seq, int k) { return wt_scan((Wt *)P, seq, k); }
 static int wt_lcmp(const void *a, const void *b);
 
-static inline long wt_s2(const Wt *W, int a, int b) { return b < 0 ? 0 : wt_set(W, a, b); }   // b < 0: no job after
-
-// the change of the setups of a whole order under block move kind k on positions i .. j (perm_block's kinds), in O(1):
-// the three or four arcs the move cuts and the ones it makes
-static long wt_sv(const Wt *W, const int *seq, int i, int j, int k) {
-    int n = W->P.n, a = i ? seq[i - 1] : -1, b = j + 1 < n ? seq[j + 1] : -1;
-    if (k == 0) {
-        int x = seq[i], y = seq[j];
-        if (j == i + 1)
-            return wt_s2(W, a, y) + wt_s2(W, y, x) + wt_s2(W, x, b) - wt_s2(W, a, x) - wt_s2(W, x, y) - wt_s2(W, y, b);
-        int x1 = seq[i + 1], y1 = seq[j - 1];
-        return wt_s2(W, a, y) + wt_s2(W, y, x1) + wt_s2(W, y1, x) + wt_s2(W, x, b)
-               - wt_s2(W, a, x) - wt_s2(W, x, x1) - wt_s2(W, y1, y) - wt_s2(W, y, b);
-    }
-    int l = (k + 1) / 2, f0, f1, g1;   // the run f0 .. f1 comes to the front, before the run from i to g1
-    if (k & 1) { f0 = i + l; f1 = j; g1 = i + l - 1; }
-    else { f0 = j + 1 - l; f1 = j; g1 = j - l; }
-    return wt_s2(W, a, seq[f0]) + wt_s2(W, seq[f1], seq[i]) + wt_s2(W, seq[g1], b)
-           - wt_s2(W, a, seq[i]) - wt_s2(W, seq[g1], seq[f0]) - wt_s2(W, seq[f1], b);
+static inline long wt_shift(Wt *W, const int *seq, int lo, int hi, long sh) {
+    if (!sh) return 0;
+    if (hi == lo + 1) return wt_tard(W, seq[lo], W->C[lo] + sh) - (W->pc[hi] - W->pc[lo]);
+    return wt_suf(W, lo, sh) - wt_suf(W, hi, sh);
 }
 
-// with setups, after wt_scan, wt_wsuf and wt_late of a whole order: the change of block move kind k on positions i .. j.
-// The move puts runs of the block in a new order, each kept in order and shifted by one amount, as are the later jobs:
-// bounded by wt_lb on each, then (when the bound is below best) read from wt_suf; at least best when bounded out
-static long wt_price(Wt *W, const int *seq, int i, int j, int k, long best) {
-    int n = W->P.n, r0[3], r1[3], nr = k ? 2 : 3, l = (k + 1) / 2, prev = i ? seq[i - 1] : -1;
-    const long *C = W->C, *pc = W->pc;
-    if (k == 0) { r0[0] = j; r1[0] = j + 1; r0[1] = i + 1; r1[1] = j; r0[2] = i; r1[2] = i + 1; }
-    else if (k & 1) { r0[0] = i + l; r1[0] = j + 1; r0[1] = i; r1[1] = i + l; }
-    else { r0[0] = j + 1 - l; r1[0] = j + 1; r0[1] = i; r1[1] = j + 1 - l; }
-    if (!perm_fits(&W->P, 4)) return 0;
+// Each move reverses the order of three intact runs [i,b), [b,a), [a,j+1).
+// The middle is empty for a relocation. Price each new incoming setup once,
+// both for the filter and for the completion shifts of these runs.
+static inline long wt_price(Wt *W, const int *seq, int i, int j, int k, long best, long cut, long *mark) {
+    int l = (k + 1) / 2, a = !k ? j : (k & 1) ? i + l : j + 1 - l, b = k ? a : i + 1;
+    int prev = i ? seq[i - 1] : -1, n = W->P.n;
+    long p = wt_set(W, prev, seq[a]) - wt_set(W, seq[a - 1], seq[a]);
+    long q = b < a ? wt_set(W, seq[j], seq[b]) - wt_set(W, seq[b - 1], seq[b]) : 0;
+    long delta = p + q + wt_set(W, b < a ? seq[a - 1] : seq[j], seq[i]) - wt_set(W, prev, seq[i]);
+    *mark = delta;
+    if (j + 1 < n) *mark += wt_set(W, seq[b - 1], seq[j + 1]) - wt_set(W, seq[j], seq[j + 1]);
+    if (*mark > cut || !perm_fits(&W->P, 4)) return 0;
     W->P.work += 4;
-    long Ct = i ? C[i - 1] : 0, sh[3], lb = 0, v = 0;
-    for (int r = 0; r < nr; r++) {
-        sh[r] = 0;
-        if (r0[r] >= r1[r]) continue;
-        int x = seq[r0[r]];
-        sh[r] = Ct + wt_set(W, prev, x) + W->p[x] - C[r0[r]];
-        Ct = C[r1[r] - 1] + sh[r]; prev = seq[r1[r] - 1];
-        lb += wt_lb(W, r0[r], r1[r], sh[r]);
-    }
-    long sn = j + 1 < n ? Ct + wt_set(W, prev, seq[j + 1]) + W->p[seq[j + 1]] - C[j + 1] : 0;
-    lb += wt_lb(W, j + 1, n, sn);
-    if (lb >= best) return lb;
-    for (int r = 0; r < nr; r++) {
-        if (!sh[r]) continue;
-        if (r1[r] - r0[r] == 1) v += wt_tard(W, seq[r0[r]], C[r0[r]] + sh[r]) - (pc[r1[r]] - pc[r0[r]]);
-        else v += wt_suf(W, r0[r], sh[r]) - wt_suf(W, r1[r], sh[r]);
-    }
-    if (sn) v += wt_suf(W, j + 1, sn);
-    return v;
+    const long *C = W->C;
+    // Each shift is the new predecessor end minus the old one, plus the setup change.
+    long x = (i ? C[i - 1] : 0) + p - C[a - 1], y = b < a ? C[j] + x + q - C[b - 1] : 0;
+    long z = C[j] + delta - C[b - 1], sn = j + 1 < n ? *mark : 0;
+    long lb = wt_lb(W, a, j + 1, x) + wt_lb(W, b, a, y) + wt_lb(W, i, b, z) + wt_lb(W, j + 1, n, sn);
+    if (lb >= best) return 0;
+    long v = wt_shift(W, seq, a, j + 1, x);
+    v += wt_shift(W, seq, b, a, y);
+    v += wt_shift(W, seq, i, b, z);
+    return sn ? v + wt_suf(W, j + 1, sn) : v;
 }
 
-// the RVND's thresholds from the learned variations: per neighbourhood the entry at quant of them sorted (none
-// learned: every move priced)
-static void wt_learned(Wt *W) {
-    for (int v = 0; v < 17; v++) {
-        W->thr[v] = LONG_MAX;
-        if (W->ln[v]) {
-            qsort(W->lv[v], W->ln[v], sizeof(long), wt_lcmp);
-            int t = (int)(W->quant * W->ln[v]);
-            W->thr[v] = W->lv[v][t > 0 ? t - 1 : 0];
+// Exchange (row zero), or relocate a run of v jobs. Preserve forward then
+// backward trial order and the first minimum, using setup change as the mark.
+typedef struct { ChoiceWalk walk; Wt *W; int *seq, fresh, kind; } WtMoves;
+static void wt_rows(void *ctx, int nv, int pass, Choice *c) {
+    WtMoves *m = ctx;
+    Wt *W = m->W;
+    Perm *P = &W->P;
+    int n = P->n, *seq = m->seq;
+    if (m->walk.stop || perm_late(P)) { m->walk.stop = 1; return; }
+    if (!m->fresh) {
+        wt_scan(W, seq, n); wt_wsuf(W, seq, n); wt_late(W, seq);
+        if (P->capped) { m->walk.stop = 1; return; }
+        m->fresh = 1;
+    }
+    long cut = choice_draw(&m->walk, nv, pass);
+    int v = m->walk.v, len = v ? v : 1;
+    long moves = v ? (long)(n - v) * (n - v + 1) : (long)n * (n - 1) / 2;
+    if (!perm_fits(P, moves)) { m->walk.stop = 1; return; }
+    P->work += moves;
+    c->key = 0;
+    for (int back = 0; back <= (v > 0); back++) {
+        int k = v ? 2 * v - 1 + back : 0;
+        for (int at = back; at < n - len + back; at++) {
+            for (int to = back ? 0 : at + len; to < (back ? at : n); to++) {
+                int i = back ? to : at, j = back ? at + len - 1 : to;
+                long sv, d = wt_price(W, seq, i, j, k, c->key, cut, &sv);
+                if (P->capped) { m->walk.stop = 1; return; }
+                if (d < c->key) { m->kind = k; m->walk.mark = sv; }
+                if (d < 0) choice_rank(c, i, j, d);
+            }
         }
-        free(W->lv[v]); W->lv[v] = NULL;
     }
-    W->learned = 1;
 }
 
-// with setups and no release dates, the descent (Subramanian and Farias's RVND with their learned move filter: an
-// import): neighbourhoods 0 (the exchange of two jobs) and l = 1 .. lmax (a run of l jobs put elsewhere, either way),
-// tried in a random order; each applies its move of least change when below 0, and a gain makes every neighbourhood
-// a candidate again; it ends when none gains. A move is priced only when its setup variation is at most its
-// neighbourhood's threshold; until the walk's learn kicks the thresholds are off and the applied moves' variations are
-// kept, then each threshold is their quant quantile; a walk opened after the run's first has learned takes its
-// thresholds and does not learn. Once the thresholds are set, a descent that ends below the walk's best (or makes its
-// first) goes on with every move priced (the filter checked where a new best would be kept), and a neighbourhood whose
-// move then gains past its threshold has the threshold raised to that move's variation.
+static void wt_apply(void *ctx, Choice c, long cost) {
+    WtMoves *m = ctx;
+    perm_block(m->seq, c.value, c.detail, m->kind);
+    m->fresh = 0;
+#ifdef WT_CHECK
+    Wt check = *m->W;
+    check.P.work = 0; check.P.end = LONG_MAX;
+    long e = wt_scan(&check, m->seq, check.P.n);
+    if (e != cost) { fprintf(stderr, "wt_vnd: cost %ld, kept %ld (v %d kind %d)\n", e, cost, m->walk.v, m->kind); abort(); }
+#endif
+}
+
+// Subramanian and Farias's randomised descent and learned setup filter.
 static void wt_vnd(Perm *P, int *seq, long *c) {
     Wt *W = (Wt *)P;
-    int n = P->n, L = W->lmax < n - 1 ? W->lmax : n - 1, nv = L + 1, fresh = 0, first = !W->started;
-    W->started = 1;
-    if (!W->learned && W->shared[17]) {   // a walk before this one has learned: its thresholds
-        for (int v = 0; v < 17; v++) W->thr[v] = W->shared[v];
+    if (!W->learned && (W->shared[17] || P->kicks >= W->learn)) {
+        choice_fit(W->filter, 17, W->quant, W->shared, wt_lcmp);
         W->learned = 1;
     }
-    if (!W->learned && P->kicks >= W->learn) {
-        wt_learned(W);
-        for (int v = 0; v < 17; v++) W->shared[v] = W->thr[v];
-        W->shared[17] = 1;
-    }
-    for (int open = 0;; open = 1) {   // open: every move priced
-        int left = nv;
-        for (int v = 0; v < nv; v++) W->nb[v] = v;
-        while (left && *c > 0) {
-            if (perm_late(P)) return;
-            if (!fresh) {
-                wt_scan(W, seq, n); wt_wsuf(W, seq, n); wt_late(W, seq);
-                if (P->capped) return;
-                fresh = 1;
-            }
-            int q = rng_below(&P->rng, left), v = W->nb[q], bi = -1, bj = 0, bk = 0;
-            long best = 0, bsv = 0, thr = W->learned && !open ? W->thr[v] : LONG_MAX;
-            long moves = v ? (long)(n - v) * (n - v + 1) : (long)n * (n - 1) / 2;
-            if (!perm_fits(P, moves)) return;
-            P->work += moves;
-#define WT_TRY(lo, hi, k) do {                                                  \
-                long sv = wt_sv(W, seq, lo, hi, k);                                \
-                if (sv > thr) break;                                               \
-                long d = wt_price(W, seq, lo, hi, k, best);                        \
-                if (P->capped) return;                                             \
-                if (d < best) { best = d; bi = lo; bj = hi; bk = k; bsv = sv; }    \
-            } while (0)
-            if (!v) {
-                for (int i = 0; i < n - 1; i++) for (int j = i + 1; j < n; j++) WT_TRY(i, j, 0);
-            } else {   // the run at i .. i + v - 1 put after position j, or before it
-                for (int i = 0; i + v < n; i++) for (int j = i + v; j < n; j++) WT_TRY(i, j, 2 * v - 1);
-                for (int i = 1; i + v <= n; i++) for (int j = 0; j < i; j++) WT_TRY(j, i + v - 1, 2 * v);
-            }
-#undef WT_TRY
-            if (bi < 0) { W->nb[q] = W->nb[--left]; continue; }
-            if (!W->learned) {
-                if (W->ln[v] == W->lc[v]) {
-                    W->lc[v] = W->lc[v] ? 2 * W->lc[v] : 64;
-                    W->lv[v] = realloc(W->lv[v], sizeof(long) * W->lc[v]);
-                }
-                W->lv[v][W->ln[v]++] = bsv;
-            }
-            if (open && bsv > W->thr[v]) W->thr[v] = bsv;   // a gain the threshold had hidden
-            perm_block(seq, bi, bj, bk);
-            *c += best;
-            fresh = 0;
-#ifdef WT_CHECK
-            {
-                long t = 0, e = 0;
-                for (int u = 0; u < n; u++) {
-                    t += wt_set(W, u ? seq[u - 1] : -1, seq[u]) + W->p[seq[u]]; e += wt_tard(W, seq[u], t);
-                }
-                if (e != *c) { fprintf(stderr, "wt_vnd: cost %ld, kept %ld (v %d kind %d)\n", e, *c, v, bk); abort(); }
-            }
-#endif
-            left = nv;
-            for (int u = 0; u < nv; u++) W->nb[u] = u;
-        }
-        if (open || !W->learned || (!first && *c >= P->bc) || *c <= 0) return;
-    }
+    WtMoves m = {{W->filter, &P->rng, P->ord, W->learned}, W, seq};
+    int nv = W->lmax < P->n ? W->lmax + 1 : P->n;
+    choice_descend(&m.walk, nv, c, W->started ? P->bc : LONG_MAX, wt_rows, wt_apply);
+    W->started = 1;
 }
 
 static int wt_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
@@ -526,7 +465,7 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     P->pos = wt_pos; P->out = wt_out; P->cost = wt_cost;
     int vnd = setups && !release;
     if (vnd) {   // the RVND in place of the insertion passes and the dynasearch
-        P->vnd = wt_vnd; W->nb = malloc(sizeof(int) * 17);
+        P->vnd = wt_vnd;
         W->learn = (long)(learn * n); W->quant = quant; W->shared = shared;
     } else P->more = wt_dyna;
     P->additive = !setups && !release;   // with release dates a block's end moves the later jobs
@@ -583,8 +522,8 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
 void pfa_wt_free(void *h) {
     Wt *W = h;
     free(W->C); free(W->pc); free(W->Ws); free(W->TW); free(W->nx); free(W->rs);
-    free(W->Le); free(W->Lw); free(W->Lv); free(W->nb); perm_release(&W->P);
-    for (int v = 0; v < 17; v++) free(W->lv[v]);
+    free(W->Le); free(W->Lw); free(W->Lv); perm_release(&W->P);
+    for (int v = 0; v < 17; v++) free(W->filter[v].sample);
     free(W);
 }
 

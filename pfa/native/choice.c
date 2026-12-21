@@ -4,6 +4,7 @@
 // conflicting assignments). Failure leaves value = -1 and consumes no resource.
 #include "common.c"
 #include <math.h>
+#include <stdlib.h>
 
 typedef struct {
     int value, detail, pass, ties;
@@ -168,4 +169,59 @@ static inline double choice_path(const double *cost, long stride, int width, con
 
 double pfa_choice_path(const double *cost, long stride, int width, const int *order, int len, int *out, int *back) {
     return choice_path(cost, stride, width, order, len, out, back);
+}
+
+// Learn a cutoff per row from the marks of its winning alternatives. The first
+// walk to finish training supplies the initial cutoffs for the others.
+typedef struct { long cut, *sample; int n, cap; } ChoiceFilter;
+static void choice_fit(ChoiceFilter *f, int n, double q, int64_t *cache, int (*cmp)(const void *, const void *)) {
+    for (int i = 0; i < n; i++, f++) {
+        if (!cache[n]) {
+            int t = (int)(q * f->n);
+            if (f->n) qsort(f->sample, f->n, sizeof(long), cmp);
+            cache[i] = f->n ? f->sample[t > 0 ? t - 1 : 0] : LONG_MAX;
+        }
+        f->cut = cache[i];
+        free(f->sample); f->sample = NULL;
+    }
+    cache[n] = 1;
+}
+
+typedef struct {
+    ChoiceFilter *f; uint64_t *rng; int *order;
+    int trained, v, open, stop; long mark;
+} ChoiceWalk;
+
+// Draw a row without replacement after the model checks its work limit.
+static inline long choice_draw(ChoiceWalk *w, int n, int pass) {
+    int q = rng_below(w->rng, n - pass);
+    w->v = w->order[q]; w->order[q] = w->order[n - pass - 1];
+    return w->trained && !w->open ? w->f[w->v].cut : LONG_MAX;
+}
+
+// Embed ChoiceWalk first in the model. Each pass calls choice_draw and ranks
+// negative changes, saving the winner's mark. Set stop to discard a partial row.
+// Reopen all rows on a gain and verify a new best without filtering.
+static inline void choice_descend(ChoiceWalk *w, int n, long *cost, long verify,
+                                  void (*row)(void *, int, int, Choice *), void (*apply)(void *, Choice, long)) {
+    while (*cost > 0) {
+        for (int i = 0; i < n; i++) w->order[i] = i;
+        Choice c = choice_complete(w, n, 0, n, row, NULL);
+        if (w->stop) return;
+        if (c.value < 0) {
+            if (w->open || !w->trained || *cost >= verify) return;
+            w->open = 1; continue;
+        }
+        ChoiceFilter *f = &w->f[w->v];
+        if (!w->trained) {
+            if (f->n == f->cap) {
+                f->cap = f->cap ? 2 * f->cap : 64;
+                f->sample = realloc(f->sample, sizeof(long) * f->cap);
+                if (!f->sample) abort();
+            }
+            f->sample[f->n++] = w->mark;
+        } else if (w->mark > f->cut) f->cut = w->mark;
+        *cost += c.key;
+        apply(w, c, *cost);
+    }
 }
