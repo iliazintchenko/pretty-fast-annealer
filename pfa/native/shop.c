@@ -227,7 +227,7 @@ int pfa_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed,
     for (int d = 0; d < draws; d++) {
         pfa_shop_gt(n, m, mach, dur, rng_next(&rng), 1, t);
         int c = pfa_shop_makespan(n, m, mach, dur, t, NULL, NULL);
-        if (c < best) { best = c; memcpy(seq_out, t, sizeof(int) * n * m); }
+        if (!d || c < best) { best = c; memcpy(seq_out, t, sizeof(int) * n * m); }
     }
     free(t);
     return best;

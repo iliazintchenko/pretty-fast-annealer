@@ -90,7 +90,7 @@ class _Relink:
             if finished < k:   # the work or CPU limit cut this pull
                 break
         c = int(self.cost.min())
-        return (float(c) if c < 0x7fffffff else np.inf), state, int(work(self.R) - w0)
+        return (float(c) if self.restarts or c < 0x7fffffff else np.inf), state, int(work(self.R) - w0)
 
     def relink(self, R, n, rng, num_steps, cpu_limit, t0, books=None):
         """Drive one restart pool up to its restart or CPU limit. Publish a cut search before freeing it."""
@@ -122,6 +122,7 @@ class _Shop(_Relink):
         self.P = 1 if self.windows() else P   # a windowed trajectory keeps one best schedule
         self.pool = np.zeros(self.P * self.n * self.m, dtype=np.int32)
         self.cost = np.full(self.P, 0x7fffffff, dtype=np.int32)
+        self.state = None
         self.cpu_end = 0.0   # the windowed search's process-CPU deadline; 0: none
         self.done = False    # the windowed search exhausted (at the lower bound, or a sweep without a move): the run ends
 
@@ -132,7 +133,7 @@ class _Shop(_Relink):
     def window_step(self, energy, state, rng, left):
         """Continue the window trajectory for up to ten restarts. Charge completed blocks of SHOP_CUTOFF iterations."""
         N = self.n * self.m
-        if self.cost[0] == 0x7fffffff:
+        if self.state is None:
             self.cost[0] = _lib.pfa_shop_start(self.n, self.m, self.mach, self.dur, int(rng.integers(1, 2**63)),
                                                SHOP_STARTS, self.pool[:N])
             self.state, self.t0 = self.pool[:N].copy(), np.zeros(1)
