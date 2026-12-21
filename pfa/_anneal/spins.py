@@ -653,6 +653,14 @@ def _presolve(couplings, fields):
                 # No fields. (|a - b| - |a + b|) / 2 can lose the entire smaller coupling.
                 m = min(abs(a), abs(b))
                 induced = -m if (a > 0) == (b > 0) else m
+            elif abs(a) > abs(h[v]) + abs(b) and min(abs(h[v]), abs(b)) <= math.ulp(a):
+                # A dominant bond fixes s_v = -sign(a) s_u. Substitute it before the four
+                # energies can round away the smaller field or coupling.
+                h[u] += -h[v] if a > 0 else h[v]
+                induced = -b if a > 0 else b
+            elif abs(b) > abs(h[v]) + abs(a) and min(abs(h[v]), abs(a)) <= math.ulp(b):
+                h[w] += -h[v] if b > 0 else h[v]
+                induced = -a if b > 0 else a
             else:
                 # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
                 # floats is compensated from Python 3.12, and the result must not depend on the version
