@@ -14,7 +14,7 @@ from .core import PARTIAL, SCAN_THIN, W, _Slicer, _folded, _solve
 from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
 from .loop import CLOCK_PIECES, _drive, _report
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices
-from .run import _ends, _spin_form, _walk_over
+from .run import _ends, _entries, _spin_form, _walk_over
 
 
 def _sums_flips(n, stored):
@@ -304,6 +304,25 @@ class _BreakoutWalk:
         weakref.finalize(self, _lib.pfa_breakout_close, self.h)
 
 
+def _zero_loss_flip(part, s):
+    """When every single flip costs zero, flipping a set costs the sum of 4 J_ij s_i s_j over
+    its internal pairs. Try the best pair and the full set. If no pair helps, no subset can."""
+    i, j, w = _entries(part.couplings)
+    if not len(w):
+        return 0.0, s
+    pair = 4.0 * w * s[i] * s[j]
+    pair[i >= j] = 0.0   # each interaction once
+    t = np.argmin(pair)
+    if pair[t] >= 0:
+        return 0.0, s
+    whole = pair.sum()
+    if whole < pair[t]:
+        return whole, -s
+    y = s.copy()
+    y[[i[t], j[t]]] *= -1
+    return pair[t], y
+
+
 def _region_move(problem, rng):
     """The region move for spins, beside the scan and the cold move: the k spins of the best state that lose least by a
     flip, re-solved as a problem of their own (the others fixed) by the cold move's trajectory, SPIN_REGION_FLIPS flips
@@ -331,17 +350,19 @@ def _region_move(problem, rng):
                 h = np.ascontiguousarray(2.0 * at["phi"][S] - J @ x[S])
                 part = _Spins(_spin_form(J, len(S)), h, problem.lam, problem.tenure / problem.n)
             done += len(S) ** 2 // problem.n + (len(S) if problem.sparse else 0)
-            if not part.half_fields(x[S])[0].any():   # no spin of the region feels anything: no flip changes the energy
-                at["k"] *= 2
-                _cap_count(done - d0)
-                continue
-            cold = copy.copy(part)
-            cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
-            walk = cold.walk(x[S], rng)
-            e0 = walk.energy()
-            beta = 1e6 * part.scale(x[S])
-            e, s = walk.step(beta, beta, SPIN_REGION_FLIPS * part.n)
-            done += SPIN_REGION_FLIPS * part.n * len(S) // problem.n
+            if not part.half_fields(x[S])[0].any():
+                e0 = 0.0
+                e, s = _zero_loss_flip(part, x[S])
+                if energy + e == energy:   # unchanged energy would reuse stale losses on the new state
+                    e = e0
+            else:
+                cold = copy.copy(part)
+                cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
+                walk = cold.walk(x[S], rng)
+                e0 = walk.energy()
+                beta = 1e6 * part.scale(x[S])
+                e, s = walk.step(beta, beta, SPIN_REGION_FLIPS * part.n)
+                done += SPIN_REGION_FLIPS * part.n * len(S) // problem.n
             if e < e0 and not np.array_equal(s, x[S]):
                 x = x.copy()
                 x[S] = s
