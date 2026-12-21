@@ -17,6 +17,7 @@ typedef struct {
 // step updates the remaining distance and returns 1 if it moved, 0 if blocked, -1 on failure.
 // begin starts a short descent from the point or a final one from saved (the model supplies
 // the fallback for an empty path). descend returns 0 on suspension, 1 with a cost on completion.
+// Without descend, begin collects each sample for later selection, including the terminal one.
 static inline int relink_run(Relink *p, void *model, uint64_t until, int (*ready)(void *, uint64_t),
                              int (*step)(void *, long *), int (*begin)(void *, int),
                              int (*descend)(void *, uint64_t, long *)) {
@@ -26,12 +27,13 @@ static inline int relink_run(Relink *p, void *model, uint64_t until, int (*ready
                 int moved = step(model, &p->remaining);
                 if (moved < 0) return -1;
                 if (moved) { p->walked++; p->left--; }
-                else p->left = p->best == LONG_MAX ? 0 : -1;   // 0 samples here, -1 stops
+                else p->left = descend && p->best == LONG_MAX ? 0 : -1;   // 0 samples here, -1 stops
                 continue;
             }
             int final = p->remaining < p->tail || p->left < 0;
             if (!begin(model, final)) return -1;
-            p->phase = final ? LINK_LONG : LINK_SHORT;
+            if (!descend) { if (final) return 1; p->left = p->stride; }
+            else p->phase = final ? LINK_LONG : LINK_SHORT;
             continue;
         }
         long cost;
