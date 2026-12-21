@@ -3084,7 +3084,9 @@ class _Top:
         self.par = np.array([ROUTE_TARGET, ROUTE_REPAIR, 0.0, ROUTE_ILS_TARGET, TOP_RESEED, 0.0, TOP_STRINGS,
                              TOP_RETOUR * (closed and not timed), timed], dtype=np.float64)
         self.split = None if timed else np.empty(n, dtype=np.int32)
-        self.st = np.array([W * p.sum() / (ds + de).sum(), 0.0, 0.0, 0.0])   # mu: a unit of time worth the mean score per detour
+        detour = (ds + de).sum()
+        mu = W * p.sum() / detour if detour > 0 else 1.0   # score per detour, or unit price at coincident points
+        self.st = np.array([mu, 0.0, 0.0, 0.0])
         self.made = None   # restarts made so far, when the pool grows with them
         # the search's lanes: each its current solution (from the pool's best at -1) and its penalty's state, the
         # least cost it has held last; their calls in turn; each lane's calls since its least cost last fell

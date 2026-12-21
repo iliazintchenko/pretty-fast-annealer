@@ -458,6 +458,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
                     if (g < best) { best = g; br = r; bp = p; }
                 }
             }
+            if (br < 0) continue;   // leave the customer unvisited when no insertion has a finite price
             ls_insert(&S.R[br], bp + 1, &c, 1); ls_update(&S, br); ls_promote(&S, c);
         }
         do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
