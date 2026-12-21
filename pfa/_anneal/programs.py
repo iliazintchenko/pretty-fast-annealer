@@ -586,7 +586,6 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
             books.update(path="parity")
         if par is False:
             return None, None, None
-        problem.check(par)
         if np.all(problem.cost == np.floor(problem.cost)):
             # Only binary columns have nonzero prices. Preserve the low bits in the returned cost too.
             return sum(map(int, problem.cost[par != 0])), par, None
@@ -946,12 +945,16 @@ def _parity_solve(problem, late):
         # Use Python integers when a fixed-width dot product could overflow.
         prices = list(map(int, cx))
         cx = np.array(prices, dtype=np.int64 if sum(map(abs, prices)) < 2**63 else object)
-    ycols = [np.searchsorted(v, y) for (v, _), y in zip(rows, ys)]
-    yco = np.array([a[i] for (_, a), i in zip(rows, ycols)])
+    # Even binary activities can exceed int64. Keep the residual and the division
+    # by the row's unique slack coefficient in Python integers through verification.
+    rv = np.fromiter(map(int, problem.rv), dtype=object)
+    rhs = np.fromiter(map(int, problem.rhs), dtype=object)
+    yco = rv[pos[problem.rc] < 0]
+    lo, up = problem.lo[ys].astype(object), problem.up[ys].astype(object)
+    full = np.zeros(problem.n, dtype=np.int64)
 
-    def slacks(x):   # each row's slack at x (rows hold by parity)
-        full = np.zeros(problem.n); full[xs] = x
-        return (problem.rhs - np.array([a @ full[v] for v, a in rows])) / yco
+    def residual(point):
+        return rhs - np.add.reduceat(rv * point[problem.rc], problem.rb[:-1])
 
     best, bx, x, cost = np.inf, None, x0.copy(), cx @ x0
     for g in range(1 << len(free)):
@@ -964,13 +967,18 @@ def _parity_solve(problem, late):
             m = basis[k] == 1
             cost += cx[m] @ (1 - 2 * x[m]); x[m] ^= 1
         if cost < (best if whole else best - 1e-9):
-            y = slacks(x)
-            if np.all(y >= problem.lo[ys] - 1e-9) and np.all(y <= problem.up[ys] + 1e-9):
+            full[xs] = x
+            y = residual(full) // yco   # even by construction
+            if np.all(y >= lo) and np.all(y <= up):
                 best, bx = cost, (x.copy(), y)
     if bx is None:
         return False
     out = np.where(problem.cost < 0, 1, 0).astype(np.int64) * (problem.up > 0)   # 0-1 variables in no row: their cheaper value
-    out[xs], out[ys] = bx[0], np.rint(bx[1]).astype(np.int64)
+    if np.any(bx[1] < -2**63) or np.any(bx[1] >= 2**63):
+        out = out.astype(object)
+    out[xs], out[ys] = bx
+    if np.any(residual(out)):
+        raise RuntimeError("the best point violates a parity row")
     return out
 
 
