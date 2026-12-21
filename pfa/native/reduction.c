@@ -16,27 +16,38 @@ static RedQueue red_queue(int n, int mode) {
     return (RedQueue){{malloc(n * sizeof(int)), 0, n}, 0, mode, mode == RED_STACK ? NULL : calloc(n, 1)};
 }
 
-static void red_push(RedQueue *q, int v) {
+static inline void red_push(RedQueue *q, int v) {
     if (q->queued && q->queued[v]) return;
     if (q->queued) q->queued[v] = 1;
     RedList *l = &q->items;
-    if (q->mode == RED_FIFO) l->a[((size_t)q->head + l->len++) % l->cap] = v;
+    if (q->mode == RED_FIFO && q->head) l->a[((size_t)q->head + l->len++) % l->cap] = v;
     else red_append(l, v);
 }
 
+static inline int red_pop(RedQueue *q) {
+    int i = --q->items.len;
+    if (q->mode == RED_FIFO) {
+        i = q->head++;
+        if (!q->items.len || q->head == q->items.cap) q->head = 0;
+    }
+    int v = q->items.a[i];
+    if (q->queued) q->queued[v] = 0;
+    return v;
+}
+
+// A budget refusal leaves the unread suffix in the queue, including the refused item.
+static inline void red_drain(void *state, RedQueue *q, RedRule rule, int (*ready)(void *)) {
+    while (q->items.len && (!ready || ready(state))) rule(state, red_pop(q));
+}
+
+static void red_free(RedQueue *q) { free(q->items.a); free(q->queued); }
+
 static void red_fixpoint(void *state, RedQueue *q, RedRule rule, RedPass pass, int limit) {
     for (int round = 0; !limit || round < limit; round++) {
-        while (q->items.len) {
-            int v;
-            if (q->mode == RED_FIFO) {
-                v = q->items.a[q->head]; q->head = (q->head + 1) % q->items.cap; q->items.len--;
-            } else v = q->items.a[--q->items.len];
-            if (q->queued) q->queued[v] = 0;
-            rule(state, v);
-        }
+        red_drain(state, q, rule, NULL);
         if (!pass || !pass(state, round)) break;
     }
-    free(q->items.a); free(q->queued);
+    red_free(q);
 }
 
 // Each rule stores just the ids needed to undo a change. A trailing length lets the same log hold variable
@@ -51,11 +62,19 @@ static int *red_record(RedUndo *u, int n) {
     return u->a + start;
 }
 
-static void red_lift(const RedUndo *u, void *solution, void (*restore)(void *, const int *)) {
-    for (size_t i = u->len; i;) {
-        i -= (size_t)u->a[i - 1] + 1;
+// A failed restoration leaves that record at the top for the next slice.
+static inline int red_unwind(RedUndo *u, void *solution, void (*restore)(void *, const int *), const int *failed) {
+    while (u->len) {
+        size_t i = u->len - u->a[u->len - 1] - 1;
         restore(solution, u->a + i);
+        if (failed && *failed) return 0;
+        u->len = i;
     }
+    return 1;
+}
+static void red_lift(const RedUndo *u, void *solution, void (*restore)(void *, const int *)) {
+    RedUndo copy = *u;
+    red_unwind(&copy, solution, restore, NULL);
 }
 
 // Threshold peeling. A deletion lowers each surviving neighbour's bound by its weight (unit by default).
