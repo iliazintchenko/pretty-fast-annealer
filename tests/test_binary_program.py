@@ -372,7 +372,8 @@ assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "cl
 pool = [[0, 1], [1, 2], [0, 2, 3], [1, 3]]   # elements 0-3: no exact cover
 part = [([j for j, s_ in enumerate(pool) if i in s_], [1] * sum(i in s_ for s_ in pool), "=", 1) for i in range(4)]
 bk2 = {}
-r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk2)
+with patch.object(anneal, "SETPART_CUT_ROUNDS", 0):   # otherwise one clique cut already proves infeasibility
+    r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk2)
 # the LP is feasible (5 1/3) but the tree over it, searched whole, proves no partition: the run ends there
 assert r2 == (None, None, None) and bk2["proven"] and 0 < bk2["work"] < 2_000_000 and bk2["path"] == "partition", bk2["work"]
 print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, NuPBO's search's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "

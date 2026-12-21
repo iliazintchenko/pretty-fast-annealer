@@ -380,22 +380,23 @@ static int spl_row(SpLP *L) {
     return nt;
 }
 
-// Does the true-cost Lagrangian bound (spl_bound) exceed the candidate cost minus one? Prices can be
-// arbitrary, so round them to multiples of 2^-32 and accumulate exactly. Each term has magnitude below
+// Does the true-cost Lagrangian bound (spl_bound) exceed the candidate cost minus one? With no costs,
+// a strictly positive bound for the zero objective proves infeasibility. Prices can be arbitrary,
+// so round them to multiples of 2^-32 and accumulate exactly. Each term has magnitude below
 // 2^95 and each row sum has fewer than 2^31 terms. The column corrections can only lower the bound.
-static int spl_certifies(const SpLP *L, const int64_t *cost) {
+static int spl_certifies(const SpLP *L, const int64_t *cost, const double *price, double sign) {
     const int64_t unit = INT64_C(1) << 32;
-    __int128 y[L->m], gap = unit;
+    __int128 y[L->m], gap = cost ? unit : 0;
     for (int r = 0; r < L->m; r++) {
-        if (!(fabs(L->y[r]) < 0x1p63)) return 0;
-        y[r] = (__int128)(L->y[r] * unit);
+        if (!(fabs(price[r]) < 0x1p63)) return 0;
+        y[r] = (__int128)(sign * price[r] * unit);
         if (r < L->m0 || y[r] < 0) gap += y[r];
         int k = L->head[r];
-        if (k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
+        if (cost && k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
     }
     for (int j = 0; gap > 0 && j < L->n; j++) {
         if (L->ban[j]) continue;
-        __int128 d = (__int128)cost[j] * unit;
+        __int128 d = cost ? (__int128)cost[j] * unit : 0;
         for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) d -= y[L->crow[q]];
         for (int e = L->jhead[j]; e >= 0; e = L->enext[e]) d -= y[L->m0 + L->ecut[e]];
         if (d < 0) gap += d;
@@ -406,7 +407,7 @@ static int spl_certifies(const SpLP *L, const int64_t *cost) {
 static int spl_unproven_leaf(const SpLP *L, const int64_t *cost) {
     for (int r = 0; r < L->m; r++)
         if (L->head[r] < L->n && L->xb[r] > 1e-6 && L->xb[r] < 1 - 1e-6) return 0;
-    return !spl_certifies(L, cost);
+    return !spl_certifies(L, cost, L->y, 1);
 }
 
 // the dual simplex over all columns and cut slacks until x_B is within its bounds: the row of the largest
@@ -451,7 +452,7 @@ static int spl_dual(SpLP *L, double end) {
             for (int t = 0; t < nt; t++) L->tin[L->tl[t]] = 0;   // infeasible when rho proves it (x and the slacks within [0, 1]), else once more from a fresh LU
             double v = 0;
             for (int i = 0; i < m; i++) v += L->rho[i];
-            if (sg * v > S + 1e-6) return 2;
+            if (sg * v > S + 1e-6 && spl_certifies(L, NULL, L->rho, sg)) return 2;
             if (L->fresh == 2 || !spl_factor(L)) return -1;
             continue;
         }
@@ -752,16 +753,23 @@ static int spl_back(SpLP *L) {   // the root's basis and weights again; 0 when i
 }
 
 // Root LP and cuts until the absolute process CPU deadline (0: unlimited). Keep the basis for dives.
-// Return the true-cost bound and reduced costs, or -inf if unsolved. Report pivots and cuts in out.
+// Return the true-cost bound and reduced costs, +inf for a proof of infeasibility, -inf for a deadline,
+// NaN for numerical trouble. Report pivots and cuts in out.
 double pfa_splp_root(void *p, const int64_t *cost, double end, double *out, double *rc) {
     SpLP *L = p;
     int st = spl_solve(L, end);
-    if (!st && spl_cuts(L, end) == -1 && !spl_factor(L)) st = -1;
+    if (!st) {
+        // Keep a usable basis for the first dive when optional cuts reach their deadline.
+        int cut = spl_cuts(L, end);
+        if (cut == 2 || (cut == -1 && !spl_factor(L))) st = cut;
+    }
     out[0] = (double)L->piv; out[1] = L->nc;
-    if (st) return -INFINITY;
+    if (st == 2) return INFINITY;
+    if (st) return st == 1 ? -INFINITY : NAN;
     memcpy(L->rhead, L->head, sizeof(int32_t) * L->m); memcpy(L->rpos, L->pos, sizeof(int32_t) * (L->n + L->m));
     memcpy(L->rdse, L->dse, sizeof(double) * L->m);
-    return spl_bound(L, cost, rc);
+    double lb = spl_bound(L, cost, rc);
+    return isfinite(lb) ? lb : NAN;
 }
 
 static void spl_fix(SpLP *L, int j) {   // x_j = 1: the other columns through its rows banned

@@ -66,8 +66,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the best is optimal).
     Returns (cost, x), x one 0/1 per column, checked to partition the rows; (-1, None) if no partition was found.
     books gets "setpart" (rows, columns, columns kept), "lp" (bound, pivots, cuts, columns kept), "dive" (the best
-    dive's cost), "spent", "log", "lanes", "proven" (True when the tree was searched whole: the best optimal, or no
-    partition exists; the run then ends early).
+    dive's cost), "spent", "log", "lanes", "proven" (True when the root LP proves infeasibility or the tree was
+    searched whole: the best optimal, or no partition exists; the run then ends early).
     """
     t0 = _entry_t0()
     end = t0 + cpu_limit if cpu_limit else 0.0
@@ -125,7 +125,6 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     if SETPART_DUALS:
         iters = max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow))))
         u = _sp_duals(coff, crow, roff, rcol, kc, iters, end)
-        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
     else:
         w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
     goal, dive, lpv, hl, rc = None, None, None, None, None
@@ -139,6 +138,11 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         rc = np.empty(kn)
         lb = _lib.pfa_splp_root(hl, kc, stop, out, rc)
         lpv = (float(lb), int(out[0]), int(out[1]))
+        if lb == np.inf:   # the LP, possibly strengthened by clique cuts, proves no partition exists
+            _lib.pfa_splp_close(hl)
+            if books is not None:
+                books.update(lp=lpv, dive=None, spent=0, log=[], lanes=None, proven=True)
+            return -1, None
         if np.isfinite(lb): goal = float(np.ceil(lb - 1e-6 * max(1.0, abs(lb))))
         for q in range(SETPART_DIVES if goal is not None else 0):
             until = stop if q else end   # the first dive may use the rest of the run
@@ -247,6 +251,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
                            done=lambda: proven.__setitem__(0, True), end=expired)]
 
+    if SETPART_DUALS:   # no need to cast unbounded duals when the root proved infeasibility
+        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
     walk = (m, kn, roff, rcol, coff, crow, kc * S, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024),
             int(SETPART_TARGET * 1024), int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), end)
     eb, xb = dive if dive is not None else (np.inf, None)
