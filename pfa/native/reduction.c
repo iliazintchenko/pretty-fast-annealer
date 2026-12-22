@@ -1,6 +1,8 @@
 // A local rule consumes a candidate, checks that it is still eligible and schedules affected candidates.
 // After the worklist empties a pass may run global rules and request another round (zero limit: no cap).
 // Order is part of the rule: FIFO and LIFO suppress duplicates, STACK retains them, including stale entries.
+#ifndef PFA_REDUCTION_C
+#define PFA_REDUCTION_C
 typedef void (*RedRule)(void *, int);
 typedef int (*RedPass)(void *, int);
 enum { RED_FIFO, RED_LIFO, RED_STACK };
@@ -62,13 +64,21 @@ static int *red_record(RedUndo *u, int n) {
     return u->a + start;
 }
 
+// Variable-size witnesses need the payload length during restoration.
+static inline const int *red_take(RedUndo *u, int *n) {
+    *n = u->a[u->len - 1];
+    u->len -= (size_t)*n + 1;
+    return u->a + u->len;
+}
+
 // A failed restoration leaves that record at the top for the next slice.
 static inline int red_unwind(RedUndo *u, void *solution, void (*restore)(void *, const int *), const int *failed) {
     while (u->len) {
-        size_t i = u->len - u->a[u->len - 1] - 1;
-        restore(solution, u->a + i);
+        RedUndo next = *u;
+        int n;
+        restore(solution, red_take(&next, &n));
         if (failed && *failed) return 0;
-        u->len = i;
+        u->len = next.len;
     }
     return 1;
 }
@@ -220,3 +230,4 @@ static inline int red_clique(void *ctx, int (*meet)(void *, int, int), int (*com
     *work += 16 * (int64_t)count * (size - core + 1);
     return size;
 }
+#endif

@@ -1,5 +1,7 @@
 // Hard tabu on exchanges. Scan products of endpoint lists in the model's order,
 // retaining one winner across blocks. Sparse scans can offer isolated pairs or flips.
+#ifndef PFA_TABU_SWAP_C
+#define PFA_TABU_SWAP_C
 #include "common.c"
 
 // A ban can be on the last exchange itself (a, b) or run to a step per return
@@ -50,3 +52,4 @@ static inline void tabu_rank(TabuMove *m, TabuMove *second, int a, int b, TabuPr
     }
     tabu_offer(m, a, b, 0, p, rng, tabu_draw);
 }
+#endif

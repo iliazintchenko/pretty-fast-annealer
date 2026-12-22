@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "reduction.c"
 
 #define EL_DEAD 1u                 // header flags; the size is the header >> EL_SHIFT
 #define EL_QUEUED 2u               // waiting for the backward check
@@ -59,9 +60,9 @@ typedef struct EL {
     uint8_t *frozen, *gone;        // per variable: never eliminated; eliminated
     int32_t *o2k, *k2o;            // the kernel's variable of an original one (-1: none), and back
     int32_t *trail; int ntrail, qhead;
-    int32_t *ext; uint64_t next, extcap;                // the stack: clauses as [literals, the witness first][length]
+    RedUndo ext;                                      // clauses, witness literal first
     int32_t *heap, *hpos; int nheap; uint64_t *score;   // the variables to try, least score first
-    int32_t *touched; int ntouched; uint8_t *tflag;     // variables whose counts changed since the heap was put right
+    RedQueue touched;                                 // variables whose counts changed since the heap was put right
     uint32_t *queue; uint64_t nq, qat, qcap;            // clauses waiting for the backward check
     uint32_t *mark, stamp;         // per literal
     int32_t *res; uint64_t nres, rescap;                // resolvents during elimination, occurrence index during subsumption
@@ -84,7 +85,7 @@ static inline uint32_t el_sig(const int32_t *l, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) s |= 1u << ((l[i] >> 1) & 31);
     return s;
 }
-static inline void el_touch(EL *E, int v) { if (!E->tflag[v]) { E->tflag[v] = 1; E->touched[E->ntouched++] = v; } }
+static inline void el_touch(EL *E, int v) { red_push(&E->touched, v); }
 
 // ---- the heap ---------------------------------------------------------------------------------------------------
 static inline void el_up(EL *E, int i) {
@@ -106,17 +107,16 @@ static inline void el_down(EL *E, int i) {
 static inline int el_can(const EL *E, int v) { return !E->frozen[v] && !E->gone[v] && E->val[2 * v] == 2; }
 // The touched variables' scores renewed, each put in the heap or moved in it.
 static int el_flush(EL *E) {
-    WORK_ADD(E, (uint64_t)E->ntouched);
-    for (int i = 0; i < E->ntouched; i++) {
+    int n = E->touched.items.len;
+    WORK_ADD(E, (uint64_t)n);
+    for (int i = 0; i < n; i++) {
         if (i && ms_poll(E->deadline, i)) return 0;
-        int v = E->touched[i];
-        E->tflag[v] = 0;
+        int v = red_pop(&E->touched);
         if (!el_can(E, v)) continue;
         E->score[v] = (uint64_t)E->cnt[2 * v] * E->cnt[2 * v + 1];
         if (E->hpos[v] < 0) { E->heap[E->nheap] = v; E->hpos[v] = E->nheap++; }
         el_up(E, E->hpos[v]); el_down(E, E->hpos[v]);
     }
-    E->ntouched = 0;
     return 1;
 }
 static inline int el_pop(EL *E) {
@@ -214,11 +214,9 @@ static uint32_t el_clean(EL *E, int32_t p) {
 }
 static void el_ext(EL *E, const int32_t *l, uint32_t n, int32_t first) {
     WORK_ADD(E, n);
-    EL_FIT(E->ext, E->extcap, E->next + n + 1);
-    int32_t *w = E->ext + E->next; uint32_t k = 1;
+    int *w = red_record(&E->ext, n); uint32_t k = 1;
     w[0] = first;
     for (uint32_t i = 0; i < n; i++) if (l[i] != first) w[k++] = l[i];
-    w[n] = (int32_t)n; E->next += n + 1;
 }
 
 // ---- elimination ------------------------------------------------------------------------------------------------
@@ -353,9 +351,13 @@ static int64_t el_equiv(EL *E, int64_t den) {
             ncs--;
             if (ncs && low[v] < low[cs[ncs - 1]]) low[cs[ncs - 1]] = low[v];
             if (low[v] != idx[v]) continue;
-            int at = nst, rep = -1;   // the component: the frozen variable of least index, else the variable of least index
-            do { int w = st[--at]; if (rep < 0 || E->frozen[w >> 1] > E->frozen[rep >> 1] || (E->frozen[w >> 1] == E->frozen[rep >> 1] && w < rep)) rep = w; } while (st[at] != v);
-            for (int j = at; j < nst; j++) comp[st[j]] = rep;
+            int at = nst;
+            Choice rep = CHOICE_EMPTY;
+            do {   // frozen literals first, then the least literal in the component
+                int w = st[--at];
+                choice_rank(&rep, w, 0, E->frozen[w >> 1] ? w : (long)n2 + w);
+            } while (st[at] != v);
+            for (int j = at; j < nst; j++) comp[st[j]] = rep.value;
             nst = at;
         }
     }
@@ -475,8 +477,8 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     size_t n1 = (size_t)n + 1;
     E->occ = calloc(2 * n1, sizeof *E->occ); E->cnt = calloc(2 * n1, sizeof *E->cnt); E->mark = calloc(2 * n1, sizeof *E->mark);
     E->val = malloc(2 * n1); memset(E->val, 2, 2 * n1);
-    E->gone = calloc(n1, 1); E->tflag = calloc(n1, 1);
-    E->trail = malloc(n1 * sizeof *E->trail); E->touched = malloc(n1 * sizeof *E->touched);
+    E->gone = calloc(n1, 1); E->touched = red_queue(n, RED_FIFO);
+    E->trail = malloc(n1 * sizeof *E->trail);
     E->heap = malloc(n1 * sizeof *E->heap); E->hpos = malloc(n1 * sizeof *E->hpos); E->score = calloc(n1, sizeof *E->score);
     E->o2k = malloc(n1 * sizeof *E->o2k); E->k2o = malloc(n1 * sizeof *E->k2o);
     for (int v = 0; v < n; v++) E->hpos[v] = -1;
@@ -516,7 +518,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->ok) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
     }
-    int64_t open = E->ntouched;   // the variables the substitution could replace (the touch's count): it is made only if
+    int64_t open = E->touched.items.len;   // the variables the substitution could replace (the touch's count): it is made only if
                                   // they reach one in el_yield, and only on a formula of el_eqlits literals or more
     for (int round = 0; E->ok && round < el_rounds && E->work < E->budget; round++) {
         // a round: the substitution, then the elimination and the backward checks; the next round only if this one's
@@ -565,13 +567,13 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
 // The working arrays freed; the values, the maps and the stack stay.
 static void el_trim(EL *E) {
     free(E->arena); free(E->occ); free(E->pool); free(E->cnt); free(E->trail); free(E->heap); free(E->hpos); free(E->score);
-    free(E->touched); free(E->tflag); free(E->queue); free(E->mark); free(E->res);
+    red_free(&E->touched); free(E->queue); free(E->mark); free(E->res);
     E->arena = NULL; E->occ = NULL; E->pool = NULL; E->cnt = NULL; E->trail = NULL; E->heap = NULL; E->hpos = NULL; E->score = NULL;
-    E->touched = NULL; E->tflag = NULL; E->queue = NULL; E->mark = NULL; E->res = NULL;
+    E->touched = (RedQueue){0}; E->queue = NULL; E->mark = NULL; E->res = NULL;
 }
 static void el_free(EL *E) {
     el_trim(E);
-    free(E->graph); free(E->val); free(E->frozen); free(E->gone); free(E->o2k); free(E->k2o); free(E->ext); free(E);
+    free(E->graph); free(E->val); free(E->frozen); free(E->gone); free(E->o2k); free(E->k2o); free(E->ext.a); free(E);
 }
 // The kernel's model xk over the variables left, as values of the original variables: the fixed ones at their
 // values, the eliminated ones false until el_replay.
@@ -580,10 +582,11 @@ static void el_extend(const EL *E, const uint8_t *xk, uint8_t *x) {
 }
 // The eliminated variables of x set so that every original clause holds, given that the clauses left do.
 static void el_replay(const EL *E, uint8_t *x) {
-    for (uint64_t at = E->next; at > 0; ) {
-        int32_t len = E->ext[at - 1]; const int32_t *l = E->ext + at - 1 - len; int sat = 0;
+    RedUndo log = E->ext;
+    while (log.len) {
+        int len, sat = 0;
+        const int *l = red_take(&log, &len);
         for (int32_t k = 0; k < len && !sat; k++) sat = x[l[k] >> 1] != (l[k] & 1);
         if (!sat) x[l[0] >> 1] = !(l[0] & 1);
-        at -= 1 + (uint64_t)len;
     }
 }

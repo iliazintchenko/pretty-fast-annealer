@@ -2,6 +2,8 @@
 // (value, detail) alternatives in order, without materialising a product of domains.
 // The first pass is greedy. Only an empty row opens the next pass (e.g. displace
 // conflicting assignments). Failure leaves value = -1 and consumes no resource.
+#ifndef PFA_CHOICE_C
+#define PFA_CHOICE_C
 #include "common.c"
 #include <math.h>
 #include <stdlib.h>
@@ -232,3 +234,4 @@ static inline void choice_descend(ChoiceWalk *w, int n, long *cost, long verify,
         apply(w, c, *cost);
     }
 }
+#endif

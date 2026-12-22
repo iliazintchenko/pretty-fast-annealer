@@ -135,7 +135,7 @@ static void lp_show(void *ctx, int64_t cost) {
 
 // who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores, 6 a lucky assignment, 7 the fold; at, work: the time (reported only) and the work it was found at
 static int lp_record_at(LP *P, int64_t cost, uint8_t *x, int who, double at, uint64_t work) {
-    if (P->best >= 0 && cost >= P->best) {
+    if (!inc_better((Rank){0, cost}, (Rank){P->best < 0, P->best}, 0)) {
         if (P->fold && who != 1 && who != 7 && (!P->dset || cost < P->dcost)) {   // a model dropped: kept for the fold move, the copy its work
             memcpy(P->dx, x, (size_t)P->n); if (P->el) el_replay(P->el, P->dx);
             P->dcost = cost; P->dset = 1; P->dcopies++;
@@ -307,6 +307,19 @@ static int lp_bound(LP *P) {
     return r == 0 ? 0 : -1;
 }
 
+// First keep the other assumptions. Polosat may release them and retry
+// the last one alone. A pass keeps its prefix and pays for the missed row.
+// A slice cut is neither a failed assumption nor permission to relax it.
+typedef struct { LP *P; const int32_t *as; int n, release; } LPHold;
+static inline void lp_hold(void *ctx, int s, int pass, Choice *pick) {
+    LPHold *h = ctx;
+    LP *P = h->P;
+    if (pass && P->cut) return;
+    if (pass && !h->release) { choice_rank(pick, 0, 0, LP_SW(P, s)); return; }
+    int n = pass ? 1 : h->n;
+    if (lp_solve(P, h->as + (h->n - n), n, LP_CALL) == 1) choice_rank(pick, 1, 0, 0);
+}
+
 // Polosat until `until` (an lp_work count, as every `until` below): epochs over the soft clauses the best falsifies,
 // the last first; each is tried satisfied in a call from the best, first with every later soft clause the best
 // satisfies held satisfied, then alone; a model of lower cost becomes the best, and the list keeps what the model
@@ -325,7 +338,7 @@ static int lp_polosat(LP *P, uint64_t until) {
             lp_bsat(P); WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)(ns - i));
             for (int s = i + 1; s < ns; s++) if (P->bsat[s]) P->as[k++] = lp_keep(P, s);
             P->as[k++] = lp_keep(P, i);
-            if (lp_solve(P, P->as, k, LP_CALL) != 1 && (P->cut || lp_solve(P, P->as + k - 1, 1, LP_CALL) != 1)) {
+            if (choice_complete(&(LPHold){P, P->as, k, 1}, i, 0, 2, lp_hold, NULL).value < 0) {
                 if (P->cut) break;   // cut at the slice's end: the next slice starts a new epoch
                 continue;
             }
@@ -339,8 +352,6 @@ static int lp_polosat(LP *P, uint64_t until) {
     return slow;
 #undef LP_SLOW
 }
-
-static inline uint32_t lp_rnd(LP *P, uint32_t n) { return (uint32_t)(((rng_next(&P->rng) >> 32) * (uint64_t)n) >> 32); }
 
 // A Mrs. Beaver pass (OBV-BS) until `until`, resumable: the soft clauses in the pass's order; one the pass's model
 // satisfies is held satisfied from then on; one it falsifies is tried satisfied under everything held, in a call from
@@ -367,9 +378,9 @@ static int lp_beaver(LP *P, uint64_t until) {
         int i = P->ord[P->pos++];
         P->held[P->nheld] = lp_keep(P, i);
         if (P->csat[i]) { P->nheld++; continue; }
-        int r = lp_solve(P, P->held, P->nheld + 1, LP_CALL);
-        if (P->cut) { P->pos--; return 0; }   // cut at the slice's end: this clause again, first, at the next slice
-        if (r == 1) {
+        Choice r = choice_complete(&(LPHold){P, P->held, P->nheld + 1, 0}, i, 0, 2, lp_hold, NULL);
+        if (r.value < 0) { P->pos--; return 0; }   // retry this clause first in the next slice
+        if (r.value) {
             P->nheld++; if (front) WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)(ns - P->pos));
             lp_record(P, lp_mask(P, P->xo, P->csat), P->xo, 3);
             if (front) {
@@ -377,31 +388,29 @@ static int lp_beaver(LP *P, uint64_t until) {
                 for (int j = P->pos; j < ns; j++) { int s = P->ord[j]; if (P->csat[s]) P->ord[k++] = s; else P->tmp[nt++] = s; }
                 memcpy(P->ord + k, P->tmp, (size_t)nt * sizeof *P->ord);
             }
-        } else if ((P->bad += LP_SW(P, i)) >= P->best) P->pos = ns;
+        } else if ((P->bad += r.key) >= P->best) P->pos = ns;
     }
     if (P->pos < ns) return 0;
     P->pass++; P->pos = 0;
-    int32_t *o = P->order; const int64_t *w = P->sw;
-    if (wr && ((P->pass - 1) % 4 || P->pass == 1)) {   // within each run of one weight reversed, then the lone weights' neighbours swapped
-        WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)ns);
+    int32_t *o = P->order; const int64_t *w = wr ? P->sw : NULL;
+    if ((P->pass - 1) % 4 || P->pass == 1) {   // without weights the order is one run
+        if (wr) WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)ns);
         for (int a = 0, b; a < ns; a = b) {
-            for (b = a + 1; b < ns && w[o[b]] == w[o[a]]; b++) {}
+            for (b = a + 1; b < ns && (!w || w[o[b]] == w[o[a]]); b++) {}
             for (int i = a, j = b - 1; i < j; i++, j--) { int32_t t = o[i]; o[i] = o[j]; o[j] = t; }
         }
+        if (!wr) return 1;
 #define LP_LONE(i) (((i) == 0 || w[o[(i) - 1]] != w[o[i]]) && ((i) + 1 == ns || w[o[(i) + 1]] != w[o[i]]))
         for (int i = 0; i + 1 < ns; i++) if (LP_LONE(i) && LP_LONE(i + 1)) { int32_t t = o[i]; o[i] = o[i + 1]; o[i + 1] = t; i++; }
 #undef LP_LONE
     } else if (wr) {   // a weight-proportional order: soft clause s first by the key log(u) / w (Efraimidis and Spirakis)
         WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)ns * (uint64_t)(1 + log2((double)ns + 1)));
         double *key = malloc((size_t)ns * sizeof *key);
-        for (int s = 0; s < ns; s++) key[s] = log(((double)(rng_next(&P->rng) >> 11) + 0.5) * 0x1.0p-53) / (double)w[s];
+        for (int s = 0; s < ns; s++) key[s] = log(rng_unit(&P->rng) + 0x1p-54) / (double)w[s];
         lp_sort_k = key;
         if (!ms_sort(o, (size_t)ns, sizeof *o, lp_by_key, P->deadline)) P->ended = 1;
         free(key);
-    } else if ((P->pass - 1) % 4 || P->pass == 1)
-        for (int i = 0, j = ns - 1; i < j; i++, j--) { int32_t t = P->order[i]; P->order[i] = P->order[j]; P->order[j] = t; }
-    else
-        for (int i = ns - 1; i > 0; i--) { int j = (int)lp_rnd(P, (uint32_t)i + 1); int32_t t = P->order[i]; P->order[i] = P->order[j]; P->order[j] = t; }
+    } else rng_shuffle(&P->rng, o, ns);
     return 1;
 }
 

@@ -19,6 +19,18 @@ static inline uint64_t split_next(uint64_t *s) {
     return z ^ (z >> 31);
 }
 static inline double rng_unit(uint64_t *s) { return (rng_next(s) >> 11) * (1.0 / 9007199254740992.0); }   // in [0, 1)
+// Locate a draw in a row of masses. Leave its offset within the winner for
+// nested draws. Rounding past the total falls back to the last positive mass.
+static inline int rng_interval(const double *w, int n, double *r) {
+    int last = 0;
+    for (int i = 0; i < n; i++) {
+        if (w[i] > 0) last = i;
+        if (*r < w[i]) return i;
+        *r -= w[i];
+    }
+    *r = 0;
+    return last;
+}
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
 

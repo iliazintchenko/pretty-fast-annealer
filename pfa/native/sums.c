@@ -176,12 +176,7 @@ PINNED static void sums_build(Sums *t, double beta) {
     }
 }
 
-static inline double sums_uniform(uint64_t *rng) {   // in [0, 1), from a xorshift64* generator
-    uint64_t x = *rng;
-    x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-    *rng = x;
-    return (double)((x * 2685821657736338717ULL) >> 11) * 0x1p-53;
-}
+static inline double sums_uniform(uint64_t *rng) { return rng_unit(rng); }
 
 // A candidate drawn with probability proportional to exp(beta x[k]); beta >= the beta of every earlier draw. With a
 // room (>= 0), each computation of the weights, each rejection and the accepted draw's flip is first checked to fit in
@@ -203,14 +198,7 @@ PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
         long c = 0;
         for (int l = t->top; l >= 0; l--) {   // the entry of this group that r falls in (then r in its own sum)
             const double *w = t->w[l] + 8 * c;
-            int k = 0, last = 0;
-            for (; k < 8; k++) {
-                if (w[k] > 0.0) last = k;
-                if (r < w[k]) break;
-                r -= w[k];
-            }
-            if (k == 8) { k = last; r = 0.0; }   // rounding took r past the end
-            c = 8 * c + k;
+            c = 8 * c + rng_interval(w, 8, &r);
             if (t->local && l > 0 && t->ref->f[l][c] != 1.0) r /= t->ref->f[l][c];
         }
         if (beta == t->beta0 || sums_uniform(rng) < exp((beta - t->beta0) * (t->x[c] - t->xmax))) {

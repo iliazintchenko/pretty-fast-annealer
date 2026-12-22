@@ -22,6 +22,8 @@
 #include "loop.c"                 // loop_past: the one test of a step past the run's end
 #include "fold_one.c"
 #include "fw.c"
+#include "choice.c"
+#include "tabu_swap.c"
 
 #define MS_NONE UINT32_MAX
 
@@ -122,7 +124,7 @@ typedef struct {
     uint32_t fh_least;                              // the fewest hard clauses false in any state of ms_solve_hard (MS_NONE: none yet)
     int prob; double ptab[5][65], *pw;              // ms_solve_hard picks by probSAT's rule (ms_prob); its weights by clause length and break count; a clause's candidates
     int init_set;                  // a given start assignment stands in for the first random one
-    uint64_t *stamp;               // the flip a variable was last flipped at (unweighted partial only)
+    int64_t *stamp;                // the flip a variable was last flipped at (unweighted partial only)
     double *cscore, discount[MS_BACK]; uint32_t *ctimes, sel[MS_BACK]; uint64_t ltimes, pre_cost;   // the bandit
     void (*on_best)(void *, int64_t); void *on_ctx;   // called with the cost the moment a better feasible assignment is recorded
     // the fold (ms_fold, opened by ms_fold_open): its arrays, the state each try ends in (kept), the copies made
@@ -143,7 +145,7 @@ typedef struct {
 #define MS_CACHED 131072          // clauses whose state (8 bytes each) fits a 1 MB cache
 #define MS_WORK(S, K, cnt) sat_charge((S)->clock, &(S)->work, MS_W_##K * (uint64_t)(cnt))
 
-static inline uint32_t ms_rnd(MS *S, uint32_t n) { return (uint32_t)(((rng_next(&S->rng) >> 32) * (uint64_t)n) >> 32); }
+static inline uint32_t ms_rnd(MS *S, uint32_t n) { return rng_below(&S->rng, n); }
 static inline int ms_coin(MS *S, uint64_t bias) { return ms_rnd(S, 100000000u) < bias; }   // bias in 1e-8
 
 static inline uint32_t ms_var(int32_t lit) { return (uint32_t)lit >> 1; }
@@ -261,21 +263,14 @@ static int ms_decimation(MS *S, int reuse) {
     }
     for (uint32_t it = 0; it < S->n; it++) {
         if (ms_poll(S->until, it)) return 0;
-        uint32_t v;
-        if (S->nunit) {
-            int32_t lit = S->unit[ms_rnd(S, S->nunit)].lit; uint32_t pd = S->prevdec[ms_var(lit)];
-            for (uint64_t i = 1; i < S->bms; i++) {
-                int32_t cl = S->unit[ms_rnd(S, S->nunit)].lit; uint32_t cd = S->prevdec[ms_var(cl)];
-                if (cd > pd) { pd = cd; lit = cl; }
-            }
-            v = ms_var(lit); S->val[v] = (uint8_t)!(lit & 1);
-        } else {
-            v = S->un[ms_rnd(S, S->nun)]; uint32_t pd = S->prevdec[v];
-            for (uint64_t i = 1; i < S->bms; i++) {
-                uint32_t cv = S->un[ms_rnd(S, S->nun)], cd = S->prevdec[cv];
-                if (cd > pd) { pd = cd; v = cv; }
-            }
+        Choice pick = CHOICE_EMPTY;
+        for (uint64_t i = 0; i < S->bms; i++) {
+            int lit = S->nunit ? S->unit[ms_rnd(S, S->nunit)].lit : 0;
+            uint32_t v = S->nunit ? ms_var(lit) : S->un[ms_rnd(S, S->nun)];
+            choice_rank(&pick, v, lit, -(long)S->prevdec[v]);
         }
+        uint32_t v = pick.value;
+        if (S->nunit) S->val[v] = !(pick.detail & 1);
         ms_ldel(v, S->un, S->unpos, &S->nun);
         S->prevdec[v] = it;
         for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {        // simplify
@@ -415,15 +410,12 @@ static void ms_update_weights(MS *S) {
             if (MS_PAST(S, MS_W_SOFT * (uint64_t)(S->m - S->nh))) { S->over = 1; return; }
             MS_WORK(S, SOFT, (uint64_t)(S->m - S->nh));
         }
-        FW hard; fw_open(&hard, S->m, S->cw, 0, 0, 0);   // no limit: the hard clauses' weights only grow
-        fw_rise(&hard, S->fh, S->nfh, inc, NULL, ms_hard_risen, S);
+        fw_rise(&(FW){.w = S->cw}, S->fh, S->nfh, inc, NULL, ms_hard_risen, S);
         if (S->nfh == 0) {   // every soft clause rises by its own increment (fw.c: the items all of them, in order)
             if (S->lz) { S->sv += S->m - S->nh; if ((S->sv > MS_LAZY * S->fo) != S->lazy) ms_lazy(S, S->sv > MS_LAZY * S->fo); }
             if (S->lazy) ms_rise(S);
-            else {
-                FW soft; fw_open(&soft, S->m - S->nh, S->cw + S->nh, 0, 0, 0);
-                fw_rise(&soft, NULL, S->m - S->nh, S->sinc << S->shift, S->weighted ? S->tuned + S->nh : NULL, ms_soft_risen, S);
-            }
+            else fw_rise(&(FW){.w = S->cw + S->nh}, NULL, S->m - S->nh, S->sinc << S->shift,
+                         S->weighted ? S->tuned + S->nh : NULL, ms_soft_risen, S);
         }
     } else if (ms_coin(S, S->sprob)) {               // smooth
         uint64_t dec = S->sinc << S->shift;
@@ -518,41 +510,49 @@ static uint32_t ms_bandit(MS *S) {
 }
 
 
-// Unweighted partial formulas use SPB-MaxSAT-c's noise and break score ties by the oldest flip.
-static inline int ms_better(const MS *S, uint32_t v, uint32_t b) {
-    return S->score[v] > S->score[b] || (S->stamp && S->score[v] == S->score[b] && S->stamp[v] < S->stamp[b]);
+// SPB prefers the oldest equal gain. Complementing reverses the full signed
+// fixed-point order, including the most negative score.
+static int ms_older(void *ctx, int v, int b, const TabuMove *m) {
+    const MS *S = ctx;
+    return S->stamp && S->stamp[v] < S->stamp[m->a];
 }
-static uint32_t ms_select(MS *S) {
-    if (S->ndec > 0) {
-        MS_WORK(S, PICK, (S->ndec > S->bms ? S->bms : S->ndec));
-        if (S->stamp && ms_coin(S, 8900000)) return S->dec[ms_rnd(S, S->ndec)];
-        if (S->ndec > S->bms) {
-            uint32_t b = S->dec[ms_rnd(S, S->ndec)];
-            for (uint64_t i = 1; i < S->bms; i++) {
-                uint32_t v = S->dec[ms_rnd(S, S->ndec)];
-                if (ms_better(S, v, b)) b = v;
-            }
-            return b;
-        }
-        uint32_t b = S->dec[0];
-        for (uint32_t i = 1; i < S->ndec; i++) if (ms_better(S, S->dec[i], b)) b = S->dec[i];
-        return b;
+static inline void ms_offer(MS *S, TabuMove *m, uint32_t v) {
+    tabu_offer(m, v, -1, 0, (TabuPrice){.key = ~S->score[v]}, S, ms_older);
+}
+
+// Only an empty improving list opens repair. A rise can repopulate that
+// list, but this flip must still come from the selected false clause.
+static inline void ms_row(void *ctx, int sample, int pass, Choice *pick) {
+    MS *S = ctx;
+    TabuMove m = TABU_EMPTY;
+    if (!pass) {
+        int n = S->ndec, k = n > sample ? sample : n;
+        if (!n) return;
+        MS_WORK(S, PICK, k);
+        if (S->stamp && ms_coin(S, 8900000)) { pick->value = S->dec[ms_rnd(S, n)]; return; }
+        for (int i = 0; i < k; i++) ms_offer(S, &m, S->dec[n > sample ? ms_rnd(S, n) : i]);
+        pick->value = m.a;
+        return;
     }
     ms_update_weights(S);
-    if (S->over) return MS_NONE;
+    if (S->over) return;
     uint32_t c;
     if (S->nfh > 0) c = S->fh[ms_rnd(S, S->nfh)];
     else if (S->stamp && S->m >= 12) c = ms_bandit(S);
     else c = S->fs[ms_rnd(S, S->nfs)];
-    int32_t p0 = S->off[c], p1 = S->off[c + 1];
-    MS_WORK(S, PICK, (uint64_t)(p1 - p0));
-    if (S->stamp && ms_coin(S, 9100000)) return ms_var(S->lits[p0 + (int32_t)ms_rnd(S, (uint32_t)(p1 - p0))]);
-    uint32_t b = ms_var(S->lits[p0]);
-    for (int32_t p = p0 + 1; p < p1; p++) {
-        uint32_t v = ms_var(S->lits[p]);
-        if (S->stamp ? ms_better(S, v, b) : S->flips[v] < S->flips[b]) b = v;
+    const int32_t *row = S->lits + S->off[c];
+    int n = S->off[c + 1] - S->off[c];
+    MS_WORK(S, PICK, n);
+    if (S->stamp && ms_coin(S, 9100000)) { pick->value = ms_var(row[ms_rnd(S, n)]); return; }
+    for (int i = 0; i < n; i++) {
+        uint32_t v = ms_var(row[i]);
+        if (S->stamp) ms_offer(S, &m, v);
+        else choice_rank(pick, v, 0, S->flips[v]);
     }
-    return b;
+    if (S->stamp) pick->value = m.a;
+}
+static uint32_t ms_select(MS *S) {
+    return (uint32_t)choice_complete(S, S->bms, 0, 2, ms_row, NULL).value;
 }
 
 // probSAT uses only break counts and the false hard list. The full score search initializes its
@@ -610,7 +610,7 @@ static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, c
     }
     ms_class(S, v, lazy);
     S->flips[v]++; S->total_flips++;
-    if (S->stamp) S->stamp[v] = S->total_flips;
+    if (S->stamp) tabu_commit((TabuWalk){S->stamp, S->total_flips}, v, -1, 0, 0);
     S->fo += (uint64_t)(S->voff[v + 1] - S->voff[v]);
 }
 static void ms_flip(MS *S, uint32_t v) { if (S->lazy) ms_flip_k(S, v, 1, 0); else ms_flip_k(S, v, 0, 0); }
@@ -624,7 +624,7 @@ static inline int ms_stop(MS *S) {
 }
 
 static void ms_reset_x(MS *S) {                       // the stamps and the bandit, cleared with the weights
-    if (S->stamp) memset(S->stamp, 0, S->n * sizeof(uint64_t));
+    if (S->stamp) memset(S->stamp, 0, S->n * sizeof *S->stamp);
     if (S->cscore) { for (uint32_t c = S->nh; c < S->m; c++) { S->cscore[c] = 1.0; S->ctimes[c] = 0; } S->ltimes = 0; }
 }
 
@@ -663,10 +663,8 @@ static uint32_t ms_prob(MS *S) {
         sat_charge(S->clock, &S->work, (S->m > MS_CACHED ? MS_W_OCC : MS_W_SCAN) * (uint64_t)(S->voff[v + 1] - S->voff[v]));
         sum += w[i] = b <= 64 ? S->ptab[k][b] : pow(ms_eps[k] + b, -ms_cb[k]);
     }
-    double r = (double)(rng_next(&S->rng) >> 11) * 0x1.0p-53 * sum;
-    uint32_t i = 0;
-    while (i + 1 < n && (r -= w[i]) >= 0) i++;
-    return ms_var(S->lits[S->off[c] + (int32_t)i]);
+    double r = rng_unit(&S->rng) * sum;
+    return ms_var(S->lits[S->off[c] + rng_interval(w, n, &r)]);
 }
 
 // The hard clauses alone until they hold (p_initVars → solveHard): the clauses in use are the hard ones, the
@@ -768,7 +766,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     if (spb) {
         if (S->weighted || !S->partial) abort();
         for (int i = 0; i < MS_BACK; i++) S->discount[i] = pow(0.72, (double)i);
-        S->stamp = calloc(n, sizeof(uint64_t));
+        S->stamp = calloc(n, sizeof *S->stamp);
         S->cscore = malloc(m * sizeof(double)); S->ctimes = malloc(m * sizeof(uint32_t));
         if (!S->stamp || !S->cscore || !S->ctimes) abort();
     }
@@ -918,7 +916,7 @@ static int ms_jump(MS *S, const uint8_t *x, uint64_t pass, uint64_t work_end) {
     if (!pass) {
         for (uint32_t v = 0; v < S->n; v++) if (S->val[v] != x[v]) {
             if (S->work > work_end) return 0;
-            uint64_t st = S->stamp ? S->stamp[v] : 0;
+            int64_t st = S->stamp ? S->stamp[v] : 0;
             ms_flip(S, v);
             S->flips[v]--; S->total_flips--; if (S->stamp) S->stamp[v] = st;
         }
