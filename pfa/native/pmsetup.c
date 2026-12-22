@@ -251,7 +251,8 @@ static int pms_chain(Pms *M, int *seq, long *c) {
                     for (int l = 0; l < m; l++) {
                         if (l == i || l == k) continue;
                         long plb = p[(long)l * nj + b];
-                        if (plb <= cap[l]) nm = 2;
+                        // Removing a must lower i's overflow. At zero time, moving b alone is at least as good.
+                        if (pa > 0 && plb <= cap[l]) nm = 2;
                         else if (be[l] >= 0 && plb - bv[l] <= cap[l]) { mv[2] = be[l]; to[2] = i; nm = 3; }
                         if (nm) { mv[0] = a; to[0] = k; mv[1] = b; to[1] = l; break; }
                     }

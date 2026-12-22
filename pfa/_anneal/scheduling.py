@@ -1236,15 +1236,19 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
         return np.ascontiguousarray(np.concatenate([np.append(np.flatnonzero(a == i), n + i) for i in range(m)])[:L],
                                     dtype=np.int32)
 
-    hr = _lib.pfa_pms_flat(n, m, pf, int(seed), PMS_D, PMS_TP, 0)   # the dives' repair
+    hr = None
+    _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)   # construction and the dives' repair
     try:
+        hr = _lib.pfa_pms_flat(n, m, pf, int(seed), PMS_D, PMS_TP, 0)
         ub = int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32)))
         bound, out = _rcmax_lp(P, bound, ub, seed, lambda a: _lib.pfa_pms_load(hr, seq_of(a)),
                                lambda: int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32))),
                                t0 + RCMAX_LP_CPU * cpu_limit if cpu_limit > 0 else 0.0)
         x0 = np.empty(L, dtype=np.int32); ub = int(_lib.pfa_pms_best(hr, x0))
     finally:
-        _lib.pfa_pms_free(hr)
+        _lib.pfa_perm_deadline(0.0)
+        if hr is not None:
+            _lib.pfa_pms_free(hr)
     a0 = np.full(n, -1); c = [-1] + [int(i) for i in np.flatnonzero(x0 >= n)] + [L]
     for i in range(m):
         a0[x0[c[i] + 1:c[i + 1]]] = i
