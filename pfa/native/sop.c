@@ -14,7 +14,7 @@
 #define SOP_TICK 16              // kicks between two reads of the CPU deadline, or fewer once
 #define SOP_TICK_WORK (1L << 16)  // this much counted work has passed since the last read
 
-typedef struct { const SopFeas *F; const int *t, *pos; } SopScan;   // the or-opt scan's pricer: precedences, plain length
+typedef struct { const SopFeas *F; const int *t, *pos; const double *C; int n; } SopScan;
 
 static int sop_grow(void *P, int i, int L, int k) {   // the city at k crossed by [i, i + L): none of its precedences in it
     const SopScan *s = P;
@@ -24,12 +24,18 @@ static int sop_grow(void *P, int i, int L, int k) {   // the city at k crossed b
     else for (int e = F->ss[v]; e < F->ss[v + 1]; e++) { int q = s->pos[F->sv[e]]; if (q >= i && q < i + L) return 0; }
     return 1;
 }
-static int sop_keep(void *P, int i, int L, int k, double d) { (void)P; (void)i; (void)L; (void)k; return d < -1e-9; }
+static int sop_keep(void *P, int i, int L, int k, double d) {
+    if (!(d < -1e-9)) return 0;
+    const SopScan *s = P;
+    const int *t = s->t;
+    const int a = k > i ? i - 1 : k - 1, b = k > i ? i + L - 1 : i - 1, c = k > i ? k : i + L - 1;
+    return seg_shorter(d, s->C, s->n, t[a], t[a + 1], t[b], t[b + 1], t[c], t[c + 1]);
+}
 
 // The or-opt pass: segments of 1 to 3 cities moved forward and back, first improvement, until a pass moves nothing.
 static double sop_oropt(int n, const double *C, int *t, int *pos, const SopFeas *F, int *buf, long *work) {
     double total = 0.0;
-    SopScan s = {F, t, pos};
+    SopScan s = {F, t, pos, C, n};
     for (int moved = 1; moved;) {
         moved = 0;
         for (int i = 1; i <= n - 2; i++)
@@ -44,7 +50,7 @@ static double sop_oropt(int n, const double *C, int *t, int *pos, const SopFeas 
 // applied; the chain closes when the changes so far, dsum, and this one shorten the path; else, with links left, it goes
 // on from one of the six cities this move touched; else the move is undone. Returns the chain's change (< 0), or 0.
 static double sop_link(int n, const double *C, int K, const int *out, const int *in, const SopFeas *F, int *t, int *pos,
-                       int *buf, int a, double dsum, int left, long *work) {
+                       int *buf, int a, double dsum, int left, long *work, double *edge) {
     const int pa = pos[a];
     if (pa > n - 4) return 0.0;
     const int a1 = t[pa + 1];
@@ -64,6 +70,11 @@ static double sop_link(int n, const double *C, int K, const int *out, const int 
             const double d = dsum + C[(long)a * n + b1] + C[(long)c * n + a1] + C[(long)b * n + c1]
                            - C[(long)a * n + a1] - C[(long)b * n + b1] - C[(long)c * n + c1];
             if ((left == 1 && d >= -1e-9) || !sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1)) continue;
+            // Keep the original edges of every link, since cancellation can span links.
+            double *e = edge + 6 * (SOP_DEPTH - left);
+            e[0] = C[(long)a * n + b1]; e[1] = C[(long)c * n + a1]; e[2] = C[(long)b * n + c1];
+            e[3] = -C[(long)a * n + a1]; e[4] = -C[(long)b * n + b1]; e[5] = -C[(long)c * n + c1];
+            if (d < -1e-9 && !seg_gain(d, edge, 6 * (SOP_DEPTH - left + 1))) continue;
             const int l1 = rb1 - 1, l2 = rc - rb1 + 1;
             seg_swap(n, t, pos, buf, pa + 1, l1, l2);
             *work += rc;
@@ -71,7 +82,7 @@ static double sop_link(int n, const double *C, int K, const int *out, const int 
             if (left > 1) {
                 const int touch[6] = {a, a1, b, b1, c, c1};
                 for (int q = 0; q < 6; q++) {
-                    const double r = sop_link(n, C, K, out, in, F, t, pos, buf, touch[q], d, left - 1, work);
+                    const double r = sop_link(n, C, K, out, in, F, t, pos, buf, touch[q], d, left - 1, work, edge);
                     if (r < 0.0) return r;
                 }
             }
@@ -86,7 +97,8 @@ static double sop_link(int n, const double *C, int K, const int *out, const int 
 static double sop_chain(int n, const double *C, int K, const int *out, const int *in, const SopFeas *F, int *t, int *pos,
                         int *buf, long *work) {
     double total = 0.0;
-    for (int p = 1; p <= n - 4; p++) total += sop_link(n, C, K, out, in, F, t, pos, buf, t[p], 0.0, SOP_DEPTH, work);
+    double edge[6 * SOP_DEPTH];
+    for (int p = 1; p <= n - 4; p++) total += sop_link(n, C, K, out, in, F, t, pos, buf, t[p], 0.0, SOP_DEPTH, work, edge);
     return total;
 }
 

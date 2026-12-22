@@ -44,11 +44,31 @@ static int tw_late(Tw *T) {   // past the deadline (sticky); the clock read once
 #define TW_D(i, j) T->C[(long)(i) * T->n + (j)]
 static inline Seg tw_city(const Tw *T, int c) { return sg_city(T->tw, c, c); }
 
+// Price both orders with the same prefix grouping of time windows. S still holds
+// the old prefixes. Near the rounding bound of the two length sums, compare the
+// individual edges and the two warp penalties instead of rounded totals.
+static int tw_gain(const Tw *T) {
+    const int n = T->n;
+    const double a = T->lam * T->P[n].warp, b = T->lam * T->warp;
+    const double d = (T->pc[n] - T->cost) + (a - b);
+    if (d < -(n + 4.0) * DBL_EPSILON * (T->pc[n] + T->cost + a + b)) return 1;
+    if (!isfinite(a) || !isfinite(b)) return 0;
+    ExactSum sum = {0};
+    exact_add(sum, a); exact_add(sum, -b);
+    for (int i = 1; i <= n; i++) {
+        double x = TW_D(T->t[i - 1], T->t[i]), y = TW_D(T->S[i - 1].b, T->S[i].b);
+        if (!isfinite(x) || !isfinite(y)) return 0;
+        exact_add(sum, x); exact_add(sum, -y);
+    }
+    return exact_negative(sum);
+}
+
 // the path's prefix and suffix sums, its length and warp; every path summed is offered to the best (a descent's start
 // and each state it moves to: the penalised descent may leave a path without warp for a shorter one with)
-static void tw_sums(Tw *T) {
+static int tw_sums(Tw *T, int move) {
     const int n = T->n;
     int *t = T->t;
+    if (move) { Seg *old = T->P; T->P = T->S; T->S = old; }
     T->P[0] = tw_city(T, t[0]); T->pc[0] = 0.0;
     // Check the incumbent by earliest arrival, as in _tsptw_kept. Segment sums can round differently.
     double now = T->P[0].e, late = 0.0;
@@ -59,6 +79,11 @@ static void tw_sums(Tw *T) {
         now = fmax(now + d, city.e);
         if (now > city.l && !late) late = now - city.l;
     }
+    if (move && !tw_gain(T)) {
+        for (int i = 0; i <= n; i++) t[i] = T->S[i].b;
+        tw_sums(T, 0);
+        return 0;
+    }
     T->S[n] = tw_city(T, t[n]);
     for (int i = n - 1; i >= 0; i--) T->S[i] = sg_join(tw_city(T, t[i]), T->S[i + 1], TW_D(t[i], t[i + 1]));
     T->cost = T->pc[n]; T->warp = T->P[n].warp;
@@ -68,6 +93,7 @@ static void tw_sums(Tw *T) {
     if (T->bw < 0 || ((warp > 0) != (T->bw > 0) ? warp == 0 : score < T->score)) {
         T->score = score; T->bw = warp; memcpy(T->best, t, sizeof(int) * n);
     }
+    return 1;
 }
 
 // the or-opt scan's pricer (tour_or3.c's seg_oropt): the stretch crossed grows the prefix (forward) or the suffix
@@ -97,7 +123,7 @@ static void tw_descend(Tw *T, long *work) {
     const int n = T->n;
     const double lam = T->lam, eps = 1e-9;
     int *t = T->t;
-    tw_sums(T);
+    tw_sums(T, 0);
     for (int improved = 1; improved;) {
         improved = 0;
         for (int i = 1; i <= n - 1; i++) {
@@ -112,6 +138,7 @@ static void tw_descend(Tw *T, long *work) {
                 for (int q = i + 1; q < i + L; q++) T->X = sg_join(T->X, tw_city(T, t[q]), TW_D(t[q - 1], t[q]));
                 T->PM = T->P[i - 1]; T->MS = T->S[i + L];
                 done = seg_oropt(n + 1, T->C, n, t, NULL, T->buf, i, L, tw_grow, tw_keep, T, work, &dd);
+                if (done) done = tw_sums(T, 1);
                 if (done) {
                     const int e[6] = {T->lo - 1, T->lo, T->lo + T->len2 - 1, T->lo + T->len2, T->lo + T->len1 + T->len2 - 1, T->lo + T->len1 + T->len2};
                     for (int q = 0; q < 6; q++) tw_wake(T, e[q]);
@@ -130,6 +157,7 @@ static void tw_descend(Tw *T, long *work) {
                     const Seg F = sg_join(sg_join(T->P[i - 1], R, TW_D(t[i - 1], t[j])), T->S[j + 1], TW_D(t[i], t[j + 1]));
                     if (dc + lam * (F.warp - T->warp) < -eps) {
                         for (int a = i, z = j; a < z; a++, z--) { int s = t[a]; t[a] = t[z]; t[z] = s; }
+                        if (!tw_sums(T, 1)) continue;
                         tw_wake(T, i - 1); tw_wake(T, i); tw_wake(T, j); tw_wake(T, j + 1);
                         done = 1; break;
                     }
@@ -148,12 +176,13 @@ static void tw_descend(Tw *T, long *work) {
                     const Seg F = sg_join(sg_join(sg_join(T->P[i - 1], tw_city(T, b), TW_D(pa, b)), M, TW_D(b, na)), sg_join(tw_city(T, a), T->S[j + 1], TW_D(a, nb)), TW_D(pb, a));
                     if (dc + lam * (F.warp - T->warp) < -eps) {
                         t[i] = b; t[j] = a;
+                        if (!tw_sums(T, 1)) continue;
                         for (int q = -1; q <= 1; q++) { tw_wake(T, i + q); tw_wake(T, j + q); }
                         done = 1; break;
                     }
                 }
             }
-            if (done) { tw_sums(T); improved = 1; }
+            if (done) improved = 1;
         }
     }
 }

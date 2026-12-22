@@ -3,6 +3,7 @@
 // O(1) on the asymmetric matrix, and a double-bridge kick (also orientation-preserving). An iterated local search from
 // a tour: each kick of the best, descended, replaces it when no longer. The kernels take a pricer: plain (a tour), the
 // precedences of a path (sop.c) or its time-window segments (tsptw.c).
+#include <float.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,26 @@
 typedef struct {
     const int *ps, *pv, *ss, *sv;   // immediate predecessors pv[ps[v] .. ps[v + 1]), immediate successors likewise
 } SopFeas;
+
+// A negative price can be roundoff in either direction of an exchange. For a proposed
+// descent step, bound the error of at most n additions, then settle close calls exactly.
+static int seg_gain(double d, const double *edge, int n) {
+    double scale = 0.0;
+    for (int i = 0; i < n; i++) scale += fabs(edge[i]);
+    if (d < -n * DBL_EPSILON * scale) return 1;
+    ExactSum sum = {0};
+    for (int i = 0; i < n; i++) {
+        if (!isfinite(edge[i])) return 0;
+        exact_add(sum, edge[i]);
+    }
+    return exact_negative(sum);
+}
+
+static int seg_shorter(double d, const double *C, int n, int a, int a1, int b, int b1, int c, int c1) {
+    const double edge[] = {C[(long)a * n + b1], C[(long)c * n + a1], C[(long)b * n + c1],
+                          -C[(long)a * n + a1], -C[(long)b * n + b1], -C[(long)c * n + c1]};
+    return seg_gain(d, edge, 6);
+}
 
 // The swap of [i, i + len1) and the next len2 on a path keeps every precedence exactly when no city of the second
 // segment has an immediate predecessor in the first (a longer chain passes through a city between them, so in one of
@@ -83,7 +104,8 @@ static double seg_descend(int n, const double *C, int K, const int *out, const i
                 const int c = in[a1 * K + k2], c1 = c1s[k2];
                 if (isnan(cc[k2])) { ca[k2] = C[(long)c * n + a1]; cc[k2] = C[(long)c * n + c1]; }
                 const double d = ca[k2] + C[(long)b * n + c1] - cc[k2] - g2;
-                if (d < -1e-9 && (!F || sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1))) {
+                if (d < -1e-9 && (!F || (sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1)
+                                        && seg_shorter(d, C, n, a, a1, b, b1, c, c1)))) {
                     if (!cap_fits(*work, rc, seg_end)) { seg_over = 1; return total; }
                     seg_swap(n, t, pos, buf, pa + 1, rb1 - 1, rc - rb1 + 1);   // a' .. b and b' .. c swapped
                     *work += rc;
