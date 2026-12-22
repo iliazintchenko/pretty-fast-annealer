@@ -1678,12 +1678,15 @@ class _Binary:
             x = np.where(self.cont, x, np.rint(x))
         if not self.check(x, candidate=True):
             return None, None, None, info
-        cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
-        if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
-            raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
+        # The two parts can cancel after each has lost units in binary64.
+        price = self.integer_cost(x) if self.integer_objective else None
+        if price is None or abs(price - best) > 1e-6 * max(1.0, abs(best)):
+            cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
+            if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
+                raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
         if not self.cont.any():
             x = np.rint(x).astype(np.int64)
-        return (self.integer_cost(x) if self.integer_objective else best), x, bound, info
+        return (price if price is not None else best), x, bound, info
 
     def check(self, x, *, tree=False, candidate=False):
         """Check bounds and rows to 1e-6. A mixed search candidate can fail after rounding its activities."""
