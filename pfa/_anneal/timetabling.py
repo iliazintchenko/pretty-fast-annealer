@@ -826,7 +826,11 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
         finally:
             _lib.pfa_cpu_deadline(dl)
 
-    a = lambda v, n=None: np.ascontiguousarray(v, dtype=np.int32).ravel()
+    def a(v):
+        v = np.asarray(v)
+        name = "roster counts and bounds"
+        return _native(_whole(v, name) if v.dtype.kind == "f" else v, name).ravel()
+
     smin, smax = a(shift_min_consec), a(shift_max_consec)
     Sn = smin.size
     nsk = np.ascontiguousarray(nurse_skills, dtype=np.uint8)
@@ -850,7 +854,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     if (rq[:, 0] < 0).any() or (rq[:, 0] >= N).any() or (rq[:, 1] < 0).any() or (rq[:, 1] >= D).any() or (rq[:, 2] < -1).any() or (rq[:, 2] >= Sn).any():
         raise ValueError("requests must be (nurse, day, shift or -1) within range")
     rq = np.ascontiguousarray(rq.ravel(), dtype=np.int32)
-    w = np.ascontiguousarray(list(weights) + [int(bool(end_min))], dtype=np.int32)
+    w = a(list(weights) + [int(bool(end_min))])
     if w.size != 9:
         raise ValueError("weights: eight values")
     if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
