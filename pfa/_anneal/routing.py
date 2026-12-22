@@ -2095,6 +2095,10 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     R[t] = new + [[] for _ in range(K - len(new))]
         return R
 
+    def delivery(cost, mask, R):
+        return cost, [[[(i, float(sets[i][mask[i]][0][t])) for i in rt] for rt in day if rt]
+                      for t, day in enumerate(R)]
+
     def lp_plan(R):   # the quantities of R's visits by a linear program: (cost, plan) or None when none fits
         if out_of_time():
             return None
@@ -2140,6 +2144,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     phase = 0
     best = [np.inf, None, None]
     best_lp = [np.inf, None]   # a state over the capacity or the supply that the linear program's quantities fit
+    constructed = None
     spent = [0]
 
     out_of_time = _end(cpu_limit, t0)   # the CPU limit, or stop()
@@ -2159,6 +2164,9 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     load[t][k] += sets[i][mask[i]][0][t]
         day = [sum(sets[i][mask[i]][0][t] for i in range(1, n)) for t in range(H)]
         cost, over, ex = total(mask, R)
+        # Save feasible starts before the next stop poll, without steering restarts or the penalty from them.
+        if over < 1e-9 and ex < 1e-9 and (constructed is None or cost < constructed[0] - 1e-9):
+            constructed = delivery(cost, mask, R)
         steps = min(IRP_PHASE, num_steps - spent[0])
         T1 = T0 * IRP_TEMPS[phase % len(IRP_TEMPS)]
         phase += 1
@@ -2325,10 +2333,8 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     if best[1] is not None:
         plan = lp_plan(best[2])
         if plan is None:   # The walk already found feasible quantities. Polishing them is optional.
-            cost, mask, R = best
-            plan = cost, [[[(i, float(sets[i][mask[i]][0][t])) for i in rt] for rt in day if rt]
-                          for t, day in enumerate(R)]
-    plans = [p for p in (plan, best_lp[1]) if p is not None]
+            plan = delivery(*best)
+    plans = [p for p in (plan, best_lp[1], constructed) if p is not None]
     if not plans:
         raise RuntimeError("no plan within the capacity and the supply was found in num_steps moves")
     _report(spent[0], loops=False)
