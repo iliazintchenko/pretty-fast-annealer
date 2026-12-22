@@ -863,7 +863,7 @@ for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i3
     _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
           ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
 _bind("tt", ("clock", [_V, _D, _D], None))
-_bind("ex", ("clock", [_V, _D, _D], None), ("kwork", [_V, _D], None))
+_bind("ex", ("clock", [_V, _D, _D], None), ("kwork", [_V, _D], None), ("complete", [_V, _i32, _i32], _L))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, cs, seed, tenure
 _lib.pfa_uflp_new.restype = _V

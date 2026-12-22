@@ -60,12 +60,16 @@ class _TtAssign(_Assign):
         return getattr(_lib, f"pfa_{self.pre}_new")(*self.data, seed, t0, t1, tr, kempe, max(1, int(cycle * horizon)))
 
     def first(self, hs):
+        self.walk = hs[0]   # held through check(), scratch for completing a partial timetable
         e, x = self.best(hs[0])
         return e, x, self.prior + int(getattr(_lib, f"pfa_{self.pre}_work")(hs[0]))
 
     def check(self, x, e):
         bp, br = x
         missing = np.flatnonzero((bp < 0) | (br < 0))
+        if missing.size and self.co is not None and len(self.co):
+            e = _lib.pfa_ex_complete(self.walk, bp, br)
+            missing = np.flatnonzero((bp < 0) | (br < 0))
         if missing.size:
             what = f"{missing.size} lectures" if self.co is None else f"exams {missing.tolist()}"
             raise RuntimeError(f"no complete timetable found: {what} unplaced")
@@ -499,7 +503,8 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     mixed_durations per distinct duration beyond the first in a room and period; front_load = (n, k, w): w per exam of
     the n largest in the last k periods; the periods' and rooms' penalties of each exam. A walk starts greedily (groups of
     coinciding exams by falling degree, each at its period of least cost) and keeps every hard constraint; an exam that
-    cannot be placed stays unassigned at a large weight and insert-and-eject places it. It anneals over a group to a
+    cannot be placed stays unassigned at a large weight and insert-and-eject places it. If only coinciding groups
+    remain unassigned at the end, their rooms are tried jointly with bounded backtracking. It anneals over a group to a
     drawn period, an exam to a drawn room of its period and, with share EX_KEMPE, the Kempe chain between two
     periods (the exams linked by a shared student or an exclusion change periods); temperatures in units of the mean
     rise of a sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE). Under cpu_limit a timed walk

@@ -588,6 +588,54 @@ int pfa_ex_fold(void *h, const int *P, const int *R, long left) { return tc_fold
 void pfa_ex_clock(void *h, double t0, double t1) { tc_clock(h, t0, t1); }
 void pfa_ex_kwork(void *h, double w) { ((Tc *)h)->mixw = w; }   // Kempe chains' share of the work from now on
 
+// Pack a missing group jointly, fewest rooms first. Backtrack over room choices,
+// bounding the attempts so an impossible group cannot make decoding exponential.
+static int ex_pack_group(EX *S, int g, int p) {
+    int *order = S->c.A, *choices = S->c.B, n = 0;
+    for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
+        int x = S->g_mem[k], m = 0;
+        for (int r = 0; r < S->R; r++) m += ex_fits_r(S, x, p, r);
+        if (!m) return 0;
+        int i = n++;
+        while (i && choices[order[i - 1]] > m) { order[i] = order[i - 1]; i--; }
+        order[i] = x; choices[x] = m;
+    }
+    int i = 0, r = 0;
+    for (long left = 16L * n * S->R; left > 0; left--) {
+        int x = order[i];
+        if (!r && !ex_fits_p(S, x, p)) break;   // no room choice changes a period constraint
+        if (r == S->R) {
+            if (!i) return 0;
+            x = order[--i]; r = S->er[x] + 1;
+            ex_lift(S, x);
+        } else if (ex_fits_r(S, x, p, r)) {
+            ex_put(S, x, p, r);
+            if (++i == n) return 1;
+            r = 0;
+        } else r++;
+    }
+    while (i) ex_lift(S, order[--i]);
+    return 0;
+}
+
+// Only a partial result needs completion. Keep all assigned exams in place
+// and publish the new rooms and periods only if every missing group fits.
+long pfa_ex_complete(void *h, int *P, int *R) {
+    EX *S = h;
+    ex_set(S, P, R);
+    for (int g = 0; g < S->G; g++) {
+        if (P[S->g_mem[S->g_off[g]]] >= 0) continue;
+        if (S->g_off[g + 1] - S->g_off[g] == 1) return -1;
+        int p = 0;
+        while (p < S->P && !ex_pack_group(S, g, p)) p++;
+        if (p == S->P) return -1;
+    }
+    if (S->c.nun) return -1;
+    memcpy(P, S->ep, sizeof(int) * S->E);
+    memcpy(R, S->er, sizeof(int) * S->E);
+    return S->soft;
+}
+
 // the soft penalty of a complete timetable, -1 when an exam has no place or a hard constraint fails
 long pfa_ex_check(int E, int P, int R, int ND, int G, const int *size, const int *dur, const int *dcl, const int *pday,
                   const int *pdur, const int *ppen, const int *rcap, const int *rpen, const int *adj_off, const int *adj,
