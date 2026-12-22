@@ -7,8 +7,8 @@
 // G is read in the caller's n1 x n1 byte matrix, H (whose order may be far above G's) in the caller's neighbour
 // lists, a row of H set from them where it is read.
 // A step adds, of up to MCS_SAMPLE drawn addable pairs, the one leaving the largest bound: free vertices of G and H
-// fall into classes by their adjacency to the mapped vertices (a 64-bit key per mapped vertex XORed into its
-// neighbours' hashes; (u, v) is addable exactly when its hashes match), and the bound sums, over classes split by
+// fall into classes by label and adjacency to the mapped vertices (a 64-bit key per mapped vertex XORed into its
+// neighbours' hashes, starting from the hashed label), and the bound sums, over classes split by
 // adjacency to u and to v, the smaller side (McSplit's bound, read one step ahead). Else it swaps a drawn pair for
 // its one conflict, else drops a drawn mapped pair. A pair taken out may not re-enter for MCS_TABU steps plus a draw
 // below the swap set's size, unless the result would beat the best; after MCS_STALL steps without a new best the
@@ -166,7 +166,10 @@ void *pfa_mcs_new(int n1, int n2, const uint8_t *A1, const int64_t *hp, const in
     R->fu = malloc(sizeof(int) * n1); R->fv = malloc(sizeof(int) * n2);
     R->cu = malloc(sizeof(int) * n1); R->cv = malloc(sizeof(int) * n2);
     R->tl = malloc(sizeof(int) * 2 * (n1 + n2)); R->tr = malloc(sizeof(int) * 2 * (n1 + n2));
-    R->key = calloc(n1, sizeof(uint64_t)); R->h1 = calloc(n1, sizeof(uint64_t)); R->h2 = calloc(n2, sizeof(uint64_t));
+    R->key = calloc(n1, sizeof(uint64_t)); R->h1 = malloc(sizeof(uint64_t) * n1); R->h2 = malloc(sizeof(uint64_t) * n2);
+    // Spread consecutive labels across the low 32 bits used for probing, without drawing from the walk.
+    for (int u = 0; u < n1; u++) R->h1[u] = l1[u] * 0x9e3779b97f4a7c15ULL;
+    for (int v = 0; v < n2; v++) R->h2[v] = l2[v] * 0x9e3779b97f4a7c15ULL;
     R->hash = malloc(sizeof(uint64_t) * (n1 + n2));
     R->tabu = calloc(P, sizeof(int64_t));
     for (int u = 0; u < n1; u++) { R->f[u] = R->best[u] = -1; R->pos[u] = -1; }

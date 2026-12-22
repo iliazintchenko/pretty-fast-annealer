@@ -1869,7 +1869,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     graphs), walked without building it (mcs.c): an n1 x n2 table counts each pair's conflicts with the mapped
     pairs, so the add and swap sets of clique()'s walk are its zeros and ones; an add or drop updates the table in
     n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
-    their adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
+    label and adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
     lanes of the loop. Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
     (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.
     books, a dict when given, gets "spent", "log", "lanes", "walks" (steps, best, work per walk).
