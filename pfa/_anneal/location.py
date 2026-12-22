@@ -371,6 +371,19 @@ def _exact_distances(original, a):
                                 for x, y in zip(np.asarray(original, object).flat, a.flat, strict=True))
 
 
+def _distance_ranks(original, a, target, side):
+    """If mixed inputs lose units on promotion, rank the original numbers and keep the inverse map."""
+    if a is original or a.dtype.kind != "f" or np.max(np.abs(a)) < 2**53 or _exact_distances(original, a):
+        return a, None, target
+    values = np.asarray(original, object).ravel()
+    keys = np.fromiter(map(_exact_number, values), object, count=a.size)
+    order, first, ranks = np.unique(keys, return_index=True, return_inverse=True)
+    if target is not None:
+        # Largest rank at most the target for a radius, smallest rank at least it for separation.
+        target = int(np.searchsorted(order, _exact_number(target), side=side)) - (side == "right")
+    return ranks.reshape(a.shape), values[first], target
+
+
 @_clocked
 def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
             target: float | None = None, books: dict | None = None):
@@ -398,6 +411,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
         raise ValueError("costs must be an n x m array, n > 0 and m > 0")
     if c.dtype.kind not in "iuf" or not np.isfinite(c).all() or (c < 0).any():
         raise ValueError("costs must be finite non-negative numbers")
+    c, original, target = _distance_ranks(costs, c, target, "right")
     n, m = c.shape
     if not isinstance(p, (int, np.integer)) or isinstance(p, bool) or not 1 <= p <= n:
         raise ValueError(f"p must be an integer in 1 .. n = {n}")
@@ -450,9 +464,9 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     if radius != found:
         raise RuntimeError(f"the best set's radius is {radius}, the search's {found}")
     if books is not None:
-        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=int(e) == lb and
+        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=original is None and int(e) == lb and
                      np.count_nonzero(x) == p and radius == c.min(axis=0).max() and _checked(_exact_distances, costs, c))
-    return radius.item(), x
+    return radius.item() if original is None else original[radius], x
 
 
 @_clocked
@@ -482,6 +496,7 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         raise ValueError("dist must be an n x n array, n >= 2")
     if d.dtype.kind not in "iuf" or not np.isfinite(d).all():
         raise ValueError("dist must hold finite numbers")
+    d, original, target = _distance_ranks(dist, d, target, "left")
     if not np.array_equal(d, d.T):
         raise ValueError("dist must be symmetric")
     n = d.shape[0]
@@ -593,9 +608,9 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         raise RuntimeError(f"the best set's least distance is {found}, the search's rank {r}")
     if books is not None:
         books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"),
-                     walks=walks, optimal=r >= ub and found == top and _checked(_exact_distances, dist, d))
+                     walks=walks, optimal=original is None and r >= ub and found == top and _checked(_exact_distances, dist, d))
     x = np.zeros(n, dtype=np.int64); x[S] = 1
-    return found.item(), x
+    return found.item() if original is None else original[found], x
 
 
 MAXMIN_UNIT = 2e9   # the loop's nominal second in the cover kernel's counted work (COVER_UNIT)
