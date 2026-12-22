@@ -12,13 +12,19 @@ def test_exchange_after_last_neighbour():
     np.testing.assert_array_equal(np.flatnonzero(cover == 0), [0, 4])
 
     # Each candidate for replacing 0 has neighbours only in the first four vertices.
-    run = _lib.pfa_hils_open(8, len(u), u, v, weights, cover, 1)
-    try:
-        assert _lib.pfa_hils_slice(run, 1) == 12
-        _lib.pfa_hils_best(run, cover)
-        np.testing.assert_array_equal(np.flatnonzero(cover == 0), [4, 5, 6, 7])
-    finally:
-        _lib.pfa_hils_close(run)
+    # Seed 5 visits 0 first, testing the exchange before a competing path can displace it.
+    # Seed 1 starts with the path at 1 and reaches the same cover on the next descent.
+    for seed in (5, 1):
+        run = _lib.pfa_hils_open(8, len(u), u, v, weights, cover, seed)
+        try:
+            if seed == 1:
+                assert _lib.pfa_hils_slice(run, 1) < int(weights @ cover)
+            assert _lib.pfa_hils_slice(run, 1) == 12
+            best = np.empty_like(cover)
+            _lib.pfa_hils_best(run, best)
+            np.testing.assert_array_equal(np.flatnonzero(best == 0), [4, 5, 6, 7])
+        finally:
+            _lib.pfa_hils_close(run)
 
 
 if __name__ == "__main__":

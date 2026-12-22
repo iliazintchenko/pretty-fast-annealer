@@ -184,8 +184,10 @@ static int hl_aap(Hils *G, int u, int imp) {
     for (int i = 0; i < cs; i++) {
         int v = G->temp[i];
         G->mask[v] = 0;
-        if (G->in[v]) { diff -= G->vw[v]; choice_rank(&prefix, na, 0, ~diff); }
+        if (G->in[v]) diff -= G->vw[v];
         else { diff += G->vw[v]; G->temp[na++] = v; }
+        // An addition is feasible immediately unless its next neighbour still has to leave.
+        if (i + 1 == cs || !G->in[G->temp[i + 1]]) choice_rank(&prefix, na, 0, ~diff);
     }
     int gained = ~prefix.key > 0;
     if (!ok || (imp && !gained)) return ok;
