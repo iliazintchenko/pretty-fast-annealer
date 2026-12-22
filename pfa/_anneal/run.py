@@ -264,6 +264,7 @@ def run(
             raise ValueError("fields must be n x q with counts")
     else:
         validate(couplings, fields)
+    original = (couplings, fields) if start is not None and counts is None else None
     sparse = hasattr(couplings, "tocsr")
     if sparse:
         couplings = couplings.tocsr().astype(np.float64)
@@ -329,7 +330,7 @@ def run(
             return _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure, until)
         from .spins import _run_spins
         form = _spin_form(couplings, len(fields))
-        return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
+        return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until, original)
 
 
 _run = run   # Internal calls share the enclosing solver’s budget and record.

@@ -394,24 +394,57 @@ def _spin_positive(terms):
         return sum(map(_Fraction, terms())) > 0
 
 
+def _spin_signed(weights, signs):
+    """Feed fsum the exact integer subtotal in representable pieces, even beside floating terms."""
+    if weights.dtype.kind == "f":
+        yield from weights * signs
+        return
+    if weights.dtype.kind in "iu":
+        total = sum(weights[signs > 0].tolist()) - sum(weights[signs < 0].tolist())
+    else:
+        total = 0
+        for w, sign in zip(weights, signs):
+            if isinstance(w, (int, np.integer)):
+                total += int(w) * int(sign)
+            else:
+                yield float(w) * int(sign)
+    while total:
+        high = float(total)
+        yield high
+        total -= int(high)
+
+
 def _spin_change(couplings, fields, start, s):
     """Terms of half the energy change. Only flipped spins and edges crossing the flip set contribute."""
     flip = start != s
-    yield from fields[flip] * s[flip]
+    yield from _spin_signed(fields[flip], s[flip])
     if isinstance(couplings, tuple):
         row, col, data = couplings
         cross = flip[row] & ~flip[col]
-        yield from data[cross] * s[row[cross]] * s[col[cross]]
+        yield from _spin_signed(data[cross], s[row[cross]] * s[col[cross]])
     else:
         fixed = np.flatnonzero(~flip)
         for i in np.flatnonzero(flip):
-            yield from couplings[i, fixed] * s[i] * s[fixed]
+            yield from _spin_signed(couplings[i, fixed], s[i] * s[fixed])
 
 
-def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
+def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0, original=None):
     """The core uses doubles. Compare on the original graph before rounding either energy."""
     s = _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
-    if start is not None and _spin_positive(lambda: _spin_change(couplings, fields, start, s)):
+    if start is None or np.array_equal(start, s):
+        return s
+    if original is not None:
+        J, h = original
+        if h is not None and not (isinstance(h, np.ndarray) and h.dtype.kind == "f"):
+            # A mixed sequence can include integers that a common floating dtype would round.
+            fields = h if isinstance(h, np.ndarray) else np.asarray(h, dtype=object)
+        if J.dtype.kind in "iuO":
+            if hasattr(J, "tocoo"):
+                A = J.tocoo()
+                couplings = A.row, A.col, A.data
+            else:
+                couplings = np.asarray(J)
+    if _spin_positive(lambda: _spin_change(couplings, fields, start, s)):
         return start.astype(np.int8)
     return s
 
