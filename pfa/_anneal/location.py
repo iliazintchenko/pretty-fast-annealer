@@ -743,6 +743,46 @@ def _cflp_repack(hm, f, s, d, c, sites, fl, a, work, end):
         _lib.pfa_cflp_free(h)
 
 
+def _cflp_cover(hm, f, s, d, c, prices, fl, nodes, end):
+    """Rank sets that cover demand, then price their actual transportation.
+    Remove the common price per unit so surplus capacity has a cost again."""
+    n, m = c.shape
+    total = int(d.sum())
+    u = prices - d * np.min(prices / d)
+    profit = np.maximum(0., u - c) / d
+    order = np.argsort(-profit, axis=1)
+    w = d[order]
+    used = np.clip(s[:, None] - (w.cumsum(axis=1) - w), 0, w)
+    charge = f - (used * np.take_along_axis(profit, order, axis=1)).sum(axis=1)
+    # dp[i,r] is the cheapest way to buy at least r more units from sites i onward.
+    dp = np.empty((n + 1, total + 1))
+    dp[n] = np.inf
+    dp[n, 0] = 0
+    amounts = np.arange(total + 1)
+    for i in reversed(range(n)):
+        dp[i] = np.minimum(dp[i + 1], charge[i] + dp[i + 1, np.maximum(0, amounts - s[i])])
+    todo = [(dp[0, total], 0, total, 0., b'')]
+    sets = {}
+    for k in range(nodes * n):
+        if not todo or (end and time.process_time() >= end):
+            break
+        _, neg, r, paid, key = heapq.heappop(todo)
+        i = -neg
+        if i == n:
+            z = _lib.pfa_cflms_flows(hm, np.frombuffer(key, np.uint8), fl)
+            if not np.isfinite(z):
+                break
+            sets[key] = z
+            if len(sets) >= nodes:
+                break
+            continue
+        for take, need, cost in ((b'\0', r, paid), (b'\1', max(0, r - s[i]), paid + charge[i])):
+            bound = cost + dp[i + 1, need]
+            if np.isfinite(bound):
+                heapq.heappush(todo, (bound, -i - 1, need, cost, key + take))
+    return sets
+
+
 def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
     """Branch on the most fractional capacity. Rank distinct rounded sets by transportation,
     then pack customers whole for the cheapest sets. The prices only guide this search."""
@@ -754,9 +794,13 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
     lb, prices, y = root
     todo = [(0., 0, prices, np.zeros(n, np.uint8))]
     fl = np.empty(n * m, np.int64)
-    sets = {}
+    # When opening dominates service, fractional openings can underestimate the
+    # price of a few missing units. Rank whole covers in that case.
+    cover = (n <= 256 and (n + 1) * (demand + 1) <= 2_000_000 and
+             20 * int(c.min(axis=0).sum()) < demand * np.min(f / np.maximum(s, 1)))
+    sets = _cflp_cover(hm, f, s, d, c, prices[n:], fl, nodes, mid) if cover else {}
     cutoff = np.inf
-    for k in range(nodes):
+    for k in range(0 if sets else nodes):
         if not todo or (mid and time.process_time() >= mid):
             break
         _, _, parent, fix = heapq.heappop(todo)
@@ -791,7 +835,7 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
                 if state == 2 and s[child != 2].sum() < demand:
                     continue
                 heapq.heappush(todo, (lb + max(0., penalty), 2 * k + state, p, child))
-    for key in sorted(sets, key=sets.get)[:6]:
+    for rank, key in enumerate(sorted(sets, key=sets.get)[:6]):
         if sets[key] >= best[0] or (end and time.process_time() >= end):
             break
         op = np.frombuffer(key, np.uint8)
@@ -800,12 +844,15 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
         a = np.full(m, -1, np.int32)
         work = min(6_000_000 * max(200, m), int(budget) // 64)
         sites = np.flatnonzero(op)
-        if s[sites].sum() - demand < d.min():
+        if cover or s[sites].sum() - demand < d.min():
             z = _cflp_repack(hm, f, s, d, c, sites, fl, a, work, end)
             if z < best[0]:
                 best = (z, a.copy())
         ub = min(best[0], 1 << 60)
-        e = _lib.pfa_cflms_pack(hm, ub, work, a)
+        if cover:
+            e = _lib.pfa_cflms_fill(hm, ub, min(work * (40 if rank == 0 else 6), int(budget) // 8), a)
+        else:
+            e = _lib.pfa_cflms_pack(hm, ub, work, a)
         if e < ub:
             best = (e, a)
     return best
@@ -934,7 +981,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     bound, rounded up when single source, is the run's target. Single source, the start is then improved by its open
     set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
     transportation cost) while they are few. Before the exchanges, when the budget permits, single source also
-    branches on fractional openings, ranks the sets by transportation cost, then packs customers whole by
+    branches on fractional openings (or prices whole covers by a capacity knapsack when fees dominate),
+    ranks the sets by transportation cost, then packs customers whole by
     branching on contested assignments with a knapsack bound. A dive lane keeps diving from the kept facilities' LP.
     Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work, no
     lane's step past it; a run is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU

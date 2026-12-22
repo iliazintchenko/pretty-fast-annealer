@@ -101,4 +101,24 @@ for s, d, c in [([6, 4], [4, 3, 3], [[100, 100, 100], [108, 103, 103]]),
         assert cost == single(f, s, d, c) == f[np.unique(a)].sum() + c[a, np.arange(m)].sum()
     finally:
         lib.pfa_cflms_free(h)
+
+# The cheapest cover must move the largest customer with no slack.
+# One extra unit lets it move a cheaper, smaller customer instead.
+f, s, d, c = (np.array(v, np.int64) for v in
+              ([300, 200, 550], [6, 4, 10], [4, 3, 3], [[0, 0, 0], [2, 1, 1], [0, 0, 0]]))
+for spare in (0, 1):
+    s[0] = 6 + spare
+    byf = pfa.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    h = lib.pfa_cflms_new(3, 3, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
+    try:
+        fl, a = np.empty(9, np.int64), np.full(3, -1, np.int32)
+        covers = pfa.anneal._cflp_cover(h, f, s, d, c, d * 50., fl, 20, 0.)
+        op = np.array([1, 1, 0], np.uint8)
+        assert len(covers) == 5 and min(covers, key=covers.get) == op.tobytes()
+        lib.pfa_cflms_flows(h, op, fl)
+        cost = lib.pfa_cflms_fill(h, 550, 10_000_000, a)
+        assert cost == single(f, s, d, c) == f[np.unique(a)].sum() + c[a, np.arange(3)].sum()
+        assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=3) <= s).all()
+    finally:
+        lib.pfa_cflms_free(h)
 print("ok", tight, "tight")
