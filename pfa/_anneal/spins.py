@@ -695,13 +695,14 @@ def _presolve(couplings, fields):
     free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
 
     def add_field(u, term):
-        # A contribution at the field's spacing can decide a later cancellation. Keep it through substitution.
+        # Even comparable fields can lose a bit that breaks a tie on reconstruction.
         x = h[u]
-        if type(x) is not float or type(term) is not float or (x and term and
-                (abs(term) <= math.ulp(x) or abs(x) <= math.ulp(term))):
+        if abs(x) < abs(term):
+            x, term = term, x
+        if type(x) is not float or type(term) is not float or (x + term) - x != term or (term and abs(term) <= math.ulp(x)):
             h[u] = _Fraction(x) + _Fraction(term)
         else:
-            h[u] += term
+            h[u] = x + term
 
     # A rounded bond can tie a field during elimination or reconstruction. Keep exceptional sums
     # beside the float rows until the edge is consumed, once per undirected edge.
