@@ -322,8 +322,21 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     """
     t0 = time.process_time()
     n, R = len(times), int(np.asarray(travel).shape[0])
-    T = [np.asarray(t, dtype=np.int64).reshape(-1, 5) for t in times]
-    Rm = [np.asarray(r, dtype=np.int64).reshape(-1, 2) for r in rooms]
+
+    # Check before narrowing: the walk and final check share the penalty arrays.
+    def objective(a, name):
+        return _native(_whole(a, name), name)
+
+    def options(rows, width, name):
+        # A floating penalty must not round an integer week mask in the same row.
+        parts = [np.asarray(row, dtype=object).reshape(-1, width) for row in rows]
+        penalties = objective(np.concatenate([p[:, -1] for p in parts]), name)
+        return [p.astype(np.int64, copy=False) for p in parts], penalties
+
+    T, tpen = options(times, 5, "time penalties")
+    Rm, rpen = options(rooms, 2, "room penalties")
+    weights = objective(weights, "course weights").reshape(4)
+    expected = _native(weights.astype(np.int64) * ([CS_EXPECT] * 3 + [1]), "scaled course weights")
     U = [np.asarray(u, dtype=np.int64).reshape(-1, 4) for u in unavailable]
     # Both the placement and the final check read 32-bit day masks.
     if nr_days > 32 or any((p[:, 1] >> 32).any() for p in T + U):
@@ -364,10 +377,10 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     p1 = [int(d[4][0]) if len(d[4]) else 0 for d in dist]
     p2 = [int(d[4][1]) if d[0] in ("MaxBreaks", "MaxBlock") else 0 for d in dist]
     i32 = lambda v: np.ascontiguousarray(np.asarray(v, dtype=np.int64).astype(np.int32).reshape(-1))
-    fixed = (n, R, int(nr_weeks), int(nr_days), off(T), cat(T, 0, np.uint64), cat(T, 1), cat(T, 2), cat(T, 3), cat(T, 4),
-             off(Rm), cat(Rm, 0), cat(Rm, 1), off(U), cat(U, 0, np.uint64), cat(U, 1), cat(U, 2), cat(U, 3),
+    fixed = (n, R, int(nr_weeks), int(nr_days), off(T), cat(T, 0, np.uint64), cat(T, 1), cat(T, 2), cat(T, 3), tpen,
+             off(Rm), cat(Rm, 0), rpen, off(U), cat(U, 0, np.uint64), cat(U, 1), cat(U, 2), cat(U, 3),
              i32(travel), len(dist), i32([kinds[d[0]] for d in dist]), i32([bool(d[1]) for d in dist]),
-             i32([d[2] or 0 for d in dist]), i32(p1), i32(p2), off([d[3] for d in dist]),
+             objective([d[2] or 0 for d in dist], "distribution penalties"), i32(p1), i32(p2), off([d[3] for d in dist]),
              i32(np.concatenate([np.asarray(d[3], dtype=np.int64) for d in dist] + [np.zeros(0, np.int64)])))
     Tall, Rall = np.concatenate(T), np.concatenate(Rm + [np.zeros((0, 2), np.int64)])
     trav = np.asarray(travel, dtype=np.int64)
@@ -379,7 +392,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         from scipy.sparse import csr_matrix
         if secs is None:   # expected pairs, the other weights in the same units
             pairs = _cs_expected(courses_, anc, limit, enrolment, CS_EXPECT)
-            w, slots = np.asarray(weights, dtype=np.int64) * ([CS_EXPECT] * 3 + [1]), none
+            w, slots = expected, none
         else:
             ptr, ids = off(secs), i32(np.concatenate(secs) if secs else [])
             seats = csr_matrix((np.ones(len(ids), np.int64), ids, ptr), shape=(len(secs), n))
@@ -387,7 +400,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             pairs.setdiag(0); pairs.eliminate_zeros()
             w, slots = weights, (len(secs), ptr, ids)
         pairs.sort_indices()
-        return fixed + (i32(pairs.indptr), i32(pairs.indices), i32(pairs.data), i32(w)) + slots + tail
+        return fixed + (i32(pairs.indptr), i32(pairs.indices), i32(pairs.data), w) + slots + tail
 
     _check_budget(num_steps, seed, cpu_limit)
     horizon = min(int(num_steps), int(cpu_limit * CS_UNIT)) if cpu_limit > 0 else int(num_steps)
