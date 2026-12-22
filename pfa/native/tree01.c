@@ -6,6 +6,8 @@
 // on backtracking. A node whose every row is sure to hold is completed at the free variables' cheaper values.
 // Counted work: terms touched and rows read by the branch.
 
+#include "common.c"
+
 #define TZ_EPS 1e-6
 
 typedef struct {
@@ -17,16 +19,6 @@ typedef struct {
     uint64_t work;
 } Tz;
 
-// Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].
-// Align the 53-bit signed significand to a bin of 40 exponents. Even 2^32 terms
-// in one bin need at most 53 + 39 + 32 = 124 magnitude bits before carrying.
-static void tz_add(__int128 *s, double a) {
-    int e;
-    double f = frexp(a, &e);
-    e += 1073;
-    s[e / 40] += (__int128)ldexp(f, 53) * (INT64_C(1) << (e % 40));
-}
-
 // Would moving the chosen endpoint of the activity range by b towards the
 // indicated side cross it? On fractional or wide rows compare the full residual,
 // including the incumbent's terms, without any rounded sums or backtrack drift.
@@ -37,18 +29,16 @@ static int tz_crosses(const Tz *t, int r, int maximum, int upper, double b) {
         return b > (upper ? side - v : v - side) + TZ_EPS;
     }
     if (r == t->m ? !upper || !t->incumbent : isinf(side)) return 0;
-    __int128 s[53] = {0}, carry = 0;
-    tz_add(s, TZ_EPS); tz_add(s, -b);
-    tz_add(s, r == t->m ? -t->delta : upper ? side : -side);
+    ExactSum s = {0};
+    exact_add(s, TZ_EPS); exact_add(s, -b);
+    exact_add(s, r == t->m ? -t->delta : upper ? side : -side);
     for (int k = t->rb[r]; k < t->rb[r + 1]; k++) {
         int j = t->rc[k]; double a = t->rv[k];
         int v = t->x[j] < 0 ? (a > 0) == maximum : t->x[j];
-        if (r == t->m && t->incumbent[j]) tz_add(s, a);
-        if (v) tz_add(s, upper ? -a : a);
+        if (r == t->m && t->incumbent[j]) exact_add(s, a);
+        if (v) exact_add(s, upper ? -a : a);
     }
-    // Arithmetic right shifts round down, preserving the sign even for a tiny negative gap.
-    for (int i = 0; i < 53; i++) carry = (carry + s[i]) >> 40;
-    return carry < 0;
+    return exact_negative(s);
 }
 
 static void tz_fix(Tz *t, int j, int v) {

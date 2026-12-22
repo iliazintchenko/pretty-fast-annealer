@@ -16,20 +16,54 @@
 //     then lowers it from its term in that state to its minimum. Once below 0 it stays there, so the pair is
 //     dropped, and the neighbour that took it there is read first from then on.
 // alive is set here. Returns the number of values removed.
-#include <math.h>
+#include <float.h>
+#include "common.c"
+
+// Subtraction preserves order, but two different differences can round to the same value.
+static int elim_less(double a, double b, double x, double y) {
+    if (a - b != x - y) return a - b < x - y;
+    if (a == x) return b > y;
+    ExactSum s = {0};
+    exact_add(s, a); exact_add(s, -b); exact_add(s, -x); exact_add(s, y);
+    return exact_negative(s);
+}
+
+// Resolve a close comparison from the original terms, including the two sides of each minimum.
+static int elim_exact(double fa, double fb, const double *A, const double *B, int e0, int e1,
+                      const int *adj, const int64_t *seg, const int *first, const char *alive) {
+    if (!isfinite(fa) || !isfinite(fb)) return 0;
+    ExactSum sum = {0};
+    exact_add(sum, fa); exact_add(sum, -fb);
+    for (int j = e0; j < e1; j++) {
+        int s = adj[j], n = first[s + 1] - first[s];
+        const char *live = alive + first[s] + s;
+        int found = live[0];
+        double x = 0, y = 0;
+        for (int v = 1; v <= n; v++) if (live[v]) {
+            double a = A[seg[j] + v - 1], b = B[seg[j] + v - 1];
+            if (!isfinite(a) || !isfinite(b)) return 0;
+            if (!found || elim_less(a, b, x, y)) { x = a; y = b; found = 1; }
+        }
+        exact_add(sum, x); exact_add(sum, -y);
+    }
+    return !exact_negative(sum);
+}
 
 // A single allowed value can disprove dominance. Try the last such witness first for the same
 // row and neighbour. Only a pair still in contention needs the exact minimum for the next term.
 static inline double elim_bound(const double *A, const double *B, const char *live, int n,
                                 double u, double d, int *witness) {
     int w = *witness;
-    if (w >= 0 && d + ((w ? A[w - 1] - B[w - 1] : 0.0) - u) < 0) return -1;
+    if (w >= 0) {
+        double t = d + ((w ? A[w - 1] - B[w - 1] : 0.0) - u);
+        if (t < 0) return t;
+    }
     double best = 0;
     for (int v = 0; v <= n; v++) if (live[v]) {
         double t = (v ? A[v - 1] - B[v - 1] : 0.0) - u;
         if (t < best) {
             best = t;
-            if (d + t < 0) { *witness = v; return -1; }
+            if (d + t < 0) { *witness = v; return d + t; }
         }
     }
     return d + best;
@@ -78,13 +112,23 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
             int k = 0, gone = 0;
             for (int v = 0; v < q; v++) if (alive[base + v]) val[k++] = v;
             if (k < 2) continue;
+            double scale = 0;
             for (int i = 0; i < k; i++) {
                 const int v = val[i];
                 const double *L = v ? vals + rows[r] + (int64_t)(v - 1) * len[r] : zero;
                 double e = v ? fields[lo + v - 1] : 0.0;
-                for (int j = e0; j < e1; j++) { const int c = low[adj[j]]; if (c) e += L[seg[j] + c - 1]; }
+                double mag = fabs(e);
+                for (int j = e0; j < e1; j++) {
+                    int c = low[adj[j]];
+                    if (c) { double t = L[seg[j] + c - 1]; e += t; mag += fabs(t); }
+                }
+                if (mag > scale) scale = mag;
                 E[i] = e;
             }
+            // Each initial sum has absolute mass at most scale. The corrections only decrease d,
+            // so near a zero crossing their total magnitude is at most twice that, up to rounding.
+            // Allow for both sums, the subtractions in each correction and its addition to d.
+            double err = 16 * DBL_EPSILON * (1.0 + e1 - e0) * (scale + scale);
             for (int ia = k - 1; ia >= 0; ia--) {   // highest value first, so of equal values the lowest stays
                 const int a = val[ia];
                 const double *La = a ? vals + rows[r] + (int64_t)(a - 1) * len[r] : zero;
@@ -92,7 +136,7 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
                 for (int ib = 0; ib < k; ib++) {
                     const int b = val[ib];
                     double d = E[ia] - E[ib];
-                    if (ib == ia || !alive[base + b] || d < 0.0) continue;
+                    if (ib == ia || !alive[base + b] || (isfinite(d) && d < -err)) continue;
                     const double *Lb = b ? vals + rows[r] + (int64_t)(b - 1) * len[r] : zero;
                     for (int p = e0; p < e1 && d >= 0.0; p++) {
                         const int j = ord[p], s = adj[j], c = low[s];
@@ -102,7 +146,9 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
                                        c ? A[c - 1] - B[c - 1] : 0.0, d, &w);
                         if (d < 0.0) { ord[p] = ord[e0]; ord[e0] = j; witness = w; }
                     }
-                    if (d >= 0.0) {
+                    if (isfinite(d) && fabs(d) > err ? d > 0.0 :
+                        elim_exact(a ? fields[lo + a - 1] : 0, b ? fields[lo + b - 1] : 0,
+                                   La, Lb, e0, e1, adj, seg, first, alive)) {
                         alive[base + a] = 0; removed++; gone = 1;
                         while (!alive[base + low[r]]) low[r]++;
                         break;

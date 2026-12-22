@@ -1,4 +1,4 @@
-// Shared generator, incumbents and clocks, once (included by each file that uses them).
+// Shared generator, exact sums, incumbents and clocks, once (included by each file that uses them).
 #ifndef PFA_COMMON_C
 #define PFA_COMMON_C
 #include <limits.h>
@@ -21,6 +21,24 @@ static inline uint64_t split_next(uint64_t *s) {
 static inline double rng_unit(uint64_t *s) { return (rng_next(s) >> 11) * (1.0 / 9007199254740992.0); }   // in [0, 1)
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
+
+// Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].
+// Align the 53-bit signed significand to a bin of 40 exponents. Even 2^32 terms
+// in one bin need at most 53 + 39 + 32 = 124 magnitude bits before carrying.
+typedef __int128 ExactSum[53];
+static void exact_add(ExactSum s, double a) {
+    int e;
+    double f = frexp(a, &e);
+    e += 1073;
+    s[e / 40] += (__int128)ldexp(f, 53) * (INT64_C(1) << (e % 40));
+}
+
+static int exact_negative(const ExactSum s) {
+    // Arithmetic right shifts round down, preserving the sign even for a tiny negative gap.
+    __int128 carry = 0;
+    for (int i = 0; i < 53; i++) carry = (carry + s[i]) >> 40;
+    return carry < 0;
+}
 
 // Minimise hard violations (zero feasible), then an exact objective. Supply the secondary
 // preference on ties in its own units and precision, e.g. signed slack or travel with a tolerance.
