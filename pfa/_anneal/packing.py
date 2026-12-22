@@ -1219,7 +1219,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
     its size plus BIN_RISE for each time it entered the trash), and every
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
-    At the lower bound, skip an oversized LP dictionary when first fit decreasing meets the target.
+    Skip the LP when first fit decreasing attains the lower bound and meets the target.
     When first fit decreasing's bins are above the bound (and pricing and rounding each fit BIN_RF_CELLS cells),
     try a perfect packing by parity on whole-bin totals (_bin_triples), then SSBCP's root, relax-and-fix,
     branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
@@ -1283,12 +1283,13 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     settled = bound in (1, n)
     oversized = 1 + len(sz) + bound > _bin_rows(len(sz))
     can_fix = not settled and (int(np.minimum(d, C // sz).sum()) + 1) * (C + 1) <= BIN_RF_CELLS
-    if not settled and (can_fix or (oversized and bound <= goal and len(sz) * (C + 1) <= BIN_LP_CELLS)):
+    if not settled and (can_fix or (bound <= goal and len(sz) * (C + 1) <= BIN_LP_CELLS)):
         start = _ffd_types(sz, d, C)
         count = sum(c for _, c in start)
-        settled = oversized and count == bound
+        settled = count == bound
         # Bound the recursion, the pair lists and the suffix bitsets. Leave most of the budget for the LP.
-        if count > bound and bound <= 512 and n <= 2048 and C <= 2**18 and C % 2 == 0 and sz @ d == bound * C:
+        if (count > bound and (can_fix or oversized) and bound <= 512 and n <= 2048
+                and C <= 2**18 and C % 2 == 0 and sz @ d == bound * C):
             perfect = _bin_triples(wf, C, bound, min(4096, num_steps // 10000),
                                    t0 + 0.05 * cpu_limit if cpu_limit > 0 else None)
         # Rounding expands the bins into pattern rows, then stacks a copy to undo the merges.
