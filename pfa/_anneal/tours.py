@@ -538,11 +538,10 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     rng = np.random.default_rng(seed)
 
     def ils(t, kicks, rng):   # rank every tour meeting all windows ahead of any late one across pulls too
-        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, st, int(rng.integers(1, 2**63)),
+        _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, big, st, int(rng.integers(1, 2**63)),
                            t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
-        length, warp = map(float, res)
+        score, warp = map(float, res)
         late = warp > 0.0
-        score = length + big * warp + big if late else length
         # Nonnegative doubles sort by their unsigned bits. Keep feasibility above those bits
         # so even an overflowing penalty cannot tie a feasible tour. The loop counts falls.
         return (int(late) << 64) + int(np.float64(score).view(np.uint64))

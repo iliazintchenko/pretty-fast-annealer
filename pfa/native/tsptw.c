@@ -30,8 +30,8 @@ typedef struct {
     int late;
     unsigned char *act;     // per city: its moves are tried in the descent (cleared when tried, set by a move nearby)
     int lo, len1, len2;     // the or-opt move kept: [lo, lo + len1) and the next len2 swapped
-    int *best;              // the best path summed (tw_sums) so far, by warp then length (tw_better); NULL: none kept
-    double bc, bw;          // its length and warp
+    int *best;              // the best path summed so far, feasible paths first
+    double big, score, bw;  // fixed price of warp, incumbent score and warp
 } Tw;
 
 #define TW_TICK 16
@@ -43,11 +43,6 @@ static int tw_late(Tw *T) {   // past the deadline (sticky); the clock read once
 
 #define TW_D(i, j) T->C[(long)(i) * T->n + (j)]
 static inline Seg tw_city(const Tw *T, int c) { return sg_city(T->tw, c, c); }
-
-static inline int tw_better(double c1, double w1, double c0, double w0) {   // by time warp, then by length
-    if ((w1 == 0.0) != (w0 == 0.0)) return w1 == 0.0;
-    return w1 < w0 - 1e-9 || (w1 <= w0 + 1e-9 && c1 < c0 - 1e-9);
-}
 
 // the path's prefix and suffix sums, its length and warp; every path summed is offered to the best (a descent's start
 // and each state it moves to: the penalised descent may leave a path without warp for a shorter one with)
@@ -68,7 +63,11 @@ static void tw_sums(Tw *T) {
     for (int i = n - 1; i >= 0; i--) T->S[i] = sg_join(tw_city(T, t[i]), T->S[i + 1], TW_D(t[i], t[i + 1]));
     T->cost = T->pc[n]; T->warp = T->P[n].warp;
     const double warp = late == 0.0 ? 0.0 : (T->warp > 0.0 ? T->warp : late);
-    if (T->best && tw_better(T->cost, warp, T->bc, T->bw)) { T->bc = T->cost; T->bw = warp; memcpy(T->best, t, sizeof(int) * n); }
+    // Rank incumbents by the same fixed price across descents. Only moves use the adaptive penalty.
+    double score = warp > 0 ? T->cost + T->big * warp + T->big : T->cost;
+    if (T->bw < 0 || ((warp > 0) != (T->bw > 0) ? warp == 0 : score < T->score)) {
+        T->score = score; T->bw = warp; memcpy(T->best, t, sizeof(int) * n);
+    }
 }
 
 // the or-opt scan's pricer (tour_or3.c's seg_oropt): the stretch crossed grows the prefix (forward) or the suffix
@@ -203,9 +202,9 @@ static void tw_ruin(Tw *T, int k, uint64_t *rng, int *mark, double *key) {
 // 1 .. span cities swapped (even odds), descended from the cities it touched, kept when length + lam x warp is not
 // higher; kicks = 0: one descent of t_io from every city. cpu_end > 0: no descent or kick past it. st: lam, then
 // descents and descents without warp since lam last moved (both kept across calls); every 10 descents lam x 1.2 when
-// that share is below target - 0.05, x 0.85 when above target + 0.05. Writes the best path met (by warp, then length;
-// t_io itself and every path of every descent) to t_io, its length and warp to res. work: added to.
-void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kicks, int span, double target, double *st,
+// that share is below target - 0.05, x 0.85 when above target + 0.05. Writes the best path met (t_io itself and
+// every path of every descent) to t_io, its score and warp to res. work: added to.
+void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kicks, int span, double target, double big, double *st,
                    uint64_t seed, double cpu_end, double *res, long *work) {
     Tw T = {n, C, tw, st[0]};
     T.cpu_end = cpu_end;
@@ -217,7 +216,7 @@ void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kick
     T.act = malloc(n);
     memcpy(T.t, t_io, sizeof(int) * n); T.t[n] = 0;
     memset(T.act, 1, n);
-    T.best = t_io; T.bc = T.bw = INFINITY;
+    T.best = t_io; T.big = big; T.bw = -1;
     tw_descend(&T, work);
     double cc = T.cost, cw = T.warp;
     memcpy(cur, T.t, sizeof(int) * (n + 1));
@@ -245,6 +244,6 @@ void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kick
         if (T.cost + T.lam * T.warp <= cc + T.lam * cw + 1e-9) { memcpy(cur, T.t, sizeof(int) * (n + 1)); cc = T.cost; cw = T.warp; }
     }
     st[0] = T.lam;
-    res[0] = T.bc; res[1] = T.bw;
+    res[0] = T.score; res[1] = T.bw;
     free(T.t); free(T.buf); free(T.act); free(T.P); free(T.S); free(T.pc); free(cur); free(mark); free(key);
 }
