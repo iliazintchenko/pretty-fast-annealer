@@ -270,7 +270,8 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     failure weights). At a layout within k, k falls, the weights kept. Lane 0 takes the narrowest of component-wise
     input order, that order grouping true twins, and reverse Cuthill-McKee. If input order wins, try other leaves as
     roots too. Later lanes use Cuthill-McKee from a random vertex. For wide starts without dominant hubs, each walk
-    finishes by annealing total excess length. The bound max over vertices of ceil(degree / 2) ends a walk and proves
+    finishes by annealing total excess length. The final layout can take each component from a different
+    start or lane. The bound max over vertices of ceil(degree / 2) ends a walk and proves
     its best.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU from the call, read at slice ends. target: ends the run at the end of the slice in which the bandwidth
@@ -310,7 +311,7 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     graph = csr_matrix((np.ones(2 * m), adj, st), shape=(n, n))
     rcm = reverse_cuthill_mckee(graph, symmetric_mode=True)
     # A matrix may already be banded. Preserve its order within each component.
-    components = connected_components(graph, directed=False)[1]
+    count, components = connected_components(graph, directed=False)
     given = np.argsort(components, kind="stable")
 
     def width(order):
@@ -336,12 +337,42 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
             if cpu_limit and time.process_time() - t0 >= cpu_limit:
                 break
             candidate = _cuthill_mckee(st, adj, deg, int(root), n)
+            if count > 1:
+                starts.append(candidate)
             b = width(candidate)
             if b < initial:
                 initial, start = b, candidate
+
+    def combine(b, order, lanes=()):
+        # Each layout packs components. Keep the winning layout on ties
+        # and leave the walks' starts and thresholds unchanged.
+        if count == 1 or b == lb:
+            return b, order
+        best = np.full(count, n)
+        edge_parts = components[eu]
+        pos = np.empty(n, dtype=np.int32)
+        chosen = np.empty_like(pos)
+
+        def consider():
+            widths = np.zeros(count, dtype=np.int32)
+            np.maximum.at(widths, edge_parts, np.abs(pos[eu] - pos[ev]))
+            take = (widths < best)[components]
+            chosen[take] = pos[take]
+            np.minimum(best, widths, out=best)
+
+        for layout in starts:
+            pos[layout] = np.arange(n)
+            consider()
+        for h in lanes:
+            _lib.pfa_bw_best(h, pos)
+            consider()
+        if best.max() < b:
+            return int(best.max()), np.lexsort((chosen, components))
+        return b, order
+
     start = np.ascontiguousarray(start, dtype=np.int32)
     if num_steps < 2 * m:   # the two opening edge scans cannot fit, so return the starting layout
-        b = initial
+        b, start = combine(initial, start)
         if books is not None:
             books.update(spent=0, log=[], lanes=None, walks=[],
                          optimal=_checked(proves, b) and np.array_equal(np.sort(start), np.arange(n)))
@@ -383,6 +414,10 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
         moves = lane(0)
         e, order = _planned((moves[0].own(), start, 2 * m), moves, int(num_steps), None, target=float(stop),
                             books=out, lanes=lane, **_clock(unit, cpu_limit, t0))
+        b, order = combine(e, order, hs)
+        if b < e:
+            e = b
+            out["log"].append((out["spent"], b))
         wb = []
         for h in hs:
             a = np.zeros(3, dtype=np.int64); _lib.pfa_bw_books(h, a); wb.append(dict(steps=int(a[0]), rises=int(a[1]), work=int(a[2])))
