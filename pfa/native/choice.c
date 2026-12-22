@@ -14,14 +14,21 @@ typedef struct {
 } Choice;
 #define CHOICE_EMPTY ((Choice){.value = -1, .cost = INFINITY, .key = LONG_MAX})
 
+// The caller stores the winning price, which can exceed a word after ejections.
+static inline int choice_key(Choice *c, int value, int detail, __int128 key, __int128 best, uint64_t *rng,
+                             int (*draw)(uint64_t *, int)) {
+    if (c->left && c->left[value] <= 0) return 0;
+    if (c->value < 0 || key < best) c->ties = 1;
+    else if (!rng || key != best || draw(rng, ++c->ties)) return 0;
+    c->value = value; c->detail = detail;
+    return 1;
+}
+
 // A signed scan may end the current direction once its price has risen too far.
 // The two directions can share one minimum and one reservoir, including the origin.
 static inline int choice_step(Choice *c, int value, int detail, long key, long cut, uint64_t *rng) {
     if (cut && c->value >= 0 && key > c->key && (unsigned long)key - (unsigned long)c->key > (unsigned long)cut) return 0;
-    if (c->left && c->left[value] <= 0) return 1;
-    if (c->value < 0 || key < c->key) { c->key = key; c->ties = 1; }
-    else if (!rng || key != c->key || rng_below(rng, ++c->ties)) return 1;
-    c->value = value; c->detail = detail;
+    if (choice_key(c, value, detail, key, c->key, rng, rng_below)) c->key = key;
     return 1;
 }
 

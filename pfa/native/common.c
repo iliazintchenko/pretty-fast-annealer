@@ -43,9 +43,12 @@ static int exact_negative(const ExactSum s) {
 // Minimise hard violations (zero feasible), then an exact objective. Supply the secondary
 // preference on ties in its own units and precision, e.g. signed slack or travel with a tolerance.
 typedef struct { long hard, primary; } Rank;
+static inline int inc_compare(long hard, __int128 value, long best_hard, __int128 best, int wins_tie) {
+    if (hard != best_hard) return hard < best_hard;
+    return value != best ? value < best : wins_tie;
+}
 static inline int inc_better(Rank x, Rank best, int wins_tie) {
-    if (x.hard != best.hard) return x.hard < best.hard;
-    return x.primary != best.primary ? x.primary < best.primary : wins_tie;
+    return inc_compare(x.hard, x.primary, best.hard, best.primary, wins_tie);
 }
 
 // A pool evaluated in Python. Equal records retain the earlier member.

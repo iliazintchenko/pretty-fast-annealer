@@ -761,6 +761,9 @@ _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, _D, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64]),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
+_BranchPair = ctypes.CFUNCTYPE(_I, _I, ctypes.POINTER(_D))
+_lib.pfa_mipt_branch.argtypes = [_I, _f64, _i32, _I, _I, _BranchPair]
+_lib.pfa_mipt_branch.restype = _I
 _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64, _I, _I, _I], ctypes.c_void_p),
       ("check", [_V, _i64, _I, _i32, _D], ctypes.c_int64),
       ("work", [_V], ctypes.c_int64), ("node", [_V, _i64, _I, _i32, _I, _i32, _D, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, _f64], _D),

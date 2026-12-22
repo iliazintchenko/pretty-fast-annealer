@@ -65,12 +65,70 @@ typedef struct {
     uint64_t prs;               // the cost perturbations' stream, for columns appended (mt_grow)
     int bfrt;                   // the dual ratio test passes the breakpoints whose bound flips leave the leaving row infeasible
     struct MtBk { double r, h; int t; } *bk; int bcap;   // its breakpoints by ratio, each with the least Harris bound from it on
+
+    // Unit incidence form A x + s = 1. Equality slacks and banned columns are fixed
+    // at zero. All other variables have just a lower bound. Cuts extend both CSR views.
+    const int64_t *coff, *roff; const int32_t *crow, *rcol;
+    int m0, cap, nw, nc, dstale;
+    int32_t *W, *jhead, *enext, *ecut, *ecol, *cbeg;
+    int64_t ne, ecap;
+    uint8_t *ban, *inW;
+    double deadline;
+    int rounds, per;
 } Mt;
+
+static int mf_cmp(const void *a, const void *b) { double x = ((const double *)a)[0], y = ((const double *)b)[0]; return x < y ? -1 : x > y ? 1 : 0; }
+
+// Positive part of the dual minus the cutoff on a grid of 2^-32. Each term has magnitude
+// below 2^95 and each sum fewer than 2^31 terms. The column corrections only lower the bound.
+static __int128 mt_incidence_certificate(const Mt *L, const int64_t *cost, const double *price, double sign,
+                                         int leaf, __int128 *loss, double end) {
+    const int64_t unit = INT64_C(1) << 32;
+    __int128 y[L->m], gap = cost ? unit : 0;
+    for (int r = 0; r < L->m; r++) {
+        if (!(fabs(price[r]) < 0x1p63)) return 0;
+        y[r] = (__int128)(sign * price[r] * unit);
+        if (r < L->m0 || y[r] < 0) gap += y[r];
+        int k = L->head[r];
+        if (leaf && k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
+    }
+    for (int j = 0; gap > 0 && j < L->n; j++) {
+        if (end && !(j & 4095) && cpu_now() >= end) return 0;
+        if (L->ban[j]) continue;
+        __int128 d = cost ? (__int128)cost[j] * unit : 0;
+        for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) d -= y[L->crow[q]];
+        for (int e = L->jhead[j]; e >= 0; e = L->enext[e]) d -= y[L->m0 + L->ecut[e]];
+        if (d < 0) gap += d;
+        if (loss) loss[j] = d > 0 ? d : 0;
+    }
+    return gap > 0 ? gap : 0;
+}
+
+static inline int mt_zero(const Mt *L, int k) { return k >= L->n ? k - L->n < L->m0 : L->ban[k]; }   // fixed at 0
+static double mt_dot(const Mt *L, const double *v, int j) {   // v over the rows of column j
+    double s = 0;
+    for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) s += v[L->crow[q]];
+    for (int e = L->jhead[j]; e >= 0; e = L->enext[e]) s += v[L->m0 + L->ecut[e]];
+    return s;
+}
+
+static double mt_d(const Mt *L, int k) { return k < L->n ? L->c[k] - mt_dot(L, L->y, k) : -L->y[k - L->n]; }
+
+static void mt_rho(Mt *L, int r) {   // rho = row r of B^-1
+    memset(L->tau, 0, sizeof(double) * L->m);
+    L->tau[r] = 1;
+    L->work += basis_btran(&L->basis, L->m, L->tau, L->rho);
+}
 
 static inline double mt_nb(const Mt *L, int k) { return L->st[k] ? L->ub[k] : L->lb[k]; }
 
 static void mt_scatter(const Mt *L, int k, double *x) {   // column k into x (rows)
-    if (k >= L->n) { x[k - L->n] = -1; return; }
+    if (k >= L->n) { x[k - L->n] = L->coff ? 1 : -1; return; }
+    if (L->coff) {
+        for (int64_t q = L->coff[k]; q < L->coff[k + 1]; q++) x[L->crow[q]] = 1;
+        for (int e = L->jhead[k]; e >= 0; e = L->enext[e]) x[L->m0 + L->ecut[e]] = 1;
+        return;
+    }
     for (int q = L->cb[k]; q < L->cb[k + 1]; q++) x[L->ci[q]] = L->cv[q];
 }
 
@@ -81,6 +139,15 @@ static void mt_duals(Mt *L) {
     for (int r = 0; r < m; r++) L->tau[r] = L->head[r] < n ? L->c[L->head[r]] : 0;
     L->work += basis_btran(&L->basis, m, L->tau, L->y);
     double *a = L->wa;
+    if (L->coff) {
+        for (int i = 0; i < m; i++) a[i] = 1;
+        L->work += basis_ftran(&L->basis, m, a, L->xb);
+        for (int j = 0; j < n; j++) L->dj[j] = mt_d(L, j);
+        for (int i = L->m0; i < m; i++) L->dj[n + i] = -L->y[i];
+        L->work += L->coff[n] + L->ne;
+        L->fresh = 1; L->dstale = 0;
+        return;
+    }
     for (int k = 0; k < n + m; k++) {
         if (L->pos[k] >= 0) { L->dj[k] = 0; continue; }
         double d;
@@ -126,6 +193,16 @@ static int32_t mt_hpop(int32_t *h, int *hn) {
     return top;
 }
 
+// Structural column pattern in scatter order, including appended rows.
+static int mt_pattern(const Mt *L, int k, int *pat) {
+    int np = 0;
+    if (L->coff) {
+        for (int64_t q = L->coff[k]; q < L->coff[k + 1]; q++) pat[np++] = L->crow[q];
+        for (int e = L->jhead[k]; e >= 0; e = L->enext[e]) pat[np++] = L->m0 + L->ecut[e];
+    } else for (int q = L->cb[k]; q < L->cb[k + 1]; q++) pat[np++] = L->ci[q];
+    return np;
+}
+
 static int mt_factor_mk(Mt *L);
 static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 when singular
     int m = L->m, n = L->n;
@@ -140,7 +217,8 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
     for (int r = 0; r < m; r++) {
         int k = L->head[r], a = 0;
         if (k < n) {
-            for (int q = L->cb[k]; q < L->cb[k + 1]; q++) if (rinv[L->ci[q]] < 0) { a++; rc[L->ci[q]]++; }
+            int np = mt_pattern(L, k, pat);
+            for (int q = 0; q < np; q++) if (rinv[pat[q]] < 0) { a++; rc[pat[q]]++; }
             a++;
         }
         ord[r] = a; cnt[a + 1]++;
@@ -161,7 +239,7 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
         int np = 0;
         mt_scatter(L, k, x);
         if (k >= n) pat[np++] = k - n;
-        else for (int q = L->cb[k]; q < L->cb[k + 1]; q++) pat[np++] = L->ci[q];
+        else np = mt_pattern(L, k, pat);
         int hn = 0, s = 0;
         for (int i = 0; i < np; i++) { mark[pat[i]] = 1; if (rinv[pat[i]] >= 0) mt_hpush(heap, &hn, rinv[pat[i]]); }
         int pushed = hn;
@@ -344,12 +422,58 @@ static int mt_pivot(Mt *L, int r, int q, double bv) {
     }
     double th = (L->xb[r] - bv) / a;
     int reuse = basis_eta(&L->basis, m, r, al, th, L->xb, w, L->nodse ? NULL : L->tau, wr);
-    L->xb[r] = mt_nb(L, q) + th;
     int out = L->head[r];
-    L->st[out] = bv == L->ub[out] && L->ub[out] > L->lb[out];
+    if (L->coff) {
+        L->xb[r] = th;
+        double f = mt_d(L, q) / a;
+        for (int i = 0; i < m; i++) L->y[i] += f * rho[i];
+    } else {
+        L->xb[r] = mt_nb(L, q) + th;
+        L->st[out] = bv == L->ub[out] && L->ub[out] > L->lb[out];
+    }
     L->pos[out] = -1; L->head[r] = q; L->pos[q] = r;
     L->piv++; L->fresh = 0; L->work += 6 * (int64_t)m;
     return reuse || mt_factor(L);
+}
+
+// the pivot row: rho times the nonbasic columns not banned (tl those touched, their values ar), read through the
+// rows rho holds, or column by column when those rows hold more than a third of the entries
+static int mt_incidence_row(Mt *L) {
+    int m = L->m, n = L->n, nt = 0;
+    int64_t est = 0;
+    for (int i = 0; i < m; i++)
+        if (fabs(L->rho[i]) > 1e-12) est += i < L->m0 ? L->roff[i + 1] - L->roff[i] : L->cbeg[i - L->m0 + 1] - L->cbeg[i - L->m0];
+    L->work += m;
+    if (3 * est > L->coff[n] + L->ne) {
+        for (int j = 0; j < n; j++) {
+            if (L->ban[j] || L->pos[j] >= 0) continue;
+            double v = mt_dot(L, L->rho, j);
+            if (v != 0) { L->tl[nt++] = j; L->ar[j] = v; }
+        }
+        for (int i = L->m0; i < m; i++)
+            if (fabs(L->rho[i]) > 1e-12 && L->pos[n + i] < 0) { L->tl[nt++] = n + i; L->ar[n + i] = L->rho[i]; }
+        L->work += L->coff[n] + L->ne;
+        return nt;
+    }
+    for (int i = 0; i < m; i++) {
+        double v = L->rho[i];
+        if (fabs(v) <= 1e-12) continue;
+        const int32_t *cs; int64_t a0, a1;
+        if (i < L->m0) { cs = L->rcol; a0 = L->roff[i]; a1 = L->roff[i + 1]; }
+        else {
+            cs = L->ecol; a0 = L->cbeg[i - L->m0]; a1 = L->cbeg[i - L->m0 + 1];
+            if (L->pos[n + i] < 0) { L->tin[n + i] = 1; L->tl[nt++] = n + i; L->ar[n + i] = v; }
+        }
+        for (int64_t a = a0; a < a1; a++) {
+            int j = cs[a];
+            if (L->ban[j] || L->pos[j] >= 0) continue;
+            if (!L->tin[j]) { L->tin[j] = 1; L->tl[nt++] = j; L->ar[j] = 0; }
+            L->ar[j] += v;
+        }
+        L->work += a1 - a0;
+    }
+    for (int t = 0; t < nt; t++) L->tin[L->tl[t]] = 0;
+    return nt;
 }
 
 // the pivot row: rho (its entries within 1e-12 of 0 as 0) times the nonbasic variables not fixed (tl those touched,
@@ -357,6 +481,7 @@ static int mt_pivot(Mt *L, int r, int q, double bv) {
 // entries, column by column: each sum taken in the same row order, so the values are the same and only tl's order
 // differs (mt_first gives the row-wise one)
 static int mt_row(Mt *L, int cols) {
+    if (L->coff) return mt_incidence_row(L);
     int m = L->m, n = L->n, nt = 0;
     int64_t est = 0;
     for (int i = 0; i < m; i++) {
@@ -449,14 +574,17 @@ static inline void mt_harris(void *ctx, int n, int pass, Choice *c) {
 
 // the dual simplex until x_B is within its bounds: 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
 static int mt_dual(Mt *L, clock_t end) {
-    if (!L->fresh) mt_duals(L);
+    int incidence = L->coff != NULL;
+    if (incidence ? L->dstale : !L->fresh) mt_duals(L);
     for (;;) {
         int m = L->m;
-        if ((end && (L->piv & 31) == 0 && clock() > end) || (L->wlim && L->work > L->wlim) || (L->plim && L->piv >= L->plim)) return 1;
+        if ((L->deadline && cpu_now() >= L->deadline) || (end && (L->piv & 31) == 0 && clock() > end) ||
+            (L->wlim && L->work > L->wlim) || (L->plim && L->piv >= L->plim)) return 1;
         int r = -1; double worst = 0;
         for (int i = 0; i < m; i++) {
-            int k = L->head[i]; double v = L->xb[i];
-            double inf = v < L->lb[k] - 1e-7 ? L->lb[k] - v : v > L->ub[k] + 1e-7 ? v - L->ub[k] : 0;
+            int k = L->head[i]; double v = L->xb[i], inf;
+            if (incidence) inf = v < -1e-9 ? -v : v > 1e-9 && mt_zero(L, k) ? v : 0;
+            else inf = v < L->lb[k] - 1e-7 ? L->lb[k] - v : v > L->ub[k] + 1e-7 ? v - L->ub[k] : 0;
             if (inf > 0 && inf * inf / L->dse[i] > worst) { worst = inf * inf / L->dse[i]; r = i; }
         }
         L->work += m;
@@ -469,17 +597,17 @@ static int mt_dual(Mt *L, clock_t end) {
             continue;
         }
         int lk = L->head[r];
-        double sg = L->xb[r] > L->ub[lk] ? 1 : -1, bv = sg > 0 ? L->ub[lk] : L->lb[lk];
-        memset(L->tau, 0, sizeof(double) * m);
-        L->tau[r] = 1;
-        L->work += basis_btran(&L->basis, m, L->tau, L->rho);
+        double sg = L->xb[r] > (incidence ? 0 : L->ub[lk]) ? 1 : -1;
+        double bv = incidence ? 0 : sg > 0 ? L->ub[lk] : L->lb[lk];
+        mt_rho(L, r);
         int nt = mt_row(L, 1), nc = 0;
-        double tmax = INFINITY, *cd = L->cnd;
+        double tmax = INFINITY, *cd = L->cnd, reach = 0;
         for (int t = 0; t < nt; t++) {
             int j = L->tl[t];
             double a = sg * L->ar[j], d = L->dj[j];
-            if (L->st[j]) { a = -a; d = -d; }
-            if (a <= 1e-9) continue;
+            if (incidence) { if (a > 0) reach += a; }
+            else if (L->st[j]) { a = -a; d = -d; }
+            if (a <= (incidence ? 1e-7 : 1e-9)) continue;
             if (d < 0) d = 0;
             L->cl[nc] = j; cd[2 * nc] = a; cd[2 * nc + 1] = d; nc++;
             if ((d + 1e-9) / a < tmax) tmax = (d + 1e-9) / a;
@@ -506,10 +634,16 @@ static int mt_dual(Mt *L, clock_t end) {
         int q = pivot.value, nf = pivot.detail;
         L->work += 4 * (int64_t)nt;
         if (q < 0) {
-            if (L->fresh == 2) return 2;
+            if (incidence) {
+                double v = 0;
+                for (int i = 0; i < m; i++) v += L->rho[i];
+                if (sg * v > reach + 1e-6 && mt_incidence_certificate(L, NULL, L->rho, sg, 0, NULL, 0)) return 2;
+                if (L->fresh == 2) return -1;
+            } else if (L->fresh == 2) return 2;
             if (!mt_factor(L)) return -1;
             continue;
         }
+        if (incidence && q < L->n && !L->inW[q]) { L->inW[q] = 1; L->W[L->nw++] = q; }
         double arq = L->ar[q];
         mt_scatter(L, q, L->wa);
         L->work += basis_ftran(&L->basis, m, L->wa, L->al);
@@ -517,7 +651,7 @@ static int mt_dual(Mt *L, clock_t end) {
             if (L->fresh == 2 || !mt_factor(L)) return -1;
             continue;
         }
-        double f = L->dj[q] / L->al[r];
+        double f = (incidence ? mt_d(L, q) : L->dj[q]) / L->al[r];
         for (int t = 0; t < nt; t++) { int j = L->tl[t]; L->dj[j] -= f * L->ar[j]; }
         L->dj[q] = 0; L->dj[lk] = -f;
         if (nf) {   // the passed variables to their other bounds, x_B moved by B^-1 of their columns' change
@@ -651,63 +785,108 @@ static void mt_setbasis(Mt *L, int n0, const uint8_t *st, const int32_t *head, c
 }
 
 // the dual steepest-edge weights afresh: each row of B^-1's squared norm
-static void mt_dsefresh(Mt *L) {
+static void mt_weights(Mt *L, int first) {
     int m = L->m;
-    for (int i = 0; i < m; i++) {
-        memset(L->tau, 0, sizeof(double) * m);
-        L->tau[i] = 1;
-        L->work += basis_btran(&L->basis, m, L->tau, L->rho);
+    for (int i = first; i < m; i++) {
+        mt_rho(L, i);
         double w = 0;
         for (int r = 0; r < m; r++) w += L->rho[r] * L->rho[r];
-        L->dse[i] = w > 1e-4 ? w : 1e-4;
+        L->dse[i] = L->coff || w > 1e-4 ? w : 1e-4;
     }
-    L->work += 2 * (int64_t)m * m;
+}
+
+static void mt_dsefresh(Mt *L) {
+    mt_weights(L, 0);
+    L->work += 2 * (int64_t)L->m * L->m;
     L->stale = 0;
 }
 
-// the bounded primal simplex from a primal feasible basis, the nonbasic variables where st puts them: the basic
-// variables' bounds that are not fixed widened by 1e-6 to 2e-6 (1 + |bound|), drawn (against degenerate steps; put back
-// at the end), devex pricing over the variables whose reduced cost breaks their bound's side by 1e-7, Harris's two
-// passes, the entering variable's own box a bound flip; the duals and x_B recomputed at the end and on any LU. 0
-// optimal, 1 out of time (wlim or plim pivots past the ones made), -1 numerical trouble
-static int mt_primal(Mt *L, int64_t plim) {
-    int m = L->m, n = L->n, N = n + m, ret = 0, np = 0, *pk = malloc(sizeof(int) * m);
-    int64_t p0 = L->piv;
-    double *w = malloc(sizeof(double) * N), *pb = malloc(sizeof(double) * 2 * m);
-    uint64_t rs = 0x9e3779b97f4a7c15ULL + (uint64_t)L->piv;
-    for (int k = 0; k < N; k++) w[k] = 1;
-    for (int i = 0; i < m; i++) {
-        int k = L->head[i];
-        if (L->lb[k] == L->ub[k]) continue;
-        pk[np] = k; pb[2 * np] = L->lb[k]; pb[2 * np + 1] = L->ub[k]; np++;
-        double u = 1 + (double)(split_next(&rs) >> 11) / 9007199254740992.0;
-        if (L->lb[k] > -MT_BIG) L->lb[k] -= 1e-6 * u * (1 + fabs(L->lb[k]));
-        if (L->ub[k] < MT_BIG) L->ub[k] += 1e-6 * u * (1 + fabs(L->ub[k]));
-    }
-    L->keep = 1; L->nodse = 1;
-    if (!L->fresh) mt_duals(L);
+// Prices on the active columns, then a full scan to replenish the working set.
+static int mt_working_price(Mt *L) {
+    int m = L->m, n = L->n;
     for (;;) {
-        if ((L->wlim && L->work > L->wlim) || L->piv - p0 >= plim) { ret = 1; break; }
-        int q = -1; double best = 0;
-        for (int k = 0; k < N; k++) {
-            if (L->pos[k] >= 0 || L->lb[k] == L->ub[k]) continue;
-            double d = L->dj[k];
-            if (L->st[k] ? d > 1e-7 : d < -1e-7) { double v = d * d / w[k]; if (v > best) { best = v; q = k; } }
+        int q = -1; double dq = -1e-9;
+        for (int t = 0; t < L->nw; t++) {
+            int j = L->W[t];
+            if (L->ban[j] || L->pos[j] >= 0) continue;
+            double d = mt_d(L, j);
+            if (d < dq) { dq = d; q = j; }
         }
-        L->work += N;
-        if (q < 0) {
-            if (L->fresh) break;
-            mt_duals(L);
+        for (int k = n + L->m0; k < n + m; k++)
+            if (L->pos[k] < 0 && -L->y[k - n] < dq) { dq = -L->y[k - n]; q = k; }
+        L->work += 4 * (int64_t)L->nw;
+        if (q < 0) {   // the scan of all columns: the most negative join the working set
+            int nc = 0; L->work += L->coff[n] + L->ne;
+            double *cd = L->cnd;
+            for (int j = 0; j < n; j++) {
+                if (L->ban[j] || L->inW[j]) continue;
+                double d = mt_d(L, j);
+                if (d < -1e-9) { cd[2 * nc] = d; cd[2 * nc + 1] = j; nc++; }
+            }
+            if (nc == 0) return -1;
+            int keep = m > 50 ? m : 50;
+            if (nc > keep) qsort(cd, nc, 2 * sizeof(double), mf_cmp); else keep = nc;
+            for (int t = 0; t < keep; t++) { int j = (int)cd[2 * t + 1]; L->inW[j] = 1; L->W[L->nw++] = j; }
             continue;
         }
-        double dir = L->st[q] ? -1 : 1, *al = L->al, tmax = L->ub[q] - L->lb[q];
+        return q;
+    }
+}
+
+// Use devex with temporarily widened bounds on boxed variables, working-set
+// pricing on unit incidences. Both use Harris's ratio test and the current LU.
+static int mt_primal(Mt *L, int64_t plim) {
+    int m = L->m, n = L->n, N = n + m, ret = 0, np = 0, *pk = NULL;
+    int64_t p0 = L->piv;
+    double *w = NULL, *pb = NULL;
+    if (!L->coff) {
+        pk = malloc(sizeof(int) * m);
+        w = malloc(sizeof(double) * N); pb = malloc(sizeof(double) * 2 * m);
+        uint64_t rs = 0x9e3779b97f4a7c15ULL + (uint64_t)L->piv;
+        for (int k = 0; k < N; k++) w[k] = 1;
+        for (int i = 0; i < m; i++) {
+            int k = L->head[i];
+            if (L->lb[k] == L->ub[k]) continue;
+            pk[np] = k; pb[2 * np] = L->lb[k]; pb[2 * np + 1] = L->ub[k]; np++;
+            double u = 1 + (double)(split_next(&rs) >> 11) / 9007199254740992.0;
+            if (L->lb[k] > -MT_BIG) L->lb[k] -= 1e-6 * u * (1 + fabs(L->lb[k]));
+            if (L->ub[k] < MT_BIG) L->ub[k] += 1e-6 * u * (1 + fabs(L->ub[k]));
+        }
+        L->keep = 1; L->nodse = 1;
+        if (!L->fresh) mt_duals(L);
+    }
+    for (;;) {
+        int q;
+        if (L->coff) {
+            if ((L->deadline && cpu_now() >= L->deadline) || (L->plim && L->piv >= L->plim)) return 1;
+            q = mt_working_price(L);
+            if (q < 0) return 0;
+        } else {
+            if ((L->wlim && L->work > L->wlim) || L->piv - p0 >= plim) { ret = 1; break; }
+            q = -1; double best = 0;
+            for (int k = 0; k < N; k++) {
+                if (L->pos[k] >= 0 || L->lb[k] == L->ub[k]) continue;
+                double d = L->dj[k];
+                if (L->st[k] ? d > 1e-7 : d < -1e-7) { double v = d * d / w[k]; if (v > best) { best = v; q = k; } }
+            }
+            L->work += N;
+            if (q < 0) {
+                if (L->fresh) break;
+                mt_duals(L);
+                continue;
+            }
+        }
+        double dir = !L->coff && L->st[q] ? -1 : 1, *al = L->al;
+        double tmax = L->coff ? INFINITY : L->ub[q] - L->lb[q];
         mt_scatter(L, q, L->wa);
         L->work += basis_ftran(&L->basis, m, L->wa, al);
         for (int i = 0; i < m; i++) {   // Harris: the largest step within the bounds loosened by 1e-7
             double a = dir * al[i];
             if (fabs(a) <= 1e-7) continue;
             int k = L->head[i];
-            double t = a > 0 ? (L->xb[i] - L->lb[k] + 1e-7) / a : (L->ub[k] - L->xb[i] + 1e-7) / -a;
+            if (L->coff && a < 0 && !mt_zero(L, k)) continue;
+            double t = L->coff ? ((a > 0 ? L->xb[i] : -L->xb[i]) + 1e-9) / fabs(a) :
+                       a > 0 ? (L->xb[i] - L->lb[k] + 1e-7) / a : (L->ub[k] - L->xb[i] + 1e-7) / -a;
             if (t < tmax) tmax = t;
         }
         int r = -1; double ba = 0;
@@ -715,8 +894,21 @@ static int mt_primal(Mt *L, int64_t plim) {
             double a = dir * al[i];
             if (fabs(a) <= 1e-7) continue;
             int k = L->head[i];
-            double t = a > 0 ? (L->xb[i] - L->lb[k]) / a : (L->ub[k] - L->xb[i]) / -a;
+            if (L->coff && a < 0 && !mt_zero(L, k)) continue;
+            double t = L->coff ? L->xb[i] / a :
+                       a > 0 ? (L->xb[i] - L->lb[k]) / a : (L->ub[k] - L->xb[i]) / -a;
             if (t <= tmax && fabs(a) > ba) { ba = fabs(a); r = i; }
+        }
+        if (L->coff) {
+            if (r < 0) {
+                if (L->fresh == 2 || !mt_factor(L)) return -1;
+                continue;
+            }
+            L->work += 2 * (int64_t)m;
+            mt_rho(L, r);
+            L->dstale = 1;
+            if (!mt_pivot(L, r, q, 0)) return -1;
+            continue;
         }
         L->work += 4 * (int64_t)m;
         if (r < 0 || L->ub[q] - L->lb[q] <= tmax) {   // q crosses its box: a bound flip
@@ -730,9 +922,7 @@ static int mt_primal(Mt *L, int64_t plim) {
         double bv = dir * al[r] > 0 ? L->lb[lk] : L->ub[lk];
         if (dir * al[r] > 0 ? L->xb[r] < bv : L->xb[r] > bv) L->xb[r] = bv;   // a leaving variable past its bound (within
                                                                             // the tolerance) leaves at it: no step back
-        memset(L->tau, 0, sizeof(double) * m);
-        L->tau[r] = 1;
-        L->work += basis_btran(&L->basis, m, L->tau, L->rho);
+        mt_rho(L, r);
         int nt = mt_row(L, 1);
         double arq = L->ar[q];
         if (fabs(al[r]) < 1e-9 || fabs(al[r] - arq) > 1e-6 * (1 + fabs(arq))) {
@@ -755,6 +945,88 @@ static int mt_primal(Mt *L, int64_t plim) {
     L->fresh = 0;
     free(w); free(pk); free(pb);
     return ret;
+}
+
+static int mt_incidence_solve(Mt *L, double end) {   // 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
+    L->deadline = end;
+    for (int round = 0; round < 50; round++) {
+        int st = mt_dual(L, 0);
+        if (st) return st;
+        st = mt_primal(L, 0);
+        if (st) return st;
+        int bad = 0;
+        for (int i = 0; i < L->m; i++) bad |= L->xb[i] < -1e-7 || (mt_zero(L, L->head[i]) && L->xb[i] > 1e-7);
+        if (!bad) return 0;
+    }
+    return -1;
+}
+
+// Append a clique inequality with its slack basic at price zero.
+static void mt_clique_cut(Mt *L, int sz) {
+    if (L->ne + sz > L->ecap) {
+        L->ecap = 2 * (L->ne + sz);
+        L->enext = realloc(L->enext, sizeof(int32_t) * L->ecap); L->ecut = realloc(L->ecut, sizeof(int32_t) * L->ecap);
+        L->ecol = realloc(L->ecol, sizeof(int32_t) * L->ecap);
+    }
+    for (int t = 0; t < sz; t++) {
+        int j = L->cl[t]; int64_t e = L->ne++;
+        L->ecol[e] = j; L->ecut[e] = L->nc; L->enext[e] = L->jhead[j]; L->jhead[j] = (int32_t)e;
+    }
+    int m = L->m;
+    L->head[m] = L->n + m; L->pos[L->n + m] = m; L->y[m] = 0;
+    L->cbeg[++L->nc] = (int32_t)L->ne; L->m++;
+}
+
+// The model defines conflicts and orders common neighbours for lifting.
+typedef struct {
+    void *ctx;
+    int (*meet)(void *, int, int);
+    int (*common)(void *, int, double *);
+} MtConflicts;
+
+// Seed with uncovered fractional columns in descending order, accepting violations above 0.01.
+static int mt_separate(Mt *L, MtConflicts graph, double end) {
+    int n = L->n, ns = 0, added = 0;
+    double *S = L->cnd;
+    for (int r = 0; r < L->m; r++) {
+        int k = L->head[r];
+        if (k < n && L->xb[r] > 1e-6 && L->xb[r] < 1 - 1e-6) { S[2 * ns] = -L->xb[r]; S[2 * ns + 1] = k; ns++; }
+    }
+    qsort(S, ns, 2 * sizeof(double), mf_cmp);
+    // Nonbasics in this form stay at zero. Reuse the status bytes as cut marks.
+    for (int t = 0; t < ns; t++) L->st[(int)S[2 * t + 1]] = 0;
+    for (int s = 0; s < ns && added < L->per && L->m < L->cap; s++) {
+        if (end && cpu_now() >= end) break;   // finish the basis for the cuts already added
+        if (L->st[(int)S[2 * s + 1]]) continue;
+        int sz = red_clique(graph.ctx, graph.meet, graph.common, S, ns, s, 4096, 1.01, L->cl, &L->work);
+        if (!sz) continue;
+        for (int t = 0; t < sz; t++) L->st[L->cl[t]] = 1;
+        mt_clique_cut(L, sz);
+        added++;
+    }
+    if (added) {   // the LU afresh; the new rows' weights (the others' rows of B^-1 are unchanged)
+        if (!mt_factor(L)) return -1;
+        mt_weights(L, L->m - added);
+    }
+    return added;
+}
+
+// up to L->rounds rounds of cuts, each until the LP's value gains less than 1e-4 of it, the LP solved again from the
+// basis; the solve's status
+static int mt_clique_cuts(Mt *L, MtConflicts graph, double end) {
+    double last = -INFINITY;
+    for (int t = 0; t < L->rounds && L->m < L->cap; t++) {
+        double z = 0;
+        for (int i = 0; i < L->m; i++) z += L->y[i];
+        if (z < last + 1e-4 * fabs(z)) break;
+        last = z;
+        int a = mt_separate(L, graph, end);
+        if (a < 0) return -1;
+        if (!a) break;
+        int st = mt_incidence_solve(L, end);
+        if (st) return st;
+    }
+    return 0;
 }
 
 // the LP after columns appended at their lower bounds: the primal simplex for at most plim pivots (they keep x_B
@@ -1022,6 +1294,19 @@ static int mt_point(Mtree *T, int m, const int *rb, const int *rc, const double 
 }
 
 // the LP and the tree over the rows rlo <= a x <= rup (CSR rb, rc, rv) at the basis of the logicals
+static void mt_workspace(Mt *L, int m) {
+    int N = L->n + m;
+    L->st = calloc(N, 1); L->head = malloc(sizeof(int32_t) * m); L->pos = malloc(sizeof(int32_t) * N);
+    L->xb = calloc(m, sizeof(double)); L->y = calloc(m, sizeof(double)); L->dj = calloc(N, sizeof(double));
+    L->al = calloc(m, sizeof(double)); L->rho = calloc(m, sizeof(double)); L->rz = calloc(m, sizeof(double)); L->tau = calloc(m, sizeof(double));
+    L->wa = calloc(N > m ? N : m, sizeof(double)); L->ar = calloc(N, sizeof(double));
+    L->dse = malloc(sizeof(double) * m); L->cnd = malloc(sizeof(double) * 2 * (N + 1));
+    L->tl = malloc(sizeof(int32_t) * (N + 1)); L->cl = malloc(sizeof(int32_t) * (N + 1)); L->tin = calloc(N, 1);
+    basis_init(&L->basis, m);
+    L->rinv = malloc(sizeof(int32_t) * m);
+    L->ord = malloc(sizeof(int32_t) * m); L->rcnt = malloc(sizeof(int32_t) * m); L->pat = malloc(sizeof(int32_t) * (m + 1));
+}
+
 static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                      const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                      double delta, int64_t wlim, uint64_t seed) {
@@ -1069,15 +1354,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
         L->lb[n + r] = mt_box(T, n + r, 0, l, u);
         L->ub[n + r] = mt_box(T, n + r, 1, u, l);
     }
-    L->st = calloc(N, 1); L->head = malloc(sizeof(int32_t) * m); L->pos = malloc(sizeof(int32_t) * N);
-    L->xb = calloc(m, sizeof(double)); L->y = calloc(m, sizeof(double)); L->dj = calloc(N, sizeof(double));
-    L->al = calloc(m, sizeof(double)); L->rho = calloc(m, sizeof(double)); L->rz = calloc(m, sizeof(double)); L->tau = calloc(m, sizeof(double));
-    L->wa = calloc(N > m ? N : m, sizeof(double)); L->ar = calloc(N, sizeof(double));
-    L->dse = malloc(sizeof(double) * m); L->cnd = malloc(sizeof(double) * 2 * (N + 1));
-    L->tl = malloc(sizeof(int32_t) * (N + 1)); L->cl = malloc(sizeof(int32_t) * (N + 1)); L->tin = calloc(N, 1);
-    basis_init(&L->basis, m);
-    L->rinv = malloc(sizeof(int32_t) * m);
-    L->ord = malloc(sizeof(int32_t) * m); L->rcnt = malloc(sizeof(int32_t) * m); L->pat = malloc(sizeof(int32_t) * (m + 1));
+    mt_workspace(L, m);
     // the propagation's rows: the scaled rows and the cutoff row (the true costs)
     int no = 0; for (int j = 0; j < n; j++) no += cost[j] != 0;
     T->prb = malloc(sizeof(int) * (m + 2)); T->prc = malloc(sizeof(int) * (nz + no + 1)); T->prv = malloc(sizeof(double) * (nz + no + 1));
@@ -1142,6 +1419,8 @@ static void mt_del(Mtree *T) {
     free(L->dse); free(L->cnd); free(L->tl); free(L->cl); free(L->tin); free(L->bk);
     basis_free(&L->basis);
     free(L->rinv); free(L->ord); free(L->rcnt); free(L->pat);
+    free(L->W); free(L->ban); free(L->inW);
+    free(L->jhead); free(L->enext); free(L->ecut); free(L->ecol); free(L->cbeg);
     free(L->mkV); free(L->mkM); free(L->mkR); free(L->mkC); free(L->mkI);
     free(L);
 }
@@ -1192,7 +1471,6 @@ typedef struct {
 } MtPool;
 
 static int mc_cmp(const void *a, const void *b) { double x = ((const MtCand *)a)->eff, y = ((const MtCand *)b)->eff; return x < y ? 1 : x > y ? -1 : 0; }
-static int mf_cmp(const void *a, const void *b) { double x = ((const double *)a)[0], y = ((const double *)b)[0]; return x < y ? -1 : x > y ? 1 : 0; }
 
 static inline void mt_acc(MtPool *P, int j, double g) { if (!P->tm[j]) { P->tm[j] = 1; P->tj[P->nj++] = j; } P->pi[j] += g; }
 
@@ -1754,37 +2032,72 @@ static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, cl
     return 0;
 }
 
-// the branching variable of the node at value z among the nc fractional integers cj (values cx, pseudocost scores cs):
-// *side 0 or 1 when the other child is empty or past the cutoff, -1 both have points; -1 when both children of a
-// candidate are empty (the node is), -2 when out of time or work (the pseudocost choice then)
-static int mt_rel(Mtree *T, MtSave *S, int nc, const int *cj, const double *cx, double *cs, double z, clock_t end, int *side) {
-    Mt *L = T->L;
-    int64_t cap = T->nodes ? 2 * T->lpiv / T->nodes : MT_SBMAX;
-    cap = cap < MT_SBMIN ? MT_SBMIN : cap > MT_SBMAX ? MT_SBMAX : cap;
+// Probe a shortlist in pseudocost order. A pair supplies gains (0), forces this split (1),
+// closes the node (-1) or stops the search (-2). Estimated scores can also compete without
+// a probe, either counting toward the patience or leaving it unchanged.
+enum { MT_GAINS, MT_TAKE, MT_ESTIMATE, MT_SKIP };
+static inline int mt_branch(int nc, const double *cs, int limit, int patience, void *ctx,
+                            int (*probe)(void *, int, double *), int (*cmp)(const void *, const void *)) {
     double (*o)[2] = malloc(sizeof(double) * 2 * nc), bs = -1;
-    int best = -1, sb = 0, look = 0, taken = 0;
+    int best = -1, look = 0;
     for (int a = 0; a < nc; a++) { o[a][0] = -cs[a]; o[a][1] = a; }
-    qsort(o, nc, sizeof(double) * 2, mf_cmp);
-    *side = -1;
-    int64_t w0 = L->work;
-    for (int a = 0; a < nc && look < MT_SBLOOK; a++) {
-        int k = (int)o[a][1], j = cj[k];
-        double s = cs[k], sw = (double)(T->sbw + L->work - w0);
-        if (sw <= MT_SBQUOT * ((double)L->work - sw) && (T->pcn[2 * j] < MT_REL || T->pcn[2 * j + 1] < MT_REL) && sb < MT_SBCANDS) {
-            double g[2];
-            if (!taken) { ms_take(L, S); taken = 1; }
-            if (mt_sb(T, S, j, cx[k], z, cap, end, g)) { best = -2; break; }
-            sb++;
-            if (isinf(g[0]) && isinf(g[1])) { best = -1; *side = -1; break; }
-            if (isinf(g[0]) || isinf(g[1])) { best = k; *side = isinf(g[0]); break; }
-            if (g[0] >= 0 && g[1] >= 0) s = fmax(g[0], 1e-6) * fmax(g[1], 1e-6);
-            look++;
-        }
+    qsort(o, nc, sizeof(*o), cmp);
+    for (int a = 0; a < nc && a < limit && look < patience; a++) {
+        int k = (int)o[a][1];
+        double g[2], s = cs[k];
+        int st = probe(ctx, k, g);
+        if (st < 0 || st == MT_TAKE) { best = st < 0 ? st : k; break; }
+        if (st == MT_GAINS) s = fmax(g[0], 1e-6) * fmax(g[1], 1e-6);
         if (s > bs) { bs = s; best = k; look = 0; }
+        else if (st != MT_SKIP) look++;
     }
-    T->sbw += L->work - w0;
     free(o);
     return best;
+}
+
+typedef struct {
+    Mtree *T; MtSave *S; const int *cj; const double *cx; double z; clock_t end;
+    int *side; int64_t cap, w0; int sb;
+} MtStrong;
+
+static inline int mt_probe(void *ctx, int k, double *g) {
+    MtStrong *p = ctx;
+    Mtree *T = p->T;
+    int j = p->cj[k];
+    double sw = (double)(T->sbw + T->L->work - p->w0);
+    if (sw > MT_SBQUOT * ((double)T->L->work - sw) || p->sb >= MT_SBCANDS ||
+        (T->pcn[2 * j] >= MT_REL && T->pcn[2 * j + 1] >= MT_REL)) return MT_SKIP;
+    if (!p->sb++) ms_take(T->L, p->S);
+    if (mt_sb(T, p->S, j, p->cx[k], p->z, p->cap, p->end, g)) return -2;
+    if (isinf(g[0]) && isinf(g[1])) return -1;
+    if (isinf(g[0]) || isinf(g[1])) { *p->side = isinf(g[0]); return MT_TAKE; }
+    return g[0] >= 0 && g[1] >= 0 ? MT_GAINS : MT_ESTIMATE;
+}
+
+// *side names the remaining child when strong branching prunes the other.
+static int mt_rel(Mtree *T, MtSave *S, int nc, const int *cj, const double *cx, double *cs, double z, clock_t end, int *side) {
+    int64_t cap = T->nodes ? 2 * T->lpiv / T->nodes : MT_SBMAX;
+    cap = cap < MT_SBMIN ? MT_SBMIN : cap > MT_SBMAX ? MT_SBMAX : cap;
+    MtStrong p = {T, S, cj, cx, z, end, side, cap, T->L->work, 0};
+    *side = -1;
+    int best = mt_branch(nc, cs, nc, MT_SBLOOK, &p, mt_probe, mf_cmp);
+    T->sbw += T->L->work - p.w0;
+    return best;
+}
+
+// For a resumable tree the caller owns both children's LP results and their witnesses.
+typedef struct { const int32_t *unreliable; int (*probe)(int, double *); } MtPair;
+static inline int mt_pair(void *ctx, int k, double *g) {
+    MtPair *p = ctx;
+    return p->unreliable[k] ? p->probe(k, g) : MT_ESTIMATE;
+}
+static int mt_stable(const void *a, const void *b) {
+    int c = mf_cmp(a, b);
+    return c ? c : mf_cmp((const double *)a + 1, (const double *)b + 1);
+}
+int pfa_mipt_branch(int n, const double *score, const int32_t *unreliable, int limit, int look, int (*probe)(int, double *)) {
+    MtPair p = {unreliable, probe};
+    return mt_branch(n, score, limit, look, &p, mt_pair, mt_stable);
 }
 
 // ---- presolve ----
@@ -2182,18 +2495,18 @@ static void mt_keep(Mtree *T, int64_t id) {
     int s = (int)(id % T->bk);
     T->bid[s] = id;
     for (int r = 0; r < m; r++) { T->bh[(int64_t)s * m + r] = L->head[r]; T->bw[(int64_t)s * m + r] = (float)L->dse[r]; }
-    L->work += 2 * (int64_t)m;
+    if (!L->coff) L->work += 2 * (int64_t)m;
 }
 
 // the basis kept for node id, its LU afresh, when the store still holds it (else the basis now stays)
-static void mt_basis(Mtree *T, int64_t id) {
+static int mt_basis(Mtree *T, int64_t id) {
     Mt *L = T->L; int m = L->m, s = T->bk ? (int)(id % T->bk) : 0;
-    if (!T->bk || T->bid[s] != id) return;
+    if (!T->bk || T->bid[s] != id) return 0;
     memcpy(L->head, T->bh + (int64_t)s * m, sizeof(int32_t) * m);
     for (int k = 0; k < L->n + m; k++) L->pos[k] = -1;
     for (int r = 0; r < m; r++) { L->pos[L->head[r]] = r; L->dse[r] = T->bw[(int64_t)s * m + r]; }
     L->work += L->n + 2 * (int64_t)m;
-    if (!mt_factor(L)) mt_slack(L);
+    return mt_factor(L) ? 1 : -1;
 }
 
 // reduced-cost fixing (an import of method): an integer whose move by t steps off the bound b it holds in an LP of
@@ -2456,7 +2769,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         bj = j; bside = !side; pz = o.bound;
         if (tree) parent = (int)o.id;
         ok = mt_load(T, path, np);
-        if (ok && x0) mt_basis(T, o.id);
+        if (ok && x0 && mt_basis(T, o.id) < 0) mt_slack(T->L);
         bdist = 0;
     }
     out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;

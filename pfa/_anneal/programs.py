@@ -5,12 +5,12 @@ import time
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _BranchPair, _lib
 from .certificates import certify as _certify
 from .drive import _Move
 from .graphs import CLIQUE_DENSE, _cover_weight, cover
 from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _tree_move
-from .reduction import _lift_vertices, _reduce_vertices, _spans
+from .reduction import _kernel_index, _lift_vertices, _reduce_vertices, _spans, _twins
 from .run import _Subset, _planned, _run
 from .sat import setcover
 
@@ -35,7 +35,7 @@ SETPART_SB_REL = 2     # in a row do not beat the best
 SETPART_CUTS = 0.5     # the LP's clique cut rows at most, a share of the rows
 SETPART_CUT_ROUNDS = 20   # rounds of clique cuts at the root
 SETPART_CUT_PER = 0.1  # cuts a round at most, a share of the rows (at least 1)
-SETPART_LP_UNIT = 1.2e10  # the LP's counted work (setpart.c) in a nominal second: about ten CPU seconds, so the
+SETPART_LP_UNIT = 1.2e10  # the LP's counted work (mipt.c) in a nominal second: about ten CPU seconds, so the
                         # tree's slices run ten times their nominal length
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
 
@@ -53,7 +53,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     SETPART_INC, SETPART_SMOOTH); an ejected column is tabu for a while (SETPART_TABU); a walk restarts from its best
     after SETPART_STALL steps a row without a new one. Fresh walks open as lanes of the loop, until num_steps of
     counted work or cpu_limit seconds of process CPU. Before the walks (up to SETPART_LP_ROWS rows), the LP by a
-    revised simplex on a sparse LU of the basis (setpart.c: the dual simplex from logicals fixed at 0, then the primal
+    revised simplex on a sparse LU of the basis (mipt.c, the dual simplex from logicals fixed at 0, then the primal
     over a working set a scan of all columns grows; clique cuts, the clique of columns meeting pairwise of largest LP
     value around each fractional column, as "<= 1" rows, up to SETPART_CUT_ROUNDS rounds) and up to SETPART_DIVES
     dives from its optimum (columns at 1 fixed, else one of the SETPART_DIVE_TOP largest; the LP solved again from its
@@ -110,16 +110,17 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
     pc, pr = divmod(pairs, m)
     cnt = np.bincount(pc, minlength=n)
     used = np.flatnonzero(cnt)
-    sig = {}   # exact dominance: equal row lists permit exchange for the first (cheapest) column
-    starts = np.concatenate([[0], np.cumsum(cnt)])
-    for j in used[np.argsort(c[used], kind="stable")]:
-        sig.setdefault(pr[starts[j]:starts[j + 1]].tobytes(), j)
-    K = np.sort(np.fromiter(sig.values(), dtype=np.int64, count=len(sig)))
-    del sig
+    cls, K, _ = _twins(np.r_[0, np.cumsum(cnt)], pr)
+    if len(K) < len(used):   # equal columns can exchange for the cheapest one, ties by original id
+        best = c[K]
+        np.minimum.at(best, cls[used], c[used])
+        cheap = used[c[used] == best[cls[used]]]
+        K.fill(n)
+        np.minimum.at(K, cls[cheap], cheap)
+        K.sort()
 
     def csr(K):   # the columns K: (column offsets, their rows, row offsets, their columns, costs)
-        pos = np.full(n, -1, dtype=np.int64)
-        pos[K] = np.arange(len(K))
+        pos = _kernel_index(n, K)
         keep = pos[pc] >= 0
         kc_, kr = pos[pc[keep]], pr[keep]
         coff = np.concatenate([[0], np.cumsum(np.bincount(kc_, minlength=len(K)))]).astype(np.int64)
@@ -225,11 +226,13 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
                 s, j, pv, d = par.pop(path); learn(s, j, pv, v, d)
             if v == -np.inf:
                 return None
-            if v == np.inf:
-                return np.inf, None, None
             bound = float(np.ceil(v - tol))
             fr = (xz < 1 - 1e-6)
             if not fr.any():
+                # A cached leaf can use columns removed since the probe. Prune
+                # before lifting it, retaining fractional probes for learning.
+                if bound >= cut[0]:
+                    return bound, [], None
                 on = np.zeros(len(K0), dtype=bool); on[nz] = True
                 if (np.bincount(crow0[np.repeat(on, np.diff(coff0))], minlength=m) != 1).any() or (on & ~keep).any():
                     return None
@@ -239,45 +242,50 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
             g = [np.where(pn[s, frac] > 0, ps[s, frac] / np.maximum(pn[s, frac], 1), avg[s]) * d
                  for s, d in ((0, 1 - f), (1, f))]
             score = np.maximum(g[0], 1e-6) * np.maximum(g[1], 1e-6)
-            o = np.argsort(-score, kind="stable")[:SETPART_SB]
-            pick, top, idle, kw = o[0], -1.0, 0, None
-            for i in o:   # the best of the most promising by pseudocosts; strong branching on the unreliable
-                j = int(frac[i])
-                kids = [path + (((), j),), path + (((j,), -1),)]
-                if pn[:, j].min() >= SETPART_SB_REL:
-                    sc, w = score[i], None
-                else:
-                    w = []
-                    for s, (kp, d) in enumerate(zip(kids, (1 - f[i], f[i]))):
+            unreliable = (pn[:, frac].min(axis=0) < SETPART_SB_REL).astype(np.int32)
+            probes, errors = {}, []
+
+            def children(j):
+                return [path + (((), j),), path + (((j,), -1),)]
+
+            @_BranchPair
+            def pair(i, gain):
+                nonlocal bound
+                try:
+                    j = int(frac[i])
+                    results = []
+                    for s, kp in enumerate(children(j)):
                         if expired():
-                            return None   # an incomplete branch cannot prove the bound
-                        pre[kp] = lp(kp)
-                        w.append(pre[kp][0]); learn(s, j, v, w[-1], d)
-                    lo = min(w)
-                    if lo > -np.inf:
-                        bound = max(bound, float(np.ceil(lo - tol)))
+                            return -2
+                        w, nz, x = lp(kp)
+                        results.append((w, nz, x))
+                        gain[s] = w - v
+                        learn(s, j, v, w, f[i] if s else 1 - f[i])
+                    probes[i] = results
+                    low, high = sorted(r[0] for r in results)
+                    bound = max(bound, float(np.ceil(low - tol)))
                     if bound >= cut[0]:
-                        for kp in kids + (kw[0] if kw else []): pre.pop(kp, None)
-                        return bound, [], None
-                    sc = max(w[0] - v, 1e-6) * max(w[1] - v, 1e-6)
-                    if np.ceil(max(w) - tol) >= cut[0] or any(np.isfinite(pre[kp][0]) and not (pre[kp][2] < 1 - 1e-6).any()
-                                                             for kp in kids):
-                        sc = np.inf   # one side pruned or a leaf: taken at once
-                if sc > top:
-                    if kw is not None:
-                        for kp in kw[0]: pre.pop(kp, None)
-                    pick, top, idle, kw = i, sc, 0, (kids, w)
-                else:
-                    for kp in kids: pre.pop(kp, None)
-                    idle += 1
-                if sc == np.inf or idle >= SETPART_SB_LOOK:
-                    break
+                        return -1
+                    return int(np.ceil(high - tol) >= cut[0] or
+                               any(np.isfinite(w) and not (x < 1 - 1e-6).any() for w, _, x in results))
+                except BaseException as exc:   # propagate across the native callback boundary
+                    errors.append(exc)
+                    return -2
+
+            pick = _lib.pfa_mipt_branch(len(f), score, unreliable, SETPART_SB, SETPART_SB_LOOK, pair)
+            if errors:
+                raise errors[0]
+            if pick < 0:
+                return None if pick == -2 else (bound, [], None)
             j = int(frac[pick])
-            kids, w = kw
-            if w is None:
-                for s, (kp, d) in enumerate(zip(kids, (1 - f[pick], f[pick]))): par[kp] = (s, j, v, d)
-            elif w[1] < w[0]:
-                kids = kids[::-1]
+            kids = children(j)
+            if pick in probes:
+                pre.update(zip(kids, probes[pick]))
+                if pre[kids[1]][0] < pre[kids[0]][0]:
+                    kids.reverse()
+            else:
+                for s, kp in enumerate(kids):
+                    par[kp] = (s, j, v, f[pick] if s else 1 - f[pick])
             return bound, [k[-1] for k in kids], None
 
         def ub(b):   # a partition below the best b costs at most b - 1: columns whose bound + reduced cost exceed it out
@@ -299,6 +307,8 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
         log = dict(spent=0, log=[], lanes=None)
     else:
         cp = _SetpartSubset(walk, kc, np.random.default_rng(seed), None if hl is None else tree, hl, proven)
+        if cpu_limit > 2 and dive is not None:   # more than the walk's opening two-second slice
+            cp.unit *= 0.5   # give the tree a chance to improve the dive sooner
         cp.first = (eb, xb, 0)
         log = {}
         xb = _run(subset=kn, cost=cp, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=log)
@@ -308,8 +318,7 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
                      lanes=log["lanes"], proven=proven[0])
     if xb is None:
         return -1, None
-    x = np.zeros(n, dtype=np.int32)
-    x[K[np.asarray(xb) != 0]] = 1
+    x = _lift_vertices(np.zeros(n, np.int32), K, np.asarray(xb) != 0)
     cov = np.bincount(pr[x[pc] != 0], minlength=m)   # the check: every row covered once
     if (cov != 1).any() or _cover_weight(c[x != 0]) != int(eb):
         raise RuntimeError("the best set is not a partition of its cost")
