@@ -55,13 +55,13 @@ typedef struct {
     double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
     int nidle, pen, shortnets, ordered; double cap;
-    int *best; long bc;
+    int *best; Rank bc;
     int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
     int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
-    int pair0, pen0; long tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
+    int pair0, pen0; Rank tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
                                               // KaHyPar's) the lowest final of its fresh cycles and their count
     int *ord; long *conn; double *acc;
-    RedUndo trail; long logbest;
+    RedUndo trail; Rank logbest;
     long cycles, vcycles, folds, fold_falls, vfalls;
     int fell;   // the walk's last cycle lowered its best
     double cpu_end; long tick; int late, need;   // the deadline (0: none), hp_late's reads, past it, a best needed
@@ -111,7 +111,7 @@ static int hp_late_now(Hyp *H) {
 static inline int hp_done(Hyp *H) { return H->late || H->capped; }
 
 // past the run's end, or past the deadline (read now) with a best or none needed: the walk stops
-static int hp_quit(Hyp *H) { return H->capped || (hp_late_now(H) && (H->bc < LONG_MAX || !H->need)); }
+static int hp_quit(Hyp *H) { return H->capped || (hp_late_now(H) && (!H->bc.hard || !H->need)); }
 
 // cost more work fits under the call's end (common.c's cap; end LONG_MAX off the loop's slices); a refusal caps the
 // call: its searches stop, nothing more is counted and the cycle under way is dropped
@@ -296,11 +296,12 @@ static void log_push(Hyp *H, int v, int f) {
 // The log is exactly the moves since the lowest feasible cost (or the start if none).
 static void log_start(Hyp *H, const St *s) {
     H->trail.len = 0;
-    H->logbest = s->over ? LONG_MAX : s->cost;
+    H->logbest = st_rank(s);
 }
 
 static inline void log_check(Hyp *H, const St *s) {
-    if (inc_lower(!s->over, s->cost, &H->logbest)) H->trail.len = 0;
+    Rank r = st_rank(s);
+    if (inc_better(r, H->logbest, 0)) { H->logbest = r; H->trail.len = 0; }
 }
 
 typedef struct { int *oth; long *ow; } GA;
@@ -336,7 +337,7 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
         }
         if (!hot && gained == 0) break;
     }
-    if (H->logbest < LONG_MAX) log_undo(H, s, NULL, NULL);
+    if (!H->logbest.hard) log_undo(H, s, NULL, NULL);
 }
 
 // a max-heap of (gain, vertex, block)
@@ -691,7 +692,7 @@ static void hp_refine(Hyp *H, St *s, int idle, int repair) {
             }
         }
         if (repair) break;
-        if (H->logbest < LONG_MAX) log_undo(H, s, NULL, NULL);
+        if (!H->logbest.hard) log_undo(H, s, NULL, NULL);
         if (s->cost >= start) break;
     }
     free(bar); free(h);
@@ -841,7 +842,7 @@ static void fm2(Hyp *H, St *s, int idle, const GA *a) {
         }
 #undef FM_PUSH
 #undef FM_OPEN
-        if (H->logbest < LONG_MAX) log_undo(H, s, graph ? a : NULL, NULL);
+        if (!H->logbest.hard) log_undo(H, s, graph ? a : NULL, NULL);
         if (s->cost >= start) break;
     }
     free(stamp); free(ben); free(pen); free(tot); free(h[0]); free(h[1]);
@@ -1915,7 +1916,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         }
         if (H->capped) break;
     }
-    if (H->logbest < LONG_MAX) log_undo(H, s, NULL, X);
+    if (!H->logbest.hard) log_undo(H, s, NULL, X);
 }
 
 typedef struct { Hyp *H; St *s; const GA *a; NL *X; } HPReplay;
@@ -2188,9 +2189,8 @@ static double ip(Hyp *H, HG **lv, int L, int *part) {
 }
 
 // one cycle of levels; with a (and b) the clusters stay within the blocks of a (and of b), and the coarsest starts from
-// a's projection, annealed from beta kick. Returns the finest state's cost (LONG_MAX if over lmax) in out; LONG_MAX
-// when dropped (hp_quit, or a step refused at the call's end).
-static long cycle(Hyp *H, const int *a, const int *b, int *out) {
+// a's projection, annealed from beta kick. A dropped cycle ranks with unbalanced partitions.
+static Rank cycle(Hyp *H, const int *a, const int *b, int *out) {
     int k = H->k;
     HG *lv[64]; int *maps[64], *grp[64];
     int L = 0;
@@ -2212,7 +2212,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         if (H->com) { H->kah = 1; H->pair = 3; H->pen = 0; }
     }
     if (fresh && k == 2 && plain) {   // both coarsenings (2), then the other once, then the one of the lower final
-        path = !H->tn[0] && !H->tn[1] ? 2 : H->tn[0] && H->tn[1] ? H->tb[1] < H->tb[0] : !H->tn[1];
+        path = !H->tn[0] && !H->tn[1] ? 2 : H->tn[0] && H->tn[1] ? inc_better(H->tb[1], H->tb[0], 0) : !H->tn[1];
         if (path && !H->com) {   // the communities made at the first; Louvain giving up: the plain levels for good
             com_make(H);
             if (!H->com) { H->tn[1] = 1; path = 0; }
@@ -2263,7 +2263,7 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
         nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow);
     }
     H->pend = 0;
-    long c = LONG_MAX;
+    Rank c = {1, 0};
     if (ran && !H->capped) {
         restore(H, &s, H->lmax);
         anneal(H, &s, 0, H->b1, H->b1);
@@ -2274,12 +2274,12 @@ static long cycle(Hyp *H, const int *a, const int *b, int *out) {
             if (s.cost >= c0) break;
             if (H->idle) cold(H, &s, H->idle);
         }
-        if (!H->capped) { c = s.over ? LONG_MAX : s.cost; memcpy(out, s.part, sizeof(int) * H->g0.n); }
+        if (!H->capped) { c = st_rank(&s); memcpy(out, s.part, sizeof(int) * H->g0.n); }
     }
     if (ran) st_free(&s);
     drop(lv, maps, grp, L);
     free(part);
-    if (path >= 0) { H->tn[path]++; if (c < H->tb[path]) H->tb[path] = c; }
+    if (path >= 0) { H->tn[path]++; if (inc_better(c, H->tb[path], 0)) H->tb[path] = c; }
     H->cycles++;
     return c;
 }
@@ -2303,7 +2303,7 @@ void *pfa_hp_new(int n, int m, const int *eptr, const int *pins, const long *vw,
     H->conn = calloc(64, sizeof(long));
     H->acc = calloc(n, sizeof(double));
     H->best = malloc(sizeof(int) * n);
-    H->bc = LONG_MAX; H->tb[0] = H->tb[1] = LONG_MAX;
+    H->bc = H->tb[0] = H->tb[1] = (Rank){1, 0};
     H->rate = 1000; H->flow = 0; H->alpha = 1;
     H->end = LONG_MAX;
     return H;
@@ -2321,8 +2321,9 @@ long pfa_hp_work(void *h) { return ((Hyp *)h)->work; }
 
 long pfa_hp_best(void *h, int *out) {
     Hyp *H = h;
+    if (H->bc.hard) return -1;   // connectivity costs are nonnegative
     memcpy(out, H->best, sizeof(int) * H->g0.n);
-    return H->bc;
+    return H->bc.primary;
 }
 
 // books: cycles, V-cycles, V-cycles that lowered the best, folds, folds that lowered the best, work, pair flows, pair
@@ -2334,9 +2335,11 @@ void pfa_hp_books(void *h, int64_t *out) {
 }
 
 // A cycle refreshes the partition on a tie. Only a strict gain earns another V-cycle.
-static int keep(Hyp *H, const int *x, long c, int refresh) {
-    int fell = inc_lower(c != LONG_MAX, c, &H->bc);
-    if (fell || (refresh && c != LONG_MAX && c == H->bc)) memcpy(H->best, x, sizeof(int) * H->g0.n);
+static int keep(Hyp *H, const int *x, Rank c, int refresh) {
+    if (c.hard) return 0;
+    int fell = inc_better(c, H->bc, 0);
+    if (fell) H->bc = c;
+    if (fell || (refresh && c.primary == H->bc.primary)) memcpy(H->best, x, sizeof(int) * H->g0.n);
     return fell;
 }
 
@@ -2351,7 +2354,7 @@ long pfa_hp_slice(void *h, long left) {
     H->capped = 0;
     while (H->work - w0 < left && !hp_quit(H)) {
         long before = H->work;
-        H->end = cap_bare && H->bc == LONG_MAX ? LONG_MAX : end;
+        H->end = cap_bare && H->bc.hard ? LONG_MAX : end;
         int two = H->k == 2 && !H->tn[0] != !H->tn[1] && H->lcom && H->g0.m >= LOUVAIN_DEG * H->g0.n
                   && (!H->cpu_end || cpu_now() + H->tf <= H->cpu_end);
         if (!H->fell || two) {
@@ -2364,7 +2367,7 @@ long pfa_hp_slice(void *h, long left) {
     free(x);
     H->end = LONG_MAX; H->capped = 0;
     cap_close(H->work - w0);
-    return H->bc;
+    return H->bc.hard ? -1 : H->bc.primary;
 }
 
 // the fold of the walk's best with other: clusters within the blocks of both, the coarsest from the better's
@@ -2373,11 +2376,11 @@ int pfa_hp_fold(void *h, const int *other, long oc) {
     Hyp *H = h;
     const int *a = H->best, *b = other;
     H->capped = 0;
-    if (H->bc == LONG_MAX || hp_quit(H)) return 0;
+    if (H->bc.hard || hp_quit(H)) return 0;
     long w0 = H->work;
     int *x = malloc(sizeof(int) * H->g0.n);
     H->end = cap_open(H->work);
-    if (oc < H->bc) { a = other; b = H->best; }
+    if (oc < H->bc.primary) { a = other; b = H->best; }
     H->folds++;
     int fell = keep(H, x, cycle(H, a, b, x), 1);
     H->fold_falls += fell;
@@ -2387,7 +2390,7 @@ int pfa_hp_fold(void *h, const int *other, long oc) {
     return 1;
 }
 
-int pfa_hp_take(void *h, const int *x, long c) { return keep(h, x, c, 0); }
+int pfa_hp_take(void *h, const int *x, long c) { return keep(h, x, (Rank){0, c}, 0); }
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
 // (flow: 0 none, 1 every level but the coarsest; alpha the largest region's scale; at most rounds
