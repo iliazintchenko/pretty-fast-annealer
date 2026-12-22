@@ -11,8 +11,8 @@ from .bindings import _lib, _native
 from .choice import _check_choices
 from .drive import _Move
 from .location import _NoAssignment, cflp
-from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _pool_out, _report, _stop_of, _whole,
-    _within)
+from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _exact_time, _pool_out, _report,
+    _stop_of, _whole, _within)
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _run
@@ -134,18 +134,18 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     return routes
 
 
-def _split_late_routes(routes, windows, dist):
+def _split_late_routes(routes, windows, dist, pairs=None):
     """Replay the original times exactly. A large clock offset can hide lateness in the segment sums.
-    With a free fleet, splitting a route can only reduce its load, even with pickups."""
+    A free fleet allows splits, but a pickup and its delivery must stay on the same route."""
     from .certificates import exact
-    windows = np.asarray(windows, dtype=object)
-    times = [[exact(t) if t not in (-np.inf, np.inf) else float(t) for t in row] for row in windows]
+    times = [list(map(_exact_time, row)) for row in np.asarray(windows, dtype=object)]
+    pickups = None if pairs is None else set(pairs[:, 0])
     ready, due, service = times[0]
     out = []
     for route in routes:
         start = 0
         while start < len(route):
-            t, prev, end = ready + service, 0, start
+            t, prev, end, pending = ready + service, 0, start, 0
             for j in range(start, len(route)):
                 c = route[j]
                 early, late, duration = times[c]
@@ -153,8 +153,10 @@ def _split_late_routes(routes, windows, dist):
                 if t > late:
                     break
                 t += duration
+                if pickups is not None:
+                    pending += 1 if c in pickups else -1
                 # Keep the longest feasible prefix. With rounded distances a later return can be shorter.
-                if t + exact(dist(c - 1, -1)) <= due:
+                if not pending and t + exact(dist(c - 1, -1)) <= due:
                     end = j + 1
                 prev = c
             if end == start:
@@ -2454,6 +2456,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         raise ValueError("pairs must be P x 2 (pickup, delivery), every customer 1 .. n - 1 in exactly one")
     if (demands[pairs[:, 0]] != -demands[pairs[:, 1]]).any() or (demands[pairs[:, 0]] < 0).any() or (demands[pairs[:, 0]] > capacity).any():
         raise ValueError("a pickup's demand must be between zero and the capacity, its delivery's the negative of it")
+    original_windows = windows
     if windows is None:
         # At most n legs, each bounded by the bounding box diagonal. Leave slack for roundoff.
         span = np.hypot(*np.ptp(points, axis=0))
@@ -2529,6 +2532,8 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         return problem.best_routes()
     problem.plan, problem.answer = plan, answer
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is not None and original_windows is not None:
+        routes = _split_late_routes(routes, original_windows, problem._dist, pairs)
     if routes is None:
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
     return routes

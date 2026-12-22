@@ -8,6 +8,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .certificates import exact as _exact_number
 from .drive import _CALL, _LOOP_SLOTS, _Move, _drive_loop
 
 LOOP_TABLE = _LOOP_SLOTS   # lanes open while the table has room
@@ -151,13 +152,21 @@ _FEASIBLE = dict(maxsat=lambda r, b, a: r[0] >= 0, setpartition=lambda r, b, a: 
                  tsptw=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
 
 
+def _exact_time(t):
+    if isinstance(t, np.bool_):
+        return int(t)
+    return float(t) if t in (-np.inf, np.inf) else _exact_number(t)
+
+
 def _tsptw_kept(matrix, windows, order):
     """Whether the cycle `order` from city 0 meets every window of tsptw() (waiting allowed), the return included."""
-    C, W = np.asarray(matrix, dtype=np.float64), np.asarray(windows, dtype=np.float64)
-    now, cur = W[0, 0], 0
+    # Read the original entries. A single leg can be smaller than the spacing of the clock.
+    C = matrix if isinstance(matrix, np.ndarray) else np.asarray(matrix, dtype=object)
+    W = np.asarray(windows, dtype=object)
+    now, cur = _exact_time(W[0, 0]), 0
     for v in list(order[1:]) + [0]:
-        now = max(now + C[cur, v], W[v, 0])
-        if now > W[v, 1]:
+        now = max(now + _exact_time(C[cur, v]), _exact_time(W[v, 0]))
+        if now > _exact_time(W[v, 1]):
             return False
         cur = v
     return True
