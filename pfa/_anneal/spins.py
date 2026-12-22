@@ -703,6 +703,16 @@ def _presolve(couplings, fields):
         else:
             h[u] += term
 
+    def add_bond(u, w, induced):
+        # Combine before rounding: an existing bond may cancel the large part of the induced one.
+        c = adj[u].get(w, 0.0)
+        c = c + induced if type(induced) is float else float(_Fraction(c) + induced)
+        if c == 0.0:
+            adj[u].pop(w, None)
+            adj[w].pop(u, None)
+        else:
+            adj[u][w] = adj[w][u] = c
+
     def eliminate(v):
         if not alive[v] or not free(v):
             return None
@@ -747,13 +757,7 @@ def _presolve(couplings, fields):
                 add_field(u, (((pp + pm) - mp) - mm) / 4)
                 add_field(w, (((pp - pm) + mp) - mm) / 4)
                 induced = (((pp - pm) - mp) + mm) / 4
-            c = adj[u].get(w, 0.0)
-            c = c + induced if type(induced) is float else float(_Fraction(c) + induced)
-            if c == 0.0:
-                adj[u].pop(w, None)
-                adj[w].pop(u, None)
-            else:
-                adj[u][w] = adj[w][u] = c
+            add_bond(u, w, induced)
         elif len(nb) == 3:
             (u, a), (w, b), (t, c) = nb
             # A dominant bond fixes the centre relative to its neighbour. Substitute that relation
@@ -765,18 +769,16 @@ def _presolve(couplings, fields):
             elif abs(c) > abs(a) + abs(b) and min(abs(a), abs(b)) <= math.ulp(c):
                 pairs = ((u, t, -a if c > 0 else a), (w, t, -b if c > 0 else b))
             else:
+                # At a tie the weak bond can disappear in both sums of the two stronger bonds.
+                if min(abs(a), abs(b), abs(c)) <= math.ulp(max(abs(a), abs(b), abs(c))):
+                    a, b, c = map(_Fraction, (a, b, c))
                 # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
                 # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
                 p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
                 pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
                          (w, t, ((p1 + p4) - (p2 + p3)) / 4))
             for x, y, k in pairs:
-                k = adj[x].get(y, 0.0) + k
-                if k == 0.0:
-                    adj[x].pop(y, None)
-                    adj[y].pop(x, None)
-                else:
-                    adj[x][y] = adj[y][x] = k
+                add_bond(x, y, k)
         queue.extend(u for u, _ in nb)
         return v, h[v], nb
 
