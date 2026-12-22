@@ -732,11 +732,28 @@ def _presolve(couplings, fields, frozen=None):
 
     retry = False
 
-    def dominant(f, nb):
-        return _spin_positive(lambda: [abs(f)] + [-abs(a) for _, a in nb])
+    def interactions(a, b, c, pairs):
+        # A field is a third bond to a fixed +1 spin. A strictly dominant bond
+        # fixes the centre relative to its neighbour, even if all terms exceed
+        # its spacing. Check the three coefficients in ab, ac, bc order.
+        nonlocal retry
+        if retry or type(a) is not float:   # rational coefficients are already exact
+            return pairs
+        x, y, z = abs(a), abs(b), abs(c)
+        if _spin_positive(lambda: [x, -y, -z]):
+            direct = (-b, -c, 0.0) if a > 0 else (b, c, 0.0)
+        elif _spin_positive(lambda: [y, -x, -z]):
+            direct = (-a, 0.0, -c) if b > 0 else (a, 0.0, c)
+        elif _spin_positive(lambda: [z, -x, -y]):
+            direct = (0.0, -a, -b) if c > 0 else (0.0, a, b)
+        else:
+            return pairs
+        if frozen is not None:
+            return direct
+        retry = pairs != direct
+        return pairs
 
     def eliminate(v):
-        nonlocal retry
         if not alive[v] or (frozen is not None and frozen[v]) or not free(v):
             return None
         nb = list(adj[v].items())
@@ -752,11 +769,9 @@ def _presolve(couplings, fields, frozen=None):
             m = min(abs(h[v]), abs(a))   # (|h_v - a| - |h_v + a|) / 2 exactly: no cancellation of a far larger a
             if m:
                 add_field(u, -m if (h[v] > 0) == (a > 0) else m)
-        elif len(nb) == 2 and (
-                (abs(h[v]) > sum(abs(a) for _, a in nb) and min(abs(a) for _, a in nb) <= math.ulp(h[v]))
-                or (frozen is not None and type(h[v]) is float and dominant(h[v], nb))):
-            # A dominant field fixes the spin. Even bonds larger than its spacing can lose
-            # bits in the four energies, so pass them directly to the neighbours.
+        elif (len(nb) == 2 and abs(h[v]) > sum(abs(a) for _, a in nb)
+              and min(abs(a) for _, a in nb) <= math.ulp(h[v])):
+            # A dominant field fixes the spin. Pass the bonds directly to the neighbours.
             for u, a in nb:
                 add_field(u, -a if h[v] > 0 else a)
         elif len(nb) == 2:
@@ -782,11 +797,10 @@ def _presolve(couplings, fields, frozen=None):
                     f, a, b = map(_Fraction, (f, a, b))
                 pp, pm, mp, mm = (-abs(f + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
                 du, dw = (((pp + pm) - mp) - mm) / 4, (((pp - pm) + mp) - mm) / 4
+                induced = (((pp - pm) - mp) + mm) / 4
+                induced, du, dw = interactions(a, b, f, (induced, du, dw))
                 add_field(u, du)
                 add_field(w, dw)
-                induced = (((pp - pm) - mp) + mm) / 4
-                if frozen is None and not retry and type(f) is float and dominant(f, nb):
-                    retry = induced != 0 or du != (-a if f > 0 else a) or dw != (-b if f > 0 else b)
             add_bond(u, w, induced)
         elif len(nb) == 3:
             (u, a), (w, b), (t, c) = nb
@@ -805,8 +819,10 @@ def _presolve(couplings, fields, frozen=None):
                 # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
                 # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
                 p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
-                pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
-                         (w, t, ((p1 + p4) - (p2 + p3)) / 4))
+                ab, ac, bc = interactions(a, b, c, (((p1 + p2) - (p3 + p4)) / 4,
+                                                    ((p1 + p3) - (p2 + p4)) / 4,
+                                                    ((p1 + p4) - (p2 + p3)) / 4))
+                pairs = ((u, w, ab), (u, t, ac), (w, t, bc))
             for x, y, k in pairs:
                 add_bond(x, y, k)
         queue.extend(u for u, _ in nb)
