@@ -442,6 +442,21 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             secs = _cs_section(*section, conf, secs, stop)
         late = time.process_time() - t1
     bt, br = x
+    if secs and (np.bincount(np.concatenate(secs), minlength=n) > limit).any():
+        # Retry an overbooked assignment without soft conflicts. For each required child
+        # subpart, only as many seats of a parent are usable as its children can fill.
+        seats = np.array(limit, dtype=np.int64)
+        for cfgs in order:
+            for cf in cfgs:
+                for sp in reversed(cf):
+                    p = par[sp]
+                    if (p < 0).any() or (sub[p] != sub[p[0]]).any():
+                        continue
+                    above = sub == sub[p[0]]
+                    room = np.zeros_like(seats)
+                    np.add.at(room, p, seats[sp])
+                    seats[above] = np.minimum(seats[above], room[above])
+        secs = _cs_section(order, owner, par, seats, enrolment, rng)
     data = students(secs)[:-9] + none + tail   # held while the walk reads it
     h = _lib.pfa_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1, 0)
     chk = np.zeros(4, dtype=np.int64)
