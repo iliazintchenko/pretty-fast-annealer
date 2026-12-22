@@ -247,6 +247,7 @@ def run(
             raise ValueError("num_steps must be at least one step per variable")
         from .labels import _run_labels
         return _run_labels(A, U, min(int(labels), n), num_steps, seed, cpu_limit, t0)[0].astype(np.int64)
+    original = (couplings, fields) if start is not None else None
     if counts is not None:
         if sizes is not None:
             raise ValueError("sizes and counts cannot both be given")
@@ -254,6 +255,7 @@ def run(
             raise ValueError("counts needs table, the couplings between the values")
         validate(couplings)
         counts = np.asarray(counts, dtype=np.int64)
+        original_table = table
         table = np.ascontiguousarray(table, dtype=np.float64)
         n, q = couplings.shape[0], len(counts)
         if np.any(counts < 0) or int(counts.sum()) != n:
@@ -264,7 +266,6 @@ def run(
             raise ValueError("fields must be n x q with counts")
     else:
         validate(couplings, fields)
-    original = (couplings, fields) if start is not None and counts is None else None
     sparse = hasattr(couplings, "tocsr")
     if sparse:
         couplings = couplings.tocsr().astype(np.float64)
@@ -307,8 +308,9 @@ def run(
         elif not np.all((start == 1) | (start == -1)):
             raise ValueError("start must hold +1 or -1 for each spin")
     if counts is not None:
-        from .counts import _run_swap
+        from .counts import _swap_search, _swap_worse
         # Validate in the caller's coordinates, then build every workspace on the values that can occur.
+        initial = start
         held = None
         if not counts.all():
             held = np.flatnonzero(counts)
@@ -319,9 +321,15 @@ def run(
             if start is not None:
                 start = np.searchsorted(held, start)
         fields = np.zeros((n, len(counts))) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
-        x = _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
-                      t0 + cpu_limit if cpu_limit else 0.0)
-        return x if held is None else held[x]
+        x = _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start,
+                         t0 + cpu_limit if cpu_limit else 0.0)
+        if held is not None:
+            x = held[x]
+        if initial is not None and not np.array_equal(initial, x):
+            initial = initial.astype(np.int64)
+            if _swap_worse(*original, original_table, initial, x):
+                return initial
+        return x
     fields = np.zeros(couplings.shape[0]) if fields is None else np.ascontiguousarray(fields, dtype=np.float64)
     until = t0 + cpu_limit if cpu_limit else 0.0
     with _walks_until(until):

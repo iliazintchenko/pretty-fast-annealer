@@ -78,42 +78,48 @@ def _swap_kernels(count, n, q, held, pairs):
     return use_sep, False, sep if use_sep else array
 
 
-def _run_swap(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start=None, until=0.0):
-    """Check the returned state independently of the exchange walk's accumulated energy."""
-    x = _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, until)
-    if start is not None and not np.array_equal(x, start):
-        start = start.astype(np.int64)
-        if _swap_worse(couplings, fields, table, start, x):
-            return start
-    return x
-
-
 def _swap_worse(A, fields, table, start, x):
-    """Compare fields and actual pair costs. Singleton diagonals can distort the cached fields."""
+    """Check on the original coefficients. A common floating dtype can round integers in a mixed sequence."""
+    def original(a):
+        return np.asarray(a) if isinstance(a, np.ndarray) else np.asarray(a, dtype=object)
+
+    table = original(table)
+    changed = start != x
+
+    def edges():
+        if hasattr(A, "tocoo"):
+            m = A.tocoo()
+            yield m.row, m.col, m.data
+        else:
+            for i in range(0, len(x), 256):
+                block = np.asarray(A[i:i + 256])
+                r, s = np.nonzero(block)
+                yield r + i, s, block[r, s]
+
     def terms():
-        rows = np.arange(len(x))
-        yield np.ones(len(x)), fields[rows, x], fields[rows, start]
-        block = len(x) if hasattr(A, "tocsr") else 256
-        for i in range(0, len(x), block):
-            r, s, w = _entries(A if block >= len(x) else A[i:i + block])
-            r += i
-            keep = r < s
+        if fields is not None:
+            f = original(fields)
+            rows = np.flatnonzero(changed)
+            yield np.ones(len(rows)), f[rows, x[rows]], f[rows, start[rows]]
+        for r, s, w in edges():
+            keep = (r < s) & (changed[r] | changed[s])
             r, s = r[keep], s[keep]
             yield w[keep], table[x[r], x[s]], table[start[r], start[s]]
 
-    # Bound the error of subtraction, multiplication and summation, including underflow.
+    # Bound conversion error on both operands, even if the rounded difference is zero.
     change = mass = n = 0
     with np.errstate(over="ignore", invalid="ignore", under="ignore"):
         for w, a, b in terms():
-            d = w * (a - b)
-            change += d.sum()
-            mass += np.abs(d).sum()
-            n += len(d)
+            w, a, b = (np.asarray(v, dtype=np.float64) for v in (w, a, b))
+            change += (w * (a - b)).sum()
+            mass += (np.abs(w) * (np.abs(a) + np.abs(b))).sum()
+            n += len(w)
     if abs(change) > 8 * n * (np.finfo(float).eps * mass + np.finfo(float).tiny):
         return change > 0
-    from fractions import Fraction
-    return sum(Fraction(v) * (Fraction(u) - Fraction(t))
-               for w, a, b in terms() for v, u, t in zip(w, a, b) if u != t) > 0
+    from .certificates import exact
+    return sum(exact(v) * (exact(u) - exact(t))
+               for w, a, b in terms() for v, u, t in zip(w.tolist(), a.tolist(), b.tolist())
+               if type(u) is not type(t) or u != t) > 0
 
 
 def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, until):
