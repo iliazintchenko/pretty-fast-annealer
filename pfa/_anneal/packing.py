@@ -21,7 +21,7 @@ BP2_SHOT = 2            # the skyline decode: the bound tried first (GDA's goal)
 
 
 def _bp2_grid(w, h, W, H, lb):
-    """A grid or a single strip attaining the area bound, with rotations allowed."""
+    """A grid or one strip per bin attaining the area bound, with rotations allowed."""
     short, long = np.minimum(w, h), np.maximum(w, h)
     a, b = int(short.max()), int(long.max())
     for dx, dy in ((a, b), (b, a)):
@@ -31,16 +31,24 @@ def _bp2_grid(w, h, W, H, lb):
             bins, pos = np.divmod(np.arange(len(w)), cells)
             turn = w > h if dx <= dy else w < h
             return np.column_stack((bins, pos % cols * dx, pos // cols * dy, turn))
-    if lb == 1:
-        # A strip need not have equal cells. Minimize each item's extent along the strip
-        # subject to fitting across it. For two rectangles these two axes exhaust the possibilities.
-        for axis, length, breadth, side in ((1, W, H, w), (2, H, W, h)):
-            span = np.where(long <= breadth, short, long)
-            if span.sum() <= length:
-                pl = np.zeros((len(w), 4), dtype=np.int64)
-                pl[:, axis] = np.cumsum(span) - span
-                pl[:, 3] = span != side
-                return pl
+    # Minimize each item's span along the strip even if it already fits unturned.
+    # First fit can then combine items of different sizes in each bin.
+    for axis, length, breadth, side in ((1, W, H, w), (2, H, W, h)):
+        span = np.where(long <= breadth, short, long)
+        if span.sum() > lb * length:
+            continue
+        if lb > 1 and not np.any((span != side) & (w <= W) & (h <= H)):
+            continue   # the ordinary decoder already tries these orientations
+        bins = np.full(len(w), -1, dtype=np.int32)
+        order = np.argsort(-span, kind="stable").astype(np.int32)
+        load = np.empty_like(bins)
+        if _lib.pfa_bin_fill(len(w), span, length, order, bins, load) == lb:
+            pl = np.zeros((len(w), 4), dtype=np.int64)
+            pl[:, 0], pl[:, 3] = bins, span != side
+            for i in reversed(range(len(w))):
+                load[bins[i]] -= span[i]
+                pl[i, axis] = load[bins[i]]
+            return pl
 
 
 def _bp2_columns(w, h, W, H, lb, steps, seed, seconds):
@@ -106,7 +114,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int =
     """
     Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
     no overlap, sides parallel to the bin's; with rotation an item may be turned by 90 degrees. A grid
-    or a single strip attaining the area bound settles a rotatable packing immediately.
+    or one strip per bin attaining the area bound settles a rotatable packing immediately.
     Bin packing's partial form on an order: K bins, the items left out costing their weight times their area. Each
     kick takes out one item (half the time one left out) and tries drawn positions for it. Every eighth kick raises
     the weights of the items left out by one. Oriented, up to BP2_SKY_N items: the order decoded by GDA's
