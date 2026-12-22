@@ -874,6 +874,8 @@ _bind("ex", ("clock", [_V, _D, _D], None), ("kwork", [_V, _D], None), ("complete
 _lib.pfa_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, cs, seed, tenure
 _lib.pfa_uflp_new.restype = _V
 _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V, _u8n, _i64]), ("flip", [_V, _I], _I),
+      ("parts", [_I, _I, _i32, _i32, _i32, _i32, _i64], _I),
+      ("small", [_I, _i32, _i32, _I, _i64, _I, _i64, _i64], _L),
       ("slice", [_V, _L], _L),
       ("swapon", [_V], _I),   # allocate swap terms, returning 0 on allocation failure
       ("sdelta", [_V, _I, _I], _L), ("load", [_V, _u8n]),

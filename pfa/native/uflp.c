@@ -31,6 +31,60 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
+
+// Serving j above min_i(f_i + c_ij) cannot be optimal: opening the minimiser pays for itself.
+// Join the cities that can use a common facility. A facility with no such edge stays closed.
+int pfa_uflp_parts(int n, int m, const int *f, const int *c, int *site, int *city, int64_t *limit) {
+    if (m == 1) return 1;
+    for (int j = 0; j < m; j++) { city[j] = j; limit[j] = LONG_MAX; }
+    for (int i = 0; i < n; i++) {
+        const int *row = c + (long)i * m;
+        for (int j = 0; j < m; j++) {
+            long cost = (long)f[i] + row[j];
+            if (cost < limit[j]) limit[j] = cost;
+        }
+    }
+    int parts = m;
+    for (int i = 0; i < n; i++) {
+        const int *row = c + (long)i * m;
+        int root = -1;
+        for (int j = 0; j < m; j++) if (row[j] <= limit[j]) {
+            int r = uf_find(city, j);
+            if (root < 0) root = r;
+            else if (root != r) {
+                city[r] = root;
+                if (--parts == 1) return 1;
+            }
+        }
+        site[i] = root;
+    }
+    for (int j = 0; j < m; j++) city[j] = uf_find(city, j);
+    for (int i = 0; i < n; i++) if (site[i] >= 0) site[i] = city[site[i]];
+    return parts;
+}
+
+// Enumerate nonempty opening masks of a small component, retaining the first minimum.
+long pfa_uflp_small(int m, const int *f, const int *c, int k, const int64_t *sites, int l, const int64_t *cities,
+                    int64_t *open) {
+    long best = LONG_MAX;
+    int take = 0;
+    for (int mask = 1; mask < (1 << k); mask++) {
+        long cost = 0;
+        for (int b = mask; b; b &= b - 1) cost += f[sites[__builtin_ctz(b)]];
+        for (int t = 0; t < l; t++) {
+            int least = INT_MAX;
+            for (int b = mask; b; b &= b - 1) {
+                int d = c[sites[__builtin_ctz(b)] * m + cities[t]];
+                if (d < least) least = d;
+            }
+            cost += least;
+        }
+        if (cost < best) { best = cost; take = mask; }
+    }
+    for (int b = 0; b < k; b++) open[sites[b]] = (take >> b) & 1;
+    return best;
+}
+
 #define UF_BIG (1L << 40)
 typedef struct {
     int n, m, tmin, tmax, nopen; const int *f, *c, *ord, *cs;

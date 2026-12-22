@@ -10,7 +10,7 @@ import numpy as np
 from .bindings import _lib
 from .certificates import checked as _checked, exact as _exact_number
 from .drive import _Move, _cap_count, _cap_fits, _decision_search
-from .loop import _Elite, _check_budget, _clock, _clocked, _entry_t0, _walk_books
+from .loop import _Elite, _check_budget, _clock, _clocked, _cpu_end, _entry_t0, _walk_books
 from .run import _Assign, _planned, _run
 
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
@@ -44,6 +44,8 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     Uncapacitated facility location: n facilities, open_costs[i] >= 0 the cost of opening facility i; m cities; costs
     an n x m array, costs[i, j] >= 0 the cost of serving city j from facility i. Every value an integer below 2^31.
     Each city is served by its cheapest open facility; opening plus serving cost is minimised, at least one open.
+    Before ranking, split on service costs at most the cheapest opening plus service for each city. If every part
+    is solved by enumeration or a matching integer dual bound, return its union with zero search work.
     The state keeps each city's nearest and second-nearest open facility and each facility's gain if opened
     (Whitaker) or loss if closed (Resende and Werneck), incrementally, so a flip's change of cost is read in O(1).
     The move is a tabu search (in the family of Michel and Van Hentenryck's): each step the best non-tabu flip or
@@ -83,7 +85,7 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     lane) and "walks" (steps, evals, work per walk).
     """
     t0 = time.process_time()
-    problem = _Locate(open_costs, costs)
+    problem = _Locate(open_costs, costs, factor=True)
     cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
                                 p=0, t0=t0)
     if books is not None:
@@ -149,11 +151,70 @@ def _lanes_with(special, walk):
     return lane
 
 
+def _uflp_lp(f, c, limit, end):
+    """Try the assignment relaxation on a component. Accept only a matching integer proof."""
+    from scipy.optimize import linprog
+    from scipy.sparse import coo_matrix
+
+    n, m = c.shape
+    i, j = np.nonzero(c <= limit)
+    e = len(i)
+    if e > 4096:
+        return None
+    # One unit into each city, each edge's flow at most its facility's opening.
+    a = np.arange(e)
+    links = coo_matrix((np.repeat([-1., 1.], e), (np.tile(a, 2), np.r_[i, n + a])), (e, n + e))
+    cover = coo_matrix((np.ones(e), (j, n + a)), (m, n + e))
+    options = dict(maxiter=2 * e)
+    if end:
+        options["time_limit"] = end - time.process_time()
+        if options["time_limit"] <= 0:
+            return None
+    lp = linprog(np.r_[f, c[i, j]], links, np.zeros(e), cover, np.ones(m), method="highs-ds", options=options)
+    if not lp.success:
+        return None
+    opened = lp.x[:n] > 0.5
+    if not opened.any():
+        return None
+    # At city prices z, a facility can save at most the sum of the positive discounts less its opening.
+    z = np.clip(np.rint(lp.eqlin.marginals), 0, limit).astype(np.int64)
+    savings = np.maximum(z - c, 0).sum(axis=1)
+    lower = z.sum() - np.maximum(savings - f, 0).sum()
+    cost = f[opened].sum() + c[opened].min(axis=0).sum()
+    return (int(cost), opened) if cost == lower else None
+
+
+def _uflp_factor(f, c):
+    """An exact open set only if the cities split and every component is proved before search."""
+    n, m = c.shape
+    site, city, limit = np.empty(n, np.int32), np.empty(m, np.int32), np.empty(m, np.int64)
+    if _lib.pfa_uflp_parts(n, m, f, c.ravel(), site, city, limit) == 1:
+        return None
+    end = _cpu_end()
+    x, total = np.zeros(n, np.int64), 0
+    for root in np.unique(city):
+        if end and time.process_time() >= end:
+            return None
+        ii, jj = np.flatnonzero(site == root), np.flatnonzero(city == root)
+        k, l = len(ii), len(jj)
+        if k <= 12 and (k * l << k) <= 1 << 20:
+            total += _lib.pfa_uflp_small(m, f, c.ravel(), k, ii, l, jj, x)
+        else:
+            if k * l > 1 << 20:
+                return None
+            sol = _uflp_lp(f[ii], c[np.ix_(ii, jj)], limit[jj], end)
+            if sol is None:
+                return None
+            cost, x[ii] = sol
+            total += cost
+    return total, x
+
+
 class _Locate:
     """All walks share opening costs f, facility-major costs c and city-major lists of facilities ord and
     costs cs in increasing cost order, ties by facility index."""
 
-    def __init__(self, open_costs, costs):
+    def __init__(self, open_costs, costs, *, factor=False):
         f, c = np.asarray(open_costs), np.asarray(costs)
         if f.ndim != 1 or c.ndim != 2 or len(f) == 0 or c.shape[0] != len(f) or c.shape[1] == 0:
             raise ValueError("open_costs must be n > 0 values and costs an n x m array, m > 0")
@@ -165,6 +226,9 @@ class _Locate:
         self.f = np.ascontiguousarray(f, dtype=np.int32)
         c = np.ascontiguousarray(c, dtype=np.int32)
         self.c = c.ravel()
+        self.exact = _uflp_factor(self.f, c) if factor else None
+        if self.exact is not None:
+            return
         order = _rank_rows(c.T)
         self.ord = order.ravel()
         self.cs = np.take_along_axis(c.T, order, axis=1).ravel()
@@ -183,6 +247,12 @@ class _Locate:
         No step passes num_steps (uflp.c's cap); once one is refused, no kernel call follows in the slice (live()).
         Returns (cost, open, books)."""
         _check_budget(num_steps, seed, cpu_limit)
+        if self.exact is not None:
+            cost, x = self.exact
+            if self.cost(x) != cost:
+                raise RuntimeError("component costs disagree with the open set")
+            return cost, x, dict(spent=0, log=[(0, cost)], lanes=[], walks=[], optimal=True,
+                                 kicks=0, kept=0, weighed=0, folds=0, hybrids=0, fbest=0)
         n, m = self.n, self.m
         hs, owns = [], []   # the lanes' walks (the kick lane has two), and each lane's own best
         # (locate) the kick move's kicks made, kept, weighted walks' bests; the fold move's folds made, hybrids and
