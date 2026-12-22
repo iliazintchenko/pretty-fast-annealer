@@ -655,7 +655,7 @@ def _refine_until(problem, x, rng, beta_from, end, rate):
     return _folded(problem.fold, states)[1]
 
 
-def _presolve(couplings, fields):
+def _presolve(couplings, fields, frozen=None):
     """Exact elimination of the spins with at most two neighbours, or three and no field; None if there are none.
     A spin v's part of the energy at its best side, -|h_v + sum over neighbours u of J_vu s_u|, is written exactly as
     a constant, a field on each neighbour and a coupling between the two (couplings that become 0 are dropped). With
@@ -730,8 +730,14 @@ def _presolve(couplings, fields):
         else:
             adj[u][w] = adj[w][u] = c
 
+    retry = False
+
+    def dominant(f, nb):
+        return _spin_positive(lambda: [abs(f)] + [-abs(a) for _, a in nb])
+
     def eliminate(v):
-        if not alive[v] or not free(v):
+        nonlocal retry
+        if not alive[v] or (frozen is not None and frozen[v]) or not free(v):
             return None
         nb = list(adj[v].items())
         if exact and any(bond(v, u) in exact for u, _ in nb):
@@ -746,10 +752,11 @@ def _presolve(couplings, fields):
             m = min(abs(h[v]), abs(a))   # (|h_v - a| - |h_v + a|) / 2 exactly: no cancellation of a far larger a
             if m:
                 add_field(u, -m if (h[v] > 0) == (a > 0) else m)
-        elif (len(nb) == 2 and abs(h[v]) > sum(abs(a) for _, a in nb)
-              and min(abs(a) for _, a in nb) <= math.ulp(h[v])):
-            # A coupling at or below the field's spacing can disappear entirely in the four energies.
-            # The spin is fixed. Pass its interactions directly, keeping ordinary reductions unchanged.
+        elif len(nb) == 2 and (
+                (abs(h[v]) > sum(abs(a) for _, a in nb) and min(abs(a) for _, a in nb) <= math.ulp(h[v]))
+                or (frozen is not None and type(h[v]) is float and dominant(h[v], nb))):
+            # A dominant field fixes the spin. Even bonds larger than its spacing can lose
+            # bits in the four energies, so pass them directly to the neighbours.
             for u, a in nb:
                 add_field(u, -a if h[v] > 0 else a)
         elif len(nb) == 2:
@@ -774,9 +781,12 @@ def _presolve(couplings, fields):
                 if type(f) is not float or min(abs(f), abs(a), abs(b)) <= math.ulp(max(abs(f), abs(a), abs(b))):
                     f, a, b = map(_Fraction, (f, a, b))
                 pp, pm, mp, mm = (-abs(f + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
-                add_field(u, (((pp + pm) - mp) - mm) / 4)
-                add_field(w, (((pp - pm) + mp) - mm) / 4)
+                du, dw = (((pp + pm) - mp) - mm) / 4, (((pp - pm) + mp) - mm) / 4
+                add_field(u, du)
+                add_field(w, dw)
                 induced = (((pp - pm) - mp) + mm) / 4
+                if frozen is None and not retry and type(f) is float and dominant(f, nb):
+                    retry = induced != 0 or du != (-a if f > 0 else a) or dw != (-b if f > 0 else b)
             add_bond(u, w, induced)
         elif len(nb) == 3:
             (u, a), (w, b), (t, c) = nb
@@ -804,6 +814,14 @@ def _presolve(couplings, fields):
 
     order = _reduce_vertices(queue, eliminate)
     keep = np.flatnonzero(alive)
+    if frozen is not None:   # Only the undo records are needed for reconstruction.
+        return keep, None, None, order
+    if retry:
+        # Direct substitution can erase a tiny bond or turn a zero field into a nonzero
+        # one. Keep the search problem intact and correct only the reverse reconstruction.
+        # If a reduction no longer applies, lift its spin first with the original records.
+        remaining, _, _, corrected = _presolve(couplings, fields, alive)
+        order = corrected if len(remaining) == len(keep) else corrected + order
     fields = np.array([h[v] for v in keep.tolist()], dtype=np.float64)
     if not sparse:   # the rows left, compacted once (a -0.0 left by the input read as the dicts' absent entry)
         sub = adj.J[np.ix_(keep, keep)]
