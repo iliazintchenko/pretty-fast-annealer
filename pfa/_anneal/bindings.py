@@ -910,9 +910,11 @@ _bind("cflp", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, _I, _I, _i32, _i32,
       ("kick", [_V, _I, _I], _I), ("fold", [_V, _i32, _V, _V], _D), ("capon", [_V, _I], None))   # the run's end read (a lane's walk)
 _bind("cflms", ("new", [_I, _I, _i64, _i64, _i64, _i64, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, tenure, exact solves a step
       ("free", [_V], None), ("work", [_V], _L), ("best", [_V, _V], _D), ("load", [_V, _u8n], None), ("random", [_V], None),
-      ("flows", [_V, _u8n, _i64], _D), ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
+      ("flows", [_V, _u8n, _i64], _D), ("prices", [_V, _f64], None), ("pack", [_V, _L, _L, _i32], _L),
+      ("slice", [_V, _L], _D), ("descend", [_V, _I, _I], _D),
       ("kick", [_V, _I, _I], _I), ("deadline", [_V, _D, _I], None), ("held", [_V, _i64], _D), ("capon", [_V, _I], None))
 _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None), ("solve", [_V, _I, _D], _D),   # the LP's Lagrangian
+      ("node", [_V, _I, _D, _u8, _f64, _f64], _D),
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
       ("deadline", [_V, _D], None), ("capon", [_V, _I], None))
 # 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the

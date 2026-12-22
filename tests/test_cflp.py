@@ -83,4 +83,22 @@ for t in range(30):   # tight capacities: the dives' repair and the second kick 
     pfa.anneal._cflp_lp(*(np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d, c)), True, t, None, hit)
     tight += hit[0]
 assert tight > 0, "no tight instance entered the dives' repair"
+
+# The cheapest split fills the small facility with parts of two customers. The only
+# whole packing must move a different customer. An unused site pays no opening fee.
+for s, d, c in [([6, 4], [4, 3, 3], [[100, 100, 100], [108, 103, 103]]),
+                ([1, 1], [1], [[10], [100]])]:
+    f, s, d, c = (np.array(x, np.int64) for x in ([10, 20], s, d, c))
+    n, m = c.shape
+    lib = pfa.anneal._lib
+    byf = pfa.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    h = lib.pfa_cflms_new(n, m, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
+    try:
+        fl, a = np.empty(n * m, np.int64), np.full(m, -1, np.int32)
+        lib.pfa_cflms_flows(h, np.ones(n, np.uint8), fl)
+        cost = lib.pfa_cflms_pack(h, 1000, 200_000, a)
+        assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=n) <= s).all()
+        assert cost == single(f, s, d, c) == f[np.unique(a)].sum() + c[a, np.arange(m)].sum()
+    finally:
+        lib.pfa_cflms_free(h)
 print("ok", tight, "tight")

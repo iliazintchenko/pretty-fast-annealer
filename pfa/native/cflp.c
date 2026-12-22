@@ -655,3 +655,228 @@ int pfa_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, 
     if (lg_fits(L)) L->best = lg_eval(L, L->ub, L->xb, L->vb);
     LG_CLOSE(L); return rounds;
 }
+
+// Reprice a partial opening decision from its parent's customer prices. Used only in the start.
+double pfa_cflg_node(void *h, int iters, double ub, const unsigned char *fix, double *prices, double *y) {
+    Lg *L = h;
+    if (iters) {
+        memcpy(L->fix, fix, L->n);
+        memcpy(L->ub, prices + L->n, sizeof(double) * L->m);
+        lg_solve(L, iters, ub);
+    }
+    pfa_cflg_read(L, prices);
+    memcpy(y, L->yb, sizeof(double) * L->n);
+    return L->best;
+}
+
+void pfa_cflms_prices(void *h, double *prices) {
+    Tr *t = &((Ms *)h)->t;
+    memcpy(prices, t->pi, sizeof(double) * t->n);
+}
+
+// With the facilities chosen, price the assignment equations again, this time packing whole customers.
+// A facility earns price[j] - cost[i,j] on taking j. Prefix and suffix knapsacks also give the loss
+// from requiring a particular choice: delta is best profit without this customer minus best with it.
+typedef struct { int i, j; double delta, hits; } CfArc;
+typedef struct {
+    Tr *t; int *out; double *dp, deadline, margin, cutoff; long left, best;
+} CfPack;
+#define CF_CELLS 4000000
+static double cf_pack_row(CfPack *g, CfArc *e, int k, int h, double *u, int *x, double *grad, int record) {
+    const long *c = g->t->c + (long)e->i * g->t->m, *d = g->t->d;
+    if (h >= CF_CELLS || (g->deadline && cpu_now() >= g->deadline)) { g->left = 0; return 0; }
+    int w = h + 1;
+    if ((long)w * (k + 2) > CF_CELLS || (g->left -= (long)w * k) < 0) { g->left = 0; return 0; }
+    double *p = g->dp;
+    memset(p, 0, w * sizeof(double));
+    for (int q = 0; q < k; q++, p += w) {
+        int j = e[q].j, a = (int)d[j]; double v = u[j] - c[j];
+        memcpy(p + w, p, a * sizeof(double));
+        for (int t = a; t < w; t++) p[w + t] = p[t - a] + v > p[t] ? p[t - a] + v : p[t];
+    }
+    double gain = p[h], *r = p + w;
+    if (!grad) memset(r, 0, w * sizeof(double));
+    for (int q = k - 1; q >= 0; q--) {
+        int j = e[q].j, a = (int)d[j]; double v = u[j] - c[j];
+        p -= w;
+        if (grad) {
+            if (p[h + w] > p[h]) { x[j] = e[q].i; grad[j]--; e[q].hits += record; h -= a; }
+        } else {
+            double no = 0, yes = 0;
+            for (int t = 0; t <= h; t++) if (p[t] + r[h - t] > no) no = p[t] + r[h - t];
+            for (int t = a; t <= h; t++) if (p[t - a] + r[h - t] > yes) yes = p[t - a] + r[h - t];
+            e[q].delta = no - yes - v;
+            for (int t = h; t >= a; t--) if (r[t - a] + v > r[t]) r[t] = r[t - a] + v;
+        }
+    }
+    return gain;
+}
+// Branch on a large demand taken intermittently by a knapsack. Retain the best whole assignment
+// even when the work or CPU allowance runs out. Each child owns its reduced list of arcs and prices.
+static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *price, long paid, int depth) {
+    Tr *t = g->t; int m = t->m, n = t->n, rounds = depth ? 32 : 500;
+    if (depth > 64 || g->left <= 0) return;
+    CfArc *e = malloc(sizeof(CfArc) * (k + 1));
+    int *a = malloc(sizeof(int) * (3 * m + n));
+    double *u = calloc(5 * m, sizeof(double));
+    if (!e || !a || !u) { g->left = 0; goto done; }
+    int *b = a + m, *x = b + m, *room = x + m;
+    double *best = u + m, *one = best + m, *two = one + m, *zero = two + m;
+    memcpy(a, assign, m * sizeof(int)); memcpy(u, price, m * sizeof(double));
+    for (int i = 0; i < n; i++) room[i] = (int)t->s[i];
+    for (int j = 0; j < m; j++) if (a[j] >= 0 && (room[a[j]] -= t->d[j]) < 0) goto done;
+    double step = 0, high = -INFINITY; int count = 0, branch = -1;
+    for (int q = 0; q < k; q++) {
+        int i = arcs[q].i, j = arcs[q].j;
+        if (a[j] < 0 && room[i] >= t->d[j]) {
+            e[count++] = (CfArc){i, j, 0, 0}; step += fabs(u[j] - t->c[i * m + j]);
+        }
+    }
+    k = count;
+    step = .08 * step / (k + 1) / (depth ? 1.5 : 1);
+    for (int it = 0;; it++) {
+        if ((g->left -= k + m) < 0 || (g->deadline && cpu_now() >= g->deadline)) { g->left = 0; goto done; }
+        int pricing = it < rounds;
+        if (it == rounds) memcpy(u, best, m * sizeof(double));
+        double lb = (double)paid;
+        for (int j = 0; j < m; j++) {
+            if (a[j] < 0) lb += u[j];
+            if (pricing) { one[j] = a[j] < 0; x[j] = a[j]; }
+            else { one[j] = two[j] = INFINITY; zero[j] = 0; }
+        }
+        for (int q = 0; q < k;) {
+            int i = e[q].i, end = q; long sum = 0;
+            while (end < k && e[end].i == i) sum += t->d[e[end++].j];
+            if (sum <= room[i]) {
+                for (int r = q; r < end; r++) {
+                    int j = e[r].j;
+                    e[r].delta = t->c[i * m + j] - u[j];
+                    if (e[r].delta < 0) {
+                        lb += e[r].delta;
+                        if (pricing) { x[j] = i; one[j]--; e[r].hits += it >= rounds / 2; }
+                    }
+                }
+            } else {
+                lb -= cf_pack_row(g, e + q, end - q, room[i], u, x, pricing ? one : NULL, it >= rounds / 2);
+                if (g->left <= 0) goto done;
+            }
+            q = end;
+        }
+        if (!depth && it == rounds && g->margin) g->cutoff = high + g->margin;
+        double gap = fmin(g->best, g->cutoff) - lb;
+        if (gap < .9) goto done;
+        if (pricing) {   // one is the assignment deficit, two its running average
+            if (lb > high) { high = lb; memcpy(best, u, m * sizeof(double)); }
+            int mismatch = 0;
+            for (int j = 0; j < m; j++) if (a[j] < 0) {
+                mismatch |= one[j] != 0;
+                two[j] = .8 * two[j] + .2 * one[j]; u[j] += step * two[j];
+            }
+            if (!mismatch) {
+                for (int j = 0; j < m; j++) if (a[j] < 0) paid += t->c[x[j] * m + j];
+                memcpy(a, x, m * sizeof(int)); break;
+            }
+            step *= depth ? .9 : .991;
+            continue;
+        }
+        // Serving j at i excludes it everywhere else. Add i's delta to the cost of excluding it everywhere.
+        for (int q = 0; q < k; q++) {
+            int j = e[q].j; double v = e[q].delta;
+            if (v < 0) zero[j] -= v;
+            if (v < one[j]) { two[j] = one[j]; one[j] = v; b[j] = e[q].i; }
+            else if (v < two[j]) two[j] = v;
+        }
+        int forced = 0; branch = -1;
+        for (int j = 0; j < m; j++) if (a[j] < 0) {
+            if (zero[j] + one[j] > gap - .9) goto done;
+            if (zero[j] + two[j] > gap - .9) {
+                forced++; a[j] = b[j]; paid += t->c[a[j] * m + j];
+                if ((room[a[j]] -= t->d[j]) < 0) goto done;
+            } else {
+                if (branch < 0 || zero[j] + one[j] > zero[branch] + one[branch]) branch = j;
+                if (one[j] > 0 || two[j] < 0) u[j] += .25 * (one[j] + two[j]);
+            }
+        }
+        if (branch < 0) break;
+        count = 0;
+        for (int q = 0; q < k; q++) {
+            int j = e[q].j;
+            if (a[j] < 0 && e[q].delta + zero[j] <= gap - .9 && room[e[q].i] >= t->d[j]) e[count++] = e[q];
+        }
+        k = count;
+        if (forced || it < rounds + (depth ? 1 : 5)) continue;
+        double top = 0;
+        for (int q = 0; q < k; q++) {
+            double r = e[q].hits, score = r * (rounds / 2 - r) * t->d[e[q].j];
+            if (score > top) { top = score; branch = e[q].j; b[branch] = e[q].i; }
+        }
+        int i = b[branch];
+        if (g->margin) {
+            a[branch] = i; cf_pack_tree(g, e, k, a, u, paid + t->c[i * m + branch], depth + 1); a[branch] = -1;
+        }
+        count = 0;
+        for (int q = 0; q < k; q++) if (e[q].i != i || e[q].j != branch) e[count++] = e[q];
+        cf_pack_tree(g, e, count, a, u, paid, depth + 1);
+        if (!g->margin) {
+            a[branch] = i; cf_pack_tree(g, e, count, a, u, paid + t->c[i * m + branch], depth + 1);
+        }
+        goto done;
+    }
+    if (paid < g->best) { g->best = paid; memcpy(g->out, a, m * sizeof(int)); }
+done:
+    free(u); free(a); free(e);
+}
+// Widen the gap allowed above the knapsack bound until a packing is found. To improve it, keep
+// the incumbent arcs and their cheapest alternatives, trying exclusions first. These cutoffs
+// restrict the search only, never the reported LP bound.
+long pfa_cflms_pack(void *h, long ub, long work, int *out) {
+    Ms *M = h; Tr *t = &M->t; int m = t->m, n = t->n;
+    long fixed = 0; double peak = 0, service = 0;
+    for (int q = 0; q < t->no; q++) {
+        int i = t->opl[q]; fixed += t->f[i]; peak = fmax(peak, t->pi[i]);
+        for (int j = 0; j < m; j++) service += t->x[i * m + j] * tr_cu(t, i, j);
+    }
+    double mean = service / m;
+    long limit = (long)fmin(ub - fixed, floor(service + 4 * mean + 1));
+    if (limit <= service) return ub;
+    CfPack g = {t, out, malloc(sizeof(double) * CF_CELLS), M->end, 0, 0, 0, limit};
+    int maxarcs = m * (t->no < 16 ? t->no : 16);
+    CfArc *e = malloc(sizeof(CfArc) * maxarcs);
+    int *a = malloc(sizeof(int) * m), *count = malloc(sizeof(int) * (n + m));
+    double *price = malloc(sizeof(double) * m);
+    if (!g.dp || !e || !a || !count || !price) goto done;
+    for (int j = 0; j < m; j++) price[j] = (peak - t->pi[n + j]) * t->d[j];
+    for (int pass = out[0] < 0 ? 0 : 5; pass < 7; pass++) {
+        if (pass >= 5 && out[0] < 0) break;
+        double width = pass < 5 ? (pass ? .65 : .44) : (pass == 5 ? .15 : .30);
+        double tol = fmin(g.best - service, width * mean);
+        if (tol < .9 || (M->end && cpu_now() >= M->end)) continue;
+        int k = 0;
+        memset(count, 0, m * sizeof(int));
+        for (int q = 0; q < t->no; q++) {
+            int i = t->opl[q];
+            for (int j = 0; j < m; j++) if ((pass >= 5 && out[j] == i) ||
+                    t->c[i * m + j] + (peak - t->pi[i]) * t->d[j] - price[j] <= tol) {
+                if (k == maxarcs) goto done;
+                e[k++] = (CfArc){i, j, 0, 0}; count[j]++; a[j] = i;
+            }
+        }
+        long paid = 0;
+        for (int j = 0; j < m; j++) {
+            if (count[j] == 1) paid += t->c[a[j] * m + j];
+            else a[j] = -1;
+        }
+        g.cutoff = limit; g.margin = pass < 5 ? mean * (pass + 1) * .25 : 0;
+        g.left = pass == 6 ? 5 * work : work;
+        cf_pack_tree(&g, e, k, a, price, paid, 0);
+        if (pass && pass < 5 && g.best < limit) pass = 4;
+    }
+done:
+    if (g.best < limit) {   // an unused facility can close
+        memset(count, 0, n * sizeof(int)); fixed = 0;
+        for (int j = 0; j < m; j++) if (!count[out[j]]++) fixed += t->f[out[j]];
+    }
+    free(g.dp); free(e); free(a); free(count); free(price);
+    return g.best < limit ? fixed + g.best : ub;
+}
+#undef CF_CELLS
