@@ -111,11 +111,13 @@ static double sd_place(const Sd *s, int r, int v, int *pos) {   // cheapest inse
 // v's undelivered amount placed: the cheaper of the cheapest single route that takes it all and the greedy cover by
 // cost per unit (a fresh route always offered: 2 d(0, v) for up to Q); a route already visiting v adds at no distance.
 static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
-    int R = 0, free_slot = -1;
+    int R = 0, free_slot = -1, savings = 0;
     for (int r = 0; r < s->M; r++) {
         if (s->len[r] == 0) { if (free_slot < 0) free_slot = r; continue; }
         if (s->load[r] >= s->Q) continue;
-        ca[R] = sd_place(s, r, v, &ps[R]); sp[R] = s->Q - s->load[r]; pick[R] = r; R++;
+        ca[R] = sd_place(s, r, v, &ps[R]);
+        savings += ca[R] < -1e-9;
+        sp[R] = s->Q - s->load[r]; pick[R] = r; R++;
     }
     double fresh = free_slot >= 0 ? 2.0 * SDD(s, 0, v) : INFINITY;
     int rem = s->un[v];
@@ -129,11 +131,13 @@ static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
         double br = fresh / (left < s->Q ? left : s->Q); int bk = -1;
         for (int k = 0; k < R; k++) if (ps[R + k] > 0) {
             int t = ps[R + k] < left ? ps[R + k] : left;
-            double q = ca[k] / t;
+            double q = ca[k] < -1e-9 ? ca[k] : ca[k] / t;
             if (q < br) { br = q; bk = k; }
         }
         if (bk < 0) { int t = left < s->Q ? left : s->Q; tot += fresh; left -= t; continue; }
         int t = ps[R + bk] < left ? ps[R + bk] : left;
+        // Rounded distances can make insertions profitable. Reserve one unit for each remaining saving.
+        if (ca[bk] < -1e-9 && (left - t < --savings)) t = left > savings ? left - savings : 1;
         tot += ca[bk]; left -= t; ps[R + bk] = 0;
         if (nu == 64) { tot = INFINITY; break; }
         used[nu++] = bk;
@@ -146,6 +150,7 @@ static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
     }
     for (int u = 0; u < nu; u++) {   // the chosen routes in the greedy's order; insertions in different routes
         int k = used[u], r = pick[k], t = sp[k] < s->un[v] ? sp[k] : s->un[v];
+        if (s->un[v] - t < nu - u - 1) t = s->un[v] - (nu - u - 1);
         if (ps[k] < 0) sd_give(s, r, -1 - ps[k], t); else sd_insert(s, r, ps[k], v, t);
     }
     // No insertion frees an earlier slot. Any undelivered remainder makes the caller reject the move.

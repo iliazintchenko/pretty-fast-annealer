@@ -794,9 +794,11 @@ def _sd_blocks(n):
 def _sd_split(d, demands, Q, seq, late=None):
     """The shortest routes that take seq's customers in its order, each route a run of consecutive customers, a
     customer split between consecutive routes: a shortest path over states (i, a), the next route starting at seq[i]
-    with a of its demand delivered; a route ending inside a customer takes all it can (the next visits it anyway).
+    with a of its demand delivered. A break inside a customer can slide right until the vehicle fills or just one
+    unit remains. Moving that last unit too skips the customer's next visit, which can cost more after rounding.
     Returns the length and the routes as dicts customer -> amount; None once late() is true."""
     m, best = len(seq), {(0, 0): (0.0, None)}
+    leave = {j for j, (v, w) in enumerate(zip(seq, seq[1:])) if d[0, v] + d[v, w] < d[0, w]}
     at = [[0]] + [[] for _ in range(m)]
     for i in range(m):
         heapq.heapify(at[i])
@@ -819,6 +821,12 @@ def _sd_split(d, demands, Q, seq, late=None):
                     best[key] = (c, (i, a, j, x))
                 if key[0] == j:
                     break
+                if j in leave and rem > 1:
+                    key = (j, int(demands[seq[j]]) - 1)
+                    if key not in best:
+                        heapq.heappush(at[j], key[1])
+                    if key not in best or c < best[key][0]:
+                        best[key] = (c, (i, a, j, rem - 1))
                 load += rem
     routes, key = [], (m, 0)
     while key != (0, 0):
