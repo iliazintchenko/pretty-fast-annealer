@@ -2422,7 +2422,9 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     if (demands[pairs[:, 0]] != -demands[pairs[:, 1]]).any() or (demands[pairs[:, 0]] < 0).any() or (demands[pairs[:, 0]] > capacity).any():
         raise ValueError("a pickup's demand must be between zero and the capacity, its delivery's the negative of it")
     if windows is None:
-        windows = np.zeros((n, 3)); windows[:, 1] = 1e15
+        # At most n legs, each bounded by the bounding box diagonal. Leave slack for roundoff.
+        span = np.hypot(*np.ptp(points, axis=0))
+        windows = np.zeros((n, 3)); windows[:, 1] = max(1e15, 2 * n * span)
     windows = np.ascontiguousarray(windows, dtype=np.float64)
     if windows.shape != (n, 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
         raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
