@@ -781,7 +781,7 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
         return routes
 
     round_ = {None: None, "nint": np.floor, "ceil": np.ceil, "floor": np.floor}[rounding]
-    if late():
+    if n == 2 or late():   # one customer: every trip costs the same and packing uses the fewest
         return packed()
     x, y = points.T
     d = np.empty((n, n))
