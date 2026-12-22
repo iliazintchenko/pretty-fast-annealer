@@ -111,6 +111,22 @@ static void *tb_new(int n, const double *D, double cpu_end) {
     for (int t = 0; t < n; t++) {
         float *g = T->g + t * ns * K;
         const double *Dt = D + (long)t * n;
+        // Each sorted pair or triple has the same cheapest trip in every subset containing it.
+        float pair[TB_MAX][TB_MAX], triple[TB_MAX][TB_MAX][TB_MAX];
+        for (int v = 0; v < n; v++) if (v != t)
+            for (int w = v + 1; w < n; w++) if (w != t) {
+                pair[v][w] = (float)fmin(Dt[v] + D[v * n + w] + D[w * n + t], Dt[w] + D[w * n + v] + D[v * n + t]);
+                for (int z = w + 1; z < n; z++) if (z != t) {
+                    const int q[3] = {v, w, z};
+                    double best = INFINITY;
+                    for (int p = 0; p < 6; p++) {
+                        const int x0 = q[p / 2], x1 = q[(p / 2 + 1 + p % 2) % 3], x2 = q[(p / 2 + 2 - p % 2) % 3];
+                        const double l = Dt[x0] + D[x0 * n + x1] + D[x1 * n + x2] + D[x2 * n + t];
+                        if (l < best) best = l;
+                    }
+                    triple[v][w][z] = (float)best;
+                }
+            }
         for (int k = 0; k < K; k++) g[k] = k ? INFINITY : 0.0f;
         for (long c = 1; c < ns; c++) {   // the trip holding the lowest venue v, then k - 1 trips over the rest
             const unsigned s = tb_full(t, c);
@@ -121,18 +137,10 @@ static void *tb_new(int n, const double *D, double cpu_end) {
             for (unsigned a = r1; a; a &= a - 1) {
                 const int w = __builtin_ctz(a);
                 const unsigned r2 = r1 & ~(1u << w);
-                const double vw = fmin(Dt[v] + D[(long)v * n + w] + D[(long)w * n + t], Dt[w] + D[(long)w * n + v] + D[(long)v * n + t]);
-                for (int k = 1; k < K; k++) b[k] = fminf(b[k], (float)vw + tb_less(g + tb_sub(t, r2) * K, k));
+                for (int k = 1; k < K; k++) b[k] = fminf(b[k], pair[v][w] + tb_less(g + tb_sub(t, r2) * K, k));
                 for (unsigned e = a & (a - 1); e; e &= e - 1) {
                     const int z = __builtin_ctz(e);
-                    const int q[3] = {v, w, z};
-                    double best = INFINITY;
-                    for (int p = 0; p < 6; p++) {
-                        const int x0 = q[p / 2], x1 = q[(p / 2 + 1 + p % 2) % 3], x2 = q[(p / 2 + 2 - p % 2) % 3];
-                        const double l = Dt[x0] + D[(long)x0 * n + x1] + D[(long)x1 * n + x2] + D[(long)x2 * n + t];
-                        if (l < best) best = l;
-                    }
-                    for (int k = 1; k < K; k++) b[k] = fminf(b[k], (float)best + tb_less(g + tb_sub(t, r2 & ~(1u << z)) * K, k));
+                    for (int k = 1; k < K; k++) b[k] = fminf(b[k], triple[v][w][z] + tb_less(g + tb_sub(t, r2 & ~(1u << z)) * K, k));
                 }
             }
             memcpy(g + c * K, b, sizeof(b));
