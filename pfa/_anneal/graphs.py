@@ -460,6 +460,11 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     if V <= last:
         raise ValueError("vertices must exceed every index")
     _check_budget(num_steps, seed, cpu_limit)
+    # Every degree is at least V-k. Check before narrowing k to a native int.
+    if plex and int(limit) >= V:
+        if books is not None:
+            books[name] = (V, 0, V)
+        return V, np.ones(V, dtype=np.int32)
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
