@@ -1161,7 +1161,7 @@ def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_li
     for a in (P, S, F):
         if a.dtype.kind not in "iu" or (a < 0).any():
             raise ValueError("p, s and first must hold non-negative integers")
-    if int(P.max(axis=1).sum()) + n * int(max(S.max(), F.max())) >= 2**31 // max(1, m):
+    if sum(map(int, P.max(axis=1))) + n * int(max(S.max(), F.max())) >= 2**31 // max(1, m):
         raise ValueError("the times are too large")
     c = _PmsOrder(n, m, P, S, F)
     seq = _run(order=c.n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
@@ -1224,7 +1224,7 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     if P.dtype.kind not in "iu" or (P < 0).any():
         raise ValueError("p must hold non-negative integers")
     n, m = P.shape
-    if int(P.max(axis=1).sum()) >= 2**31 // max(1, m):
+    if sum(map(int, P.max(axis=1))) >= 2**31 // max(1, m):
         raise ValueError("the times are too large")
     _check_budget(num_steps, seed, cpu_limit)
     pf = np.ascontiguousarray(P.T.ravel(), dtype=np.int32)
