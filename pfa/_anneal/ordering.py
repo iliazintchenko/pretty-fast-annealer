@@ -267,9 +267,9 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     stall, extra swaps introduce no new violations and favour slack on tight edges. An end of a violated edge takes
     a short step toward the other end, swaps into the window its neighbours allow or rotates into it (DRSA's rotation,
     an import: intervening vertices shift one toward its place). Weights rise at each step without a fall (cover()'s
-    failure weights). At a layout within k, k falls, the weights kept. Lane 0 takes the narrowest of component-wise
-    input order, that order grouping true twins, and reverse Cuthill-McKee. If input order wins, try other leaves as
-    roots too. Later lanes use Cuthill-McKee from a random vertex. For wide starts without dominant hubs, each walk
+    failure weights). At a layout within k, k falls, the weights kept. Lane 0 compares component-wise input order,
+    that order grouping true twins, and reverse Cuthill-McKee. For narrow openings, try all roots if affordable and
+    interleave promising starts with random roots in later lanes. For wide starts without dominant hubs, each walk
     finishes by annealing total excess length. The final layout can take each component from a different
     start or lane. The bound max over vertices of ceil(degree / 2) ends a walk and proves
     its best.
@@ -378,21 +378,78 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
                          optimal=_checked(proves, b) and np.array_equal(np.sort(start), np.arange(n)))
         _report(0, why="num_steps")
         return b, start.astype(np.int64)
+    # A long thin component can fold at the wrong branch. Rank roots before
+    # spending a full walk on any one orientation. Bound the quadratic setup.
+    ranked = None
+    project = False
+    setup = 2 * m
+    degree = int(deg.max())
+    hub = degree > max(64, n // 8) and (initial <= n // 3 or degree > n // 2) and m <= 8 * n
+    scans = 2 * n * (m + n)
+    if (not hub and stop < initial <= n // 3 and n <= 1024 and (n <= 512 or m < 2 * n or initial <= n // 24)
+            and scans <= min(8_000_000, num_steps - setup, BW_UNIT * cpu_limit if cpu_limit else np.inf)
+            and (not cpu_limit or time.process_time() - t0 < cpu_limit / 2)):
+        near = np.ascontiguousarray(other[np.lexsort((deg[other], ends))], dtype=np.int32)
+        roots = np.argsort(deg, kind="stable").astype(np.int32)
+        score = np.empty(n)
+        _lib.pfa_bw_roots(n, st, near, roots, score)
+        setup += scans
+        ranked = np.argsort(score)
+        project = n > 512 and m < 2 * n and initial > n // 6
+        if score[ranked[0]] < initial:
+            start = _cuthill_mckee(st, adj, deg, int(ranked[0]), n)
+            initial = width(start)
     # Give small graphs other starts before one lane spends the entire budget.
     unit = min(BW_UNIT, max(20_000, n**3 / 2))
     anneal = 0
     # In a wide band with no dominant hub, many swaps can move slack.
     # Leave more time for repairs on the full-sized lane schedule.
-    if initial > max(n // 3, 8 * int(deg.max())):
-        anneal = n * (128 if unit < BW_UNIT else 4 * n)
+    if initial > max(n // 3, 8 * degree):
+        anneal = n * (224 if unit < BW_UNIT else 4 * n)
+    slope = initial > n // 3 and not anneal and not hub and degree <= n // 2 and (n > 256 or m <= 4 * n)
+    if ranked is not None:
+        unit = min(2e6, max(20_000, n**3 / 4))
+    elif slope and n > 256 and initial > n // 2 and degree <= n // 4:
+        unit = min(unit, 8e6)
+        project = True
+    # Wide layers can put an entire branch on the wrong side. Project
+    # on a line between two distant vertices, shuffling ties on each try.
+    axis = None
+    first_projection = 1
+    if project and count == 1 and setup + 6 * m <= num_steps:
+        from scipy.sparse.csgraph import dijkstra
+
+        def dist(v):
+            return dijkstra(graph, indices=v, unweighted=True)
+
+        a = dist(dist(0).argmax())
+        axis = a - dist(a.argmax())
+        # When a majority is equidistant, give another root the first retry.
+        if np.count_nonzero(axis == 0) > n // 2:
+            first_projection = 3
+        setup += 6 * m
     hs = []
 
-    def lane(k):
+    def lane(k, pressure=1):
         if k and not _cap_fits(2 * m):
             return []
         g = np.random.default_rng([int(seed), int(k)])
-        order = start if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
-        h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)), anneal)
+        order = start
+        if k:
+            # Preserve a random start every other lane. For a thin band
+            # retry the best orientation on half those turns instead.
+            thin = ranked is not None and initial <= n // 8
+            root = int(g.integers(n)) if thin or ranked is None or not k % 2 else None
+            if axis is not None and k % 2 and k >= first_projection:
+                order = np.argsort(axis + g.random(n)).astype(np.int32)
+            elif not thin or k % 4 != 2:
+                if ranked is not None and k % 2:
+                    root = int(ranked[k // 2 % n])
+                order = _cuthill_mckee(st, adj, deg, root, n)
+        # A narrower layout overall can lose the best order of a component.
+        if count > 1 and (k or ranked is not None):
+            starts.append(order)
+        h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)), anneal, slope, pressure * hub)
         hs.append(h)
         pos = np.empty(n, dtype=np.int32)
         if k:
@@ -407,13 +464,31 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
                 return b, np.argsort(pos).astype(np.int64), work
             return e, x, work
 
-        return [_Move(go, cut=True, own=lambda: int(_lib.pfa_bw_best(h, pos)))]
+        def own():
+            # Count the first completed slice even if the opening was already
+            # locally optimal. Otherwise the next root can wait indefinitely.
+            if ranked is not None and _lib.pfa_bw_work(h) == 2 * m:
+                return np.inf
+            return int(_lib.pfa_bw_best(h, pos))
+
+        return [_Move(go, cut=True, own=own)]
 
     out = {}
     try:
-        moves = lane(0)
-        e, order = _planned((moves[0].own(), start, 2 * m), moves, int(num_steps), None, target=float(stop),
-                            books=out, lanes=lane, **_clock(unit, cpu_limit, t0))
+        clock = _clock(BW_UNIT if ranked is not None or hub or (slope and not project) else unit, cpu_limit, t0)
+        clock["unit"] = unit   # shortening a lane need not increase the polling rate
+        e, order = initial, start
+        if hub and initial <= n // 3:
+            # Protect the few free slots around a crowded hub first. A
+            # fresh walk at lower pressure lets more tight edges accumulate.
+            e, order = _planned((e, order, setup), lane(0, 2), min(int(num_steps), 384 * n * m),
+                                target=stop, books=out, **clock)
+            setup = out["spent"] + 2 * m
+        if not out or (e > stop and setup <= num_steps and not clock["end"]()):
+            prior = out.get("log", [])
+            e, order = _planned((e, order, setup), lane(0), int(num_steps), target=stop, books=out, lanes=lane, **clock)
+            out["log"] = prior + out["log"]
+            _report(out["spent"])
         b, order = combine(e, order, hs)
         if b < e:
             e = b
