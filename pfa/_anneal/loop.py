@@ -149,6 +149,7 @@ _ROUTING = ("route", "mtvrp", "ccvrp", "evrp", "sdvrp", "mdvrp", "hfvrp", "lrp",
 # Where an entry point can return a result that breaks a hard constraint: its test (result, books, arguments).
 _FEASIBLE = dict(maxsat=lambda r, b, a: r[0] >= 0, setpartition=lambda r, b, a: r[1] is not None,
                  binary_program=lambda r, b, a: r[0] is not None, ttp=lambda r, b, a: b.get("violations", 0) == 0,
+                 top=lambda r, b, a: _top_reachable(a["points"], a.get("end", 0), a["limit"], a.get("windows")),
                  tsptw=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
 
 
@@ -156,6 +157,15 @@ def _exact_time(t):
     if isinstance(t, np.bool_):
         return int(t)
     return float(t) if t in (-np.inf, np.inf) else _exact_number(t)
+
+
+def _top_reachable(points, end, limit, windows):
+    """Even the empty routes returned after filtering or a timeout travel from the start to the finish."""
+    if not end:
+        return True
+    p = np.asarray(points, dtype=np.float64)
+    ready = 0 if windows is None else np.asarray(windows, dtype=object).flat[0]
+    return _exact_time(ready) + _exact_time(np.hypot(*(p[end] - p[0]))) <= _exact_time(limit)
 
 
 def _tsptw_kept(matrix, windows, order):
