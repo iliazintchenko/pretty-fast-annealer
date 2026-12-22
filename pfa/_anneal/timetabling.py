@@ -122,14 +122,18 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     lectures course by course; the penalty recomputed. books, a dict when given, gets "spent", "log" ((work, penalty) at
     each fall), "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
+    def counts(a, name, total=False):
+        a = np.atleast_1d(a)
+        return _native(_whole(a, name) if a.dtype.kind == "f" else a, name, total=total)
+
     D, H = int(days), int(periods_per_day)
-    cap = np.ascontiguousarray(capacities, dtype=np.int32)
+    cap = counts(capacities, "capacities")
     t_in = np.asarray(teachers)
     _, tid = np.unique(t_in, return_inverse=True)
     tid = np.ascontiguousarray(tid.ravel(), dtype=np.int32)
-    nl = np.ascontiguousarray(lectures, dtype=np.int32)
-    mwd = np.ascontiguousarray(min_days, dtype=np.int32)
-    st = np.ascontiguousarray(students, dtype=np.int32)
+    nl = counts(lectures, "lectures", total=True)   # the kernel also indexes the combined lecture array with int
+    mwd = counts(min_days, "min_days")
+    st = counts(students, "students")
     C, R, P = nl.size, cap.size, D * H
     if D < 1 or H < 1 or R < 1 or C < 1 or not (tid.size == mwd.size == st.size == C) or (nl < 0).any() or (st < 0).any() or (mwd < 0).any():
         raise ValueError("days, periods a day, rooms and courses at least 1; per course a teacher, lectures, min days, students >= 0")
