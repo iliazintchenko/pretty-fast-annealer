@@ -1817,8 +1817,9 @@ static int mp_bound(double *l, double *u, int j, int integ, int side, double v, 
         double cur = side ? u[j] : l[j];
         if (fabs(v) > 1e9 || (!isinf(cur) && fabs(v - cur) < 1e-3 * (1 + fabs(v)))) return 1;
     }
-    if (side) { if (v >= u[j] - 1e-9 * (1 + fabs(v))) return 1; u[j] = v; }
-    else { if (v <= l[j] + 1e-9 * (1 + fabs(v))) return 1; l[j] = v; }
+    // A relative tolerance can swallow a whole integer or a singleton's only restriction.
+    if (side) { if (v >= u[j]) return 1; u[j] = v; }
+    else { if (v <= l[j]) return 1; l[j] = v; }
     *ch = 1;
     if (l[j] > u[j]) {
         if (integ || l[j] > u[j] + 1e-6 * (1 + fabs(l[j]))) return 0;
@@ -1982,7 +1983,10 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
             if (k == 1) {
                 double p = rl[r] / al, s = ru[r] / al;
                 bad = !mp_bound(l, u, jl, isint[jl], 0, al > 0 ? p : s, 1, &ch) || !mp_bound(l, u, jl, isint[jl], 1, al > 0 ? s : p, 1, &ch);
-                rdead[r] = 1; ch = 1; continue;
+                // The rounded endpoints must enforce both sides in the row's units.
+                if ((isinf(rl[r]) || fma(al, al > 0 ? l[jl] : u[jl], -rl[r]) >= -1e-6) &&
+                    (isinf(ru[r]) || fma(al, al > 0 ? u[jl] : l[jl], -ru[r]) <= 1e-6)) rdead[r] = ch = 1;
+                continue;
             }
             if (nmn <= 1 || nmx <= 1)
                 for (int q = rb[r]; q < rb[r + 1] && !bad; q++) {
