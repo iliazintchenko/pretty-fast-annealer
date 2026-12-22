@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .certificates import checked as _checked
 from .drive import _Move, _cap_count, _cap_fits
 from .loop import _check_budget, _clock, _clocked, _report
 from .reduction import _spans, _twins
@@ -297,15 +298,19 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     st = np.ascontiguousarray(np.concatenate([[0], np.cumsum(deg)]), dtype=np.int32)
     lb = int((deg.max() + 1) // 2)
     stop = lb if target is None else max(lb, int(target))
+
+    # Every layout has width at least half the largest original degree.
+    def proves(b):
+        return b == lb and n < 2**31 and np.asarray(edges).dtype.kind in "iu"
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import reverse_cuthill_mckee
     rcm = np.ascontiguousarray(reverse_cuthill_mckee(csr_matrix((np.ones(2 * m), adj, st), shape=(n, n)), symmetric_mode=True),
                                dtype=np.int32)
     if num_steps < 2 * m:   # the two opening edge scans cannot fit, so return the starting layout
         pos = np.argsort(rcm)
-        b = int(np.abs(pos[eu] - pos[ev]).max())
+        b = int(np.abs(pos[E[:, 0]] - pos[E[:, 1]]).max())
         if books is not None:
-            books.update(spent=0, log=[], lanes=None, walks=[], optimal=b <= lb)
+            books.update(spent=0, log=[], lanes=None, walks=[], optimal=_checked(proves, b) and np.array_equal(rcm[pos], np.arange(n)))
         _report(0, why="num_steps")
         return b, rcm.astype(np.int64)
     hs = []
@@ -350,5 +355,5 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     if b != int(e):
         raise RuntimeError(f"the best layout's bandwidth is {b}, the search's {int(e)}")
     if books is not None:
-        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=wb, optimal=b <= lb)
+        books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"), walks=wb, optimal=_checked(proves, b))
     return b, order.astype(np.int64, copy=False)

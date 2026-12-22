@@ -794,7 +794,7 @@ typedef struct {
     // clique groups: pid[j] the first exactly-one (pkd 2) or at-most-one (pkd 1) row of binaries holding j, plen[p] its
     // members when every one has pid p (else -1); per row scanned: gq[a] entry a's group, the groups' least and greatest
     // free term, free and all entries, a member at 1
-    int *pid, *plen, *gq, *gst, *gct, *gall, *gl, gs; uint8_t *pkd, *g1; double *gmn, *gmx;
+    int *pid, *plen, *gq, *gct, *gall, *gl; int64_t *gst, gs; uint8_t *pkd, *g1; double *gmn, *gmx;
     double margin, delta;       // maximum perturbation variation, required improvement
     double *pcs, *pcn;         // pseudocosts: sums and counts, down (2j) and up (2j + 1)
     int64_t lpiv, sbw;         // the node LPs' pivots; strong branching's counted work
@@ -1095,7 +1095,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     for (int r = 0; r <= m; r++) for (int q = T->prb[r]; q < T->prb[r + 1]; q++) { int j = T->prc[q]; T->vr[fill[j]] = r; T->va[fill[j]++] = T->prv[q]; }
     free(fill);
     T->pid = malloc(sizeof(int) * (n + 1)); T->plen = malloc(sizeof(int) * (m + 1)); T->pkd = calloc(m + 1, 1); T->g1 = calloc(m + 1, 1);
-    T->gq = malloc(sizeof(int) * (nz + no + 1)); T->gst = calloc(m + 1, sizeof(int)); T->gct = malloc(sizeof(int) * (m + 1));
+    T->gq = malloc(sizeof(int) * (nz + no + 1)); T->gst = calloc(m + 1, sizeof(*T->gst)); T->gct = malloc(sizeof(int) * (m + 1));
     T->gall = malloc(sizeof(int) * (m + 1)); T->gl = malloc(sizeof(int) * (m + 1)); T->gmn = malloc(sizeof(double) * (m + 1)); T->gmx = malloc(sizeof(double) * (m + 1));
     for (int j = 0; j < n; j++) T->pid[j] = -1;
     for (int kd = 2; kd >= 1; kd--)
@@ -2222,19 +2222,45 @@ static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, doub
 // of packing structure (no row's lower side, no negative coefficient, every variable a 0-1 integer, no cost above 0)
 // reduced costs fix integers (mt_rcf): the root LP's in the root's bounds whenever the best improves, a node's for its
 // plunge; its root's LP is not cut at the patience, and a root that ends past it counts as a point then.
-// Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 3 exhausted without unit precision,
-// 1 a point found below the given best, 0 none;
+// Returns 2 exhausted (out[0] the best's cost, x the point; +inf: none), 1 a point found below the given best, 0 none;
 // out[1..): nodes, pivots, the root's value (-inf when not solved), counted work, the counted work at the last point,
 // the cuts kept. xlp (when given, 2n): the root LP's point, then its reduced costs.
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
 #define MT_STALL 10
 typedef struct { int64_t work, patience; clock_t end; double seconds; } MtBudget;
+// A missing subtree (including a strong-branch prune) must still be closed on
+// the original rows. The first record gives the capacity and the root link.
+typedef struct { int col, split, next[2]; } MtStep;
+
+// Check the basis prices or a separating row over the unscaled integer box.
+// Prices below 2^58, coefficients below 2^21, bounds below 2^12 and fewer
+// than 2^31 terms leave room for the whole Lagrangian in a signed 128 bits.
+static int mt_price(Mtree *T, int ray) {
+    Mt *L = T->L;
+    int n = T->n;
+    int64_t unit = INT64_C(1) << 32;
+    __int128 v = ray ? 0 : (1 - (__int128)T->best) * unit;
+    __int128 *d = malloc(n * sizeof(*d));
+    if (!d) return 0;
+    for (int j = 0; j < n; j++) d[j] = ray ? 0 : (__int128)L->cost[j] * unit;
+    for (int r = 0; r < T->m; r++) {
+        double a = (ray ? ray * L->rho[r] : L->y[r]) * L->sc[r] * unit;
+        int64_t y = fabs(a) < 0x1p58 ? (int64_t)a : 0;
+        double b = y > 0 ? T->plo[r] : T->pup[r];
+        if (!y || isinf(b)) continue;
+        v += (__int128)b * y;
+        for (int k = T->prb[r]; k < T->prb[r+1]; k++) d[T->prc[k]] -= (__int128)T->prv[k] * y;
+    }
+    for (int j = 0; j < n; j++) v += d[j] * (int64_t)(d[j] > 0 ? L->blo[j] : L->bup[j]);
+    free(d);
+    return v > 0;
+}
 
 static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                   const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                   double delta, int64_t wlim, int64_t wpat, clock_t end, double spat, int rounds, uint64_t seed, double *x, double *xlp,
-                  double *out, int *fix, int *nfix, int flips, const MtBudget *extend) {
+                  double *out, int *fix, int *nfix, int flips, const MtBudget *extend, MtStep *tree) {
     clock_t c0 = clock(), cpt = c0;
     if (end && c0 >= end) { out[0] = best; return 0; }
     int64_t wpt = 0, first_work = 0;   // work at the tree's last point and at the first point saved before branching
@@ -2246,6 +2272,15 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     Mtree *T = mt_new(n, m, rb, rc, rv, rlo, rup, cost, glo, gup, isint, best, x0, delta, wlim, seed), *T0 = T;   // T0: without cuts
     Mt *L = T->L;
     L->bfrt = flips;
+    int check = !x, parent = 0;
+    if (check) {
+        // Replaying a bound needs no new incumbent. Use exact integer activities
+        // and the strict integer cutoff. A quotient rounded to an integer endpoint
+        // can only weaken propagation (floor for an upper bound, ceil for a lower).
+        memcpy(T->prv, rv, rb[m] * sizeof(double));
+        memcpy(T->plo, rlo, m * sizeof(double)); memcpy(T->pup, rup, m * sizeof(double));
+        pe = INFINITY;
+    }
     int ok = mt_load(T, NULL, 0);
     MtRows W = {0};
     W.b = calloc(1, sizeof(int));
@@ -2318,6 +2353,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         int64_t wl = L->wlim;
         clock_t rend = c0 + (clock_t)(spat * CLOCKS_PER_SEC), lend = root && spat > 0 && isinf(pe) && (!end || rend < end) ? rend : end;
         if (root && wpat && isinf(pe) && (!wl || wpat < wl)) L->wlim = wpat;
+        int id = check && tree && (!np || parent) ? tree[parent].next[bside] : 0;
         int st = ok ? mt_lp(T, lend, &z) : 2;
         L->wlim = wl;
         lost |= st == -1;
@@ -2351,6 +2387,10 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         if (st == 0 && bj >= 0 && bdist > 0) { T->pcs[2 * bj + bside] += (z - pz) / bdist; T->pcn[2 * bj + bside]++; }
         int branch = -1, force = -1; double bx = 0;
         double lower = L->loose ? -INFINITY : z - T->margin - L->residual;
+        if (check) {
+            if (st == 2 && ok && !mt_price(T, 1) && !mt_price(T, -1)) break;
+            if (!st) lower = mt_price(T, 0) ? best : -INFINITY;
+        }
         if (st == 0 && lower < T->best - T->delta) {
             double ps[2] = {0, 0}, pn[2] = {0, 0};
             for (int j = 0; j < n; j++) for (int d = 0; d < 2; d++) if (T->pcn[2 * j + d] > 0) { ps[d] += T->pcs[2 * j + d] / T->pcn[2 * j + d]; pn[d]++; }
@@ -2364,21 +2404,32 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                 cj[nc] = j; cx[nc] = v; cs[nc++] = fmax(f * dn, 1e-6) * fmax((1 - f) * upc, 1e-6);
             }
             L->work += 4 * (int64_t)n;
-            if (!L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = clock(); wpt = L->work; if (rdj) mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0); }
+            if (!check && !L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = clock(); wpt = L->work; if (rdj) mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0); }
             if (!L->loose && !isinf(pe)) { double zc = 0; for (int j = 0; j < n; j++) zc += L->c[j] * mt_val(L, j); mt_rcf(T, L->dj, NULL, zc - L->residual, pe, L->blo, L->bup, 1); }
             lost |= !nc && lower < T->best - T->delta;   // the rounded point must close the gap
             int k = -2;
-            if (nc && !L->loose && lower < T->best - T->delta && !isinf(T->best) && !x0) k = mt_rel(T, &S, nc, cj, cx, cs, z, end, &force);
+            // Reuse the split unless it no longer separates the original LP point.
+            if (id) for (int a = 0; a < nc; a++) if (cj[a] == tree[id].col && floor(cx[a]) == tree[id].split) k = a;
+            if (k < 0) id = 0;
+            if (k < 0 && nc && !L->loose && lower < T->best - T->delta && !isinf(T->best) && !x0) k = mt_rel(T, &S, nc, cj, cx, cs, z, end, &force);
+            if (check) { if (!nc) break; force = -1; if (k < 0) k = -2; }
             if (nc && k == -2) { k = 0; for (int a = 1; a < nc; a++) if (cs[a] > cs[k]) k = a; force = -1; }
             if (k >= 0) { branch = cj[k]; bx = cx[k]; }
         }
         if (branch >= 0) {   // the plunge's child now, the other to the heap (unless strong branching found it empty)
             double fl = floor(bx);
+            if (check && !(L->blo[branch] <= fl && fl < L->bup[branch])) break;
             if (fl < INT32_MIN || fl >= INT32_MAX) break;   // path triples cannot represent these branch bounds
-            int up1 = force >= 0 ? force : !isinf(T->best) ? T->inc[branch] > fl + 0.5 : bx - fl >= 0.5;
+            if (tree && !check && T->nodes < tree[0].col) {
+                id = (int)T->nodes;
+                tree[parent].next[bside] = id;
+                tree[id] = (MtStep){branch, (int)fl, {0, 0}};
+            }
+            parent = id;
+            int up1 = force >= 0 ? force : !check && !isinf(T->best) ? T->inc[branch] > fl + 0.5 : bx - fl >= 0.5;
             if (np + 1 > pcap) { pcap = 2 * pcap + 16; path = realloc(path, sizeof(int) * 3 * pcap); }
             if (force < 0) {
-                MtNode o = {lower, np + 1, malloc(sizeof(int) * 3 * (np + 1)), T->nodes};
+                MtNode o = {lower, np + 1, malloc(sizeof(int) * 3 * (np + 1)), tree ? id : T->nodes};
                 if (x0) mt_keep(T, T->nodes);
                 memcpy(o.path, path, sizeof(int) * 3 * np);
                 o.path[3 * np] = branch; o.path[3 * np + 1] = up1; o.path[3 * np + 2] = (int)(up1 ? fl : fl + 1);
@@ -2399,29 +2450,19 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         memcpy(path, o.path, sizeof(int) * 3 * o.np); np = o.np; free(o.path);
         int j = path[3 * (np - 1)], side = path[3 * (np - 1) + 1];
         bj = j; bside = !side; pz = o.bound;
+        if (tree) parent = (int)o.id;
         ok = mt_load(T, path, np);
         if (ok && x0) mt_basis(T, o.id);
         bdist = 0;
     }
     out[0] = T->best; out[1] = (double)T->nodes; out[2] = (double)L->piv; out[3] = rootz; out[4] = (double)L->work; out[5] = (double)wpt; out[6] = ncut;
     if (first < T->best) { out[0] = first; out[5] = (double)first_work; found = 1; done = 0; }
-    else if (!isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
-    // Repricing the winner cannot recover branches pruned by a rounded cutoff.
-    // A root solved without branching only used its own effective box.
-    int exhausted = 2;
-    if (done && delta > 0.5 && isfinite(out[0])) {
-        double magnitude = 0;
-        for (int j = 0; j < n; j++) if (cost[j] != 0) {
-            double bound = T->nodes == 1 ? fmax(fabs(L->lb[j]), fabs(L->ub[j])) : fmax(fabs(lo[j]), fabs(up[j]));
-            magnitude += fabs(cost[j]) * bound;
-        }
-        if (magnitude >= 0x1p53) exhausted = 3;
-    }
+    else if (x && !isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
     free(path); mt_del(T);
     free(glo); free(gup); free(rdj); free(rnb);
     free(cj); free(cx); free(cs); free(S.head); free(S.pos); free(S.st); free(S.xb); free(S.dj); free(S.dse);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
-    return done ? exhausted : found;
+    return done ? 2 : found;
 }
 
 // pfa_mipt's program presolved (mp_presolve), run (mt_run) and its points carried back. With rens no proof follows:
@@ -2430,7 +2471,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
 static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                     const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
                     double delta, int64_t wlim, int64_t wpat, clock_t end, double spat, int rounds, int rens, uint64_t seed,
-                    double *x, double *xlp, double *out, int flips, MtBudget *extend) {
+                    double *x, double *xlp, double *out, int flips, MtBudget *extend, MtStep *tree) {
     clock_t c0 = clock();
     for (int k = 1; k < 7; k++) out[k] = 0;
     out[0] = best; out[3] = -INFINITY;
@@ -2447,7 +2488,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
         if (!P->bad && v < best - 1e-9) { memcpy(x, P->fixv, sizeof(double) * n); out[0] = v; }
     } else if (wl < 1 || (end && clock() >= end)) st = 0;
     else if (m2 == 0) {   // free columns left alone: the program as given, in what the presolve left
-        st = mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wl, wpat, end, spat, rounds, seed, x, xlp, out, NULL, NULL, flips, extend);
+        st = mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wl, wpat, end, spat, rounds, seed, x, xlp, out, NULL, NULL, flips, extend, tree);
         out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;
         mp_free(P);
         return st;
@@ -2456,12 +2497,12 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
         for (int j = 0; j < n2; j++) xl2[j] = NAN;
         if (x0) { x02 = malloc(sizeof(double) * n2); for (int j = 0; j < n; j++) if (P->cmap[j] >= 0) x02[P->cmap[j]] = x0[j]; }
         if (!rens) st = mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, wpat, end, spat,
-                               rounds, seed, x2, xl2, out, NULL, NULL, flips, extend);
+                               rounds, seed, x2, xl2, out, NULL, NULL, flips, extend, tree);
         else {
             int *fix = malloc(sizeof(int) * 2 * n2), nf = 0;
             // Keep the fixing LP's point in x (n2 <= n), separate from the children's cutoff and guide.
             mt_run(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, P->lo, P->up, P->isint, b2, x02, delta, wl, 0, end, 0, rounds, seed,
-                   x, xl2, out, fix, &nf, flips, NULL);
+                   x, xl2, out, fix, &nf, flips, NULL, NULL);
             double saved = out[0], when = out[5];
             out[0] = b2; out[5] = 0; st = 0;
             double *bl = malloc(sizeof(double) * n2), *bu = malloc(sizeof(double) * n2), o[7];
@@ -2476,7 +2517,7 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
                 if (spat > 0 && 2 * el >= spat) break;
                 int s3 = mp_solve(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl - used,
                                   wpat ? (wpat > 2 * used ? wpat - 2 * used : 1) : 0, end,
-                                  spat > 0 ? spat - 2 * el : 0, rounds, 0, seed, x2, NULL, o, flips, NULL);
+                                  spat > 0 ? spat - 2 * el : 0, rounds, 0, seed, x2, NULL, o, flips, NULL, NULL);
                 out[1] += o[1]; out[2] += o[2]; out[4] += o[4];
                 if (o[0] < out[0]) { out[0] = o[0]; out[5] = (double)used + o[5]; st = 1; memcpy(x02 ? x02 : (x02 = malloc(sizeof(double) * n2)), x2, sizeof(double) * n2); }
                 if (s3 < 2 || k == 0) break;
@@ -2493,9 +2534,11 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
             out[0] = v;
         } else out[0] = best;
         if (xlp && !isnan(xl2[0])) { mp_post(P, n, xl2, xlp); for (int j = 0; j < n; j++) xlp[n + j] = P->cmap[j] >= 0 ? xl2[n2 + P->cmap[j]] : INFINITY; }
+        if (tree && st == 2) {
+            for (int j = 0; j < n; j++) if (P->cmap[j] >= 0) x2[P->cmap[j]] = j;
+            for (int k = 1; k < tree[0].col && k <= out[1]; k++) tree[k].col = (int)x2[tree[k].col];
+        }
         free(x02); free(x2); free(xl2);
-        // A remaining wide row can lose a unit in the double LP, even at an integral point.
-        if (P->wide && st >= 2) st = isfinite(out[0]) ? 3 : 0;
     }
     out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;
     mp_free(P);
@@ -2509,11 +2552,14 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
 int pfa_mipt(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
              const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
              double delta, int64_t wlim, int64_t wpat, double deadline, double spat, int rounds, int rens, uint64_t seed, double *x, double *xlp, double *out,
-             int flips, const double *extend) {
+             int flips, const double *extend, MtStep *tree) {
     if (wlim < 1) abort();   // a work limit is a positive count (the caller skips a search left less than a unit)
     clock_t end = deadline > 0 ? (clock_t)ceil(deadline * CLOCKS_PER_SEC) : 0;
+    if (delta == 1)
+        return mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, NULL, 1, wlim, 0, end,
+                      0, 0, seed, NULL, NULL, out, NULL, NULL, flips, NULL, tree);
     MtBudget limits;
     if (extend) limits = (MtBudget){(int64_t)extend[0], (int64_t)extend[1], (clock_t)ceil(extend[2] * CLOCKS_PER_SEC), extend[3]};
     return mp_solve(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, end, spat, rounds, rens, seed, x, xlp, out, flips,
-                    extend ? &limits : NULL);
+                    extend ? &limits : NULL, tree);
 }

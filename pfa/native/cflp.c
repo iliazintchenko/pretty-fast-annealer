@@ -621,8 +621,8 @@ static double lg_solve(Lg *L, int iters, double ub) {
 }
 double pfa_cflg_solve(void *h, int iters, double ub) { Lg *L = h; LG_OPEN(L); double b = lg_solve(L, iters, ub); LG_CLOSE(L); return b; }
 long pfa_cflg_work(void *h) { return ((Lg *)h)->work; }
-// y-bar and v_i at the best prices (out: 2n)
-void pfa_cflg_read(void *h, double *out) { Lg *L = h; int n = L->n; memcpy(out, L->yb, sizeof(double) * n); memcpy(out + n, L->vb, sizeof(double) * n); }
+// v_i at the best prices and the prices themselves (out: n + m)
+void pfa_cflg_read(void *h, double *out) { Lg *L = h; memcpy(out, L->vb, sizeof(double) * L->n); memcpy(out + L->n, L->ub, sizeof(double) * L->m); }
 // A dive from the current prices: each round, `iters` volume steps, then the free facilities with y-bar >= hi fixed
 // open, those <= lo closed while the capacity not closed covers the demand; when none is, one drawn among the `top`
 // free ones of largest y-bar opened. Until every facility is fixed or the open capacity covers the demand and every

@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib, _native
+from .certificates import checked as _checked
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _LOOP_SLOTS, _Move
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
@@ -214,6 +215,37 @@ OSP_LCG_FLOOR = 1 / 16     # within [OSP_LCG_FLOOR, 1 - OSP_LCG_FLOOR]
 OSP_LCG_LEAD = 1.0         # the run's first this many nominal seconds give it its share first, descending while it finds
 
 
+def _openshop_proven(p, mk, start):
+    """Check the resource orders and rule out a shorter schedule."""
+    from .loop import _cpu_end
+    s, p = start.reshape(p.shape), p.astype(np.int64)
+    if s.min() < 0 or (s + p).max() != mk:
+        return False
+    for a, d in ((s, p), (s.T, p.T)):
+        i, j = np.arange(len(a))[:, None], np.lexsort((d, a))
+        if ((a+d)[i, j[:, :-1]] > a[i, j[:, 1:]]).any():
+            return False
+    if mk == max(p.sum(0).max(), p.sum(1).max()):
+        return True
+    # Before the first possible finish, either that operation can start or
+    # a conflicting one starts. Neither can have an unscheduled predecessor.
+    end, left = _cpu_end(), 50_000
+
+    def shorter(todo, ready):
+        nonlocal left
+        left -= len(todo)
+        if not todo or left < 0 or (end and time.process_time() >= end):
+            return True
+        finish = [(max(ready[i], ready[j]) + t, i, j, t) for i, j, t in todo]
+        if max(finish)[0] >= mk:
+            return False
+        at, a, b, _ = min(finish)
+        return any(shorter(todo - {(i, j, t)}, {**ready, i: f, j: f})
+                   for f, i, j, t in finish if f-t < at and (a == i or b == j))
+
+    return not shorter({(i, j+len(p), int(t)) for (i, j), t in np.ndenumerate(p) if t}, dict.fromkeys(range(sum(p.shape)), 0))
+
+
 @_clocked
 def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
     """
@@ -240,13 +272,13 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     search ends. The run ends (a slice cut there) at target, the lower bound (the largest job or machine total) or
     that proof, after num_steps restarts over all lanes, or (cpu_limit > 0) after that many seconds of process CPU.
     Returns (makespan, start): start[j, k] the start of job j on machine k. books, a dict when given, gets "restarts",
-    "iterations", "steps", "lanes", "proven".
+    "iterations", "steps", "lanes", "proven" (the decision search's claim verified exactly).
     """
     t0 = _entry_t0()
     p = np.asarray(p)
     if p.ndim != 2 or p.shape[0] < 2 or p.shape[1] < 2:
         raise ValueError("p must be n x m with at least two jobs and two machines")
-    if (p < 0).any() or (p != np.round(p)).any() or p.astype(np.int64).sum() >= 2**30:
+    if (p < 0).any() or (p != np.round(p)).any() or p.max() >= 2**30 or p.size >= 2**31 or p.astype(np.int64).sum() >= 2**30:
         raise ValueError("times must be non-negative integers, their sum below 2^30")
     _check_budget(num_steps, seed, cpu_limit)
     n, m = p.shape
@@ -349,7 +381,8 @@ def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0,
     mk = _lib.pfa_openshop_schedule(n, m, pp, state, start)
     assert mk == c, "the incumbent's makespan is not its state's"
     if books is not None:
-        books.update(restarts=int(tot[0]), iterations=int(tot[1]), steps=int(tot[2]), lanes=len(rls), proven=proven[0])
+        books.update(restarts=int(tot[0]), iterations=int(tot[1]), steps=int(tot[2]), lanes=len(rls),
+                     proven=proven[0] and p.dtype.kind in "biuf" and _checked(_openshop_proven, p, mk, start))
     return mk, start.reshape(n, m)
 
 
@@ -1078,10 +1111,10 @@ def _rcmax_lp(P, lo, hi, seed, load, best, end=0.0):
     load (the LP's integral part by complementary slackness, made to fit); the prices perturbed after the first; each
     assignment given to load (a walk's descent). Then a pair whose reduced cost lifts the dual above the best less one
     is left out. The process CPU passing end (> 0) ends the volume steps, the bisection (a T cut short stays open)
-    and the dives after the first. Returns (lo, the pairs left out, n x m)."""
+    and the dives after the first. Returns (lo, the pairs left out, prices supporting lo)."""
     n, m = P.shape
     Pf = P.astype(np.float64)
-    lam = np.full(m, 1.0 / m)
+    prices = lam = np.full(m, 1.0 / m)
     at = None
     late = lambda: end and time.process_time() >= end
     while lo < hi and not late():
@@ -1091,7 +1124,7 @@ def _rcmax_lp(P, lo, hi, seed, load, best, end=0.0):
             lo = T + 1; continue
         v, lam, xb = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam, RCMAX_LP_ITERS, T + 1.0, end)
         if v > T + 1e-7 * T:
-            lo = T + 1
+            lo, prices = T + 1, lam
         elif late():
             break
         else:
@@ -1117,14 +1150,25 @@ def _rcmax_lp(P, lo, hi, seed, load, best, end=0.0):
         load(a)
     ub = best()
     if lo >= ub:
-        return lo, np.zeros((n, m), dtype=bool)
+        return lo, np.zeros((n, m), dtype=bool), prices
     A = P <= ub - 1
     v, lam, _ = _rcmax_vol(np.where(A, Pf, np.inf), np.zeros(m), lam0, RCMAX_LP_ITERS, float(ub), end)
     if v > ub - 1 + 1e-7 * ub:   # the best is optimal
-        return ub, np.zeros((n, m), dtype=bool)
+        return ub, np.zeros((n, m), dtype=bool), lam
     V = np.where(A, Pf * lam, np.inf)
     out = ~A | (v + V - V.min(axis=1, keepdims=True) > ub - 1 + 1e-7 * ub)
-    return lo, out
+    return lo, out, prices
+
+
+def _rcmax_proven(P, bound, prices):
+    """The cheapest weighted loads must fit the weighted capacities at T."""
+    T = int(bound) - 1
+    if not isinstance(bound, (int, np.integer)) or prices.shape != (P.shape[1],) or not np.isfinite(prices).all():
+        return False
+    # Arbitrary integer multipliers work. The sum of job maxima is below 2^31.
+    w = np.rint(np.maximum(prices, 0) / max(1., prices.max()) * 2**30).astype(np.int64)
+    v = np.where(P <= T, P.astype(np.int64) * w, 2**62).min(axis=1)
+    return bool((v == 2**62).any() or int(v.sum()) > T * int(w.sum()))
 
 
 @_clocked
@@ -1215,7 +1259,8 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     machines over the target raises their weights (all back to 1 at each new best), and a pair split that gained nothing
     is not tried again on the same jobs, weights and target. The run ends when the best reaches the bound. With
     cpu_limit the LP stops at RCMAX_LP_CPU of it.
-    num_steps, seed, cpu_limit, target and books as in pmsetup(). Returns (makespan, jobs): jobs[i] machine i's jobs.
+    num_steps, seed, cpu_limit, target and books as in pmsetup(). books also gets "bound", the verified lower
+    bound or None. Returns (makespan, jobs): jobs[i] machine i's jobs.
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
     P = np.asarray(p)
@@ -1241,9 +1286,9 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
     try:
         hr = _lib.pfa_pms_flat(n, m, pf, int(seed), PMS_D, PMS_TP, 0)
         ub = int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32)))
-        bound, out = _rcmax_lp(P, bound, ub, seed, lambda a: _lib.pfa_pms_load(hr, seq_of(a)),
-                               lambda: int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32))),
-                               t0 + RCMAX_LP_CPU * cpu_limit if cpu_limit > 0 else 0.0)
+        bound, out, prices = _rcmax_lp(P, bound, ub, seed, lambda a: _lib.pfa_pms_load(hr, seq_of(a)),
+                                       lambda: int(_lib.pfa_pms_best(hr, np.empty(L, dtype=np.int32))),
+                                       t0 + RCMAX_LP_CPU * cpu_limit if cpu_limit > 0 else 0.0)
         x0 = np.empty(L, dtype=np.int32); ub = int(_lib.pfa_pms_best(hr, x0))
     finally:
         _lib.pfa_perm_deadline(0.0)
@@ -1260,7 +1305,8 @@ def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
          target=max(bound, -1 if target is None else int(target)), books=books)
     mk, machines = c.result
     if books is not None:
-        books.update(bound=bound, lp=dict(start=ub, out=int(out.sum())))
+        books.update(bound=bound if _checked(_rcmax_proven, P, bound, prices) else None,
+                     lp=dict(start=ub, out=int(out.sum())))
     return mk, machines
 
 

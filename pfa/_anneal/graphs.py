@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .certificates import checked as _checked
 from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
@@ -1655,6 +1656,28 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
     from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
     u0, v0, kept = _simple_edges(E, W)
 
+    def proves(cost, chosen, vs, ids=kept):
+        # Replay the integer cut dual on the original graph. Below 2^18
+        # vertices and edges all lengths and prizes sum below the arc sentinel.
+        lo = max(r[1] for r in da)
+        if n + len(ids) >= 2**18 or not lo <= cost <= min(r[2] for r in da):
+            return False
+        if vs[0] < 0 or vs[-1] >= n or (len(chosen) and not np.array_equal(np.unique(E[chosen]), vs)):
+            return False
+        if cost != int(W[chosen].sum()) + total - int(P[vs].sum()):
+            return False
+        u, v = u0[ids].astype(np.int32), v0[ids].astype(np.int32)
+        vk, ek = np.empty(n, np.uint8), np.empty(len(ids), np.uint8)
+        return _lib.pfa_steiner_da_roots(n, len(ids), u, v, W[ids].astype(np.int64), P, cost, 2_000_000,
+                                          vk, ek, 0, None, None, None) >= lo
+
+    def result(cost, chosen, vs):
+        if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
+            raise RuntimeError("the best edge set is not a tree")
+        if books is not None and da and not _checked(proves, cost, chosen, vs):
+            books["da"] = [(r[0], None, None, *r[3:]) for r in da]
+        return cost, chosen, vs.astype(np.int64)
+
     def presolve(kept, Pw):
         return _steiner_kernel(n, u0, v0, W, kept, Pw, _steiner_presolve_end(cpu_limit, t0))
 
@@ -1718,8 +1741,7 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
     if len(da) and da[-1][1] >= da[-1][2]:   # proved on the reduced graph: the run ends with the walk's tree
         if books is not None:
             books.update(presolve=(nn, mm), spent=spent, log=[], lanes=None, walks=[], da=da)
-        cost, chosen, vs = min(probe, single, key=lambda q: q[0])
-        return cost, chosen, vs.astype(np.int64)
+        return result(*min(probe, single, key=lambda q: q[0]))
     if len(da) and da[0][5:] == (da[0][3], da[0][4]):   # nothing taken out: the walk neither counted nor kept
         probe, spent = None, 0
     weak = len(da) and da[0][0] and da[0][5:] == (da[0][3], da[0][4])   # and a vertex fixed: the bound weak
@@ -1783,8 +1805,6 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
     cost, chosen, vs = tree(kept, vmap, coff, cids, aoff, aids, out, np.flatnonzero(mask))
     if cost > int(round(e)) + offset:
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")
-    if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
-        raise RuntimeError("the best edge set is not a tree")
     if books is not None:
         books.update(presolve=(nn, mm), spent=info["spent"], log=info["log"], lanes=info.get("lanes"), walks=walks,
                      **({"da": da} if da else {}), **({"union": info["union"]} if "union" in info else {}),
@@ -1793,7 +1813,7 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
     for alt in (probe, single):   # the walk that bounded the dual ascent, one vertex or a joined part alone
         if alt is not None and alt[0] < cost:
             cost, chosen, vs = alt
-    return cost, chosen, vs.astype(np.int64)
+    return result(cost, chosen, vs)
 
 
 MCS_UNIT = 3e9          # counted work (cells of the conflict table read or changed) in the loop's nominal second

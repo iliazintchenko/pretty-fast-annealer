@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .certificates import certify as _certify
 from .drive import _Move
 from .graphs import CLIQUE_DENSE, cover
 from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _tree_move
@@ -67,18 +68,26 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     plus reduced cost exceeds b - 1 banned; a tree searched whole ends the run (the best is optimal).
     Returns (cost, x), x one 0/1 per column, checked to partition the rows; (-1, None) if no partition was found.
     books gets "setpart" (rows, columns, columns kept), "lp" (bound, pivots, cuts, columns kept), "dive" (the best
-    dive's cost), "spent", "log", "lanes", "proven" (True when the root LP proves infeasibility or the tree was
-    searched whole: the best optimal, or no partition exists; the run then ends early).
+    dive's cost), "spent", "log", "lanes", "proven" (optimality or infeasibility verified on the original columns).
+    The LP bound on an integer partition is None if the verifier cannot establish it.
     """
+    rows = [r if isinstance(r, (list, tuple, range, np.ndarray)) else list(r) for r in rows]
+    dual = {"direct": True}
+    cost, x = _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, dual)
+    if books is not None:
+        c = costs if costs is not None else np.ones(books["setpart"][1], np.int64)
+        _certify_program(c, rows, (cost if x is not None else None, x, None), books, None, None, None, dual)
+    return cost, x
+
+
+def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, dual):
     t0 = _entry_t0()
-    end = t0 + cpu_limit if cpu_limit else 0.0
-    expired = _end(cpu_limit, t0)
-    from itertools import chain
-    rows = [list(r) for r in rows]
     ln = np.fromiter(map(len, rows), dtype=np.int64, count=len(rows))
     if not rows or (ln == 0).any():
         raise ValueError("every row needs at least one column")
-    cj = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=int(ln.sum()))
+    cj = np.concatenate(rows)
+    exact = cj.dtype.kind in "iu" and (costs is None or np.asarray(costs).dtype.kind in "iu")
+    cj = np.asarray(cj, dtype=np.int64)
     if cj.min() < 0:
         raise ValueError("column ids start at 0")
     n = int(cj.max()) + 1 if columns is None else int(columns)
@@ -88,6 +97,10 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     if c.shape != (n,) or (c < 0).any():
         raise ValueError("costs must give one non-negative int per column")
     _check_budget(num_steps, seed, cpu_limit)
+    # Leave time to lift the point, check it and release the column arrays.
+    cpu_limit -= min(0.1 * cpu_limit, 0.01 + 2e-7 * n)
+    end = t0 + cpu_limit if cpu_limit else 0.0
+    expired = _end(cpu_limit, t0)
     m = len(rows)
     del rows
     ri = np.repeat(np.arange(m, dtype=np.int64), ln)
@@ -97,7 +110,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
     pc, pr = divmod(pairs, m)
     cnt = np.bincount(pc, minlength=n)
     used = np.flatnonzero(cnt)
-    sig = {}   # columns with the same rows folded to the cheapest
+    sig = {}   # exact dominance: equal row lists permit exchange for the first (cheapest) column
     starts = np.concatenate([[0], np.cumsum(cnt)])
     for j in used[np.argsort(c[used], kind="stable")]:
         sig.setdefault(pr[starts[j]:starts[j + 1]].tobytes(), j)
@@ -130,6 +143,24 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
     goal, dive, lpv, hl, rc = None, None, None, None, None
     K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol   # the LP reads its arrays in place
+    priced = {}
+
+    def certify(path, bans):
+        # Only two complementary branches can lift a parent's bound, even during strong branching.
+        if books is None or not exact or dual.get("scaled") or expired():
+            return
+        b = _lib.pfa_splp_check(hl, kc0, len(bans), bans, end)
+        v = np.inf if b < 0 else b
+        while v > priced.get(path, -1):
+            priced[path] = v
+            if not path:
+                dual["partition"] = v
+                break
+            drop, fix = path[-1]
+            other = ((), drop[0]) if drop else ((fix,), -1)
+            path = path[:-1]
+            v = min(v, priced.get(path + (other,), -1))
+
     keep = np.ones(kn, dtype=bool)
     stop = t0 + SETPART_LP_CPU * cpu_limit if end else 0.0
     if m <= SETPART_LP_ROWS and (not stop or time.process_time() < stop):
@@ -139,6 +170,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         rc = np.empty(kn)
         lb = _lib.pfa_splp_root(hl, kc, stop, out, rc)
         lpv = (float(lb), int(out[0]), int(out[1]))
+        if lb > -np.inf:
+            certify((), np.empty(0, np.int32))
         if lb == np.inf:   # the LP, possibly strengthened by clique cuts, proves no partition exists
             _lib.pfa_splp_close(hl)
             if books is not None:
@@ -174,6 +207,8 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
             x = np.zeros(len(K0))
             v = _lib.pfa_splp_node(hl, kc0, len(fx), fx, len(bn), np.ascontiguousarray(bn, dtype=np.int32), end,
                                    max(lpv[1], m), ids.setdefault(path, len(ids)), ids[path[:-1]] if path else -1, x)
+            if v > -np.inf:
+                certify(path, ban[0])
             nz = np.flatnonzero(x > 1e-6)
             return v, nz, x[nz]
 
@@ -544,18 +579,58 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     per iteration tabu searches over swaps in the hyperplane of one more item with the densest selected items fixed,
     and a perturbation of the least dense; each lane its own such search.
     Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
-    integer; bound the Lagrangian bound rounded up, or None. Cost and x are None when no feasible point was found.
+    integer; bound a lower bound, or None. Cost and x are None when no feasible point was found.
+    Bounds and proofs require exact verification on the original input, including terms dropped for search.
+    If a proof cannot be checked within the verification budget, the point and cost are still returned.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
     "lanes" (searches opened), and "late_setup" True when setup leaves no time for the search. The best point
     already available is returned. "steps", "over" and "dives" are the best lane's.
     """
+    if iter(rows) is rows:
+        rows = list(rows)
+    dual = {}
+    result = _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, continuous, Q, dual)
+    return _certify_program(c, rows, result, books, bounds, continuous, Q, dual)
+
+
+def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
+    """The outermost call owns the original model. Its claims include the
+    proof flags and bounds copied into books by specialized searches."""
+    cost, x, bound = result
+    b = books if books is not None else {}
+    lp = b.get("lp")
+    if lp and x is not None and lp[0] > cost:
+        b["lp"] = lp = (None, *lp[1:])
+    claims = [v for v in (bound, b.get("bound_raw"), lp[0] if lp else None) if v is not None and v != -np.inf]
+    # Fractional DFS exhaustion promises only the reported improvement threshold.
+    tree = b.get("tree", (False,))[0] and (bound is None or isinstance(cost, int))
+    if tree or b.get("proven") or any(b.get(k, {}).get("exhausted") for k in ("lptree", "lproot")):
+        claims.append(cost if x is not None else np.inf)
+    if not claims:
+        return result
+    if Q is None and (x is not None or bound is None) and _certify(c, rows, cost, x, claims, bounds, continuous, dual):
+        return result
+    if "bound_raw" in b:
+        b["bound_raw"] = -np.inf
+    if "tree" in b:
+        b["tree"] = False, b["tree"][1]
+    for key in ("lproot", "lptree"):
+        if key in b:
+            b[key]["exhausted"] = False
+    if "proven" in b:
+        b["proven"] = False
+    if lp:
+        b["lp"] = (None, *lp[1:])
+    return cost, x, None
+
+
+def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, continuous, Q, dual):
     _check_budget(num_steps, seed, cpu_limit)
     t0, end = _entry_t0(), _cpu_end()
     expired = _end(cpu_limit, t0)
-    if iter(rows) is rows:
-        rows = list(rows)
     problem = _Binary(c, rows, bounds, continuous, Q)
+    dual["model"] = problem
 
     def late_setup():
         if books is not None:
@@ -577,8 +652,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if len(c2):
             if target is not None:
                 target = int(target) - off if isinstance(off, int) else int(np.ceil(target - off - 1e-9))
-            _, x, bound = binary_program(c2, rows2, num_steps=num_steps, seed=seed, target=target,
-                                         books=books, bounds=bounds2, cpu_limit=cpu_limit, continuous=cont2)
+            _, x, bound = _solve_program(c2, rows2, num_steps, seed, target, books, bounds2, cpu_limit, cont2, None, {})
             if x is None:
                 return None, None, None
         else:   # all variables defined, the residual problem has exactly one point
@@ -629,7 +703,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if expired():
             return late_setup()
         scaled = np.rint(problem.cost * scale).astype(np.int64)
-        _, x = setpartition(parts, scaled, columns=problem.n, num_steps=int(num_steps), seed=seed, cpu_limit=cpu_limit, books=b)
+        # Division by the decimal scale is exact only if its odd part cancels.
+        dual["scaled"] = scale != 1 and np.any(scaled % (scale // (scale & -scale)))
+        dual["scale"] = scale
+        _, x = _solve_partition(parts, scaled, problem.n, int(num_steps), seed, cpu_limit, b if books is not None else None, dual)
         if books is not None:
             books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
         if x is None:
@@ -677,6 +754,8 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     tree = None
     if BINARY_TREE and problem.binary and problem.Q is None and problem.n <= BINARY_TREE:
         done, tree, work = problem.tree(int(BINARY_TREE_SHARE * num_steps), t0 + BINARY_TREE_SHARE * cpu_limit if cpu_limit > 0 else 0.0)
+        if done:
+            dual["tree"] = problem.tree_bound
         if books is not None:
             books.update(tree=(done, work))
         if done or (tree is not None and target is not None and tree[0] <= int(target)):
@@ -687,10 +766,6 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                 return None, None, None
             return (*tree, None if not done else tree[0] if isinstance(tree[0], int) else tree[0] - BINARY_TREE_DELTA)
         num_steps = max(1, num_steps - work)
-
-    def lp_result(cost, x, info, *_):
-        # Exhaustion only certifies an integer cost if the cutoffs retained unit precision.
-        return cost, x, cost if isinstance(cost, int) and not info.get("wide") else None
 
     share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
         and not problem.scope and problem.Q is None and problem.m > 0 and not expired() else 0.0
@@ -712,7 +787,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if pr[2]["exhausted"]:
             if books is not None:
                 books.update(path="lptree", work=int(pr[3]))
-            return lp_result(*pr)
+            return pr[0], pr[1], pr[0] if isinstance(pr[0], int) else None
         num_steps = max(1, int(num_steps - pr[3] / BINARY_LPTREE_UNIT))
         share = share if pr[4] is not None else 0.0
     lp = None
@@ -732,7 +807,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if lp[2]["exhausted"]:
             if books is not None:
                 books.update(path="lptree", work=int(lp[3]))
-            return lp_result(*lp)
+            return lp[0], lp[1], lp[0] if isinstance(lp[0], int) else None
         if lp[4] is not None and int(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT) >= 1 and not expired():
             now = time.process_time() if end else 0.0
             left = end - now
@@ -762,7 +837,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         bound = None
     else:
         cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
-                                           (1 - rins) * cpu_limit, probe)
+                                           (1 - rins) * cpu_limit, probe, dual)
     if books is not None:
         books.update(info, path="assignment" if problem.scope else "clauses" if pb is not None else "general")
     if lp is not None and lp[0] is not None and (cost is None or lp[0] < cost):
@@ -1368,6 +1443,9 @@ class _Binary:
         best, work, x = ctypes.c_double(), ctypes.c_uint64(), np.full(self.n, -1.0)
         done = _lib.pfa_tree01(self.n, self.m, rb, np.ascontiguousarray(rc[o], dtype=np.int32), np.ascontiguousarray(rv[o]), lo, hi,
                                self.cost, 1.0 if whole else BINARY_TREE_DELTA, max(1, budget), cpu_end, ctypes.byref(best), x, ctypes.byref(work)) == 2
+        # On an integer model tz_crosses checks every pruned branch by exact
+        # activity, including the incumbent cutoff. Preserve its actual value.
+        self.tree_bound = (np.inf if x[0] < 0 else self.integer_cost(x)) if done and whole else -np.inf
         if x[0] < 0:   # even a valid integer objective may overflow double
             return done, None, work.value
         x = np.rint(x).astype(np.int64)
@@ -1453,7 +1531,7 @@ class _Binary:
         bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
         implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
-        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted", "wide" if unit precision is unsafe, "nodes", "pivots",
+        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted", "nodes", "pivots",
         "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
         rb, rc, rv, rlo, rup = self.merged()
         whole = self.integer_objective
@@ -1466,13 +1544,15 @@ class _Binary:
         if extend is not None:
             w, p, t, s = extend
             extend = np.array([min(w, 2**62), min(p, 2**62), t, s], dtype=np.float64)
+        self.trace = None
+        if whole and not self.cont.any() and not rens and start is None:
+            self.trace = np.zeros((min(262144, 2 + int(work) // self.n), 4), np.int32)
+            self.trace[0, 0] = len(self.trace)
         st = _lib.pfa_mipt(self.n, len(rb) - 1, rb, rc, rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
                            end, spat, int(cuts), int(rens), seed, x, xlp, out, int(BINARY_FLIPS > 0 and self.binary and not self.packing),
-                           None if extend is None else extend.ctypes.data)
+                           None if extend is None else extend.ctypes.data, None if self.trace is None else self.trace.ctypes.data)
         books = dict(exhausted=st >= 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
-        if st == 3:
-            books["wide"] = True
         xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
             return None, None, books, out[4], xlp, dlp
@@ -1481,7 +1561,7 @@ class _Binary:
         cost = self.integer_cost(x) if whole else float(self.cost @ x)
         return cost, (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
 
-    def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None):
+    def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None, dual=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
         soft > 0: also ends past soft seconds of CPU once a point is known; probe (value, work, second): also ends past
         that counted work (or CPU second, from t0) while no point is below value (books "probed")"""
@@ -1489,6 +1569,9 @@ class _Binary:
         t0 = time.process_time() if t0 is None else t0
         quad = self.quad
         if cpu_limit > 0:
+            if self.scope and dual is not None:
+                # Reserve time for lifting the dual and repricing the knapsacks.
+                cpu_limit -= min(0.08 * cpu_limit, 0.02 + self.n * (5e-7 + 8e-10 * self.rhs.max()))
             if self.Q is not None:
                 # Reserve the original CSR product for verification and the release of both matrices.
                 cpu_limit -= 1.5e-9 * self.Q.nnz + 3e-10 * len(quad[3])
@@ -1562,6 +1645,8 @@ class _Binary:
             h = hs[j]
             best = _lib.pfa_mip01_best(h, x.ctypes.data)
             raw = _lib.pfa_mip01_bound(h)
+            if self.scope and dual is not None and np.isfinite(raw):
+                dual["assignment"] = _lib.pfa_mip01_prices(h, _cpu_end())
             _lib.pfa_mip01_info(h, out.ctypes.data)
         finally:
             for g in hs:

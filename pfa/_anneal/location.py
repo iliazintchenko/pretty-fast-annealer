@@ -7,6 +7,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .certificates import checked as _checked, exact as _exact_number
 from .drive import _Move, _cap_count, _cap_fits, _decision_search
 from .loop import _Elite, _check_budget, _clock, _clocked, _entry_t0, _walk_books
 from .run import _Assign, _planned, _run
@@ -363,6 +364,12 @@ class _Locate:
 PCEN_UNIT = 10   # the loop's nominal second: PCEN_UNIT x n x m counted work
 
 
+def _exact_distances(original, a):
+    """Check that ranking kept every original distance, including mixed-type inputs."""
+    return original is a or all(_exact_number(x) == _exact_number(y)
+                                for x, y in zip(np.asarray(original, object).flat, a.flat, strict=True))
+
+
 @_clocked
 def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
             target: float | None = None, books: dict | None = None):
@@ -442,7 +449,8 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     if radius != found:
         raise RuntimeError(f"the best set's radius is {radius}, the search's {found}")
     if books is not None:
-        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=int(e) == lb)
+        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=int(e) == lb and
+                     np.count_nonzero(x) == p and radius == c.min(axis=0).max() and _checked(_exact_distances, costs, c))
     return radius.item(), x
 
 
@@ -584,7 +592,7 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         raise RuntimeError(f"the best set's least distance is {found}, the search's rank {r}")
     if books is not None:
         books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"),
-                     walks=walks, optimal=r >= ub)
+                     walks=walks, optimal=r >= ub and found == top and _checked(_exact_distances, dist, d))
     x = np.zeros(n, dtype=np.int64); x[S] = 1
     return found.item(), x
 
@@ -714,7 +722,7 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
     (single source: the transportation's flows, each customer at its largest, descended) and the best kept. A facility
     whose opening raises the bound above the best (less one when single source) is dropped unless the best opens it.
     stop (process CPU, or None) ends the volume steps and the dives. tight: _cflp_dive's flag.
-    Returns (bound, (cost, best state over all facilities), the facilities kept)."""
+    Returns (bound, (cost, best state over all facilities), the facilities kept, dual prices)."""
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
@@ -738,7 +746,7 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
                 best = (e, y)
         if CFLP_DIVES == 1 and np.isfinite(best[0]):
             lb = _lib.pfa_cflg_solve(hl, CFLP_LP_ITERS, best[0])
-        r = np.empty(3 * n); _lib.pfa_cflg_read(hl, r); v = r[n:2 * n].copy()
+        r = np.empty(n + m); _lib.pfa_cflg_read(hl, r); v = r[:n]
     finally:
         _lib.pfa_cflg_free(hl); _lib.pfa_cflms_free(hm)
         if hc is not None:
@@ -747,7 +755,37 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None):
     if best[1] is not None and np.isfinite(lb):
         used = np.zeros(n, dtype=bool); used[best[1] if ss else best[1] != 0] = True
         keep = np.flatnonzero(used | (lb + np.maximum(v, 0) <= best[0] - (1 if ss else 0) + 1e-9 * abs(best[0])))
-    return lb, best, keep
+    return lb, best, keep, r[n:]
+
+
+def _cflp_proof(f, s, d, c, prices, bound, cost, x, flows=None):
+    """Verify the price of every facility's fractional knapsack."""
+    from fractions import Fraction
+    from .loop import _cpu_end
+    # The integer load and cost sums fit in int64 with inputs below 2^40.
+    if len(f) + len(d) >= 2**23 or bound > cost:
+        return False
+    if flows is not None:
+        if ((x != 0) & (x != 1)).any() or (flows < 0).any() or (flows > d).any():
+            return False
+        flow = sum(Fraction(int(flows[i, j]) * int(c[i, j]), int(d[j])) for i, j in zip(*np.nonzero(flows)))
+        if int(f[x == 1].sum()) + flow != _exact_number(cost):
+            return False
+    d = d.tolist()
+    u = list(map(_exact_number, prices))
+    dual, end = sum(u), _cpu_end()
+    for i, row in enumerate(c):
+        if end and time.process_time() >= end:
+            return False
+        v, space = int(f[i]), int(s[i])
+        items = ((Fraction(a - b, q), q) for a, b, q in zip(row.tolist(), u, d, strict=True) if a < b)
+        for ratio, q in sorted(items):
+            v += ratio * min(space, q)
+            space -= q
+            if space <= 0:
+                break
+        dual += min(0, v)
+    return _exact_number(bound) <= (math.ceil(dual) if flows is None else dual)
 
 
 class _NoAssignment(RuntimeError):
@@ -801,7 +839,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     Returns, single source, (cost, assign): assign[j] customer j's facility; multi-source, (cost, open, flows): flows an
     n x m array of units of demand, cost a float (a unit's cost is fractional). Both are checked: loads within the
     capacities, every demand met, the cost recomputed. books, a dict when given, gets "spent", "log", "lanes" and "lp"
-    (the bound, the start's cost, the facilities kept).
+    (the verified bound or None, the start's cost, the facilities kept).
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
     f, s, d, c = (np.asarray(v) for v in (open_costs, capacities, demands, costs))
@@ -821,7 +859,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     ss = bool(single_source)
     deadline = t0 + cpu_limit if cpu_limit > 0 else 0.0
     tight = [False]   # set when a dive's rounded state reaches no feasible state and _cflp_dive's repair makes it
-    lb, start, keep = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None, tight)
+    lb, start, keep, prices = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None, tight)
     f, s, c = (np.ascontiguousarray(v[keep]) for v in (f, s, c))
     goal = (math.ceil(lb - 1e-9 * abs(lb)) if ss else lb + 1e-9 * abs(lb)) if np.isfinite(lb) else None
     if goal is not None:
@@ -1028,26 +1066,31 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         raise _NoAssignment("no feasible state found within the budget")
     e = c_.result
     flows, cost = got.get("flows"), got.get("cost")
-    out = dict(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, start[0], n))
-    if books is not None:
-        books.update(out)
     f, s, c, n = f0, s0, c0, n0
     if ss:
-        a = keep[x.astype(np.int64)]; load = np.bincount(a, weights=d, minlength=n)
+        a = keep[x.astype(np.int64)]
+        load = np.zeros(n, np.int64)
+        np.add.at(load, a, d)
         if (load > s).any():
             raise RuntimeError("a load exceeds its capacity")
         cost = int(f[np.unique(a)].sum() + c[a, np.arange(m)].astype(np.int64).sum())
         if cost != e:
             raise RuntimeError(f"the assignment costs {cost}, the search's best {e}")
-        return cost, a
-    X = np.zeros((n, m), dtype=np.int64); X[keep] = flows.reshape(len(keep), m)
-    op = np.zeros(n, dtype=np.int64); op[keep] = x
-    if (X.sum(axis=0) != d).any() or (X.sum(axis=1) > s).any() or (X[op == 0] != 0).any():
-        raise RuntimeError("the flows do not meet the demand within the open capacities")
-    cost2 = float(f[op == 1].sum() + (X * (c / d[None, :])).sum())
-    if abs(cost2 - e) > 1e-6 * max(1.0, abs(e)) or abs(cost - e) > 1e-6 * max(1.0, abs(e)):
-        raise RuntimeError(f"the flows cost {cost2}, the search's best {e}")
-    return float(e), op, X
+        result = cost, a
+    else:
+        X = np.zeros((n, m), dtype=np.int64); X[keep] = flows.reshape(len(keep), m)
+        op = np.zeros(n, dtype=np.int64); op[keep] = x
+        if (X.sum(axis=0) != d).any() or (X.sum(axis=1) > s).any() or (X[op == 0] != 0).any():
+            raise RuntimeError("the flows do not meet the demand within the open capacities")
+        cost2 = float(f[op == 1].sum() + (X * (c / d[None, :])).sum())
+        if abs(cost2 - e) > 1e-6 * max(1.0, abs(e)) or abs(cost - e) > 1e-6 * max(1.0, abs(e)):
+            raise RuntimeError(f"the flows cost {cost2}, the search's best {e}")
+        result = float(e), op, X
+    if books is not None:
+        if not _checked(_cflp_proof, f, s, d, c, prices, lb, *result):
+            lb = None
+        books.update(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, start[0], len(keep)))
+    return result
 
 
 class _CflpAssign(_Assign):

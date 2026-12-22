@@ -1,0 +1,19 @@
+"""A pattern-price bound must survive exact pricing against the original demands."""
+from types import SimpleNamespace
+
+import numpy as np
+
+from pfa._anneal.packing import _bin_certificates
+
+
+def bounds(price):
+    return _bin_certificates(np.array([4]), np.array([5]), 10, 4, 2, 2.5, SimpleNamespace(dual=price))
+
+
+assert bounds([1.0]) == dict(bound=2, lp=2.5)
+assert bounds([0.0]) == bounds(None) == dict(bound=2, lp=None)
+assert _bin_certificates(np.array([1]), np.array([5]), 10, 3, 2, 2, None) == dict(bound=None, lp=None)
+# The smallest positive excess above three would claim four bins.
+node = SimpleNamespace(dual=[1.])
+assert _bin_certificates(np.array([4]), np.array([6]), 10, 4, 3, np.nextafter(3., 4.), node)["lp"] is None
+print("packing bounds require a valid dual or size proof")

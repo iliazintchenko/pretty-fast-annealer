@@ -147,7 +147,7 @@ typedef struct {
     size_t *eqcopy, *eqrow_of; unsigned char *eqrel; double *rd; unsigned char *rmark; size_t *rlist, nrl;   // the pair lift
     int scope; size_t nj, na, *rowjob, *rowagt, *job_of, *agt_of, *jrow, *arow, *jag, *one, *bk, *bage, *rdl, nrdl, *dl;   // SK, KICK
     double *acoef, *bgain; unsigned char *rdirty, *jd, *ad; int sk_all;
-    int *lcap, dk_done, dk_n, ndive; double lbest; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
+    int *lcap, dk_done, dk_n, ndive; double lbest, *prices; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
     double par[11]; double omag, *rmag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
@@ -860,6 +860,7 @@ static void mp_sk_build(MpS *s) {
     s->dl = malloc(s->nj * sizeof(size_t)); s->jd = calloc(s->nj, 1); s->ad = calloc(s->na, 1);
     s->rdirty = calloc(s->nc, 1); s->rdl = malloc(s->nc * sizeof(size_t)); s->nrdl = 0; s->sk_all = 1;
     s->lcap = malloc(s->na * sizeof(int));
+    s->prices = malloc(s->nj * sizeof(double));
     for (size_t a = 0; a < s->na; a++) s->lcap[a] = (int)floor(s->cst[s->arow[a]] + 1e-9);
 }
 static void mp_sk_try(MpS *s, size_t j, size_t k, double *bg, size_t *bage, size_t *bk) {   // pair (j, k) against j's running best
@@ -1300,7 +1301,7 @@ static long dv_dive(MpDv *D, const double *pi0, double U, int *asg, int *feas) {
     free(pi); free(open); free(aopen); free(load); return cost;
 }
 // one dive at U: prices from each job's second-lowest cost to the subgradient's end, then the dive; *bound the prices' best
-static long dv_run(MpDv *D, double U, int *asg, int *feas, double *bound) {
+static long dv_run(MpDv *D, double U, int *asg, int *feas, MpS *s) {
     int m = D->m, n = D->n;
     double *pi = malloc(sizeof(double) * n);
     for (int j = 0; j < n; j++) { int lo = 1 << 30, lo2 = 1 << 30; for (int i = 0; i < m; i++) { int v = D->c[i * n + j]; if (v < lo) { lo2 = lo; lo = v; } else if (v < lo2) lo2 = v; } pi[j] = m > 1 ? lo2 : lo; }
@@ -1309,7 +1310,8 @@ static long dv_run(MpDv *D, double U, int *asg, int *feas, double *bound) {
     D->ring_n = 200; D->rcount = 0;
     const uint64_t lim = D->limit;   // the first subgradient: at most a third of the room, the rest the dive's
     if (lim > D->work) D->limit = D->work + (lim - D->work) / 3;
-    *bound = dv_subgrad(D, pi, open, aopen, U, 2, 0);
+    double bound = dv_subgrad(D, pi, open, aopen, U, 2, 0);
+    if (bound > s->lbest) { s->lbest = bound; memcpy(s->prices, pi, n * sizeof(double)); }
     D->limit = lim;
     long cost = dv_dive(D, pi, U, asg, feas);
     free(pi); free(open); free(aopen);
@@ -1333,11 +1335,10 @@ static void mp_dives(MpS *s) {
     double U0 = s->best_obj; uint64_t last = 0, half = mp_end(s) / 2; long best = -1; int k;
     for (k = 0; k < 32; k++) {
         if (s->work >= half || (k > 0 && s->work + last > half)) break;
-        int feas = 0; double bound = 0; double U = U0 * (1 + k * 2e-4);
+        int feas = 0; double U = U0 * (1 + k * 2e-4);
         s->dk_at[k] = s->work; D.work = 0; D.limit = half - s->work;
-        long cost = dv_run(&D, U, asg, &feas, &bound);
+        long cost = dv_run(&D, U, asg, &feas, s);
         last = D.work; s->work += D.work; s->dk_cnt[k] = D.work; s->dk_pt[k] = feas ? cost : -1;
-        if (bound > s->lbest) s->lbest = bound;
         if (feas && (best < 0 || cost < best)) { best = cost; memcpy(bestasg, asg, nj * sizeof(int)); }
     }
     s->dk_n = k;
@@ -1795,7 +1796,7 @@ static void ec_subgradient(MpEc *e, MpS *s) {
     e->sgrun = 0; e->sgw = cw - e->sgat; e->sgat = cw;
     double Lb = e->sgLb;
     if (Lb > e->Lvt) { memcpy(e->vt, b, n * sizeof(double)); e->v0 = 1; e->Lvt = Lb; e->jdirty = 1; } else e->chksg = 0;
-    if (Lb > s->lbest) s->lbest = Lb;
+    if (Lb > s->lbest) { s->lbest = Lb; memcpy(s->prices, b, n * sizeof(double)); }
     double proof = ceil(s->lbest - 1e-6); if (proof > s->stop_at) s->stop_at = proof;
 }
 // a point as the run's best (bx, row 0's bound); 0 once the stop is reached
@@ -2461,6 +2462,34 @@ double pfa_mip01_best(void *h, double *x) {
 }
 // the Lagrangian bound (-HUGE_VAL: none, off assignment structure or before the dives)
 double pfa_mip01_bound(void *h) { return ((MpS *)h)->lbest; }
+// Relax the job equalities at arbitrary dyadic prices. Each capacity contributes
+// the exact minimum reduced cost of a subset. dp[b] bounds every partial sum.
+int64_t pfa_mip01_prices(void *h, double end) {
+    MpS *s = h;
+    int64_t unit = INT64_C(1) << 30;
+    __int128 value = 0;
+    for (size_t j = 0; j < s->nj; j++) {
+        if (!(fabs(s->prices[j]) < 0x1p32)) return INT64_MIN;
+        value += (int64_t)(s->prices[j] * unit);
+    }
+    for (size_t a = 0; a < s->na; a++) {
+        int b = s->lcap[a];
+        int64_t *dp = calloc((size_t)b + 1, sizeof(*dp));
+        if (!dp) return INT64_MIN;
+        for (size_t j = 0; j < s->nj; j++) {
+            size_t k = s->jag[j * s->na + a];
+            int w = (int)s->acoef[k];
+            int64_t d = (int64_t)s->cost[k] * unit - (int64_t)(s->prices[j] * unit);
+            if (d >= 0 || w > b) continue;
+            if (dp[b] < INT64_MIN - d || (end && (!(j & 31) || b > 8192) && cpu_now() >= end)) { free(dp); return INT64_MIN; }
+            for (int t = b; t >= w; t--) if (dp[t-w] + d < dp[t]) dp[t] = dp[t-w] + d;
+        }
+        value += dp[b];
+        free(dp);
+    }
+    value = (value + (value > 0 ? unit - 1 : 0)) / unit;
+    return value < INT64_MIN || value > INT64_MAX ? INT64_MIN : (int64_t)value;
+}
 // the run's books, out[0..7): over, steps, the clock, dives, a dive's point used, the stop's value; then per dive its
 // clock at the start, its count and its point (-1: infeasible); returns `over` (the run ended before its budget)
 int pfa_mip01_info(void *h, double *out) {
@@ -2479,7 +2508,7 @@ void pfa_mip01_free(void *h) {
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
                  s->pc, s->pw, s->pa, s->pl, s->infeasible.rows, s->infeasible.cost, s->gx, s->gact, s->lo, s->up, s->jq, s->cont,
                  s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
-                 s->ltn, s->lts, s->lta, s->ltd, s->ltl, s->bxv, s->bxo};
+                 s->ltn, s->lts, s->lta, s->ltd, s->ltl, s->bxv, s->bxo, s->prices};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) free(p[i]);
     hx_free(s); ec_free(s);
     free(s);

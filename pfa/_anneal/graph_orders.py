@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
+from .certificates import checked as _checked
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
 from .reduction import _kernel_index, _lift_vertices, _spans
 from .run import _Order, _Subset, _planned, _run
@@ -17,6 +18,18 @@ TW_ND = 0.3             # the share of kicks made region moves: a ball of the el
 TW_LEAF = 16            # the dissection leaves parts of at most this many vertices to the greedy
 TW_RMIN = 32            # the region's least size; drawn log-uniform from here to the vertices left
 TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
+
+
+def _checked_lower(edges, off, adj, lower, walks, minor=None):
+    # A certified depth survives the kernel's leaf deletions and path contractions.
+    k, n = lower - int(minor is not None), len(off) - 1
+    e = np.asarray(edges)
+    ok = (0 <= k < n and n + len(adj) < 2**31 and (not e.size or e.dtype.kind in "iu")
+          and (minor == lower or _checked(_lib.pfa_tw_core, n, off, adj, k)))
+    for walk in walks:
+        if not ok or walk["lower"] > lower:
+            walk["lower"] = None
+    return lower if ok else None
 
 
 @_clocked
@@ -40,17 +53,13 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     also ends the run after that many seconds of process CPU (from the call), read inside every pass.
     Returns (width, order). A pass cut by either budget keeps the remaining vertices in their prior order.
     The width includes all eliminations, counted from the elimination forest for an interrupted pass.
-    books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks" and "lower".
+    books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks" and "lower"
+    (the verified lower bound or None).
     """
     t0 = time.process_time()
     n = int(n)
-    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if n < 1 or (E.size and (E.min() < 0 or E.max() >= n)):
-        raise ValueError("n must be at least 1 and the edges' ends in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    E = E[E[:, 0] != E[:, 1]]
-    E = np.unique(np.sort(E, axis=1), axis=0)
-    off, adj = _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
+    _, off, adj = _order_graph(n, edges)
     hs, owns = [], []
 
     def best(h):
@@ -70,14 +79,17 @@ def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
                       lanes=lane, **_clock(TW_UNIT, cpu_limit, t0))
         walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower", "regions",
                                                              "kept"))
+        order = np.ascontiguousarray(x, dtype=np.int32)
+        if not np.array_equal(np.sort(order), np.arange(n)):
+            raise RuntimeError("the best order is not a permutation of the vertices")
+        w = int(e)
+        if books is not None and not _checked(lambda: _lib.pfa_tw_check(hs[0], order) == w):
+            lower = -1
     finally:
         for g in hs:
             _lib.pfa_tw_free(g)
-    order = np.ascontiguousarray(x, dtype=np.int32)
-    if not np.array_equal(np.sort(order), np.arange(n)):
-        raise RuntimeError("the best order is not a permutation of the vertices")
-    w = int(e)
     if books is not None:
+        lower = _checked_lower(edges, off, adj, lower, walks)
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
     return w, order.astype(np.int64)
 
@@ -91,14 +103,16 @@ TWIN_UNIT = 5e7         # counted work (list entries read) in the loop's nominal
 TWIN_SPARE = 0.001      # the share of cpu_limit the walks' deadline is kept back by (the closing books and replay)
 
 
-def _twin_graph(n, edges):
+def _order_graph(n, edges, twin=False, keep_edges=False):
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if n < 1 or n >= 2**30 or (E.size and (E.min() < 0 or E.max() >= n)):
-        raise ValueError("n must be in 1 .. 2^30 - 1 and the edges' ends in 0 .. n - 1")
+    if n < 1 or (twin and n >= 2**30) or (E.size and (E.min() < 0 or E.max() >= n)):
+        valid = "in 1 .. 2^30 - 1" if twin else "at least 1"
+        raise ValueError(f"n must be {valid} and the edges' ends in 0 .. n - 1")
     E = np.sort(E[E[:, 0] != E[:, 1]], axis=1)
     key = np.sort(E[:, 0] * n + E[:, 1])   # one key per edge, repeats dropped (sorted, not np.unique: many times faster)
     key = key[np.diff(key, prepend=-1) != 0]
-    return _csr(n, np.concatenate([key // n, key % n]), np.concatenate([key % n, key // n]))
+    u, v = key // n, key % n
+    return (np.stack((u, v), 1) if keep_edges else None), *_csr(n, np.concatenate([u, v]), np.concatenate([v, u]))
 
 
 def _twin_eval(n, off, adj, x, cap):   # the replay's width (pfa_twin_eval), -1 for a sequence that does not contract
@@ -113,7 +127,7 @@ def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
     """The width of a contraction sequence ((n - 1) x 2: survivor, removed) of the graph; ValueError when it does not
     contract the graph to one vertex, MemoryError when the replay's trigraph does not fit (no width is truncated).
     bound: the replay stops once the width exceeds it, returning the width then."""
-    off, adj = _twin_graph(int(n), edges)
+    _, off, adj = _order_graph(int(n), edges, twin=True)
     x = np.ascontiguousarray(np.asarray(sequence, dtype=np.int64).reshape(-1, 2), dtype=np.int32)
     w = _twin_eval(int(n), off, adj, x, n if bound is None else int(bound))
     if w < 0:
@@ -171,7 +185,7 @@ def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     t0 = time.process_time()
     n = int(n)
     _check_budget(num_steps, seed, cpu_limit)
-    off, adj = _twin_graph(n, edges)
+    _, off, adj = _order_graph(n, edges, twin=True)
     if n == 1:
         return 0, np.zeros((0, 2), dtype=np.int64)
     hs, owns = [], []
@@ -292,19 +306,13 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     (past it, a part's rest is its DFS tree, a region's rebuild is dropped); the kernel's walk ends TD_LIFT times the CPU
     spent before it earlier, the whole graph's walk earlier by the lifted forest's check. Returns (depth, parent):
     parent[v] the parent of v, -1 for a root.
-    books, a dict when given, gets "spent", "log" ((work, depth) at each fall), "lanes", "walks" and "lower".
+    books, a dict when given, gets "spent", "log" ((work, depth) at each fall), "lanes", "walks" and "lower"
+    (the verified lower bound or None).
     """
     t0 = time.process_time()
     n = int(n)
-    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if n < 1 or (E.size and (E.min() < 0 or E.max() >= n)):
-        raise ValueError("n must be at least 1 and the edges' ends in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
-    E = np.sort(E[E[:, 0] != E[:, 1]], axis=1)
-    key = np.sort(E[:, 0] * n + E[:, 1])   # one key per edge, repeats dropped (sorted, not np.unique: 25x faster)
-    key = key[np.diff(key, prepend=-1) != 0]
-    E = np.stack([key // n, key % n], axis=1)
-    off, adj = _csr(n, np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]]))
+    E, off, adj = _order_graph(n, edges, keep_edges=True)
     hs, owns = [], []
     out, KE = _td_kernel(n, off, adj)
     kb = {"spent": 0, "lower": 0}
@@ -351,7 +359,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
 
     log = {}
     first = lane(0)
-    lb = np.empty(5, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"])
+    lb = np.empty(5, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"] or 0)
     d0, x0 = best(hs[0])
     try:
         e, x = _planned((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
@@ -366,6 +374,7 @@ def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_lim
     if d != int(e):
         raise RuntimeError(f"the best forest checks at {d}, not its depth {int(e)}")
     if books is not None:
+        lower = _checked_lower(edges, off, adj, lower, walks, kb["lower"] or 0)
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
     return d, par.astype(np.int64)
 

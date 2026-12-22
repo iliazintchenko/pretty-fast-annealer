@@ -72,8 +72,8 @@ static void td_push(Td *W, int u, int w) {
     W->nb[u][W->dg[u]++] = w;
 }
 
-// the elimination graph <- the input graph, every vertex alive; buckets when bk
-static void td_reset(Td *W, int bk) {
+// the elimination graph <- the input graph, every vertex alive
+static void td_reset(Td *W) {
     int n = W->n;
     for (int v = 0; v < n; v++) {
         int d = W->off[v + 1] - W->off[v];
@@ -82,10 +82,6 @@ static void td_reset(Td *W, int bk) {
         W->dg[v] = d; W->alive[v] = 1; W->elig[v] = 1; W->inb[v] = 0;
     }
     W->work += n + W->off[n];
-    if (!bk) return;
-    for (int d = 0; d < n; d++) W->bh[d] = -1;
-    W->mind = n;
-    for (int v = 0; v < n; v++) td_bucket_in(W, v);
 }
 
 // past the work cap or the CPU deadline (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time)
@@ -228,7 +224,7 @@ static int td_width(Td *W) {
 static void td_build(Td *W, const int *ord, int start, int len, int noise) {
     int n = W->n, k = 0;
     if (!tw_fits(W, n + W->off[n])) return;
-    td_reset(W, 0);
+    td_reset(W);
     for (; k < start && !td_late(W); k++) {
         if (!td_elim_fits(W, ord[k])) return;
         W->tmp[k] = ord[k]; W->tclq[k] = td_elim(W, ord[k], 0);
@@ -386,30 +382,10 @@ static void td_check(Td *W) {   // starts and outside offers need a recount even
     td_count(W, W->clq, decision_target(&W->goal), &W->cv, &W->cs);
 }
 
-// the degeneracy: the largest least degree met when removing a least-degree vertex at a time
-static int td_degeneracy(Td *W) {
-    int n = W->n, lb = 0;
-    td_reset(W, 1);
-    for (int r = 0; r < n; r++) {
-        while (W->bh[W->mind] < 0) W->mind++;
-        int v = W->bh[W->mind];
-        if (W->mind > lb) lb = W->mind;
-        td_bucket_out(W, v);
-        W->alive[v] = 0;
-        for (int i = W->off[v]; i < W->off[v + 1]; i++) {
-            int u = W->adj[i];
-            if (!W->alive[u]) continue;
-            td_bucket_out(W, u); W->dg[u]--; td_bucket_in(W, u);
-        }
-    }
-    W->work += n + W->off[n];
-    return lb;
-}
-
 // the region move: ord[0 .. start) replayed, the ball of up to R vertices about x dissected and placed (td_place)
 static void td_ndmove(Td *W, const int *ord, int start, int x, int R) {
     if (!tw_fits(W, W->n + W->off[W->n])) return;
-    td_reset(W, 0);
+    td_reset(W);
     int k = 0;
     for (; k < start && !td_late(W); k++) {
         if (!td_elim_fits(W, ord[k])) return;
@@ -443,7 +419,8 @@ void *pfa_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, in
     W->bn = malloc(sizeof(int) * n); W->bp = malloc(sizeof(int) * n); W->bh = malloc(sizeof(int) * (n + 1));
     W->cur = malloc(sizeof(int) * n); W->tmp = malloc(sizeof(int) * n);
     W->clq = malloc(sizeof(int) * n); W->tclq = malloc(sizeof(int) * n); W->inw = malloc(sizeof(int) * n);
-    W->goal = (Decision){n + 1, td_degeneracy(W), 1, malloc(sizeof(int) * n), W->cur, n};
+    W->goal = (Decision){n + 1, dp_degeneracy(W->D), 1, malloc(sizeof(int) * n), W->cur, n};
+    W->work += 2L * (n + (long)off[n]);   // initial degrees and peeling
     for (int i = 0; i < n; i++) W->inw[i] = i;
     rng_shuffle(&W->rng, W->inw, n);
     td_build(W, W->inw, 0, n, 0);
@@ -452,7 +429,7 @@ void *pfa_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, in
     // the second start: the whole graph by nested dissection, taken when no wider (none past the CPU deadline)
     W->lcap = off[n] > 16 ? off[n] : 16; W->ladj = malloc(sizeof(int) * W->lcap);
     if (W->late || (cpu_end > 0 && cpu_now() >= cpu_end)) return W;
-    td_reset(W, 0);
+    td_reset(W);
     memcpy(W->loff, off, sizeof(int) * (n + 1)); memcpy(W->ladj, adj, sizeof(int) * off[n]);
     for (int v = 0; v < n; v++) { W->gl[v] = v; W->lg[v] = v; }
     W->nr = n;
@@ -481,6 +458,25 @@ void pfa_tw_books(void *h, int64_t *out) {
 }
 
 long pfa_tw_best(void *h, int *out) { return decision_best(&((Td *)h)->goal, out); }
+
+// Reuse a finished walk's scratch to replay the returned permutation on the original graph.
+int pfa_tw_check(void *h, const int *order) {
+    Td *W = h;
+    memcpy(W->cur, order, W->n * sizeof(int));
+    return td_width(W);
+}
+
+// Replay the degree peeling on the original graph. Its k-core witnesses
+// width at least k and depth at least k + 1.
+int pfa_tw_core(int n, const int *off, const int *adj, int k) {
+    size_t len = n + 1L;
+    int *p = malloc(5 * len * sizeof(int));
+    if (!p) return 0;
+    Dp D = {.n=n, .off=off, .adj=adj, .buf=p, .tsz=p+len, .job=p+2*len, .q=p+3*len, .tlev=p+4*len};
+    int lb = dp_degeneracy(&D);
+    free(p);
+    return lb >= k;
+}
 
 static int td_attempt(void *h, double goal, long until, double *value) {
     Td *W = h;

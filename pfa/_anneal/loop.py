@@ -254,7 +254,9 @@ def _clocked(f):
         if own:
             books = a.get("books")
             if books is not None:
-                books.pop("spent", None)   # a solve can end before it writes a work count
+                # An early return must not publish another model's proof or work count.
+                for key in ("spent", "tree", "lproot", "lptree", "proven", "lp", "bound_raw", "bound", "optimal", "lower", "da"):
+                    books.pop(key, None)
         outer = _CALL.current
         parent = _cpu_end()
         limit = a.get("cpu_limit", 0.0)

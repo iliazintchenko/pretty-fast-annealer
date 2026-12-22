@@ -213,6 +213,8 @@ typedef struct {
     int fresh;                  // 1: x_B and y recomputed since the last pivot; 2: the LU too
     int64_t piv, work;   // work: entries read and written (the tree's clock)
     int64_t plim;               // > 0: the solves stop (out of time) at this many pivots
+    __int128 root, *loss;       // exact root bound and extra cost of including each column
+    int infeasible;
 } SpLP;
 
 static inline int spl_zero(const SpLP *L, int k) { return k >= L->n ? k - L->n < L->m0 : L->ban[k]; }   // fixed at 0
@@ -380,11 +382,10 @@ static int spl_row(SpLP *L) {
     return nt;
 }
 
-// Does the true-cost Lagrangian bound (spl_bound) exceed the candidate cost minus one? With no costs,
-// a strictly positive bound for the zero objective proves infeasibility. Prices can be arbitrary,
-// so round them to multiples of 2^-32 and accumulate exactly. Each term has magnitude below
-// 2^95 and each row sum has fewer than 2^31 terms. The column corrections can only lower the bound.
-static int spl_certifies(const SpLP *L, const int64_t *cost, const double *price, double sign) {
+// Positive part of the dual minus the cutoff on a grid of 2^-32. Each term has magnitude
+// below 2^95 and each sum fewer than 2^31 terms. The column corrections only lower the bound.
+static __int128 spl_certifies(const SpLP *L, const int64_t *cost, const double *price, double sign,
+                              int leaf, __int128 *loss, double end) {
     const int64_t unit = INT64_C(1) << 32;
     __int128 y[L->m], gap = cost ? unit : 0;
     for (int r = 0; r < L->m; r++) {
@@ -392,22 +393,24 @@ static int spl_certifies(const SpLP *L, const int64_t *cost, const double *price
         y[r] = (__int128)(sign * price[r] * unit);
         if (r < L->m0 || y[r] < 0) gap += y[r];
         int k = L->head[r];
-        if (cost && k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
+        if (leaf && k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
     }
     for (int j = 0; gap > 0 && j < L->n; j++) {
+        if (end && !(j & 4095) && cpu_now() >= end) return 0;
         if (L->ban[j]) continue;
         __int128 d = cost ? (__int128)cost[j] * unit : 0;
         for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) d -= y[L->crow[q]];
         for (int e = L->jhead[j]; e >= 0; e = L->enext[e]) d -= y[L->m0 + L->ecut[e]];
         if (d < 0) gap += d;
+        if (loss) loss[j] = d > 0 ? d : 0;
     }
-    return gap > 0;
+    return gap > 0 ? gap : 0;
 }
 
 static int spl_unproven_leaf(const SpLP *L, const int64_t *cost) {
     for (int r = 0; r < L->m; r++)
         if (L->head[r] < L->n && L->xb[r] > 1e-6 && L->xb[r] < 1 - 1e-6) return 0;
-    return !spl_certifies(L, cost, L->y, 1);
+    return !spl_certifies(L, cost, L->y, 1, 1, NULL, 0);
 }
 
 // the dual simplex over all columns and cut slacks until x_B is within its bounds: the row of the largest
@@ -452,7 +455,7 @@ static int spl_dual(SpLP *L, double end) {
             for (int t = 0; t < nt; t++) L->tin[L->tl[t]] = 0;   // infeasible when rho proves it (x and the slacks within [0, 1]), else once more from a fresh LU
             double v = 0;
             for (int i = 0; i < m; i++) v += L->rho[i];
-            if (sg * v > S + 1e-6 && spl_certifies(L, NULL, L->rho, sg)) return 2;
+            if (sg * v > S + 1e-6 && spl_certifies(L, NULL, L->rho, sg, 0, NULL, 0)) return 2;
             if (L->fresh == 2 || !spl_factor(L)) return -1;
             continue;
         }
@@ -729,7 +732,7 @@ void pfa_splp_close(void *p) {
     free(L->cnt); free(L->mk); free(L->tch); free(L->cl); free(L->rs); free(L->sd);
     basis_free(&L->basis);
     free(L->rinv); free(L->ord); free(L->rc); free(L->pat);
-    free(L->bh); free(L->bw); free(L->bid); free(L);
+    free(L->bh); free(L->bw); free(L->bid); free(L->loss); free(L);
 }
 
 // the Lagrangian bound of the prices now on the true costs over the columns not banned: sum y + sum min(0, c_j -
@@ -764,12 +767,38 @@ double pfa_splp_root(void *p, const int64_t *cost, double end, double *out, doub
         if (cut == 2 || (cut == -1 && !spl_factor(L))) st = cut;
     }
     out[0] = (double)L->piv; out[1] = L->nc;
-    if (st == 2) return INFINITY;
+    if ((L->infeasible = st == 2)) return INFINITY;
     if (st) return st == 1 ? -INFINITY : NAN;
     memcpy(L->rhead, L->head, sizeof(int32_t) * L->m); memcpy(L->rpos, L->pos, sizeof(int32_t) * (L->n + L->m));
     memcpy(L->rdse, L->dse, sizeof(double) * L->m);
     double lb = spl_bound(L, cost, rc);
     return isfinite(lb) ? lb : NAN;
+}
+
+// Certified integer bound on this branch (-1 for exact infeasibility). Columns banned
+// globally by reduced costs need their own bound from the unrestricted root prices.
+int64_t pfa_splp_check(void *p, const int64_t *cost, int nb, const int32_t *ban, double end) {
+    SpLP *L = p;
+    if (!L->bk) {
+        for (int k = 0; k < L->nc; k++)
+            for (int i = L->cbeg[k]; i < L->cbeg[k + 1]; i++) {
+                if (end && cpu_now() >= end) return 0;
+                for (int j = L->cbeg[k]; j < i; j++)
+                    if (L->ecol[i] == L->ecol[j] || !spl_meet(L, L->ecol[i], L->ecol[j])) return 0;
+            }
+        L->loss = malloc(L->n * sizeof(*L->loss));
+    }
+    if (!L->loss) return 0;
+    if (L->infeasible && !nb) return -1;
+    __int128 cap = ((__int128)INT64_MAX << 32) + 1;
+    __int128 b = L->infeasible ? cap : spl_certifies(L, cost, L->y, 1, 0, L->bk ? NULL : L->loss, end);
+    if (!L->bk) L->root = b;
+    for (int k = 0; k < nb; k++) {
+        if (!L->root) return 0;
+        __int128 v = L->root + L->loss[ban[k]];
+        if (v < b) b = v;
+    }
+    return b >= cap ? INT64_MAX : b ? (int64_t)((b - 1) >> 32) : 0;
 }
 
 static void spl_fix(SpLP *L, int j) {   // x_j = 1: the other columns through its rows banned
@@ -865,7 +894,7 @@ double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, in
     memset(L->ban, 0, n); memset(L->fix, 0, n); memset(L->fixr, 0, L->m0);
     for (int t = 0; t < nf; t++) spl_fix(L, fx[t]);
     for (int t = 0; t < nb; t++) L->ban[bn[t]] = 1;
-    for (int t = 0; t < nf; t++) if (L->ban[fx[t]]) return INFINITY;   // two fixed columns meet
+    for (int t = 0; t < nf; t++) if (L->ban[fx[t]]) { L->infeasible = 1; return INFINITY; }
     L->work += L->coff[n];
     int ok = 1;
     if (parent >= 0 && parent == L->last) spl_duals(L);
@@ -889,7 +918,7 @@ double pfa_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, in
         free(L->c); L->c = perturbed;
     }
     L->plim = 0;
-    if (st == 2) return INFINITY;
+    if ((L->infeasible = st == 2)) return INFINITY;
     if (st != 0) return -INFINITY;
     int s = (int)(id % L->bk);
     L->bid[s] = id; L->last = id;

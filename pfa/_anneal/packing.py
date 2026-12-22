@@ -1,6 +1,7 @@
 """Packing and cutting stock."""
 import bisect
 import heapq
+import math
 import time
 
 import numpy as np
@@ -9,7 +10,7 @@ from .bindings import _lib
 from .choice import _check_choices
 from .drive import _Move
 from .graphs import _KernelSubset
-from .loop import _check_budget, _clocked, _end, _entry_t0, _idle, _lp_tree, _report, _tree_move
+from .loop import _check_budget, _clocked, _cpu_end, _end, _entry_t0, _idle, _lp_tree, _report, _tree_move
 from .run import _Assign, _Order, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
@@ -294,6 +295,26 @@ def _bin_bound(w, C, d=None):
     return int(np.max(count[-1] - count[hi] + np.maximum(count[hi] - count[mid], bins)))
 
 
+def _bin_certificates(sz, d, C, count, bound, lp, node):
+    """The integer L2 bound suffices unless Farley claims more bins."""
+    from .certificates import checked
+
+    def farley():
+        # Use the existing knapsack on integers. Even C copies sum exactly
+        # in binary64, and the DP's tie tolerance cannot bridge a unit.
+        price = np.rint(np.asarray(node.dual, float) * (2**51 // C))
+        if price.shape != sz.shape or not np.max(abs(price)) <= 2**52 // C:
+            return False
+        best = int(_lib.pfa_lp_knap(len(sz), sz, price, np.minimum(d, C // sz), C, np.empty_like(sz)))
+        return best > 0 and sum(int(n) * int(v) for n, v in zip(d, price)) > (math.ceil(lp) - 1) * best
+
+    if _cpu_end() and time.process_time() >= _cpu_end():
+        return dict(bound=None, lp=None)
+    l2 = _bin_bound(sz, C, d)
+    return dict(bound=bound if bound <= l2 <= count else None,
+                lp=lp if lp <= count and (lp <= l2 or checked(farley)) else None)
+
+
 def _ffd_types(sz, dem, C):
     """First fit decreasing on item types (sz ascending, dem their counts). Each group of equal bins is
     indexed by its first bin. As sizes decrease, groups move from the heap of free space to the heap of
@@ -517,6 +538,8 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
                 if not add(b): return lb, False
                 p = np.where((a > 0) | (b > 0), 0.0, p)
             if not dual(): return lb, False
+        if dem is d and not whole:
+            node.dual = pc   # keep the root bound's prices across the dive and the tree
         return lb, True
 
     def used():   # the LP's count of each pattern (its slack's reduced cost)
@@ -1211,7 +1234,8 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     held (binpack.c checks each part of an iteration, fold or drop before it is done); cpu_limit > 0 also ends the run
     after that many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by
     default the larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each
-    item in 0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound), "dive" (the dive's bins),
+    item in 0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound on the number of bins,
+    None if unverified), "dive" (the dive's bins),
     "rf" (the relax-and-fix's bins, when it ran), "spent", "log" ((work, bins) at each fall), "lanes" and "walks"
     (iterations, drops, folds, kept folds, work, bins and overflow now per walk).
     """
@@ -1221,7 +1245,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     C = min(int(capacity), 2**31 - 1)
     if w.ndim != 1 or w.size < 1 or w.dtype.kind not in "iu":
         raise ValueError("sizes must be a non-empty 1-d array of integers")
-    if C < 1 or (w < 1).any() or (w > C).any() or int(w.sum()) >= 2**31:
+    if C < 1 or (w < 1).any() or (w > C).any() or w.size >= 2**31 or int(w.sum()) >= 2**31:
         raise ValueError("sizes must lie in 1 .. capacity and sum below 2^31")
     _check_budget(num_steps, seed, cpu_limit)
     n = w.size
@@ -1282,7 +1306,7 @@ def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_lim
     c = _BinAssign(n, wf, C, goal, dive, tree)
     x = _run(assign=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=books)
     if books is not None:
-        books.update(bound=bound, lp=lp, dive=None if dive is None else int(dive.max() + 1))
+        books.update(_bin_certificates(sz, d, C, c.result, bound, lp, node), dive=None if dive is None else int(dive.max() + 1))
         if rf is not None: books.update(rf=rf[0])
     return c.result, x.astype(np.int64)
 
@@ -1363,7 +1387,8 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
     binpack() (the tree's LP work counted at BIN_UNIT / BIN_LP_UNIT). target: the run ends once the rolls reach it; by
     default the larger of L2 and the LP's bound rounded up. Returns (rolls, patterns: one row per distinct cutting
     pattern, pieces of each type; counts: rolls cut by each pattern). books, a dict when given, gets on types "bound",
-    "lp", "dive", "nodes" (LP solves in the tree) and "spent" (the LP's work), else binpack()'s books.
+    "lp" (a bound on rolls, None if unverified), "dive", "nodes" (LP solves in the tree) and "spent" (the LP's work),
+    else binpack()'s books.
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
     s, q, C = np.asarray(sizes), np.asarray(demands), int(capacity)
@@ -1371,9 +1396,9 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
         raise ValueError("sizes and demands must be non-empty 1-d integer arrays of one length")
     if C < 1 or (s < 1).any() or (s > C).any() or (q < 1).any() or np.unique(s).size != s.size:
         raise ValueError("sizes must be distinct, in 1 .. capacity; demands at least 1")
-    s, q = s.astype(np.int64), q.astype(np.int64)
-    if int(s @ q) >= 2**62:
+    if sum(int(a) * int(b) for a, b in zip(s, q)) >= 2**62:
         raise ValueError("the total length must stay below 2^62")
+    s, q = s.astype(np.int64), q.astype(np.int64)
     _check_budget(num_steps, seed, cpu_limit)
     m, n = s.size, int(q.sum())
     if n <= CUT_ITEMS and int(s @ q) < 2**31:   # the pieces themselves (binpack()'s total length below 2^31)
@@ -1454,9 +1479,10 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
     pats = np.zeros((len(merged), m), dtype=np.int64)
     pats[:, o] = np.array([a for a, _ in merged.values()], dtype=np.int64).reshape(len(merged), m)
     cnt = np.array([c for _, c in merged.values()], dtype=np.int64)
-    if (pats @ s > C).any() or (cnt @ pats != q).any() or int(cnt.sum()) != k:
+    if (pats < 0).any() or (cnt <= 0).any() or (pats @ s.astype(object) > C).any() or \
+            (cnt.astype(object) @ pats != q).any() or sum(map(int, cnt)) != k:
         raise RuntimeError("the best cutting plan does not check")
     if books is not None:
-        books.update(bound=bound, lp=lp, dive=None if dive is None else int(dive[0]), nodes=nodes,
+        books.update(_bin_certificates(sz, d, C, k, bound, lp, node), dive=None if dive is None else int(dive[0]), nodes=nodes,
                      spent=0 if lpwork is None else int(lpwork() * (BIN_UNIT / BIN_LP_UNIT)))
     return k, pats, cnt

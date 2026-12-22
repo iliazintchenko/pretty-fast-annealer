@@ -762,6 +762,7 @@ _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
 _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64, _I, _I, _I], ctypes.c_void_p),
+      ("check", [_V, _i64, _I, _i32, _D], ctypes.c_int64),
       ("work", [_V], ctypes.c_int64), ("node", [_V, _i64, _I, _i32, _I, _i32, _D, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, _f64], _D),
       ("close", [ctypes.c_void_p]), ("root", [ctypes.c_void_p, _i64, _D, _f64, _f64], _D),
       ("dive", [ctypes.c_void_p, _I, ctypes.c_uint64, _D, _i32], _I))
@@ -796,6 +797,7 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_ui
       ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, _i32], _L))
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
 _bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+      ("check", [_V, _i32], _I), ("core", [_I, _i32, _i32, _I], _I),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
 _bind("twin", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I], _V), *_WALK, ("best", [_V, _i32], _L),
@@ -924,7 +926,7 @@ _lib.pfa_tree01.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _f64, 
 _lib.pfa_tree01.restype = ctypes.c_int
 _lib.pfa_mipt.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _f64, _f64, _f64, _f64, _f64, _f64, _u8, ctypes.c_double, ctypes.c_void_p,
                           ctypes.c_double, ctypes.c_int64, ctypes.c_int64, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int, ctypes.c_uint64, _f64, _f64, _f64,
-                          ctypes.c_int, ctypes.c_void_p]   # integer programs: the LP tree (mipt.c)
+                          ctypes.c_int, ctypes.c_void_p, _V]   # integer programs: the LP tree (mipt.c)
 _lib.pfa_mipt.restype = ctypes.c_int
 _lib.pfa_mip01_first.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_first.restype = ctypes.c_uint64
@@ -942,6 +944,8 @@ _lib.pfa_mip01_best.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_mip01_best.restype = ctypes.c_double
 _lib.pfa_mip01_bound.argtypes = [ctypes.c_void_p]
 _lib.pfa_mip01_bound.restype = ctypes.c_double
+_lib.pfa_mip01_prices.argtypes = [_V, _D]
+_lib.pfa_mip01_prices.restype = ctypes.c_int64
 _lib.pfa_mip01_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_mip01_info.restype = ctypes.c_int
 _lib.pfa_mip01_free.argtypes = [ctypes.c_void_p]
