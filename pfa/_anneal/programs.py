@@ -635,7 +635,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
         if x is None:
             return None, None, None
         problem.check(x)
-        return (problem.integer_cost(x, scaled) if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
+        return (problem.integer_cost(x) if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
     covers = problem.cover()
     if covers is not None:
         x, rows = covers
@@ -1207,15 +1207,16 @@ class _Binary:
 
     def partition(self):
         """set partitioning: every variable 0-1, no Q, every row "=" 1 over unit coefficients, every cost non-negative with at
-        most 6 decimals. Returns the least power of ten that makes the costs integers (each under 2^53, within the rounding
-        of the scaled costs, 4 units in their last place: no cost changes), else 0."""
+        most 6 decimals. Returns the least power of ten making integer prices below 2^53 that round-trip to the
+        original prices, else 0."""
         if not (self.binary and self.Q is None and self.m and np.all(self.sense == 2) and np.all(self.rhs == 1) and np.all(self.rv == 1)
                 and np.all(self.cost >= 0)):
             return 0
         for k in range(7):
-            c = self.cost * 10**k
-            if np.all(np.abs(c - np.rint(c)) <= 4 * np.spacing(c)) and np.all(c < 2**53):
-                return 10**k
+            scale = 10**k
+            c = np.rint(self.cost * scale)
+            if np.all(c < 2**53) and np.array_equal(c / scale, self.cost):
+                return scale
         return 0
 
     def cover(self):
