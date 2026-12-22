@@ -2014,8 +2014,9 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     full = (1 << H) - 1
     flips = [0] + [1 << a for a in range(H)] + [1 << a | 1 << b for a in range(H) for b in range(a + 1, H)]
     shared = {}   # a table's day sets (in order) -> their neighbourhoods, shared by customers with equal sets
+    small_need = False
     for i in range(1, n):
-        tab, seen, bm = {}, set(), {}
+        tab, seen, bm, small = {}, set(), {}, {}
         ri, ui = r[i], U[i]
         for m in range(1, 1 << H):
             if late():
@@ -2026,26 +2027,47 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             days = [t for t in range(H) if m >> t & 1]
             gap = dict(zip(days, [s - t for t, s in zip(days, days[1:] + [H])]))   # a visit day: days to the next
             for f in flags:
-                inv, q, ok, j = I0[i], [0.0] * H, True, 0
+                inv, q, ok, j, tiny = I0[i], [0.0] * H, True, 0, False
                 for t in range(H):
                     if t in gap:
                         need, room = ri * gap[t] - inv, ui - inv
                         q[t] = room if f >> j & 1 else need
                         j += 1
-                        if need > room + 1e-9 or q[t] <= 1e-9:
+                        if need > room + 1e-9 or q[t] <= 0:
                             ok = False
                             break
+                        tiny |= q[t] <= 1e-9
                     inv += q[t] - ri
                     if inv < -1e-9:
                         ok = False
                         break
                 if ok and tuple(q) not in seen:
                     seen.add(tuple(q))
-                    tab[m | f << H] = (q, sum(q[t] * wt[t] for t in range(H)) * (h[i] - h[0]))
-                    bm.setdefault(m, []).append(m | f << H)
+                    options = small if tiny else tab
+                    options[m | f << H] = (q, sum(q[t] * wt[t] for t in range(H)) * (h[i] - h[0]))
         if all(r[i] * (t + 1) <= I0[i] for t in range(H)):   # no visit needed
             tab[0] = ([0.0] * H, 0.0)
-            bm[0] = [0]
+        # Keep the usual neighbourhood when possible. A small visit can be indispensable
+        # if every other option runs short or exceeds the stock, vehicle or storage limit.
+        if small:
+            small_need |= any(0 < ri * day - I0[i] <= 1e-9 for day in range(1, H + 1))
+
+            def fits(q):
+                delivered, stock = 0., I0[i]
+                for t, amount in enumerate(q):
+                    delivered += amount
+                    stock += amount
+                    if amount > Q or delivered > supply[t] or not ri <= stock <= ui:
+                        return False
+                    stock -= ri
+                return True
+            if not any(fits(q) for q, _ in tab.values()):
+                small_need = True
+                tab = {o: v for o, v in small.items() if fits(v[0])}
+                if not tab:
+                    raise RuntimeError(none)
+        for o in tab:
+            bm.setdefault(o & full, []).append(o)
         if not tab:
             raise ValueError(f"customer {i} runs short whatever its visit days (its maximum below its need)")
         sets.append(tab)
@@ -2177,7 +2199,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             return None
         if not lp.success:
             raise RuntimeError(lp.message)
-        out = [[[(i, float(lp.x[col[i, t]])) for i in rt if lp.x[col[i, t]] > 1e-9] for rt in R[t]] for t in range(H)]
+        out = [[[(i, float(lp.x[col[i, t]])) for i in rt if lp.x[col[i, t]] > 0] for rt in R[t]] for t in range(H)]
         out = [[rt for rt in o if rt] for o in out]
         return sum(length([i for i, _ in rt]) for o in out for rt in o) + float(c @ lp.x) + const, out
 
@@ -2372,12 +2394,32 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         if c < best[0] - 1e-9:
             best[:] = [c, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
         spent[0] += IRP_WORK * IRP_DAY * H
+
+    def balanced(plan):
+        # LP tolerances can permit an empty visit even when its delivery is required.
+        # Keep the usual tolerances for plans without small needs or deliveries.
+        if not small_need and all(q > 1e-9 for day in plan for rt in day for _, q in rt):
+            return True
+        stock = I0.copy()
+        for day in plan:
+            stock[0] += production
+            for rt in day:
+                if sum(q for _, q in rt) > Q:
+                    return False
+                for i, q in rt:
+                    stock[0] -= q
+                    stock[i] += q
+            if stock[0] < 0 or (stock[1:] < r[1:]).any() or (stock[1:] > U[1:]).any():
+                return False
+            stock[1:] -= r[1:]
+        return True
+
     plan = None
     if best[1] is not None:
         plan = lp_plan(best[2])
-        if plan is None:   # The walk already found feasible quantities. Polishing them is optional.
+        if plan is None or not balanced(plan[1]):
             plan = delivery(*best)
-    plans = [p for p in (plan, best_lp[1], constructed) if p is not None]
+    plans = [p for p in (plan, best_lp[1], constructed) if p is not None and balanced(p[1])]
     if not plans:
         raise RuntimeError("no plan within the capacity and the supply was found in num_steps moves")
     _report(spent[0], loops=False)

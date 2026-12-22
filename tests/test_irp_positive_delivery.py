@@ -1,0 +1,31 @@
+"""A positive shortfall requires a delivery, even below the LP feasibility tolerance."""
+from unittest.mock import patch
+
+import numpy as np
+
+import pfa
+
+
+q = 2**-30
+args = [[0, 0], [1, 0]], [0, 1], [0, 1 - q], [0, 1], [0, 0]
+plan = pfa.irp(*args, 1, 1, 1, 1, num_steps=1)
+assert plan == [[[(1, q)]]], plan
+print("IRP delivered", q, "ending stock", 1 - q + plan[0][0][0][1] - 1)
+assert pfa.irp(*args, 1, 1, 1, 2, num_steps=1) == [[[(1, q)]], [[(1, 1.)]]]
+# Filling to two would exceed the vehicle and the available supply.
+assert pfa.irp(*args[:3], [0, 2], [0, 0], 1, 1, 1, 1, num_steps=1) == plan
+with np.testing.assert_raises(RuntimeError):
+    pfa.irp(*args, 0, 1, 1, 1, num_steps=1)
+# A positive LP quantity can improve on filling to the maximum.
+with patch.object(pfa.anneal, "_linprog") as lp:
+    lp.return_value.configure_mock(status=0, success=True, x=np.array([q]))
+    assert pfa.irp(*args[:3], [0, 2], [0, 1], 2, 2, 1, 1, num_steps=1) == plan
+    lp.assert_called_once()
+    lp.return_value.x[0] = 0
+    fallback = pfa.irp(*args[:3], [0, 2], [0, 1], 2, 2, 1, 1, num_steps=1)
+    assert fallback == [[[(1, 1 + q)]]], fallback
+print("IRP met both daily needs and kept the vehicle within capacity")
+
+# Ordinary decimal loads keep the LP's rounding tolerance.
+plan = pfa.irp(args[0], [0, 0.1], [0, 0], [0, 0.1], [0, 0], 1, 1, 1, 6, num_steps=1)
+np.testing.assert_allclose([day[0][0][1] for day in plan], [0.1] * 6, rtol=0, atol=1e-15)
