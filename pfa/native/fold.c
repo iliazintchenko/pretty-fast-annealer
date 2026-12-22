@@ -189,6 +189,38 @@ static void fxs_terms(void *ctx, int32_t r, PfaFold *F) {
 }
 static const PfaFoldClass fxd_class = {fxd_terms, fx_charge, fx_joins}, fxs_class = {fxs_terms, fx_charge, fx_joins};
 
+// Complementary binary parents share no fixed variables for reannealing. Before joining cycles,
+// minimize over independent components, indexed by the resulting number of ones.
+static double fx_complement(PfaFold *F, FoldCtx *X, int *child, double *margin) {
+    int n = X->n, half = n / 2;
+    const int *a = X->a, *b = X->b;
+    int *delta = calloc(n, sizeof(int));
+    unsigned char *take = calloc(n, n + 1);
+    double *cost = malloc((n + 1) * sizeof(double));
+    for (int i = 0; i < n; i++) delta[pfa_fold_root(F, i)] += b[i] - a[i];
+    pfa_fold_charge(F, X->dv, n);
+    for (int j = 0; j <= n; j++) cost[j] = j == half ? 0.0 : INFINITY;
+    for (int i = 0; i < n; i++) if (F->par[i] == (uint32_t)i) {
+        // Read each source before overwriting it, including a balanced component (d = 0).
+        int d = delta[i], step = d > 0 ? -1 : 1;
+        for (int j = d > 0 ? n : 0; j - d >= 0 && j - d <= n; j += step) {
+            double v = cost[j - d] + X->sum[i];
+            if (v < cost[j]) { cost[j] = v; take[i * (n + 1) + j] = 1; }
+        }
+        *margin += 0x1p-40 * X->mag[i];
+        X->sum[i] = X->mag[i] = 0.0;
+    }
+    for (int i = n - 1, j = half; i >= 0; i--) {
+        int use = take[i * (n + 1) + j];
+        if (use) j -= delta[i];
+        delta[i] = use;
+    }
+    for (int i = 0; i < n; i++) child[i] = delta[F->par[i]] ? b[i] : a[i];
+    double gain = cost[half];
+    free(cost); free(take); free(delta);
+    return gain;
+}
+
 static double fx_run(FoldCtx *X, const PfaFoldClass *K) {
     const int *a = X->a, *b = X->b; int n = X->n, q = X->q;
     X->sum = malloc(sizeof(double) * n); X->mag = malloc(sizeof(double) * n);
@@ -196,6 +228,12 @@ static double fx_run(FoldCtx *X, const PfaFoldClass *K) {
     for (int r = 0; r < n; r++) if (a[r] != b[r]) { dv[nd++] = r; X->sum[r] = X->mag[r] = 0.0; }
     X->dv = dv; X->nd = nd;
     pfa_fold_groups(F, K, X, dv, nd);
+    int *child = NULL;
+    double candidate = 0.0, margin = 0.0;
+    if (q == 2 && nd == n && n <= 1024) {   // cap the table at about one MiB
+        child = malloc(sizeof(int) * n);
+        candidate = fx_complement(F, X, child, &margin);
+    }
     // the cycles of the exchanges: an arc a_r -> b_r per differing r; a walk along unused arcs closes a
     // cycle whenever it returns to a value it has visited; the variables of a cycle are joined
     int *firstv = calloc(q + 1, sizeof(int)), *next = malloc(sizeof(int) * q), *out = malloc(sizeof(int) * (nd + 1));
@@ -225,6 +263,11 @@ static double fx_run(FoldCtx *X, const PfaFoldClass *K) {
     free(firstv); free(next); free(out); free(trail); free(lastpos);
     pfa_fold_charge(F, dv, nd);
     double gain = fn_decide(F, X, fi_set);
+    if (candidate < gain - margin) {
+        memcpy((int *)X->a, child, sizeof(int) * n);
+        gain = candidate;
+    }
+    free(child);
     pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(dv); free(X->sum); free(X->mag);
     return gain;
 }
