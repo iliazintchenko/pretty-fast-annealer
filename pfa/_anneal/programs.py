@@ -263,7 +263,7 @@ def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int
         log = dict(spent=0, log=[], lanes=None)
     else:
         cp = _SetpartSubset(walk, kc, np.random.default_rng(seed), None if hl is None else tree, hl, proven)
-        cp.first = (float(eb), xb, 0)
+        cp.first = (eb, xb, 0)
         log = {}
         xb = _run(subset=kn, cost=cp, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=log)
         eb = cp.result
