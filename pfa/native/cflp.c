@@ -850,6 +850,160 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
 done:
     free(u); free(a); free(e);
 }
+// With many cheap alternatives even the best knapsacks can disagree on dozens of customers.
+// Estimate how often each arc occurs in exact fills by sum-product message passing. v is its
+// weight, w the odds sent to the site and z the reply (both include v).
+typedef struct { int i, j; double v, w, z; } CfChoice;
+typedef struct { CfPack *g; uint64_t rng; int nodes, rule; double noise; } CfDive;
+static long cf_size(Tr *t, int j) { return j < t->m ? t->d[j] : 1; }
+static int cf_mass(CfPack *g, CfChoice *e, int k, int h) {
+    long w = (long)h + 1;
+    if (g->deadline && cpu_now() >= g->deadline) { g->left = 0; return 0; }
+    if (w * (k + 2) > CF_CELLS || (g->left -= w * k) < 0) return 0;
+    double *p = g->dp;
+    memset(p, 0, w * sizeof(double)); p[0] = 1;
+    for (int q = 0; q < k; q++, p += w) {
+        int a = cf_size(g->t, e[q].j);
+        memcpy(p + w, p, a * sizeof(double));
+        for (int r = a; r <= h; r++) p[w + r] = p[r] + e[q].w * p[r - a];
+    }
+    if (!(p[h] > 0) || !isfinite(p[h])) return 0;
+    // s[r] counts weighted completions of a load r. Leave out the incoming
+    // weight of the arc itself when comparing its two possible states.
+    double *s = p + w;
+    memset(s, 0, w * sizeof(double)); s[h] = 1;
+    for (int q = k - 1; q >= 0; q--) {
+        int a = cf_size(g->t, e[q].j);
+        double no = 0, yes = 0; p -= w;
+        for (int r = 0; r <= h; r++) no += p[r] * s[r];
+        for (int r = a; r <= h; r++) yes += p[r - a] * s[r];
+        e[q].z = e[q].v * (no > 0 ? fmin(1e30, yes / no) : 1e30);
+        for (int r = a; r <= h; r++) s[r - a] += e[q].w * s[r];
+    }
+    return 1;
+}
+static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) {
+    CfPack *g = b->g; Tr *t = g->t;
+    int n = t->n, m = t->m + g->slack;
+    if (--b->nodes < 0 || g->left <= 0 || depth > 256) return;
+    CfChoice *e = malloc((k + 1) * sizeof(CfChoice));
+    int *x = malloc((3 * m + n) * sizeof(int));
+    double *sum = malloc((m + n) * sizeof(double));
+    if (!x || !e || !sum) { g->left = 0; goto done; }
+    int *count = x + m, *site = count + m, *room = site + m;
+    double *var = sum + m;
+    memcpy(e, arcs, k * sizeof(CfChoice)); memcpy(x, assign, m * sizeof(int));
+    for (int i = 0; i < n; i++) room[i] = t->s[i];
+    for (int j = 0; j < m; j++) if (x[j] >= 0 && (room[x[j]] -= cf_size(t, j)) < 0) goto done;
+    for (int it = 0;;) {
+        if ((g->left -= m + k) <= 0 || (g->deadline && cpu_now() >= g->deadline)) { g->left = 0; goto done; }
+        int l = 0, forced = 0, free_count = 0;
+        memset(count, 0, m * sizeof(int));
+        for (int q = 0; q < k; q++) {
+            int i = e[q].i, j = e[q].j;
+            if (x[j] < 0 && cf_size(t, j) <= room[i]) { count[j]++; site[j] = i; e[l++] = e[q]; }
+        }
+        k = l;
+        for (int j = 0; j < m; j++) if (x[j] < 0) {
+            if (!count[j]) goto done;
+            if (count[j] == 1) {
+                forced++; x[j] = site[j];
+                if ((room[x[j]] -= cf_size(t, j)) < 0) goto done;
+            } else free_count++;
+        }
+        if (!free_count) {
+            long cost = 0;
+            for (int j = 0; j < t->m; j++) cost += t->c[x[j] * t->m + j];
+            if (cost < g->best) { g->best = cost; memcpy(g->out, x, m * sizeof(int)); }
+            b->nodes = 0; goto done;
+        }
+        if (forced) continue;
+        for (int q = 0; q < k;) {
+            int i = e[q].i, end = q;
+            while (end < k && e[end].i == i) end++;
+            if (!cf_mass(g, e + q, end - q, room[i])) goto done;
+            q = end;
+        }
+        memset(sum, 0, (m + n) * sizeof(double));
+        for (int q = 0; q < k; q++) sum[e[q].j] += e[q].z;
+        // Exactly one site serves j. Damp its reply in log space and discard
+        // very unlikely arcs only once the messages have had time to settle.
+        int prune = it++ >= (depth ? 1 : 14);
+        l = 0;
+        for (int q = 0; q < k; q++) {
+            int j = e[q].j;
+            if (!(sum[j] > 0)) goto done;
+            double p = e[q].z / sum[j], other = sum[j] - e[q].z;
+            if (!p || (prune && p < .0005)) continue;
+            double odds = other > 0 ? fmin(1e8, fmax(1e-12, e[q].v / other)) : 1e8;
+            e[q].w = sqrt(e[q].w * odds);
+            var[e[q].i] += p * (1 - p);
+            e[l++] = e[q];
+        }
+        if (!prune || l < k) { k = l; continue; }
+        // Prefer sites with few degrees of freedom. Alternate likely choices
+        // with large demands whose two branches are both plausible.
+        double high = -1; int pick = 0;
+        for (int q = 0; q < k; q++) {
+            int j = e[q].j; double p = e[q].z / sum[j];
+            double score = b->rule == 0 ? p : (b->rule == 1 ? p : p * (1 - p)) * cf_size(t, j);
+            score /= var[e[q].i] + (b->rule == 1 ? .1 : .01);
+            score *= 1 + b->noise * rng_unit(&b->rng);
+            if (score > high) { high = score; pick = q; }
+        }
+        int i = e[pick].i, j = e[pick].j, take = e[pick].z >= sum[j] * .5;
+        memmove(e + pick, e + pick + 1, (k - pick - 1) * sizeof(CfChoice));
+        for (int v = 0; v < 2 && b->nodes > 0; v++) {
+            x[j] = (take ^ v) ? i : -1;
+            cf_decide(b, e, k - 1, x, depth + 1);
+        }
+        break;
+    }
+done:
+    free(e); free(x); free(sum);
+}
+// Add one zero-cost unit customer for each spare unit. All sites must then
+// fill exactly, and two sites can no longer spend the same slack.
+static void cf_balance(CfPack *g, double peak, long work) {
+    Tr *t = g->t; int m = t->m + g->slack;
+    CfChoice *e = malloc(m * t->no * sizeof(CfChoice));
+    int *x = malloc(2 * m * sizeof(int)), *out = g->out;
+    if (!e || !x) { free(x); free(e); return; }
+    long limit = g->best;
+    g->out = x + m;
+    g->left = work / 3;
+    // Start near the transportation optimum. Widen the reduced cost window
+    // and perturb the weights more strongly to escape repeated packings.
+    for (int pass = 0; pass < 5 && g->left > 0; pass++) {
+        int warm = pass >= 3, wide = pass == 4;
+        CfDive b = {g, 1, 0, pass < 3 ? pass : 5 - pass, warm ? 1 : .35};
+        double window = wide ? 2.5 : warm ? 2 : 1.5;
+        long before = g->best;
+        // After improving, keep a random part of the assignment and cool
+        // the other choices to search for cheaper ways to finish it.
+        for (int trial = 0; trial < (g->slack ? 192 : 512) && g->left > 0; trial++) {
+            int k = 0, polish = !wide && g->best < before;
+            if (!polish && trial >= (wide ? 32 : 24)) break;
+            double temp = wide ? .155 : warm && !polish ? .14 : .10;
+            for (int j = 0; j < m; j++)
+                x[j] = polish && rng_unit(&b.rng) < (g->slack ? .45 : .25) ? g->out[j] : -1;
+            for (int q = 0; q < t->no; q++) {
+                int i = t->opl[q];
+                for (int j = 0; j < m; j++) {
+                    double v = j < t->m ? t->c[i * t->m + j] + (t->pi[t->n + j] - t->pi[i]) * t->d[j] : peak - t->pi[i];
+                    if (v > window + 1e-8 || cf_size(t, j) > t->s[i]) continue;
+                    double w = exp(-v / temp + (rng_unit(&b.rng) - .5) * (wide ? 1.5 : .5));
+                    e[k++] = (CfChoice){i, j, w, w, 0};
+                }
+            }
+            b.nodes = wide ? 900 : 500;
+            cf_decide(&b, e, k, x, 0);
+        }
+    }
+    if (g->best < limit) memcpy(out, g->out, t->m * sizeof(int));
+    g->out = out;
+    free(x); free(e);
+}
 // Widen the gap allowed above the knapsack bound until a packing is found. To improve it, keep
 // the incumbent arcs and their cheapest alternatives, trying exclusions first. These cutoffs
 // restrict the search only, never the reported LP bound.
@@ -884,6 +1038,9 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
         }
         for (int j = 0; j < m; j++) if (!isfinite(price[j])) goto done;
     }
+    // Reserve the dives for large budgets and dense, nearly full packs with small integer costs.
+    if (cover && unit == 1 && g.slack <= 16 && m >= 10 * t->no && maxarcs <= 32768 && work >= (1L << 34))
+        cf_balance(&g, peak, work);
     for (int pass = cover || out[0] < 0 ? 0 : 5; pass < 7; pass++) {
         if (pass >= 5 && out[0] < 0) break;
         double width = pass < 5 ? (pass ? .65 : .44) : (pass == 5 ? .15 : .30);

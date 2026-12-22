@@ -121,4 +121,27 @@ for spare in (0, 1):
         assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=3) <= s).all()
     finally:
         lib.pfa_cflms_free(h)
+# Many service ties, both sites essential. Price all possible loads at the
+# first site independently, including the case of a single spare unit.
+d = np.tile(np.array([2, 3, 5, 7], np.int64), 5)
+c = np.array([[0, 1, 1, 0, 0] * 4, [0, 1, 0, 1, 0] * 4], np.int64)
+f = np.array([400, 500], np.int64)
+dp = {0: 0}
+for w, (u, v) in zip(d, c.T):
+    nxt = {r: z + v for r, z in dp.items()}
+    for r, z in dp.items():
+        nxt[r+w] = min(nxt.get(r+w, np.inf), z+u)
+    dp = nxt
+for spare in (0, 1):
+    s = np.array([42, 43 + spare], np.int64)
+    byf = pfa.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    h = lib.pfa_cflms_new(2, len(d), f, s, d, c.ravel(), byf, 1, 5, 15, 4)
+    try:
+        lib.pfa_cflms_flows(h, np.ones(2, np.uint8), np.empty(c.size, np.int64))
+        a = np.full(len(d), -1, np.int32)
+        cost = lib.pfa_cflms_fill(h, 1000, 1 << 35, a)
+        assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=2) <= s).all()
+        assert cost == f.sum() + min(dp[r] for r in range(42-spare, 43)) == f.sum() + c[a, np.arange(len(d))].sum()
+    finally:
+        lib.pfa_cflms_free(h)
 print("ok", tight, "tight")

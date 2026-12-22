@@ -850,16 +850,25 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
                 if state == 2 and s[child != 2].sum() < demand:
                     continue
                 heapq.heappush(todo, (lb + max(0., penalty), 2 * k + state, p, child))
-    for rank, key in enumerate(sorted(sets, key=sets.get)[:6]):
+    # With identical fees and capacities, the packing loss can reorder many
+    # sets of the same size. Screen more of them against the incumbent.
+    width = 24 if not cover and np.all(s == s[0]) and np.all(f == f[0]) else 6
+    retry = None
+    work = min(6_000_000 * max(200, m), int(budget) // 64)
+    for rank, key in enumerate(sorted(sets, key=sets.get)[:width]):
         if sets[key] >= best[0] or (end and time.process_time() >= end):
             break
         op = np.frombuffer(key, np.uint8)
         if not np.isfinite(_lib.pfa_cflms_flows(hm, op, fl)):
             break
         a = np.full(m, -1, np.int32)
-        work = min(6_000_000 * max(200, m), int(budget) // 64)
         sites = np.flatnonzero(op)
-        if cover or s[sites].sum() - demand < d.min():
+        capacity = int(s[sites].sum())
+        if cover or capacity - demand < d.min():
+            # When even one customer exceeds the slack, reserve work for a
+            # second pass on the cheapest set if its knapsacks are small.
+            if not cover and rank == 0 and capacity * m <= 4_000_000:
+                retry = op
             z = _cflp_repack(hm, f, s, d, c, sites, fl, a, work, end)
             if z < best[0]:
                 best = (z, a.copy())
@@ -867,9 +876,19 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
         if cover:
             e = _lib.pfa_cflms_fill(hm, ub, min(work * (40 if rank == 0 else 6), int(budget) // 8), a)
         else:
-            e = _lib.pfa_cflms_pack(hm, ub, work, a)
+            e = _lib.pfa_cflms_pack(hm, ub, work // 4 if retry is op else work, a)
         if e < ub:
             best = (e, a)
+    # If it lost to a different opening, enforce minimum fills and use the
+    # improved cutoff after a success to eliminate more arcs.
+    if retry is not None and not retry[best[1]].all() and (not end or time.process_time() < end):
+        if np.isfinite(_lib.pfa_cflms_flows(hm, retry, fl)):
+            a = np.full(m, -1, np.int32)
+            for _ in range(2):
+                e = _lib.pfa_cflms_fill(hm, best[0], 4 * work, a)
+                if e >= best[0]:
+                    break
+                best = (e, a.copy())
     return best
 
 
@@ -997,8 +1016,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     set's exchanges (_cflp_exchange: up to two facilities closed and two opened, each set bounded by its exact
     transportation cost) while they are few. Before the exchanges, when the budget permits, single source also
     branches on fractional openings (or prices whole covers by a capacity knapsack when fees dominate),
-    ranks the sets by transportation cost, then packs customers whole by
-    branching on contested assignments with a knapsack bound. A dive lane keeps diving from the kept facilities' LP.
+    ranks the sets by transportation cost, then packs customers whole by branching on contested assignments
+    with a knapsack bound. For dense, nearly full covers with small service costs it also estimates assignment
+    probabilities by counting weighted fills of each facility. A dive lane keeps diving from the kept facilities' LP.
     Both run under the one loop in lanes (fresh walks open as in locate). num_steps: the budget in counted work, no
     lane's step past it; a run is a function of the seed and the budget. cpu_limit > 0 also ends the run after that many seconds of process CPU
     (multi-source: no walk begins an exact transportation while less is left than its last one took; each walk keeps
