@@ -1720,6 +1720,12 @@ class _Binary:
         price = self.integer_cost(x) if self.integer_objective else None
         if price is None or abs(price - best) > 1e-6 * max(1.0, abs(best)):
             cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
+            if self.Q is not None and price is None and abs(cost - best) > 1e-6 * max(1.0, abs(best)):
+                # Opposite linear and quadratic subtotals can lose the fractional part before cancellation.
+                from itertools import chain
+                from math import fsum
+                on = x != 0
+                cost = fsum(chain(self.cost[on], self.Q[on][:, on].data))
             if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
                 raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
         if not self.cont.any():
