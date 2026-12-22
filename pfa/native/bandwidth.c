@@ -27,6 +27,7 @@ typedef struct {
     int *pos, *at, *best, *vl, *vi;   // vl: the violated edges; vi[e] its index there or -1
     int *left, *right;   // first and last positions of each component
     long *w, *last, work, steps, rises, fell;   // fell: the step of the last fall of k
+    long anneal;   // step to switch from repair to total excess, zero to keep repairing
     WorkLimit limit;
     uint64_t rng;
 } Bw;
@@ -167,8 +168,9 @@ static void bw_mix(Bw *B) {
 }
 
 void *pfa_bw_new(int n, int m, const int *st, const int *adj, const int *eid, const int *eu, const int *ev,
-                 const int *order, uint64_t seed) {
+                 const int *order, uint64_t seed, long anneal) {
     Bw *B = calloc(1, sizeof(Bw));
+    B->anneal = anneal;
     B->n = n; B->m = m; B->st = st; B->adj = adj; B->eid = eid; B->eu = eu; B->ev = ev;
     B->pos = malloc(sizeof(int) * n); B->at = malloc(sizeof(int) * n); B->best = malloc(sizeof(int) * n);
     B->vl = malloc(sizeof(int) * (m + 1)); B->vi = malloc(sizeof(int) * (m + 1));
@@ -200,6 +202,25 @@ long pfa_bw_best(void *h, int *out) {   // the best layout's position of each ve
     return B->best_k;
 }
 
+// Several tight edges can pin both ends of a violation. Let small violations
+// migrate through the layout, cooling repeatedly to drive their total excess to zero.
+static void bw_anneal(Bw *B) {
+    if (B->steps == B->anneal) {   // resume at the last feasible layout
+        for (int i = 0; i < B->n; i++) B->at[B->pos[i] = B->best[i]] = i;
+        bw_level(B, B->k);
+    }
+    B->steps++;
+    int p = rng_below(&B->rng, B->n), c = rng_below(&B->rng, 4);
+    int d = 1 + rng_below(&B->rng, c == 0 ? B->k + 1 : c == 1 ? 10 : c == 2 ? 3 : 1);
+    int q = p + (rng_below(&B->rng, 2) ? d : -d);
+    if (q < B->left[p] || q > B->right[p]) return;
+    long w, x, period = 5000L * B->n;
+    double beta = 2 + 5.0 * ((B->steps - B->fell) % period) / period;
+    int u = B->at[p];
+    bw_price(B, u, q, &w, &x);
+    if (x <= 0 || rng_unit(&B->rng) < exp(-beta * x)) bw_swap(B, u, q);
+}
+
 static void bw_walk(Bw *B, long end, int lb) {
     while (B->work < end && B->best_k > lb) {
         if (B->nv == 0) {   // a layout within k: the new best, the next decision version
@@ -210,6 +231,7 @@ static void bw_walk(Bw *B, long end, int lb) {
             B->fell = B->steps;
             continue;
         }
+        if (B->anneal && B->steps >= B->anneal) { bw_anneal(B); continue; }
         int stalled = B->steps - B->fell > 8L * B->n;
         if (stalled) {
             for (int i = 0; i < BW_CANDS; i++) bw_mix(B);

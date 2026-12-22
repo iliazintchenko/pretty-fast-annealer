@@ -268,8 +268,10 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     a short step toward the other end, swaps into the window its neighbours allow or rotates into it (DRSA's rotation,
     an import: intervening vertices shift one toward its place). Weights rise at each step without a fall (cover()'s
     failure weights). At a layout within k, k falls, the weights kept. Lane 0 takes the narrowest of component-wise
-    input order, that order grouping true twins, and reverse Cuthill-McKee. Later lanes use Cuthill-McKee from a random
-    vertex. The bound max over vertices of ceil(degree / 2) ends a walk and proves its best.
+    input order, that order grouping true twins, and reverse Cuthill-McKee. If input order wins, try other leaves as
+    roots too. Later lanes use Cuthill-McKee from a random vertex. For wide starts without dominant hubs, each walk
+    finishes by annealing total excess length. The bound max over vertices of ceil(degree / 2) ends a walk and proves
+    its best.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU from the call, read at slice ends. target: ends the run at the end of the slice in which the bandwidth
     is at most it.
@@ -323,14 +325,35 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     starts = [given, rcm]
     if len(rep) < n:
         starts.append(np.lexsort((cls, components)))
-    start = np.ascontiguousarray(min(starts, key=width), dtype=np.int32)
+    widths = list(map(width, starts))
+    initial = min(widths)
+    start = starts[widths.index(initial)]
+    # A breadth-first sweep from the end of a long branch can pile other branches
+    # up in the same layer. If it failed to beat input order, sample other tips.
+    if start is given and initial > stop and num_steps >= 2 * m:
+        tips = np.flatnonzero(deg == 1)
+        for root in tips[::1 + len(tips) // 16]:
+            if cpu_limit and time.process_time() - t0 >= cpu_limit:
+                break
+            candidate = _cuthill_mckee(st, adj, deg, int(root), n)
+            b = width(candidate)
+            if b < initial:
+                initial, start = b, candidate
+    start = np.ascontiguousarray(start, dtype=np.int32)
     if num_steps < 2 * m:   # the two opening edge scans cannot fit, so return the starting layout
-        b = width(start)
+        b = initial
         if books is not None:
             books.update(spent=0, log=[], lanes=None, walks=[],
                          optimal=_checked(proves, b) and np.array_equal(np.sort(start), np.arange(n)))
         _report(0, why="num_steps")
         return b, start.astype(np.int64)
+    # Give small graphs other starts before one lane spends the entire budget.
+    unit = min(BW_UNIT, max(20_000, n**3 / 2))
+    anneal = 0
+    # In a wide band with no dominant hub, many swaps can move slack.
+    # Leave more time for repairs on the full-sized lane schedule.
+    if initial > max(n // 3, 8 * int(deg.max())):
+        anneal = n * (128 if unit < BW_UNIT else 4 * n)
     hs = []
 
     def lane(k):
@@ -338,7 +361,7 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
             return []
         g = np.random.default_rng([int(seed), int(k)])
         order = start if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
-        h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)))
+        h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)), anneal)
         hs.append(h)
         pos = np.empty(n, dtype=np.int32)
         if k:
@@ -358,8 +381,6 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     out = {}
     try:
         moves = lane(0)
-        # Give small graphs other starts before one lane spends the entire budget.
-        unit = min(BW_UNIT, max(20_000, n**3 / 2))
         e, order = _planned((moves[0].own(), start, 2 * m), moves, int(num_steps), None, target=float(stop),
                             books=out, lanes=lane, **_clock(unit, cpu_limit, t0))
         wb = []
