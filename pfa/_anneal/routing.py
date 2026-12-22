@@ -102,6 +102,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     _check_budget(num_steps, seed, cpu_limit)
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
+    original_windows = windows
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first")
     if pickups is not None:
@@ -126,9 +127,41 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
     first.plan, first.answer = _lanes(first, make, plain), lambda x, rng: x   # the loop's state: the lanes' best routes
     routes = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:   # no pool holds a route set within the capacity (and windows)
+    if routes is not None and original_windows is not None:
+        routes = _split_late_routes(routes, original_windows, first._dist)
+    if routes is None:
         raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
     return routes
+
+
+def _split_late_routes(routes, windows, dist):
+    """Replay the original times exactly. A large clock offset can hide lateness in the segment sums.
+    With a free fleet, splitting a route can only reduce its load, even with pickups."""
+    from .certificates import exact
+    windows = np.asarray(windows, dtype=object)
+    times = [[exact(t) if t not in (-np.inf, np.inf) else float(t) for t in row] for row in windows]
+    ready, due, service = times[0]
+    out = []
+    for route in routes:
+        start = 0
+        while start < len(route):
+            t, prev, end = ready + service, 0, start
+            for j in range(start, len(route)):
+                c = route[j]
+                early, late, duration = times[c]
+                t = max(early, t + exact(dist(prev - 1, c - 1)))
+                if t > late:
+                    break
+                t += duration
+                # Keep the longest feasible prefix. With rounded distances a later return can be shorter.
+                if t + exact(dist(c - 1, -1)) <= due:
+                    end = j + 1
+                prev = c
+            if end == start:
+                return None
+            out.append(route[start:end])
+            start = end
+    return out
 
 
 def _route_adapt():
