@@ -1404,12 +1404,18 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
         raise ValueError("sizes and demands must be non-empty 1-d integer arrays of one length")
     if C < 1 or (s < 1).any() or (s > C).any() or (q < 1).any() or np.unique(s).size != s.size:
         raise ValueError("sizes must be distinct, in 1 .. capacity; demands at least 1")
-    if sum(int(a) * int(b) for a, b in zip(s, q)) >= 2**62:
+    total = sum(int(a) * int(b) for a, b in zip(s, q))
+    if total >= 2**62:
         raise ValueError("the total length must stay below 2^62")
     s, q = s.astype(np.int64), q.astype(np.int64)
     _check_budget(num_steps, seed, cpu_limit)
     m, n = s.size, int(q.sum())
-    if n <= CUT_ITEMS and int(s @ q) < 2**31:   # the pieces themselves (binpack()'s total length below 2^31)
+    # Recover the piece solver when only the length limit excludes it.
+    # Every pattern uses a multiple of the common unit, so the tail is unusable.
+    unit = int(np.gcd.reduce(s)) if n <= CUT_ITEMS and total >= 2**31 else 1
+    if n <= CUT_ITEMS and total // unit < 2**31:
+        if unit > 1:
+            s, C = s // unit, C // unit
         k, x = binpack(np.repeat(s, q), C, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
         P = np.zeros((k, m), dtype=np.int64)
         np.add.at(P, (x, np.repeat(np.arange(m), q)), 1)
