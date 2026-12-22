@@ -24,7 +24,7 @@ struct Tc {
     int n;                               // items: lectures, exams, a roster's cells
     int *ps, *rs;                        // the class's state: period and room of each item, -1 unassigned (rs NULL: one array)
     int *un, *unpos, nun;                // the unassigned items
-    int *ol, *op, *or_, nlog, logcap;    // the move's log: item, its period and room before (-1: it was unassigned)
+    int *ol, *op, *or_, nlog, logcap;    // inverse edits, by default item, old period and room (-1 if unassigned)
     int *A, *B, *inA, *inB, na, nb;      // the Kempe chain's two sides
     long *tabu;                          // insert-and-eject's (item, period) tabu
     int *bp, *br, partial; long beste;   // the walk's best, possibly a partial state for repair
@@ -118,19 +118,25 @@ static void tc_free(Tc *W) {
 // logged lifts and puts, undone in reverse by tc_undo
 static void tc_log(Tc *W, int i, int p, int r) {
     if (W->nlog == W->logcap) {
-        W->logcap *= 2;
+        W->logcap = W->logcap ? 2 * W->logcap : 4;
         W->ol = realloc(W->ol, sizeof(int) * W->logcap); W->op = realloc(W->op, sizeof(int) * W->logcap); W->or_ = realloc(W->or_, sizeof(int) * W->logcap);
     }
     W->ol[W->nlog] = i; W->op[W->nlog] = p; W->or_[W->nlog++] = r;
 }
 static void tc_lift_log(Tc *W, int i) { tc_log(W, i, W->ps[i], W->rs[i]); W->lift(W, i); }
 static void tc_put_log(Tc *W, int i, int p, int r) { tc_log(W, i, -1, -1); W->put(W, i, p, r); }
-static void tc_undo(Tc *W) {
+typedef void (*TcEdit)(void *, int, int, int);
+static inline void tc_rewind(Tc *W, TcEdit restore) {
     while (W->nlog > 0) {
-        int k = --W->nlog, i = W->ol[k];
-        if (W->op[k] < 0) W->lift(W, i); else W->put(W, i, W->op[k], W->or_[k]);
+        int k = --W->nlog;
+        restore(W, W->ol[k], W->op[k], W->or_[k]);
     }
 }
+static void tc_restore_item(void *h, int i, int p, int r) {
+    Tc *W = h;
+    if (p < 0) W->lift(W, i); else W->put(W, i, p, r);
+}
+static void tc_undo(Tc *W) { tc_rewind(W, tc_restore_item); }
 
 // Keep partial states for repair until the first complete feasible one. The fixed repair
 // cost drops out on a feasible state, leaving the exact objective in beste.
@@ -156,10 +162,12 @@ static inline int tc_accept(Tc *W, double d) {
 }
 
 // Price a logged move by its steering delta. Only an accepted state competes for the record.
-static void tc_offer(Tc *W, double delta) {
-    if (tc_accept(W, delta)) { W->accepted++; W->keep(W); }
-    else tc_undo(W);
+static inline int tc_trial(Tc *W, double delta, TcEdit restore) {
+    if (tc_accept(W, delta)) { W->accepted++; W->keep(W); return 1; }
+    tc_rewind(W, restore);
+    return 0;
 }
+static void tc_offer(Tc *W, double delta) { tc_trial(W, delta, tc_restore_item); }
 
 // A priced exchange offers a room and an optional partner for the drawn
 // destination. The price includes returning the partner to the vacated place.

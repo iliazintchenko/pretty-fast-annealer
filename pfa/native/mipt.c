@@ -734,7 +734,7 @@ static void mt_grow(Mt *L, int k, const int *cb, const int *ci, const double *cv
         double d = 0;
         for (int q = cb[t]; q < cb[t + 1]; q++) {
             int a = nz + q, r = ci[q];
-            L->ci[a] = r; L->cv[a] = cv[q] * L->sc[r];
+            L->ci[a] = r; L->cv[a] = cv ? cv[q] * L->sc[r] : L->sc[r];
             d += L->cv[a] * L->y[r];
         }
         L->cb[j + 1] = nz + cb[t + 1];
@@ -750,11 +750,16 @@ static void mt_grow(Mt *L, int k, const int *cb, const int *ci, const double *cv
 
 // the nonbasic structurals j with drop[j] taken out in place (the basis and its LU kept, renumbered); x_B recomputed
 // at the next solve when one was away from 0
-static void mt_drop(Mt *L, const uint8_t *drop) {
-    int n = L->n, m = L->m, k = 0, q = 0, *map = malloc(sizeof(int) * (n + m));
+static void mt_drop(Mt *L, const uint8_t *drop, int offset, int *lj, int *jl) {
+    int n = L->n, k = 0, q = 0;
     for (int j = 0; j < n; j++) {
-        if (drop[j] && L->pos[j] < 0) { map[j] = -1; if (mt_nb(L, j) != 0) L->fresh = 0; continue; }
-        map[j] = k;
+        if (drop[j] && L->pos[j] < 0) {
+            lj[jl[j - offset]] = -1;
+            if (mt_nb(L, j) != 0) L->fresh = 0;
+            continue;
+        }
+        if (j >= offset) { jl[k - offset] = jl[j - offset]; lj[jl[k - offset]] = k - offset; }
+        if (L->pos[j] >= 0) L->head[L->pos[j]] = k;
         int b = L->cb[j], e = L->cb[j + 1];
         L->cb[k] = q;
         for (int a = b; a < e; a++, q++) { L->ci[q] = L->ci[a]; L->cv[q] = L->cv[a]; }
@@ -763,24 +768,58 @@ static void mt_drop(Mt *L, const uint8_t *drop) {
         k++;
     }
     L->cb[k] = q;
-    for (int r = 0; r < m; r++) if (L->head[r] < n) L->head[r] = map[L->head[r]];
-    free(map);
     L->work += 2 * (int64_t)n + q;
     mt_resize(L, k);
     mt_rows(L);
 }
 
-// the basis given over the first n0 structurals and the logicals (st, head, dse; the structurals past n0 nonbasic at
-// their lower bounds), its LU afresh; the logicals' basis where it is singular
-static void mt_setbasis(Mt *L, int n0, const uint8_t *st, const int32_t *head, const double *dse) {
-    int n = L->n, m = L->m;
-    for (int k = 0; k < n + m; k++) L->pos[k] = -1;
-    memcpy(L->st, st, n0); memset(L->st + n0, 0, n - n0); memcpy(L->st + n, st + n0, m);
-    for (int p = 0; p < m; p++) {
-        int k = head[p];
-        if (k >= n0) k += n - n0;
-        L->head[p] = k; L->pos[k] = p; L->dse[p] = dse[p];
+// A basis for a changing master. Column ids before offset are permanent, the rest
+// use either LP or pool indices. Logicals always follow the structural columns.
+typedef struct { int n; uint8_t *st; int32_t *head; double *dse; } MtBasis;
+
+static MtBasis mt_current(const Mt *L) { return (MtBasis){L->n, L->st, L->head, L->dse}; }
+static MtBasis mt_basis_new(int n, int m) {
+    return (MtBasis){n, malloc(n + m), malloc(sizeof(int32_t) * m), malloc(sizeof(double) * m)};
+}
+static void mt_basis_free(MtBasis *b) { free(b->st); free(b->head); free(b->dse); *b = (MtBasis){0}; }
+
+static inline int mt_basiscopy(MtBasis dst, MtBasis src, int m, int offset, const int *map) {
+    int n = dst.n, n0 = src.n;
+    if (!map && n == n0 && src.st && src.dse) {
+        memcpy(dst.head, src.head, sizeof(int32_t) * m); memcpy(dst.st, src.st, n + m);
+        memcpy(dst.dse, src.dse, sizeof(double) * m);
+        return 1;
     }
+    if (src.st) {
+        int a = map ? offset : n0;
+        memcpy(dst.st, src.st, a); memset(dst.st + a, 0, n - a);
+        memcpy(dst.st + n, src.st + n0, m);
+        for (int j = a; j < n0; j++) if (map[j-a] >= 0) dst.st[a + map[j-a]] = src.st[j];
+    }
+    for (int p = 0; p < m; p++) {
+        int k = src.head[p];
+        if (k >= n0) k += n - n0;
+        else if (map && k >= offset) {
+            k = map[k - offset];
+            if (k < 0) return 0;
+            k += offset;
+        }
+        dst.head[p] = k; dst.dse[p] = src.dse ? src.dse[p] : 1;
+    }
+    return 1;
+}
+
+static MtBasis mt_snapshot(const Mt *L, int n, int offset, const int *map) {
+    MtBasis b = mt_basis_new(n, L->m);
+    mt_basiscopy(b, mt_current(L), L->m, offset, map);
+    return b;
+}
+
+// A singular or missing basis restarts at the logicals.
+static void mt_setbasis(Mt *L, MtBasis b, int offset, const int *map) {
+    if (!mt_basiscopy(mt_current(L), b, L->m, offset, map)) { mt_slack(L); return; }
+    for (int k = 0; k < L->n + L->m; k++) L->pos[k] = -1;
+    for (int p = 0; p < L->m; p++) L->pos[L->head[p]] = p;
     if (!mt_factor(L)) mt_slack(L);
 }
 
@@ -1033,26 +1072,25 @@ static int mt_clique_cuts(Mt *L, MtConflicts graph, double end) {
 // feasible), then the dual simplex for what its bounds put back left; past the cap, the dual simplex from the basis
 // before it (the columns pricing in at their upper bounds)
 static int mt_resolve(Mt *L, int64_t plim, clock_t end) {
-    int m = L->m, n = L->n;
-    int32_t *h0 = malloc(sizeof(int32_t) * m); uint8_t *s0 = malloc(n + m); double *d0 = malloc(sizeof(double) * m);
-    memcpy(h0, L->head, sizeof(int32_t) * m); memcpy(s0, L->st, n + m); memcpy(d0, L->dse, sizeof(double) * m);
+    MtBasis b = mt_snapshot(L, L->n, 0, NULL);
     int st = mt_primal(L, plim);
     if (st == -1) mt_slack(L);
     else if (st == 1 && L->wlim && L->work > L->wlim) st = 2;
-    else if (st == 1) {
-        for (int k = 0; k < n + m; k++) L->pos[k] = -1;
-        memcpy(L->head, h0, sizeof(int32_t) * m); memcpy(L->st, s0, n + m); memcpy(L->dse, d0, sizeof(double) * m);
-        for (int p = 0; p < m; p++) L->pos[L->head[p]] = p;
-        if (!mt_factor(L)) mt_slack(L);
-    }
-    free(h0); free(s0); free(d0);
+    else if (st == 1) mt_setbasis(L, b, 0, NULL);
+    mt_basis_free(&b);
     return st == 2 ? 1 : mt_solve(L, end);
 }
 
 // ---- the tree ----
 
 // path: (variable, side, value) triples, side 0 lower; id: the parent's (its basis, when the store holds it)
-typedef struct { double bound; int np; int *path; int64_t id; } MtNode;
+typedef struct {
+    double bound;
+    int np;
+    union { int *path; void *state; };
+    int64_t id;
+    double estimate;   // a restricted LP value can order the queue but cannot prune it
+} MtNode;
 
 typedef struct {
     Mt *L;
@@ -1070,14 +1108,19 @@ typedef struct {
     double margin, delta;       // maximum perturbation variation, required improvement
     double *pcs, *pcn;         // pseudocosts: sums and counts, down (2j) and up (2j + 1)
     int64_t lpiv, sbw;         // the node LPs' pivots; strong branching's counted work
-    MtNode *heap; int hn, hcap, dfs;
+    MtNode *heap; int hn, hcap, dfs, estimates;
+    void (*release)(void *);   // release a saved state instead of a path
     int32_t *bh; float *bw; int64_t *bid; int bk;   // the parents' bases (head, weights) by node id, slot id % bk
     double *inc, best;
     int64_t nodes;
 } Mtree;
 
 // the heap's order: deepest first until a point is known, then the least bound
-static int mh_less(const Mtree *T, const MtNode *a, const MtNode *b) { return T->dfs ? a->np > b->np : a->bound < b->bound; }
+static int mh_less(const Mtree *T, const MtNode *a, const MtNode *b) {
+    if (T->dfs) return a->np > b->np;
+    if (T->estimates) return a->estimate == b->estimate ? a->id > b->id : a->estimate < b->estimate;
+    return a->bound < b->bound;
+}
 
 static void mh_down(Mtree *T, int i, MtNode v) {
     for (;;) {
@@ -1101,6 +1144,26 @@ static MtNode mh_pop(Mtree *T) {
     MtNode top = T->heap[0];
     if (--T->hn) mh_down(T, 0, T->heap[T->hn]);
     return top;
+}
+
+static void mh_release(const Mtree *T, MtNode v) {
+    if (T->release) T->release(v.state); else free(v.path);
+}
+
+static void mh_clear(Mtree *T) {
+    for (int i = 0; i < T->hn; i++) mh_release(T, T->heap[i]);
+    free(T->heap);
+}
+
+// Discard dominated siblings before taking the next plunge.
+static int mh_ready(Mtree *T, double cut) {
+    while (T->hn && !(T->heap[0].bound < cut)) mh_release(T, mh_pop(T));
+    return T->hn;
+}
+
+static double mh_bound(const Mtree *T, double bound) {
+    for (int i = 0; i < T->hn; i++) bound = fmin(bound, T->heap[i].bound);
+    return bound;
 }
 
 static void mh_best(Mtree *T) {   // a point is known: the heap by bound
@@ -1264,6 +1327,12 @@ static int mt_lp(Mtree *T, clock_t end, double *z) {
 
 static double mt_val(const Mt *L, int k) { return L->pos[k] >= 0 ? L->xb[L->pos[k]] : mt_nb(L, k); }
 
+static double mt_objective(const Mt *L) {
+    double z = 0;
+    for (int k = 0; k < L->n; k++) z += L->cost[k] * mt_val(L, k);
+    return z;
+}
+
 // LP point with integers rounded, checked on the unscaled rows within 1e-6. Infinity unless it improves the cutoff.
 static double mt_round(Mtree *T, int m0, const int *orb, const int *orc, const double *orv, const double *olo, const double *oup, double *x) {
     Mt *L = T->L; int n = T->n;
@@ -1319,7 +1388,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     L->rint = malloc(m + 1);
     for (int r = 0; r < m; r++) {
         double a = 0; int w = 1;
-        for (int q = rb[r]; q < rb[r + 1]; q++) { if (fabs(rv[q]) > a) a = fabs(rv[q]); w &= isint[rc[q]] && rv[q] == floor(rv[q]); }
+        for (int q = rb[r]; q < rb[r + 1]; q++) { if (fabs(rv[q]) > a) a = fabs(rv[q]); w &= isint && isint[rc[q]] && rv[q] == floor(rv[q]); }
         sc[r] = a > 0 ? 1 / a : 1; L->rint[r] = (uint8_t)w;
     }
     L->rb = malloc(sizeof(int) * (m + 1)); L->rc = malloc(sizeof(int) * (nz + 1)); L->rv = malloc(sizeof(double) * (nz + 1));
@@ -1355,6 +1424,16 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
         L->ub[n + r] = mt_box(T, n + r, 1, u, l);
     }
     mt_workspace(L, m);
+    for (int j = 0; j < n; j++) {   // the bounds now: the root's
+        L->blo[j] = lo[j]; L->bup[j] = up[j];
+        L->lb[j] = isinf(lo[j]) ? -MT_BIG : lo[j]; L->ub[j] = isinf(up[j]) ? MT_BIG : up[j];
+    }
+    if (!isint) {   // A restricted master does not propagate over an incomplete set of columns.
+        free(fill);
+        T->olo = T->oup = NULL;
+        mt_slack(L);
+        return T;
+    }
     // the propagation's rows: the scaled rows and the cutoff row (the true costs)
     int no = 0; for (int j = 0; j < n; j++) no += cost[j] != 0;
     T->prb = malloc(sizeof(int) * (m + 2)); T->prc = malloc(sizeof(int) * (nz + no + 1)); T->prv = malloc(sizeof(double) * (nz + no + 1));
@@ -1398,18 +1477,14 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     if (x0 && !isinf(best)) memcpy(T->inc, x0, sizeof(double) * n);
     T->dfs = isinf(best);
     mt_cut(T);
-    for (int j = 0; j < n; j++) {   // the bounds now: the root's
-        L->blo[j] = lo[j]; L->bup[j] = up[j];
-        L->lb[j] = isinf(lo[j]) ? -MT_BIG : lo[j]; L->ub[j] = isinf(up[j]) ? MT_BIG : up[j];
-    }
     mt_slack(L);
     return T;
 }
 
 static void mt_del(Mtree *T) {
     Mt *L = T->L;
-    for (int i = 0; i < T->hn; i++) free(T->heap[i].path);
-    free(T->heap); free(T->bh); free(T->bw); free(T->bid); free(T->boxed);
+    mh_clear(T);
+    free(T->bh); free(T->bw); free(T->bid); free(T->boxed);
     free(T->vb); free(T->vr); free(T->va); free(T->prb); free(T->prc); free(T->prv); free(T->plo); free(T->pup);
     free(T->q); free(T->inq); free(T->pcs); free(T->pcn); free(T->inc);
     free(T->pid); free(T->plen); free(T->pkd); free(T->g1); free(T->gq); free(T->gst); free(T->gct); free(T->gall); free(T->gl); free(T->gmn); free(T->gmx); free(T);
@@ -1423,6 +1498,153 @@ static void mt_del(Mtree *T) {
     free(L->jhead); free(L->enext); free(L->ecut); free(L->ecol); free(L->cbeg);
     free(L->mkV); free(L->mkM); free(L->mkR); free(L->mkC); free(L->mkI);
     free(L);
+}
+
+// Restricted set-partitioning master. The first offset variables are permanent.
+// Each pooled column covers one group and optional side rows. The model emits
+// the rows (group last) and tests the current branch restrictions.
+typedef struct {
+    int n, offset, width, *lj, *jl;
+    const int *group, *fix;
+    const double *cost;
+    const void *ctx;
+    int (*open)(const void *, int), (*rows)(const void *, int, int *);
+    int64_t *work;
+    long *probes;
+} MtColumns;
+
+static inline int mt_fixed(const MtColumns *p, int j) { return p->fix[p->group[j]] == j; }
+
+// The permanent columns are singletons. Restore the parent over the new
+// structural variables, or take the previous basis through a pool compaction.
+static Mtree *mt_master(const MtColumns *p, Mtree *old, int m, const double *rlo, const double *rup,
+                        const int *row, double *cost, double *lo, double *up, const MtBasis *basis,
+                        const int *map, int64_t wlim, clock_t end) {
+    int a = p->offset, n = a + p->n, ids[p->width], *rb = calloc(m+1, sizeof(int));
+    for (int q = 0; q < a; q++) rb[row[q]+1]++;
+    for (int j = 0; j < p->n; j++) {
+        int k = p->rows(p->ctx, j, ids);
+        for (int i = 0; i < k; i++) rb[ids[i]+1]++;
+        cost[a+j] = p->cost[j]; lo[a+j] = mt_fixed(p, j); up[a+j] = p->open(p->ctx, j);
+        p->lj[j] = p->jl[j] = j;
+    }
+    for (int r = 0; r < m; r++) rb[r+1] += rb[r];
+    int nz = rb[m], *rc = malloc(sizeof(int) * (nz+1)), *fill = malloc(sizeof(int) * m);
+    double *rv = malloc(sizeof(double) * (nz+1));
+    memcpy(fill, rb, sizeof(int) * m);
+    for (int q = 0; q < nz; q++) rv[q] = 1;
+    for (int q = 0; q < a; q++) rc[fill[row[q]]++] = q;
+    for (int j = 0; j < p->n; j++) {
+        int k = p->rows(p->ctx, j, ids);
+        for (int i = 0; i < k; i++) rc[fill[ids[i]]++] = a+j;
+    }
+    *p->work += 4 * (int64_t)(nz + n + m);
+    Mtree *T = mt_new(n, m, rb, rc, rv, rlo, rup, cost, lo, up, NULL, INFINITY, NULL, 0, wlim > 1 ? wlim : 1, 1);
+    free(fill); free(rc); free(rb); free(rv);
+    Mt *L = T->L;
+    if (old) {
+        L->work = old->L->work; L->piv = old->L->piv;
+        mt_setbasis(L, basis ? *basis : mt_current(old->L), a, map);
+        mt_del(old);
+    }
+    mt_solve(L, end);
+    return T;
+}
+
+// The group price is applied first. A generated candidate is checked against
+// the unblended duals even when its oracle used a stability centre.
+static inline double mt_reduced(const MtColumns *p, int j, const double *y, const double *scale, double cost) {
+    int rows[p->width], k = p->rows(p->ctx, j, rows), r = rows[k-1];
+    double d = cost - y[r] * (scale ? scale[r] : 1);
+    for (int i = 0; i < k-1; i++) { r = rows[i]; d -= y[r] * (scale ? scale[r] : 1); }
+    return d;
+}
+
+static double mt_pool_price(const MtColumns *p, const Mt *L, int j) {
+    *p->probes += p->width - 1;
+    return mt_reduced(p, j, L->y, L->sc, p->cost[j]);
+}
+
+static void mt_append(const MtColumns *p, Mt *L, const int *add, int k, const uint8_t *open) {
+    int nl = L->n - p->offset, *cb = malloc(sizeof(int) * (k+1)), *ci = malloc(sizeof(int) * (long)k * p->width);
+    double *cost = malloc(sizeof(double) * 3 * k), *lo = cost+k, *up = lo+k;
+    cb[0] = 0;
+    for (int t = 0; t < k; t++) {
+        int j = add[t];
+        cb[t+1] = cb[t] + p->rows(p->ctx, j, ci + cb[t]);
+        cost[t] = p->cost[j]; lo[t] = mt_fixed(p, j); up[t] = open[j] & 1;
+        p->lj[j] = nl+t; p->jl[nl+t] = j;
+    }
+    mt_grow(L, k, cb, ci, NULL, cost, lo, up);
+    *p->work += 2 * (int64_t)cb[k] + (int64_t)k * (p->width - 1);
+    free(cb); free(ci); free(cost);
+}
+
+// Reconcile the active columns with the pool. Keep closed basics until the
+// dual simplex repairs their bounds. After a primal solve check every omitted
+// open column against the new duals, even ones screened out at the old prices.
+static void mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
+                    int64_t plim, int64_t wlim, clock_t end) {
+    int a = p->offset, k = 0, nd = 0, changed = b != NULL;
+    uint8_t *open = malloc(p->n + 1), *drop = calloc(L->n, 1);
+    int *add = malloc(sizeof(int) * (p->n + 1));
+    L->mk = 1;
+    for (int j = 0; j < p->n; j++) open[j] = p->open(p->ctx, j);
+    if (b) for (int r = 0; r < L->m; r++) if (b->head[r] >= a && b->head[r] < b->n) open[b->head[r]-a] |= 2;
+    for (int q = a; q < L->n; q++) {
+        int j = p->jl[q-a];
+        if (L->pos[q] < 0 && (!open[j] || (!b && !L->st[q] && L->dj[q] > screen && !mt_fixed(p, j)))) { drop[q] = 1; nd++; }
+    }
+    if (nd) mt_drop(L, drop, a, p->lj, p->jl);
+    free(drop);
+    for (int j = 0; j < p->n; j++) if (open[j] && p->lj[j] < 0) {
+        if (!b && !mt_fixed(p, j) && mt_pool_price(p, L, j) >= screen / 2) continue;
+        add[k++] = j;
+    }
+    if (k) mt_append(p, L, add, k, open);
+    if (b) mt_setbasis(L, *b, a, p->lj);
+    for (int q = a; q < L->n; q++) {
+        int j = p->jl[q-a];
+        double lo = mt_fixed(p, j), up = open[j] & 1;
+        if (lo == L->blo[q] && up == L->bup[q]) continue;
+        L->blo[q] = L->lb[q] = lo; L->bup[q] = L->ub[q] = up; changed = 1;
+    }
+    *p->work += L->n - a;
+    L->wlim = wlim > 1 ? wlim : 1;
+    if (changed) { if (L->stale || b) mt_dsefresh(L); L->fresh = 0; mt_solve(L, end); }
+    else mt_resolve(L, plim, end);
+    while (!cpu_expired()) {
+        k = 0;
+        for (int j = 0; j < p->n; j++)
+            if (p->lj[j] < 0 && (open[j] & 1) && mt_pool_price(p, L, j) < -1e-6) add[k++] = j;
+        if (!k) break;
+        mt_append(p, L, add, k, open);
+        mt_resolve(L, plim, end);
+    }
+    free(add); free(open);
+}
+
+// Purge expensive nonbasics in a suffix of the pool, retaining the columns
+// of saved ancestors. Return the renumbering for the model's payloads.
+static int *mt_purge(const MtColumns *p, Mt *L, int first, double limit, int closed, int live) {
+    int *map = malloc(sizeof(int) * p->n), k = 0;
+    uint8_t *drop = live ? calloc(L->n, 1) : NULL;
+    for (int j = 0; j < p->n; j++) {
+        int t = live ? p->lj[j] : j, q = p->offset + t;
+        int out = j >= first && (t < 0 || L->pos[q] < 0) &&
+                  ((closed && !p->open(p->ctx, j)) || (t < 0 ? mt_pool_price(p, L, j) : L->dj[q]) > limit);
+        if (out && !(closed && mt_fixed(p, j))) {
+            map[j] = -1;
+            if (live && t >= 0) drop[q] = 1;
+        } else map[j] = k++;
+    }
+    if (live) {
+        mt_drop(L, drop, p->offset, p->lj, p->jl);
+        for (int t = 0; t < L->n - p->offset; t++) p->jl[t] = map[p->jl[t]];
+        for (int j = 0; j < p->n; j++) if (map[j] >= 0) p->lj[map[j]] = p->lj[j];
+        free(drop);
+    }
+    return map;
 }
 
 // ---- root cuts ----
@@ -1985,17 +2207,21 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
 
 typedef struct { int32_t *head, *pos; uint8_t *st; double *xb, *dj, *dse; int neta, fresh; int64_t nfac; } MtSave;
 
+// A probe borrows fixed-size arrays. Both sides use the parent's column numbering.
+static inline MtBasis ms_basis(const MtSave *S, int n) { return (MtBasis){n, S->st, S->head, S->dse}; }
+
 static void ms_take(const Mt *L, MtSave *S) {
     int m = L->m, N = L->n + m;
-    memcpy(S->head, L->head, sizeof(int32_t) * m); memcpy(S->pos, L->pos, sizeof(int32_t) * N); memcpy(S->st, L->st, N);
-    memcpy(S->xb, L->xb, sizeof(double) * m); memcpy(S->dj, L->dj, sizeof(double) * N); memcpy(S->dse, L->dse, sizeof(double) * m);
+    mt_basiscopy(ms_basis(S, L->n), mt_current(L), m, 0, NULL);
+    memcpy(S->pos, L->pos, sizeof(int32_t) * N);
+    memcpy(S->xb, L->xb, sizeof(double) * m); memcpy(S->dj, L->dj, sizeof(double) * N);
     S->neta = L->basis.neta; S->fresh = L->fresh; S->nfac = L->nfac;
 }
 
 static void ms_back(Mt *L, MtSave *S) {   // the basis taken; its LU made afresh when one was made since
     int m = L->m, N = L->n + m;
-    memcpy(L->head, S->head, sizeof(int32_t) * m); memcpy(L->pos, S->pos, sizeof(int32_t) * N); memcpy(L->st, S->st, N);
-    memcpy(L->dse, S->dse, sizeof(double) * m);
+    mt_basiscopy(mt_current(L), ms_basis(S, L->n), m, 0, NULL);
+    memcpy(L->pos, S->pos, sizeof(int32_t) * N);
     L->work += 2 * (int64_t)N;
     if (L->nfac == S->nfac) {
         memcpy(L->xb, S->xb, sizeof(double) * m); memcpy(L->dj, S->dj, sizeof(double) * N);
@@ -2018,7 +2244,7 @@ static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, cl
         L->plim = 0;
         double v = 0;
         if ((st == 0 || st == 2) && mt_restricted(T, st)) st = -1;
-        if (st == 0) for (int k = 0; k < n; k++) v += L->cost[k] * mt_val(L, k);
+        if (st == 0) v = mt_objective(L);
         double lower = v - T->margin - L->residual;
         L->work += n;
         L->lb[j] = lb; L->ub[j] = ub;
@@ -2032,27 +2258,62 @@ static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, cl
     return 0;
 }
 
+// A column dive consumes the whole columns before fractional ones. Within
+// each group preserve input order on ties. The model checks residual conflicts.
+typedef struct { double x; int col, order; } MtPick;
+static int mt_pick_cmp(const void *a, const void *b) {
+    const MtPick *p = a, *q = b;
+    return p->x == q->x ? p->order - q->order : p->x > q->x ? -1 : 1;
+}
+static inline int mt_dive(MtPick *p, int n, int top, uint64_t *rng, void *ctx, int (*take)(void *, int, int)) {
+    qsort(p, n, sizeof(*p), mt_pick_cmp);
+    double room = 1 - 1e-6;
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        int whole = top ? p[i].x > 1 - 1e-6 : p[i].x >= 1 - 1e-6;
+        if (!whole && top) {   // one of the leading alternatives if no whole column was fixed
+            if (count) break;
+            int k = n < top ? n : top;
+            return take(ctx, p[k > 1 ? split_next(rng) % (uint64_t)k : 0].col, 0);
+        }
+        if (!whole && 1 - p[i].x > room) break;
+        if (!take(ctx, p[i].col, whole)) continue;
+        if (!whole) room -= 1 - p[i].x;
+        count++;
+    }
+    return count;
+}
+
+// With no probe, score the projected variables directly (-1 excludes a split).
 // Probe a shortlist in pseudocost order. A pair supplies gains (0), forces this split (1),
 // closes the node (-1) or stops the search (-2). Estimated scores can also compete without
 // a probe, either counting toward the patience or leaving it unchanged.
 enum { MT_GAINS, MT_TAKE, MT_ESTIMATE, MT_SKIP };
 static inline int mt_branch(int nc, const double *cs, int limit, int patience, void *ctx,
                             int (*probe)(void *, int, double *), int (*cmp)(const void *, const void *)) {
-    double (*o)[2] = malloc(sizeof(double) * 2 * nc), bs = -1;
-    int best = -1, look = 0;
-    for (int a = 0; a < nc; a++) { o[a][0] = -cs[a]; o[a][1] = a; }
-    qsort(o, nc, sizeof(*o), cmp);
-    for (int a = 0; a < nc && a < limit && look < patience; a++) {
-        int k = (int)o[a][1];
+    double (*o)[2] = NULL;
+    if (probe) {
+        o = malloc(sizeof(*o) * nc);
+        for (int a = 0; a < nc; a++) { o[a][0] = -cs[a]; o[a][1] = a; }
+        qsort(o, nc, sizeof(*o), cmp);
+    }
+    Choice best = CHOICE_EMPTY;
+    best.cost = 1;   // ineligible scores are -1
+    for (int a = 0, look = 0; a < nc && a < limit && look < patience; a++) {
+        int k = o ? (int)o[a][1] : a;
         double g[2], s = cs[k];
-        int st = probe(ctx, k, g);
-        if (st < 0 || st == MT_TAKE) { best = st < 0 ? st : k; break; }
+        int st = probe ? probe(ctx, k, g) : MT_SKIP;
+        if (st < 0 || st == MT_TAKE) { best.value = st < 0 ? st : k; break; }
         if (st == MT_GAINS) s = fmax(g[0], 1e-6) * fmax(g[1], 1e-6);
-        if (s > bs) { bs = s; best = k; look = 0; }
+        if (choice_price(&best, k, 0, -s, best.key, NULL, 0, NULL)) look = 0;
         else if (st != MT_SKIP) look++;
     }
     free(o);
-    return best;
+    return best.value;
+}
+
+static inline int mt_estimate(int n, const double *scores) {
+    return mt_branch(n, scores, n, n, NULL, NULL, NULL);
 }
 
 typedef struct {
@@ -2661,7 +2922,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     int bj = -1, bside = 0; double bdist = 0;   // the branching that made the node now (pseudocosts)
     int root = 1, M = T->m, N = n + M;
     int *cj = malloc(sizeof(int) * n); double *cx = malloc(sizeof(double) * n), *cs = malloc(sizeof(double) * n);
-    MtSave S = {malloc(sizeof(int32_t) * M), malloc(sizeof(int32_t) * N), malloc(N), malloc(sizeof(double) * M), malloc(sizeof(double) * N), malloc(sizeof(double) * M)};
+    MtBasis basis = mt_basis_new(n, M);
+    MtSave S = {basis.head, malloc(sizeof(int32_t) * N), basis.st, malloc(sizeof(double) * M), malloc(sizeof(double) * N), basis.dse};
     for (;;) {
         clock_t now = clock();
         if ((end && now >= end) || L->work > wlim) break;
@@ -2730,7 +2992,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             if (k < 0) id = 0;
             if (k < 0 && nc && !L->loose && lower < T->best - T->delta && !isinf(T->best) && !x0) k = mt_rel(T, &S, nc, cj, cx, cs, z, end, &force);
             if (check) { if (!nc) break; force = -1; if (k < 0) k = -2; }
-            if (nc && k == -2) { k = 0; for (int a = 1; a < nc; a++) if (cs[a] > cs[k]) k = a; force = -1; }
+            if (nc && k == -2) { k = mt_estimate(nc, cs); force = -1; }
             if (k >= 0) { branch = cj[k]; bx = cx[k]; }
         }
         if (branch >= 0) {   // the plunge's child now, the other to the heap (unless strong branching found it empty)
@@ -2746,7 +3008,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             int up1 = force >= 0 ? force : !check && !isinf(T->best) ? T->inc[branch] > fl + 0.5 : bx - fl >= 0.5;
             if (np + 1 > pcap) { pcap = 2 * pcap + 16; path = realloc(path, sizeof(int) * 3 * pcap); }
             if (force < 0) {
-                MtNode o = {lower, np + 1, malloc(sizeof(int) * 3 * (np + 1)), tree ? id : T->nodes};
+                MtNode o = {lower, np + 1, {.path = malloc(sizeof(int) * 3 * (np + 1))}, tree ? id : T->nodes};
                 if (x0) mt_keep(T, T->nodes);
                 memcpy(o.path, path, sizeof(int) * 3 * np);
                 o.path[3 * np] = branch; o.path[3 * np + 1] = up1; o.path[3 * np + 2] = (int)(up1 ? fl : fl + 1);
@@ -2760,9 +3022,8 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
             ok = mt_prop(T, 64 * (int64_t)(M + 1));
             continue;
         }
-        MtNode o; int got = 0;   // the heap's least that may still hold a better point
-        while (T->hn) { o = mh_pop(T); if (o.bound < T->best - T->delta) { got = 1; break; } free(o.path); }
-        if (!got) { done = !lost; break; }
+        if (!mh_ready(T, T->best - T->delta)) { done = !lost; break; }
+        MtNode o = mh_pop(T);
         if (o.np > pcap) { pcap = o.np; path = realloc(path, sizeof(int) * 3 * pcap); }
         memcpy(path, o.path, sizeof(int) * 3 * o.np); np = o.np; free(o.path);
         int j = path[3 * (np - 1)], side = path[3 * (np - 1) + 1];
@@ -2777,7 +3038,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     else if (x && !isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
     free(path); mt_del(T);
     free(glo); free(gup); free(rdj); free(rnb);
-    free(cj); free(cx); free(cs); free(S.head); free(S.pos); free(S.st); free(S.xb); free(S.dj); free(S.dse);
+    free(cj); free(cx); free(cs); mt_basis_free(&basis); free(S.pos); free(S.xb); free(S.dj);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
     return done ? 2 : found;
 }

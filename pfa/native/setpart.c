@@ -183,7 +183,8 @@ int pfa_sp_take(void *p, const int32_t *x, int64_t e) {
 // banning the other columns through its rows. Cuts add slack columns to the basis.
 typedef struct {
     Mtree tree;
-    int32_t *rhead, *rpos, *cand, *cnt, *marks, *tch, *rs;
+    int32_t *rhead, *rpos, *cnt, *marks, *tch, *rs;
+    MtPick *cand;
     double *rdse;
     uint8_t *fixr, *fix;
     int tag, rtag, infeasible;
@@ -246,7 +247,7 @@ void *pfa_splp_open(int m, int n, const int64_t *roff, const int32_t *rcol, cons
     L->c = malloc(sizeof(double) * n);
     mt_workspace(L, M);
     S->rhead = malloc(sizeof(int32_t) * M); S->rpos = malloc(sizeof(int32_t) * (n + M));
-    L->W = malloc(sizeof(int32_t) * n); S->cand = malloc(sizeof(int32_t) * (M + 1));
+    L->W = malloc(sizeof(int32_t) * n); S->cand = malloc(sizeof(*S->cand) * (M + 1));
     S->rdse = malloc(sizeof(double) * M);
     L->ban = calloc(n, 1); L->inW = calloc(n, 1); S->fixr = calloc(M, 1); S->fix = calloc(n, 1);
     L->jhead = malloc(sizeof(int32_t) * n); L->cbeg = calloc(M - m + 1, sizeof(int32_t));
@@ -363,6 +364,13 @@ static void spl_fix(SpLP *S, int j) {   // x_j = 1: the other columns through it
     }
 }
 
+static int spl_take(void *ctx, int j, int whole) {
+    SpLP *S = ctx;
+    if (S->tree.L->ban[j]) return 0;
+    spl_fix(S, j);
+    return 1;
+}
+
 // a dive from the root LP: the columns at 1 fixed, else one drawn among the `top` largest (top 1: the largest),
 // the LP solved again from its basis until every row is fixed or the CPU deadline is reached. Returns 1 with
 // the partition in x (1 on its columns), 0 when a dive's LP is infeasible or out of time.
@@ -377,24 +385,13 @@ int pfa_splp_dive(void *p, int top, uint64_t seed, double end, int32_t *x) {
     double *tv = L->xb;
     for (;;) {
         if (mt_incidence_solve(L, end) != 0) return 0;
-        int any = 0, nf = 0;
+        int nf = 0;
         for (int r = 0; r < m; r++) {
             int k = L->head[r];
-            if (k < n && !S->fix[k] && !L->ban[k] && tv[r] > 1 - 1e-6) { spl_fix(S, k); any = 1; }
+            if (k < n && !S->fix[k] && !L->ban[k] && tv[r] > 1e-6)
+                S->cand[nf++] = (MtPick){tv[r] > 1 - 1e-6 ? 1 : tv[r], k, r};
         }
-        if (!any) {   // the fractional columns, largest first; one drawn among the top
-            for (int r = 0; r < m; r++) {
-                int k = L->head[r];
-                if (k < n && !S->fix[k] && !L->ban[k] && tv[r] > 1e-6) {
-                    int t = nf++;
-                    while (t > 0 && tv[L->pos[S->cand[t - 1]]] < tv[r]) { S->cand[t] = S->cand[t - 1]; t--; }
-                    S->cand[t] = k;
-                }
-            }
-            if (nf == 0) break;
-            int lim = top < nf ? top : nf;
-            spl_fix(S, S->cand[lim > 1 ? split_next(&s) % (uint64_t)lim : 0]);
-        }
+        if (!mt_dive(S->cand, nf, top > 0 ? top : 1, &s, S, spl_take)) break;
         int open = 0;
         for (int r = 0; r < L->m0; r++) open += !S->fixr[r];
         if (open == 0) break;

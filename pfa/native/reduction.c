@@ -71,6 +71,13 @@ static inline const int *red_take(RedUndo *u, int *n) {
     return u->a + u->len;
 }
 
+// Pop a copy to edit the last record without consuming it.
+static inline int *red_last(RedUndo u) {
+    int n;
+    red_take(&u, &n);
+    return u.a + u.len;
+}
+
 // A failed restoration leaves that record at the top for the next slice.
 static inline int red_unwind(RedUndo *u, void *solution, void (*restore)(void *, const int *), const int *failed) {
     while (u->len) {

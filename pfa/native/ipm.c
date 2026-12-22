@@ -254,3 +254,104 @@ static void ip_restore(Ip *P) {   // back to the iterate stored in the last solv
     memcpy(P->w, P->sw, sizeof(double) * n); memcpy(P->v, P->sv, sizeof(double) * n); memcpy(P->y, P->sy, sizeof(double) * P->m);
     P->mu = P->smu;
 }
+
+// The bounded master has singleton shortfall columns followed by groups
+// with sum one. For an interior solve add a surplus to each covering row.
+// Its open group columns need no upper bound beyond the group equality.
+static void ip_append(Ip *P, MtColumns p, int first) {
+    int rows[p.width];
+    double unit[p.width];
+    for (int i = 0; i < p.width; i++) unit[i] = 1;
+    for (int j = first; j < p.n; j++) if (p.open(p.ctx, j)) {
+        int k = p.rows(p.ctx, j, rows);
+        ip_col(P, p.cost[j], INFINITY, k, rows, unit);
+    }
+}
+
+static Ip *ip_master(const Mt *L, MtColumns p, int cover, int *map, int *ns) {
+    Ip *P = ip_new(L->m, L->lb + L->n);
+    double one = 1, neg = -1;
+    for (int r = 0; r < cover; r++) {
+        for (int i = L->rb[r]; i < L->rb[r+1] && L->rc[i] < p.offset; i++) {
+            int j = L->rc[i];
+            if (!L->bup[j]) continue;
+            map[P->n] = j;
+            ip_col(P, L->cost[j], L->bup[j], 1, &r, &one);
+        }
+        map[P->n] = -1 - r;
+        ip_col(P, 0, INFINITY, 1, &r, &neg);
+    }
+    *ns = P->n;
+    ip_append(P, p, 0);
+    return P;
+}
+
+// Crossover at an unrestricted root. The surplus variables become logicals.
+static MtBasis ip_cross(Ip *P, MtColumns p, int ns, const int *map) {
+    MtBasis b = {.n = p.offset + p.n, .head = malloc(sizeof(int32_t) * P->m)};
+    uint8_t *rows = malloc(P->m);
+    int k = ip_basis(P, b.head, rows);
+    for (int i = 0; i < k; i++) {
+        int v = b.head[i];
+        b.head[i] = v >= ns ? p.offset + v - ns : map[v] >= 0 ? map[v] : b.n - 1 - map[v];
+    }
+    for (int i = 0; i < P->m; i++) if (!rows[i]) b.head[k++] = b.n + i;
+    free(rows);
+    return b;
+}
+
+typedef struct {
+    void *ctx;
+    Mtree **tree;
+    MtColumns (*pool)(void *);
+    void (*resolve)(void *, int64_t);
+    double (*price)(void *, const double *, const double *, int);
+    double *y, *centre, mix;
+} MtPricing;
+
+#define IP_WORK 3   // interior point operations per simplex work unit
+#define IP_MIN 1e-6
+
+// Price an implicit master. Only a complete oracle pass can improve the
+// lower bound. When smoothing stalls, retry at the solver's own prices.
+// An interior root takes both passes and tightens its gap as the bound rises.
+static double mt_generate(MtPricing *g, Ip *ip, int root, int rounds, double cut, int64_t limit) {
+    double eps = 0.1, bound = -INFINITY;
+    MtColumns p = g->pool(g->ctx);
+    for (int round = 0; *p.work + (*g->tree)->L->work < limit && !cpu_expired(); round++) {
+        Mt *L = (*g->tree)->L;
+        int first = p.n;
+        if (ip) {
+            int64_t w = ip->work;
+            ip_solve(ip, eps, 300);
+            *p.work += (ip->work - w) / IP_WORK;
+            if (cpu_expired()) break;
+        }
+        double z = ip ? ip->pobj : mt_objective(L);
+        const double *dual = ip ? ip->y : L->y;
+        for (double a = root && bound > -INFINITY ? g->mix : 0;; a = 0) {
+            for (int i = 0; i < L->m; i++) g->y[i] = a ? a * g->centre[i] + (1 - a) * dual[i] : dual[i];
+            double v = g->price(g->ctx, g->y, dual, first);
+            if (cpu_expired()) return bound;
+            if (v > bound) {
+                bound = v;
+                if (root) memcpy(g->centre, g->y, sizeof(double) * L->m);
+            }
+            p = g->pool(g->ctx);   // the oracle may have grown the pool
+            if (!a || (p.n > first && !ip)) break;
+        }
+        if (bound >= cut) break;
+        if (p.n == first) {
+            if (!ip || eps <= IP_MIN || z - bound < 1e-4 * fabs(z)) break;
+            eps = fmax(IP_MIN, eps / 10);
+            continue;
+        }
+        if (ip) {
+            ip_restore(ip);
+            ip_append(ip, p, first);
+            eps = fmin(eps, fmax(IP_MIN, (z - bound) / (10 * fabs(z))));
+        } else g->resolve(g->ctx, limit - *p.work);
+        if (rounds ? round + 1 >= rounds : z - bound < 1e-4 * fabs(z)) break;
+    }
+    return bound;
+}
