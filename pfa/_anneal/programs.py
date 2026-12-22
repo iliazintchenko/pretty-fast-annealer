@@ -1694,28 +1694,22 @@ class _Binary:
             return True
         terms = self.rv * x[self.rc]
         a = np.add.reduceat(terms, self.rb[:-1]) - self.rhs   # every row has two terms or more
-        mixed = self.cont.any()
-        if not mixed and (self.low or np.max(np.abs(terms)) >= 2**53 / len(terms)):
-            # Even a zero floating residual can hide a violated integer row.
-            from fractions import Fraction
-            wide = np.maximum.reduceat(np.abs(terms), self.rb[:-1]) >= 2**53 / np.diff(self.rb)
-            for r, _ in self.low:
-                if r != self.m:
-                    wide[r] = True
-            for r in np.flatnonzero(wide):
-                s = slice(self.rb[r], self.rb[r + 1])
-                lhs = sum((Fraction(v) + self.low.get((r, j), 0)) * int(x[j]) for j, v in zip(self.rc[s], self.rv[s]))
-                a[r] = lhs - Fraction(self.rhs[r]) - self.low.get((r, None), 0)
         bad = ((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0))
-        if mixed:
+        # Integer variables alone do not make the activity an exact integer.
+        if self.cont.any() or self.low or np.max(np.abs(terms)) >= 2**53 / len(terms) or np.any(self.rv != np.trunc(self.rv)):
             from .certificates import exact
             # Each term sees a product, at most n-1 additions and a subtraction.
             # Four unit roundoffs per operation cover rounding the bound itself.
             mag = np.add.reduceat(np.abs(terms), self.rb[:-1]) + np.abs(self.rhs) + 1
             err = mag * ((np.diff(self.rb) + 1.) * 2**-51)
-            for r in np.flatnonzero(~np.isfinite(a) | (np.abs(np.abs(a) - 1e-6) <= err)):
+            uncertain = ~np.isfinite(a) | (np.abs(np.abs(a) - 1e-6) <= err)
+            for r, _ in self.low:
+                if r != self.m:
+                    uncertain[r] = True
+            for r in np.flatnonzero(uncertain):
                 s = slice(self.rb[r], self.rb[r + 1])
-                gap = sum(exact(v) * exact(x[j]) for j, v in zip(self.rc[s], self.rv[s])) - exact(self.rhs[r])
+                lhs = sum((exact(v) + self.low.get((r, j), 0)) * exact(x[j]) for j, v in zip(self.rc[s], self.rv[s]))
+                gap = lhs - exact(self.rhs[r]) - self.low.get((r, None), 0)
                 bad[r] = (gap > 1e-6 and self.sense[r] != 1) or (gap < -1e-6 and self.sense[r] != 0)
                 if bad[r] and not candidate:
                     raise RuntimeError(f"row {r} is violated by {gap} at the best point")

@@ -2551,6 +2551,25 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
             double sz = 1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r])), tI = 1e-6 * sz, tR = 1e-9 * fmin(sz, 100);
             if (k == 0) { bad = rl[r] > tI || ru[r] < -tI; rdead[r] = 1; ch = 1; continue; }
             if ((!nmn && mn > ru[r] + tI) || (!nmx && mx < rl[r] - tI)) { bad = 1; break; }
+            // Don't drop a side if rounding its extreme activity hid a violation.
+            double err = magnitude * ((k + 1.) * 0x1p-51);
+            if (!ng && err >= 1e-6 - tR) {
+                int lost = 0;
+                for (int upper = 0; upper < 2 && !lost; upper++) {
+                    double gap = upper ? ru[r] - mx : mn - rl[r];
+                    if ((upper ? nmx : nmn) || gap < -tR || gap > err) continue;
+                    ExactSum s = {0};
+                    exact_add(s, upper ? ru[r] : -rl[r]); exact_add(s, 1e-6);
+                    for (int q = rb[r]; q < rb[r + 1]; q++) {
+                        int j = rc[q]; double c = upper ? -a[q] : a[q];
+                        if (cdead[j] || !c) continue;
+                        double v = c > 0 ? l[j] : u[j], p = c * v;
+                        exact_add(s, p); exact_add(s, fma(c, v, -p));
+                    }
+                    lost = exact_negative(s);
+                }
+                if (lost) continue;
+            }
             if (!isinf(rl[r]) && !nmn && mn >= rl[r] - tR) { rl[r] = -INFINITY; ch = 1; }
             if (!isinf(ru[r]) && !nmx && mx <= ru[r] + tR) { ru[r] = INFINITY; ch = 1; }
             if (isinf(rl[r]) && isinf(ru[r])) { rdead[r] = 1; ch = 1; continue; }
