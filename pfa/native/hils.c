@@ -118,8 +118,9 @@ static int hl_two_one(Hils *G, int u) {
         int v = G->temp[i];
         if (!hl_scan(G, (uint64_t)hl_deg(G, v) + cnt)) return 0;
         int i1 = 0, i2 = G->off[v];
-        while (i1 < cnt && i2 < G->off[v + 1]) {
-            int w1 = G->temp[i1], w2 = G->nbr[i2];
+        while (i1 < cnt) {
+            // Once the row ends, every remaining candidate is a non-neighbour.
+            int w1 = G->temp[i1], w2 = i2 < G->off[v + 1] ? G->nbr[i2] : G->V;
             if (w1 > w2) i2++;
             else if (w1 == w2) i1++, i2++;
             else if (w1 == v) i1++;
