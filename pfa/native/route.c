@@ -439,6 +439,10 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 #define FLAT(gg) ls_flat(S, RU, gg, gg, w0, -S->eps)   // within u's route: the warp of its length rejects it
 #define FLAT2(lu, lv) (S->flat > 0 && g + mu * (fmax(0.0, (lu) - S->flat) + fmax(0.0, (lv) - S->flat) - w0 \
                        - 1e-9 * (2 * S->flat + RU->dist + RV->dist)) >= -S->eps)   // across: the routes' new lengths (segments' durations) reject it
+    // Within one unpenalised route a move changes only its boundary edges.
+    // Check their exact sign when cancellation could account for the gain.
+#define SHORTER(d, n, ...) (inter || T || S->vof || S->ra || (d) < -32 * DBL_EPSILON * RU->dist || \
+                            seg_gain(d, (double[]){__VA_ARGS__}, n))
     // relocate u after v
     if (!(ru == rv && (j == i || j == i - 1))) {
         g = ls_d(S, P, N) - EU[i] - EU[i + 1] + ls_d(S, v, u) + ls_d(S, u, Nv) - EV[j + 1];
@@ -453,7 +457,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             else if (j < i) { mid[0] = u; memcpy(mid + 1, RU->seq + j + 1, sizeof(int) * (i - j - 1)); g += W1(sg_mid(S, RU, j + 1, i, mid)); }
             else { memcpy(mid, RU->seq + i + 1, sizeof(int) * (j - i)); mid[j - i] = u; g += W1(sg_mid(S, RU, i, j, mid)); }
         }
-        if (g < -S->eps) { ls_relocate(S, ru, i, 1, rv, j, 0); return 1; }
+        if (g < -S->eps && SHORTER(g, 6, ls_d(S, P, N), -EU[i], -EU[i + 1], ls_d(S, v, u), ls_d(S, u, Nv), -EV[j + 1])) {
+            ls_relocate(S, ru, i, 1, rv, j, 0); return 1;
+        }
     }
     // relocate (u, x) after v, as is or reversed
     if (x && !(ru == rv && (j == i || j == i + 1 || j == i - 1))) {
@@ -479,6 +485,8 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             else { memcpy(mid, RU->seq + i + 2, sizeof(int) * (j - i - 1)); mid[j - i - 1] = b0; mid[j - i] = b1; w = W1(sg_mid(S, RU, i, j, mid)); }
             if (o) g2 += w; else g1 += w;
         }
+        if (g1 < -S->eps && !SHORTER(g1, 6, ls_d(S, P, N2), -EU[i], -EU[i + 2], -EV[j + 1], ls_d(S, v, u), ls_d(S, x, Nv))) g1 = 0;
+        if (g2 < -S->eps && !SHORTER(g2, 6, ls_d(S, P, N2), -EU[i], -EU[i + 2], -EV[j + 1], ls_d(S, v, x), ls_d(S, u, Nv))) g2 = 0;
         if (g1 < -S->eps || g2 < -S->eps) { ls_relocate(S, ru, i, 2, rv, j, g2 < g1); return 1; }
     }
     if (j < 0) {   // v is the depot: the 2-opt* with the route's whole tail
@@ -541,7 +549,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
                 g += W1(sg_mid(S, RU, lo, hi, mid));
             }
         }
-        if (g < -S->eps) { ls_swap_blocks(S, ru, i, 1, rv, j, 1); return 1; }
+        if (g < -S->eps && SHORTER(g, 8, ls_d(S, P, v), ls_d(S, v, N), -EU[i], -EU[i + 1], ls_d(S, Pv, u), ls_d(S, u, Nv), -EV[j], -EV[j + 1])) {
+            ls_swap_blocks(S, ru, i, 1, rv, j, 1); return 1;
+        }
     }
     // swap (u, x) with v
     if (x && !(ru == rv && (j >= i - 1 && j <= i + 2))) {
@@ -557,7 +567,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
             else if (i < j) { mid[0] = v; memcpy(mid + 1, RU->seq + i + 2, sizeof(int) * (j - i - 2)); mid[j - i - 1] = u; mid[j - i] = x; g += W1(sg_mid(S, RU, i, j, mid)); }
             else { mid[0] = u; mid[1] = x; memcpy(mid + 2, RU->seq + j + 1, sizeof(int) * (i - j - 1)); mid[i - j + 1] = v; g += W1(sg_mid(S, RU, j, i + 1, mid)); }
         }
-        if (g < -S->eps) { ls_swap_blocks(S, ru, i, 2, rv, j, 1); return 1; }
+        if (g < -S->eps && SHORTER(g, 8, ls_d(S, P, v), ls_d(S, v, N2), -EU[i], -EU[i + 2], ls_d(S, Pv, u), ls_d(S, x, Nv), -EV[j], -EV[j + 1])) {
+            ls_swap_blocks(S, ru, i, 2, rv, j, 1); return 1;
+        }
     }
     // swap (u, x) with (v, y)
     const int y = j + 1 < RV->len ? RV->seq[j + 1] : 0, dy = y ? S->dem[y] : 0, Ny = ls_city(RV, j + 2);
@@ -578,7 +590,9 @@ static int ls_try_(LS *S, int u, int rv, int j) {
                 g += W1(sg_mid(S, RU, lo, hi + 1, mid));
             }
         }
-        if (g < -S->eps) { ls_swap_blocks(S, ru, i, 2, rv, j, 2); return 1; }
+        if (g < -S->eps && SHORTER(g, 8, ls_d(S, P, v), ls_d(S, y, N2), -EU[i], -EU[i + 2], ls_d(S, Pv, u), ls_d(S, x, Ny), -EV[j], -EV[j + 2])) {
+            ls_swap_blocks(S, ru, i, 2, rv, j, 2); return 1;
+        }
     }
     if (!inter) {   // 2-opt: reverse the path strictly between u and v's successor edges
         int a = i < j ? i : j, b = i < j ? j : i;
@@ -589,12 +603,13 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (S->vof) g = VTG(g, g, 0.0);
         if (T && TWOK(g) && !FLAT(g)) { Seg A = RU->fw[a + 1]; for (int q = b; q > a; q--) A = sg_add(S, A, RU->seq[q]); g += W1(sg_cat(S, A, RU->bw[b + 1]).warp); }
         else if (T) g = 0.0;
-        if (g < -S->eps) {
+        if (g < -S->eps && SHORTER(g, 4, ls_d(S, ca, cb), ls_d(S, na, nb), -EU[a + 1], -EU[b + 1])) {
             for (int lo = a + 1, hi = b; lo < hi; lo++, hi--) { int t = RU->seq[lo]; RU->seq[lo] = RU->seq[hi]; RU->seq[hi] = t; }
             ls_update(S, ru); S->moves++; return 1;
         }
         return 0;
     }
+#undef SHORTER
     // 2-opt* across routes (of one depot)
     if (!S->md || ls_samedep(S, RU, RV)) {
         int headU = RU->cum[i + 1], headV = RV->cum[j + 1], tailU = RU->load - headU, tailV = RV->load - headV;
