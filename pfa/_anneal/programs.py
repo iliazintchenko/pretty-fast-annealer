@@ -577,7 +577,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
     guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
     Q, an n x n array or scipy.sparse matrix, makes the objective quadratic: c x + x Q x (0-1 variables only; Q's diagonal is
-    read as costs, Q + Q' off it as the couplings). Every move then reads its change of objective from a field kept per
+    read as costs, Q + Q' off it as the couplings). An integer Q entry outside double precision must be on the
+    diagonal and combine with its integer cost to an exactly representable value.
+    Every move then reads its change of objective from a field kept per
     variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
     coupling touched is counted work); the assignment moves are off. On packing structure the greedy by gain per unit of
     weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
@@ -1140,6 +1142,41 @@ def _parity_solve(problem, late):
     return out
 
 
+def _quadratic_costs(Q, q, cost):
+    """Recover integer terms lost in CSR conversion. A binary square can be folded into its linear term."""
+    from scipy.sparse import issparse
+    sparse = issparse(Q)
+    if (not sparse or getattr(Q, "has_canonical_format", False)) and q.data.min(initial=0) > -2**53 and q.data.max(initial=0) < 2**53:
+        return cost, q
+    if sparse:
+        if Q.dtype.kind not in "iu":
+            return cost, q
+        a = Q.tocoo(copy=False)
+        # Duplicate entries can cancel after losing units, or overflow during compression.
+        limit = 2**53 // max(1, a.nnz)
+        if a.data.min(initial=0) > -limit and a.data.max(initial=0) < limit:
+            return cost, q
+        sums = {}
+        for i, j, v in zip(a.row, a.col, a.data):
+            sums[i, j] = sums.get((i, j), 0) + int(v)
+        terms = sums.items()
+        q = q.copy()
+        q.sum_duplicates()
+    else:
+        terms = np.ndenumerate(np.asarray(Q, object))
+    cost = cost.copy()   # keep the submitted linear costs for the separate residual check
+    for (i, j), v in terms:
+        if not sparse and (not isinstance(v, (int, np.integer)) or abs(int(v)) < 2**53):
+            continue
+        if int(v) == int(q[i, j]):
+            continue
+        merged = int(v) + int(cost[i])
+        if i != j or not cost[i].is_integer() or int(float(merged)) != merged:
+            raise ValueError("integer terms in Q must be exactly representable as doubles after folding the diagonal")
+        cost[i], q[i, i] = merged, 0
+    return cost, q
+
+
 class _Binary:
     """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
     input terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
@@ -1205,7 +1242,8 @@ class _Binary:
                 raise ValueError("Q must be an n x n matrix of finite numbers")
             if not self.binary:
                 raise ValueError("Q needs every variable 0-1 (no bounds, no continuous variables)")
-            self.lin, self.Q = cost + q.diagonal(), q
+            self.cost, self.Q = _quadratic_costs(Q, q, cost)
+            self.lin = self.cost + self.Q.diagonal()
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
         # Keep integer residuals that the conversion to the kernel's doubles would drop.
