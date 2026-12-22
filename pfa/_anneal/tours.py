@@ -877,9 +877,11 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
         clusters_tour = _Tour(Dc, 4, end=end)
         if end and time.process_time() >= end:
             return initial()
-    Kc = min(GTSP_ILS_CAND, m - 1)   # the search's candidates: each city's nearest other clusters
-    cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
-    _lib.pfa_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
+    # Three clusters have one undirected cycle. Keep the seeded first order for ties, then optimise its cities once.
+    if m > 3:
+        Kc = min(GTSP_ILS_CAND, m - 1)   # the search's candidates: each city's nearest other clusters
+        cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
+        _lib.pfa_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
     if end and time.process_time() >= end:
         return initial()
     work = ctypes.c_long(0)
@@ -926,13 +928,14 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
             order = np.ascontiguousarray(cl[kernel(r[o])])
         t = np.ascontiguousarray(cv[cs[order]], dtype=np.int32)
         L = _lib.pfa_gtsp_co(m, x, y, rm, cs, cv, cl, t)
-        if end and time.process_time() >= end:
+        if m == 3 or end and time.process_time() >= end:
             return L, t
         return local(t)
 
     energy, best = first_tour(rng)
-    if end and time.process_time() >= end:
-        _report(1, why="cpu_limit")
+    expired = end and time.process_time() >= end
+    if m == 3 or expired:
+        _report(1, why="cpu_limit" if expired else "done")
         return best.astype(np.int64)
     kick = max(2, int(round(GTSP_KICK * m)))
     handles = {}
