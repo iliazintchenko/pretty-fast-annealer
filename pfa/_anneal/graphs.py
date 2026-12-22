@@ -1260,13 +1260,18 @@ def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, se
     if len(np.unique(lab[T])) > 1:
         raise ValueError("the terminals are not all joined in the graph")
     nn, mm, vmap, ru, rv, rw, coff, cids = _steiner_kernel(n, u0, v0, W, kept, term, _steiner_presolve_end(cpu_limit, t0))
-    rw = rw.astype(np.float64)
+    weights64 = rw.astype(np.float64)
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
-    new = lambda s: _lib.pfa_steiner_new(nn, mm, ru, rv, rw, rterm, s, float(STEINER_SIGMA))
+    new = lambda s: _lib.pfa_steiner_new(nn, mm, ru, rv, weights64, rterm, s, float(STEINER_SIGMA))
     e, out, _, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0)
     chosen = np.sort(kept[_spans(coff, cids, out)])
-    cost = int(W[chosen].astype(np.int64).sum())
-    if cost != int(round(e)):
+    # Contraction can put even one edge beyond the exact range of a double.
+    # Verify the lift in integers, allowing for rounding only in the walk's sum.
+    cost = sum(map(int, W[chosen]))
+    if cost != sum(map(int, rw[out])):
+        raise RuntimeError("the contracted tree and its expansion differ in cost")
+    error = len(out) * np.spacing(float(cost)) if cost > 2**53 else 0
+    if abs(cost - round(e)) > error:
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e}")
     # a tree joining every terminal: edges one fewer than its vertices, one component
     deg = np.bincount(E[chosen].ravel().astype(np.int64), minlength=n)
