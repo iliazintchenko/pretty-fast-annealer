@@ -147,28 +147,90 @@ void pfa_anneal_categorical(const double *Jt, double *F, int m, int V, const int
     free(pen); free(o); free(S); free(zero); free(last); free(recent); free(multi); free(mfirst); free(one); free(blk);
 }
 
+// Keep the rounding residual of each addition. If the residuals themselves would
+// round, or an intermediate overflows, accumulate the rest in exact bins.
+typedef struct { double hi, lo; int wide; } HotSum;
+
+static inline double hot_error(double a, double b, double sum) {
+    return fabs(a) >= fabs(b) ? b - (sum - a) : a - (sum - b);
+}
+
+static inline void hot_add(HotSum *h, ExactSum s, double x) {
+    if (!isfinite(x) || !isfinite(h->hi)) { *h = (HotSum){h->hi + x}; return; }
+    if (!h->wide) {
+        double hi = h->hi + x, err = hot_error(h->hi, x, hi), lo = h->lo + err;
+        if (isfinite(hi) && (!err || !hot_error(h->lo, err, lo))) {
+            h->hi = hi; h->lo = lo; return;
+        }
+        __builtin_memset(s, 0, sizeof(ExactSum));
+        exact_add(s, h->hi); exact_add(s, h->lo);
+        h->wide = 1;
+    }
+    exact_add(s, x);
+}
+
+static void hot_carry(ExactSum s) {
+    for (int i = 0; i < 52; i++) {
+        s[i + 1] += s[i] >> 40;
+        s[i] &= (INT64_C(1) << 40) - 1;
+    }
+}
+
+static double hot_value(HotSum h, ExactSum s, int half) {
+    if (!h.wide) {
+        if (!half) return h.hi + h.lo;
+        // Halve before adding only at the top of the range, to keep subnormals.
+        return fabs(h.hi) >= 0x1p1023 ? 0.5 * h.hi + 0.5 * h.lo : 0.5 * (h.hi + h.lo);
+    }
+    int neg = exact_negative(s);
+    if (neg) for (int k = 0; k < 53; k++) s[k] = -s[k];
+    hot_carry(s);
+    // Keep at least two extra bits and fold any discarded nonzero tail into
+    // the last one, so conversion rounds once, including halfway cases.
+    int i = 52;
+    while (i && !s[i]) i--;
+    __int128 a = s[i];
+    while (i && a < (INT64_C(1) << 54)) a = (a << 40) | s[--i];
+    for (int j = 0; j < i; j++) if (s[j]) { a |= 1; break; }
+    return ldexp((double)(neg ? -a : a), 40 * i - 1073 - 53 - half);
+}
+
 // One-hot input -> reference-value layout, in one pass. C: n x n couplings over all slots, f: n fields; ref[r]: the
 // reference slot of variable r; slots[i], sgrp[i]: the i-th other slot and its variable (m of them, grouped by
 // variable). Writes Jt (m x m, zero within a variable), ut (m) and returns the energy of the all-reference state.
 double pfa_from_one_hot(const double *C, const double *f, int n, int V, const int *ref, int m, const int *slots,
                         const int *sgrp, double *Jt, double *ut) {
-    double e0 = 0.0;
+    ExactSum bins;
+    HotSum base = {0};
+    // Twice the reference energy includes both directions of each coupling.
     for (int r = 0; r < V; r++) {
-        const double *row = C + (long)ref[r] * n; double s = 0.0;
-        for (int q = 0; q < V; q++) if (q != r) s += row[ref[q]];
-        e0 += f[ref[r]] + 0.5 * s;
+        const double *row = C + (long)ref[r] * n;
+        hot_add(&base, bins, f[ref[r]]);
+        hot_add(&base, bins, f[ref[r]]);
+        for (int q = 0; q < V; q++) if (q != r) hot_add(&base, bins, row[ref[q]]);
+        if (base.wide) hot_carry(bins);   // the whole matrix can exceed 2^32 terms
     }
+    double e0 = hot_value(base, bins, 1);
     for (int i = 0; i < m; i++) {
         int gi = sgrp[i];
         const double *ra = C + (long)slots[i] * n, *rr = C + (long)ref[gi] * n;
         double *out = Jt + (long)i * m;
         for (int j = 0; j < m; j++) {
             int gj = sgrp[j], b = slots[j], rb = ref[gj];
-            out[j] = gj == gi ? 0.0 : (ra[b] + rr[rb]) - (ra[rb] + rr[b]);   // same rounding for (i, j) and (j, i)
+            if (gj == gi) { out[j] = 0; continue; }
+            HotSum pair = {ra[b]};
+            hot_add(&pair, bins, rr[rb]);
+            hot_add(&pair, bins, -ra[rb]);
+            hot_add(&pair, bins, -rr[b]);
+            out[j] = hot_value(pair, bins, 0);
         }
-        double s = f[slots[i]] - f[ref[gi]];
-        for (int q = 0; q < V; q++) if (q != gi) s += ra[ref[q]] - rr[ref[q]];
-        ut[i] = s;
+        HotSum field = {f[slots[i]]};
+        hot_add(&field, bins, -f[ref[gi]]);
+        for (int q = 0; q < V; q++) if (q != gi) {
+            hot_add(&field, bins, ra[ref[q]]);
+            hot_add(&field, bins, -rr[ref[q]]);
+        }
+        ut[i] = hot_value(field, bins, 0);
     }
     return e0;
 }
