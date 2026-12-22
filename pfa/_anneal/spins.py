@@ -706,13 +706,16 @@ def _presolve(couplings, fields):
             else:
                 # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
                 # floats is compensated from Python 3.12, and the result must not depend on the version
-                if type(h[v]) is not float:
-                    a, b = _Fraction(a), _Fraction(b)
-                pp, pm, mp, mm = (-abs(h[v] + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
+                # At a tie between large terms the smallest term decides both the fields and the bond.
+                f = h[v]
+                if type(f) is not float or min(abs(f), abs(a), abs(b)) <= math.ulp(max(abs(f), abs(a), abs(b))):
+                    f, a, b = map(_Fraction, (f, a, b))
+                pp, pm, mp, mm = (-abs(f + a * x + b * y) for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
                 add_field(u, (((pp + pm) - mp) - mm) / 4)
                 add_field(w, (((pp - pm) + mp) - mm) / 4)
-                induced = float((((pp - pm) - mp) + mm) / 4)
-            c = adj[u].get(w, 0.0) + induced
+                induced = (((pp - pm) - mp) + mm) / 4
+            c = adj[u].get(w, 0.0)
+            c = c + induced if type(induced) is float else float(_Fraction(c) + induced)
             if c == 0.0:
                 adj[u].pop(w, None)
                 adj[w].pop(u, None)
