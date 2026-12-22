@@ -7,6 +7,7 @@ import numpy as np
 from .bindings import _lib
 from .core import _folded, _solve
 from .counts import _Swap, _sub
+from .drive import _CALL
 from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_KICK, HP_RATE, HP_ROUNDS,
     HP_SWEEPS, HP_T, HP_TRIES)
 from .run import _count, _entries, _memory
@@ -362,6 +363,10 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
         if until and lows and time.process_time() >= until:
             break
         lows.append(walk.step(b0, b1))
+    # Refinement runs outside the coarse solve's loop. A nested walk is already charged by its caller.
+    call = _CALL.current
+    if call and call.keep and not call.depth:
+        call.spent = (call.spent or 0) + walk.spent()
     k = len(lows)
     states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
     states.append((problem.fields_of(x)[1], x))
