@@ -25,7 +25,14 @@ def _choice_rows(off, price, changes=None, steps=0, tenure=0, rng=None):
         cost = changes(x, owner)
         if cost is None:
             break
-        cost[x] = cost[last[owner] >= step - tenure] = np.inf
+        cost[x] = np.inf
+        changed = last[owner]
+        tabu = changed >= step - tenure
+        if not np.isfinite(cost[~tabu]).any():
+            # All replacements blocked: allow zero excess or reopen the oldest movable row.
+            oldest = changed[np.isfinite(cost)].min(initial=step)
+            tabu = (cost != 0) & (changed > oldest)
+        cost[tabu] = np.inf
         best = _choice_rows(None, cost)[0]
         if best < 0:
             break

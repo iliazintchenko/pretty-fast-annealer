@@ -537,7 +537,8 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     fails 4 times in a row. Each walked list that decodes above the best so far doubles the gap to the next walk,
     one that reaches the best resets it. The serial SGS and FBI read each list's durations and requests.
     Modes over a capacity, or whose nonrenewable use with every other activity at its least exceeds the stock, are left
-    out. The first modes: each activity's least nonrenewable use over the stock, then the same walk.
+    out. The first modes: each activity's least nonrenewable use over the stock, then the same walk. If all
+    changes are tabu during this initial repair, take a feasible change or release the oldest restriction.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read within slices. The stopping bounds are as in project(), using the shortest modes for
     the critical path and each activity's least resource-time product per resource for the workloads.
