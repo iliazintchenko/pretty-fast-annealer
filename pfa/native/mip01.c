@@ -2314,7 +2314,8 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     if (!scope && !quad) for (size_t q = 0; q < nobj; q++) mag += fabs(s->cc[q]);
     if (!scope && nobj) s->omag = mag / (double)nobj;
     if (!scope && s->par[0] > 0) {   // packing structure: every row <=, every coefficient at least 0, every cost at most 0
-        s->pack = !s->gen; for (int r = 0; r < m; r++) s->pack &= sense[r] == 0;
+        // Both packing constructors extend the empty set, which must itself fit every row.
+        s->pack = !s->gen; for (int r = 0; r < m; r++) s->pack &= sense[r] == 0 && rhs[r] >= 0;
         for (int q = 0; q < rb[m]; q++) s->pack &= rv[q] >= 0;
         for (int v = 0; v < n; v++) s->pack &= cost[v] <= 0;
         if (quad) s->pack &= stats[1] != 0;
