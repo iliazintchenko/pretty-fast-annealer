@@ -69,6 +69,26 @@ static inline double elim_bound(const double *A, const double *B, const char *li
     return d + best;
 }
 
+// Ordered set of variables. Each higher level marks the nonempty words below it.
+static void elim_mark(uint64_t **set, int top, int r) {
+    for (int d = 0; d <= top; d++, r /= 64) {
+        uint64_t *word = &set[d][r / 64], old = *word;
+        *word |= UINT64_C(1) << (r % 64);
+        if (old) break;
+    }
+}
+
+static int elim_pop(uint64_t **set, int top) {
+    int r = 0;
+    for (int d = top; d >= 0; d--) r = r * 64 + __builtin_ctzll(set[d][r]);
+    for (int d = 0, i = r; d <= top; d++, i /= 64) {
+        uint64_t *word = &set[d][i / 64];
+        *word &= *word - 1;   // the least bit at every level leads to r
+        if (*word) break;
+    }
+    return r;
+}
+
 long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, const int64_t *seg, const int64_t *rows,
                    const int64_t *len, const double *vals, const double *fields, char *alive) {
     long removed = 0;
@@ -100,14 +120,19 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
     int *val = malloc(sizeof(int) * qmax);             // the allowed values of r
     int *low = calloc(V, sizeof(int));                 // the lowest allowed value of each variable
     int *ord = malloc(sizeof(int) * (vptr[V] + 1));    // the neighbours of each variable in the order they are read
-    char *dirty = malloc(V);
     for (int e = 0; e < vptr[V]; e++) ord[e] = e;
-    for (int r = 0; r < V; r++) dirty[r] = vptr[r] != vptr[r + 1];
-    for (int again = 1; again;) {
-        again = 0;
-        for (int r = 0; r < V; r++) {
-            if (!dirty[r]) continue;
-            dirty[r] = 0;
+    uint64_t *dirty[2][6];   // six levels cover all int32 indices
+    int top = 0;
+    for (int n = V; ; top++) {
+        n = 1 + (n - 1) / 64;
+        dirty[0][top] = calloc(2 * n, sizeof(uint64_t));
+        dirty[1][top] = dirty[0][top] + n;
+        if (n == 1) break;
+    }
+    for (int r = 0; r < V; r++) if (vptr[r] != vptr[r + 1]) elim_mark(dirty[0], top, r);
+    for (int sweep = 0; *dirty[sweep][top]; sweep ^= 1) {
+        while (*dirty[sweep][top]) {
+            int r = elim_pop(dirty[sweep], top);
             const int lo = first[r], q = first[r + 1] - lo + 1, base = lo + r, e0 = vptr[r], e1 = vptr[r + 1];
             int k = 0, gone = 0;
             for (int v = 0; v < q; v++) if (alive[base + v]) val[k++] = v;
@@ -155,9 +180,14 @@ long pfa_eliminate(const int *first, int V, const int *vptr, const int *adj, con
                     }
                 }
             }
-            if (gone) { again = 1; for (int j = e0; j < e1; j++) dirty[adj[j]] = 1; }
+            // Preserve ascending tie order. Only neighbours already passed wait for the next sweep.
+            if (gone) for (int j = e0; j < e1; j++) {
+                int s = adj[j];
+                elim_mark(dirty[sweep ^ (s <= r)], top, s);
+            }
         }
     }
-    free(zero); free(E); free(val); free(low); free(ord); free(dirty);
+    for (int d = 0; d <= top; d++) free(dirty[0][d]);
+    free(zero); free(E); free(val); free(low); free(ord);
     return removed;
 }
