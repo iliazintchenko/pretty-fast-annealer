@@ -440,8 +440,8 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
-    target: None stops at the critical-path bound; an integer lower bound the caller guarantees (e.g. PSPLIB's) stops
-    at max(target, critical-path bound). A target that is not a lower bound stops the run early.
+    Stops at the largest of the critical path, each resource's workload divided by capacity (rounded up)
+    and target, an optional integer lower bound the caller guarantees.
     Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
     _check_cpu(cpu_limit)
@@ -539,8 +539,8 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     Modes over a capacity, or whose nonrenewable use with every other activity at its least exceeds the stock, are left
     out. The first modes: each activity's least nonrenewable use over the stock, then the same walk.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds of
-    process CPU, read within slices. target: None stops at the critical path of the shortest modes; an integer lower
-    bound the caller guarantees stops at the larger of the two.
+    process CPU, read within slices. The stopping bounds are as in project(), using the shortest modes for
+    the critical path and each activity's least resource-time product per resource for the workloads.
     Returns (makespan, starts, modes): one start and one mode (an index into the activity's modes) per activity,
     checked against every arc, resource and stock.
     """
@@ -618,7 +618,7 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     longest path. No relaxed decodes.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds
     of process CPU from the call, read within each decode (the first list's decode cut by it: RuntimeError). target:
-    None stops at the longest-path bound; an integer lower bound the caller guarantees stops at the larger of the two.
+    as project(), with the longest path of lags and durations in place of the critical path.
     Returns (makespan, starts), checked against every lag and resource. Raises ValueError on a positive cycle of lags,
     RuntimeError when no schedule within the lags is found.
     """
@@ -789,10 +789,19 @@ class _Project:
             else:
                 blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
-        heavy = False
-        if blocks and gr > 1 and PROJECT_FIT and num_steps - blocks > PROJECT_FIT:
-            work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
-            heavy = (work / self.cap).mean() > 1.25 * self.cp
+        # No schedule can use more than capacity times makespan. Use this only
+        # for stopping, since the block search also uses target to choose moves.
+        stop, heavy = target, False
+        if alt is None:
+            if modes is None:
+                work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
+                if blocks and gr > 1 and PROJECT_FIT and num_steps - blocks > PROJECT_FIT:
+                    heavy = (work / self.cap).mean() > 1.25 * self.cp
+            else:
+                area = md[1].astype(np.int64)[:, None] * md[2].reshape(-1, self.K)
+                work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
+            if target is not None:
+                stop = max(target, int(((work + self.cap - 1) // self.cap).max()))
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
@@ -828,7 +837,7 @@ class _Project:
                 cap = before + max(0, remaining - blocks)
                 m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
                 remaining -= int(_lib.pfa_project_count(h)) - before
-                if 0 < remaining <= blocks and (target is None or min(m, e) > target):
+                if 0 < remaining <= blocks and (stop is None or min(m, e) > stop):
                     if e <= m:
                         bl[:] = x
                     m = _lib.pfa_project_blocks(h, remaining, int(seed), int(target or 0), bl)
@@ -851,7 +860,7 @@ class _Project:
         books = {}
         try:
             plan = dict(first=(float(mk0), first, w.value), moves=[lane(0)], budget=10**18,
-                        target=None if target is None else float(target), unit=float(PROJECT_UNIT * w.value), books=books,
+                        target=None if stop is None else float(stop), unit=float(PROJECT_UNIT * w.value), books=books,
                         end=lambda: total() >= num_steps - 1 or 0 < end <= time.process_time(), lanes=lambda k: [lane(k)],
                         piece=_piece(PROJECT_UNIT * w.value, cpu_limit) if cpu_limit > 0 else 0)
             c = _Plan(n, plan)

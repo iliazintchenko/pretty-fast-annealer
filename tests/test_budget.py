@@ -519,6 +519,7 @@ BOUND = {"colour", "openshop", "hfs", "msproject", "mmproject", "cutstock", "cut
 # a legal colouring or a target (their small instances solved in a few ms): FLOOR not read
 PROVEN = {   # nor where the call's books show it ended at a proof: pcstp's dual ascent bound met the walk's tree
     "binpack2d": lambda b: b["record"]["why"] == "target",
+    "project": lambda b: b["record"]["why"] == "target",
     "pcstp": lambda b: bool(b.get("da")) and b["da"][-1][1] >= b["da"][-1][2]}
 
 
@@ -543,7 +544,10 @@ def clocked(name):
             t, h, proof[0] = time.process_time(), others(), {}
             blas = [get() for get, _ in anneal._BLAS]
             try:
-                f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
+                result = f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
+                if name == "project" and L is not None and PROVEN[name](proof[0]):
+                    # The renewable workload can prove this schedule before the clock runs out.
+                    assert result[0] == max(-(-int(w) // int(c)) for w, c in zip(pj_dur @ pj_req, pj_cap))
             except RuntimeError as e:   # no answer within the limit: its time still counts
                 if "found" not in str(e) and "within" not in str(e):
                     raise

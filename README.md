@@ -714,7 +714,9 @@ The budget defaults to 10¹⁴ work units for `setpartition` and 10¹⁰ for the
 These functions minimise makespan and return it with one start per activity. Inputs are integers.
 `num_steps` counts generated schedules and defaults to 50,000 for `project` and `msproject`, 10¹² for
 `mmproject` and `lagproject`. Supply only a guaranteed lower bound as `target`. The search stops at
-the larger of this and its own lower bound.
+the larger of this and its own lower bound. For renewable resources the bound includes each resource's
+total workload divided by capacity, rounded up. With modes, each activity contributes its least
+duration times request over the available modes, separately for each resource.
 
 - `pfa.project(durations, requests, capacities, successors, target=None)` takes n durations, an n × K
   array of renewable resource requests, K capacities and n lists of successors that must wait for
