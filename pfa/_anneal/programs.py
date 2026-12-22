@@ -1573,6 +1573,15 @@ class _Binary:
         self._merged = (rb, rc, rv, np.r_[rlo[keep], np.full(k, -np.inf)], np.r_[rup[keep], np.zeros(k)])
         return self._merged
 
+    def _point(self, x):
+        """Round the native point before checking it. Exact double bounds can exceed int64."""
+        if self.cont.any():
+            return np.where(self.cont, x, np.rint(x))
+        x = np.rint(x)
+        if not self.binary and (np.any(x < -2**63) or np.any(x >= 2**63)):
+            return np.fromiter(map(int, x), dtype=object, count=self.n)
+        return x.astype(np.int64)
+
     def lptree(self, work, patience, end, spat, seed, start=None, bounds=None, cuts=0, rens=False, extend=None):
         """the LP tree (mipt.c) for at most `work` (>= 1) or until absolute process CPU `end` (0: no limit), stopped past
         `patience` of work (`spat` of CPU, when > 0; half of it given no point) once that is twice the work (CPU) at its last point; start (cost, x)
@@ -1605,11 +1614,11 @@ class _Binary:
         xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
             return None, None, books, out[4], xlp, dlp
-        x = np.where(self.cont, x, np.rint(x))
+        x = self._point(x)
         if not self.check(x, candidate=True):
             return None, None, books, out[4], xlp, dlp
         cost = self.integer_cost(x) if whole else float(self.cost @ x)
-        return cost, (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
+        return cost, x, books, out[4], xlp, dlp
 
     def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None, dual=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
@@ -1712,8 +1721,7 @@ class _Binary:
         bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
         if best == np.inf:
             return None, None, bound, info
-        if self.cont.any():
-            x = np.where(self.cont, x, np.rint(x))
+        x = self._point(x)
         if not self.check(x, candidate=True):
             return None, None, None, info
         # The two parts can cancel after each has lost units in binary64.
@@ -1728,8 +1736,6 @@ class _Binary:
                 cost = fsum(chain(self.cost[on], self.Q[on][:, on].data))
             if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
                 raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
-        if not self.cont.any():
-            x = np.rint(x).astype(np.int64)
         return (price if price is not None else best), x, bound, info
 
     def check(self, x, *, tree=False, candidate=False):
@@ -1739,7 +1745,7 @@ class _Binary:
             raise RuntimeError(f"variable {out[0]} at {x[out[0]]:g} is outside its bounds at the best point")
         if self.m == 0:
             return True
-        terms = self.rv * x[self.rc]
+        terms = self.rv * np.asarray(x[self.rc], dtype=np.float64)
         a = np.add.reduceat(terms, self.rb[:-1]) - self.rhs   # every row has two terms or more
         bad = ((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0))
         # Integer variables alone do not make the activity an exact integer.
