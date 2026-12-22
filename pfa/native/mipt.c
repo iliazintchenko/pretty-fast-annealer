@@ -1803,7 +1803,7 @@ static int mt_rel(Mtree *T, MtSave *S, int nc, const int *cj, const double *cx, 
 // the clique-based activity bounds of SCIP's and HiGHS's presolves).
 typedef struct {
     int n, m, *rb, *rc; double *rv, *rlo, *rup, *cost, *lo, *up; uint8_t *isint;   // the reduced program
-    int *cmap; double *fixv, off; int bad;   // cmap[j]: j's index there, or -1 when fixed at fixv[j]; off: the fixed columns' cost; bad: no point
+    int *cmap; double *fixv, off; int bad, wide;   // cmap[j]: j's index there, or -1 when fixed at fixv[j]; off: the fixed columns' cost; bad: no point
 } MpRed;
 
 #define MP_PASSES 32
@@ -1845,6 +1845,48 @@ static int mp_exact_diff(double a, double b, double *d) {
     return isfinite(*d) && (fabs(a) >= fabs(b) ? a - *d == b : b + *d == a);
 }
 
+// A large integer row needs the full products, including when fixed columns
+// move to its sides. Fewer than 2^31 terms below 2^94 leave room for both gaps.
+// Return -1 for infeasible, 1 for redundant, 0 for a row that must stay.
+static int mp_wide(int first, int end, const int *rc, double *a, double *rl, double *ru, double *l, double *u,
+                   const uint8_t *isint, const uint8_t *dead, int *ch) {
+    __int128 mn = 0, mx = 0, fixed = 0;
+    for (int q = first; q < end; q++) {
+        int j = rc[q]; double c = a[q];
+        if (dead[j] || c == 0) continue;
+        double b = fmax(fabs(l[j]), fabs(u[j]));
+        if (!isint[j] || c != trunc(c) || b > 0x1p53 || fabs(c) * fmax(1, b) >= 0x1p94) return 0;
+        __int128 x = (__int128)c * (__int128)l[j], y = (__int128)c * (__int128)u[j];
+        mn += c > 0 ? x : y; mx += c > 0 ? y : x;
+        if (x == y) fixed += x;
+    }
+    if ((!isinf(*rl) && (*rl != trunc(*rl) || fabs(*rl) >= 0x1p94)) ||
+        (!isinf(*ru) && (*ru != trunc(*ru) || fabs(*ru) >= 0x1p94))) return 0;
+    __int128 low = isinf(*rl) ? mn : (__int128)*rl, high = isinf(*ru) ? mx : (__int128)*ru;
+    if (mn > high || mx < low) return -1;
+    if (mn >= low && mx <= high) return 1;
+    // Substitute fixed terms together, and only if the residuals can be stored losslessly.
+    int fold = (isinf(*rl) || (__int128)(double)(low - fixed) == low - fixed) &&
+               (isinf(*ru) || (__int128)(double)(high - fixed) == high - fixed);
+    if (fold) {
+        if (isfinite(*rl)) *rl = (double)(low - fixed);
+        if (isfinite(*ru)) *ru = (double)(high - fixed);
+    }
+    for (int q = first; q < end; q++) {
+        int j = rc[q]; double c = a[q];
+        if (dead[j] || c == 0) continue;
+        if (l[j] == u[j]) { if (fold) { a[q] = 0; *ch = 1; } continue; }
+        // Each nonnegative slack bounds the distance from the corresponding endpoint.
+        __int128 d = (__int128)fabs(c);
+        __int128 lo = (__int128)u[j] - (c > 0 ? mx - low : high - mn) / d;
+        __int128 hi = (__int128)l[j] + (c > 0 ? high - mn : mx - low) / d;
+        if (lo > hi) return -1;
+        if (lo > (__int128)l[j]) { l[j] = (double)lo; *ch = 1; }
+        if (hi < (__int128)u[j]) { u[j] = (double)hi; *ch = 1; }
+    }
+    return 0;
+}
+
 static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                           const double *cost, const double *lo, const double *up, const uint8_t *isint, int64_t wlim, clock_t end,
                           int64_t *work) {
@@ -1853,7 +1895,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     int64_t w = 0;
     double *a = malloc(sizeof(double) * (nz + 1)), *rl = malloc(sizeof(double) * (m + 1)), *ru = malloc(sizeof(double) * (m + 1));
     double *l = malloc(sizeof(double) * n), *u = malloc(sizeof(double) * n), *fv = calloc(n, sizeof(double)), off = 0;
-    uint8_t *rdead = calloc(m + 1, 1), *cdead = calloc(n, 1);
+    uint8_t *rdead = calloc(m + 1, 1), *cdead = calloc(n, 1), *hold = calloc(n, 1);
     int *cb = calloc(n + 1, sizeof(int)), *cq = malloc(sizeof(int) * (nz + 1)), *er = malloc(sizeof(int) * (nz + 1));
     memcpy(a, rv, sizeof(double) * nz); memcpy(rl, rlo, sizeof(double) * m); memcpy(ru, rup, sizeof(double) * m);
     for (int j = 0; j < n; j++) {
@@ -1876,6 +1918,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     double *gmn = malloc(sizeof(double) * (m + 1)), *gmx = malloc(sizeof(double) * (m + 1));
     int dups = 0;
     for (int pass = 0; pass < MP_PASSES && ch && !bad && w + nz + n <= wlim && (!end || clock() <= end); pass++) {
+        if (P->wide) { memset(hold, 0, n); P->wide = 0; }
         ch = 0;
         for (int j = 0; j < n; j++) pid[j] = -1;
         for (int kd = 2; kd >= 1; kd--)
@@ -1894,12 +1937,14 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
         for (int r = 0; r < m && !bad; r++) {   // the rows: sides, singletons, bounds, coefficients
             if (rdead[r]) continue;
             double mn = 0, mx = 0, al = 0, amax = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, k = 0, jl = -1, ng = 0;
+            double magnitude = 0;
             gs++;
             for (int q = rb[r]; q < rb[r + 1]; q++) {
                 int j = rc[q]; double c = a[q];
                 gq[q] = -1;
                 if (cdead[j] || c == 0) continue;
                 k++; jl = j; al = c; if (fabs(c) > amax) amax = fabs(c);
+                magnitude += fabs(c) * fmax(isinf(l[j]) ? 0 : fabs(l[j]), isinf(u[j]) ? 0 : fabs(u[j]));
                 int p = pid[j];
                 if (p >= 0 && p != r && !rdead[p] && l[j] == 0 && u[j] == 1) {   // a member of p's group
                     gq[q] = p;
@@ -1917,6 +1962,17 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
                 mn += gmn[p]; mx += gmx[p];
             }
             w += rb[r + 1] - rb[r];
+            if (magnitude >= 0x1p52) {
+                int status = mp_wide(rb[r], rb[r + 1], rc, a, rl + r, ru + r, l, u, isint, cdead, &ch);
+                if (status < 0) bad = 1;
+                else if (status > 0) rdead[r] = ch = 1;
+                else {
+                    // Keep fixed columns in the row until their combined shift is exact.
+                    P->wide = 1;
+                    for (int q = rb[r]; q < rb[r + 1]; q++) if (a[q]) hold[rc[q]] = 1;
+                }
+                continue;
+            }
             double sz = 1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r])), tI = 1e-6 * sz, tR = 1e-9 * fmin(sz, 100);
             if (k == 0) { bad = rl[r] > tI || ru[r] < -tI; rdead[r] = 1; ch = 1; continue; }
             if ((!nmn && mn > ru[r] + tI) || (!nmx && mx < rl[r] - tI)) { bad = 1; break; }
@@ -1983,10 +2039,11 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
                 else if (!up1 && cost[j] <= 0 && !isinf(u[j])) v = u[j];
             }
             if (isnan(v)) continue;
+            if (hold[j]) { if (l[j] != u[j]) { l[j] = u[j] = v; ch = 1; } continue; }
             cdead[j] = 1; fv[j] = v; off += cost[j] * v; ch = 1;
             for (int t = cb[j]; t < cb[j + 1]; t++) { int q = cq[t], r = er[q]; rl[r] -= a[q] * v; ru[r] -= a[q] * v; }
         }
-        if (ch || bad || dups == 2) continue;
+        if (ch || bad || P->wide || dups == 2) continue;
         dups++;   // parallel rows: hashed by their columns and coefficients over the first's, compared, merged
         int nh = 0;
         for (int r = 0; r < m; r++) {
@@ -2061,7 +2118,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     }
     P->m = m2;
     *work += w + nz + n;
-    free(a); free(rl); free(ru); free(l); free(u); free(rdead); free(cdead); free(cb); free(cq); free(er); free(scr); free(hs);
+    free(a); free(rl); free(ru); free(l); free(u); free(rdead); free(cdead); free(hold); free(cb); free(cq); free(er); free(scr); free(hs);
     free(pid); free(plive); free(gq); free(gst); free(gl); free(gct); free(pkind); free(gmn); free(gmx);
     return P;
 }
@@ -2437,6 +2494,8 @@ static int mp_solve(int n, int m, const int *rb, const int *rc, const double *rv
         } else out[0] = best;
         if (xlp && !isnan(xl2[0])) { mp_post(P, n, xl2, xlp); for (int j = 0; j < n; j++) xlp[n + j] = P->cmap[j] >= 0 ? xl2[n2 + P->cmap[j]] : INFINITY; }
         free(x02); free(x2); free(xl2);
+        // A remaining wide row can lose a unit in the double LP, even at an integral point.
+        if (P->wide && st >= 2) st = isfinite(out[0]) ? 3 : 0;
     }
     out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;
     mp_free(P);
