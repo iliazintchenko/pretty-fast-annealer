@@ -385,8 +385,9 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
             long chunk = nk - at;
             if (chunk > width - mk + width / 4) { chunk = width - mk + width / 4; sop_kid_select(kid + at, nk - at, chunk); }
             qsort(kid + at, chunk, sizeof(SopKid), sop_kid_cmp);
-            for (long i = at; i < at + chunk && mk < width; i++) {
-                const SopKid *k = &kid[i];
+            const long end = at + chunk;
+            for (; at < end && mk < width; at++) {
+                const SopKid *k = &kid[at];
                 const long pq = o + k->q;
                 const uint64_t a = ha[pq] ^ B->za[k->v], b = hb[pq] ^ B->zb[k->v];
                 SopState *s = sop_state(B, (a ^ B->la[k->v]) | 1ULL, b ^ B->lb[k->v], 1);
@@ -409,7 +410,6 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
                 par[(long)d * width + mk] = k->q; city[(long)d * width + mk] = k->v;
                 mk++;
             }
-            at += chunk;
         }
         if (at < nk) cut = 1;
         m = mk;
