@@ -362,9 +362,9 @@ static double gi_reinsert(Gils *G, int c) {
     for (int k = cs[c]; k < cs[c + 1]; k++) {
         const int w = cv[k];
         if (w != v) { double d = GI_D(a, w) + GI_D(w, b) - ab; if (d < best) { best = d; bw = w; bq = gi_wrap(p - 1, m); } }
-        const int *L = G->cn + (size_t)w * K; const double *Ld = G->cd + (size_t)w * K;
+        // The removed edge can offset even a long approach, so test every candidate.
+        const int *L = G->cn + (size_t)w * K;
         for (int j = 0; j < K; j++) {
-            if (Ld[j] >= best) break;
             const int qd = G->pos[L[j]], u = G->t[qd];
             if (qd == p) continue;
             const double wu = GI_D(w, u);
