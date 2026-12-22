@@ -266,6 +266,10 @@ static inline Seg sg_city(const double *tw, int c, int id) {
 static inline Seg sg_join(Seg A, Seg B, double d) {   // B's customers arrive A's duration and the travel later
     return (Seg){A.dur + B.dur + d, A.warp + B.warp + B.n * (A.dur + d), A.e, A.l, A.a, B.b, A.n + B.n};
 }
+static inline Seg cc_reverse(Seg A) {
+    // Symmetric travel and zero service: arrival t becomes duration minus t.
+    return (Seg){A.dur, A.n * A.dur - A.warp, A.e, A.l, A.b, A.a, A.n};
+}
 #else
 static inline Seg sg_city(const double *tw, int c, int id) { const double *w = tw + 3 * c; return (Seg){w[2], 0.0, w[0], w[1], id, id}; }
 static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
@@ -490,6 +494,14 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (g1 < -S->eps || g2 < -S->eps) { ls_relocate(S, ru, i, 2, rv, j, g2 < g1); return 1; }
     }
     if (j < 0) {   // v is the depot: the 2-opt* with the route's whole tail
+#ifdef ROUTE_CC
+        // Closing the route at its other end can improve the arrival sum.
+        if (!inter && i == RU->len - 1 && i > 0 &&
+            sg_cat(S, RU->fw[0], cc_reverse(RU->fw[i + 1])).warp < RU->warp - S->eps) {
+            for (int l = 0, h = i; l < h; l++, h--) { int t = RU->seq[l]; RU->seq[l] = RU->seq[h]; RU->seq[h] = t; }
+            ls_update(S, ru); S->moves++; return 1;
+        }
+#endif
         if (!inter || (S->md && !ls_samedep(S, RU, RV))) return 0;
         int tailU = RU->load - RU->cum[i + 1];
         g = ls_d(S, u, Nv) + ls_d(S, RV->dep, N) - EU[i + 1] - EV[0]
@@ -518,8 +530,12 @@ static int ls_try_(LS *S, int u, int rv, int j) {
                                 N != RU->dep ? ls_d(S, RU->dep, lastU) + RU->du - hu - EU[i + 1] - EU[RU->len] + ls_d(S, N, Nv) - EV[0] : 0.0);
         if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, RU->dep),
                                                      ls_d(S, RU->dep, lastU) + RU->bw[i + 1].dur - ls_d(S, lastU, RU->dep) + ls_d(S, N, Nv) + RV->bw[0].dur))) {
+#ifdef ROUTE_CC
+            Seg A = cc_reverse(RU->bw[i + 1]);
+#else
             Seg A = RV->fw[0];
             for (int q = RU->len - 1; q > i; q--) A = sg_add(S, A, RU->seq[q]);
+#endif
             g += W2(sg_cat(S, RU->fw[i + 1], RU->bw[RU->len]).warp, sg_cat(S, A, RV->bw[0]).warp);
         } else if (T) g = 0.0;
         if (g < -S->eps && N != RU->dep) {   // (u last: nothing moves)
@@ -640,10 +656,15 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (T && TWOK(g) && !(N != RU->dep && FLAT2(RU->fw[i + 1].dur + ls_d(S, u, v) + RV->fw[j + 1].dur - ls_d(S, RV->dep, RV->seq[0]) + ls_d(S, RV->seq[0], RV->dep),
                                                      ls_d(S, RU->dep, RU->seq[RU->len - 1]) + RU->bw[i + 1].dur - ls_d(S, RU->seq[RU->len - 1], RU->dep) + ls_d(S, N, Nv) + RV->bw[j + 1].dur))) {
             // u's head, v's head reversed; the depot, u's tail reversed, v's tail
+#ifdef ROUTE_CC
+            g += W2(sg_cat(S, RU->fw[i + 1], cc_reverse(RV->fw[j + 1])).warp,
+                    sg_cat(S, cc_reverse(RU->bw[i + 1]), RV->bw[j + 1]).warp);
+#else
             Seg A = RU->fw[i + 1], B = RV->fw[0];
             for (int q = j; q >= 0; q--) A = sg_add(S, A, RV->seq[q]);
             for (int q = RU->len - 1; q > i; q--) B = sg_add(S, B, RU->seq[q]);
             g += W2(sg_cat(S, A, RU->bw[RU->len]).warp, sg_cat(S, B, RV->bw[j + 1]).warp);
+#endif
         } else if (T) g = 0.0;
         if (g < -S->eps) {   // u's head joined to v's head reversed; u's tail reversed joined to v's tail
             int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;

@@ -254,7 +254,12 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
     for (int r = 0; r < A.nr; r++) total += A.cost[r];
     for (int c = 0; c < nc; c++) {
         const int *p = A.nb + 2 * c, *q = B.nb + 2 * c;
-        if (!((p[0] == q[0] && p[1] == q[1]) || (p[0] == q[1] && p[1] == q[0]))) A.diff[A.rof[c]] = B.diff[B.rof[c]] = 1;
+        if (p[0] == q[0] && p[1] == q[1]) continue;
+#ifndef ROUTE_CC
+        // Reversal preserves length but can change every arrival time.
+        if (p[0] == q[1] && p[1] == q[0]) continue;
+#endif
+        A.diff[A.rof[c]] = B.diff[B.rof[c]] = 1;
     }
     for (int c = 0; c < nc; c++) if (A.diff[A.rof[c]] || B.diff[B.rof[c]]) dv[nd++] = c;
     *taken = *groups = 0;
