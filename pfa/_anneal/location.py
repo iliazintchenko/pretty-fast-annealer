@@ -657,7 +657,7 @@ def _cflp_dive(hl, hm, hc, n, m, ub, top, seed, deadline, tight=None):
             if not live():
                 return np.inf, None
         y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
-        return (float(e) if e < 1 << 60 else np.inf), y
+        return (e if e < 1 << 60 else np.inf), y
     _lib.pfa_cflms_load(hm, o)
     if not live():
         return np.inf, None
@@ -701,7 +701,7 @@ def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, se
                 _lib.pfa_cflp_descend(hc, CFLP_STALL, CFLP_CAP)
                 y = np.zeros(m, dtype=np.int32); e = _lib.pfa_cflp_best(hc, y.ctypes.data)
                 if e < best[0]:
-                    best = (float(e), y)
+                    best = (e, y)
                     break
             else:
                 return best
@@ -823,9 +823,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     tight = [False]   # set when a dive's rounded state reaches no feasible state and _cflp_dive's repair makes it
     lb, start, keep = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None, tight)
     f, s, c = (np.ascontiguousarray(v[keep]) for v in (f, s, c))
-    goal = (float(np.ceil(lb - 1e-9 * abs(lb))) if ss else lb + 1e-9 * abs(lb)) if np.isfinite(lb) else None
+    goal = (math.ceil(lb - 1e-9 * abs(lb)) if ss else lb + 1e-9 * abs(lb)) if np.isfinite(lb) else None
     if goal is not None:
-        target = goal if target is None else max(float(target), goal)
+        target = goal if target is None else max(target, goal)
     if start[1] is not None:   # the start in the kept facilities' indices
         inv = np.full(n0, -1); inv[keep] = np.arange(len(keep))
         start = (start[0], np.ascontiguousarray(inv[start[1]], dtype=np.int32) if ss else np.ascontiguousarray(start[1][keep]))
@@ -853,7 +853,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     def state(h):
         if ss:
-            x = np.zeros(m, dtype=np.int32); v = L("best")(h, x.ctypes.data); return (float(v) if v < 1 << 60 else np.inf), x
+            x = np.zeros(m, dtype=np.int32); v = L("best")(h, x.ctypes.data); return (v if v < 1 << 60 else np.inf), x
         x = np.zeros(n, dtype=np.uint8); v = L("best")(h, x.ctypes.data); return float(v), x
 
     live = _Live(deadline)
@@ -1021,14 +1021,14 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         for g in gone:
             g()
     c_ = _CflpAssign(pre[4:-1], CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
-    c_.first = (float(start[0]), start[1], 0)
+    c_.first = (start[0], start[1], 0)
     bk = {}
     x = _run(assign=c_.n, cost=c_, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=bk)
     if x is None:
         raise _NoAssignment("no feasible state found within the budget")
     e = c_.result
     flows, cost = got.get("flows"), got.get("cost")
-    out = dict(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, float(start[0]), n))
+    out = dict(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, start[0], n))
     if books is not None:
         books.update(out)
     f, s, c, n = f0, s0, c0, n0
@@ -1037,7 +1037,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         if (load > s).any():
             raise RuntimeError("a load exceeds its capacity")
         cost = int(f[np.unique(a)].sum() + c[a, np.arange(m)].astype(np.int64).sum())
-        if cost != int(e):
+        if cost != e:
             raise RuntimeError(f"the assignment costs {cost}, the search's best {e}")
         return cost, a
     X = np.zeros((n, m), dtype=np.int64); X[keep] = flows.reshape(len(keep), m)
