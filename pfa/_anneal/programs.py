@@ -8,7 +8,7 @@ import numpy as np
 from .bindings import _lib
 from .certificates import certify as _certify
 from .drive import _Move
-from .graphs import CLIQUE_DENSE, cover
+from .graphs import CLIQUE_DENSE, _cover_weight, cover
 from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _tree_move
 from .reduction import _lift_vertices, _reduce_vertices, _spans
 from .run import _Subset, _planned, _run
@@ -134,7 +134,8 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
     if (np.diff(roff) == 0).any():
         return -1, None
     unit = max(float(np.mean(kc / np.diff(coff))), 1.0)
-    S = SETPART_GRAIN   # the kernel's costs and weights in units of 1 / S
+    # Keep each scaled column representable on entry. The walk sums in wider arithmetic.
+    S = min(SETPART_GRAIN, (2**63 - 1) // max(1, int(kc.max())))
     inc = max(int(round(SETPART_INC * unit * S)), 1)
     if SETPART_DUALS:
         iters = max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow))))
@@ -182,7 +183,7 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
             until = stop if q else end   # the first dive may use the rest of the run
             if until and time.process_time() >= until: break
             if _lib.pfa_splp_dive(hl, SETPART_DIVE_TOP if q else 1, int(seed) * 7919 + q, until, xd):
-                e = int(kc[xd != 0].sum())
+                e = _cover_weight(kc[xd != 0])
                 if dive is None or e < dive[0]: dive = (e, xd.copy())
                 if e <= goal: break
         if goal is None:
@@ -232,7 +233,7 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
                 on = np.zeros(len(K0), dtype=bool); on[nz] = True
                 if (np.bincount(crow0[np.repeat(on, np.diff(coff0))], minlength=m) != 1).any() or (on & ~keep).any():
                     return None
-                return bound, None, (int(kc0[on].sum()), np.ascontiguousarray(on[keep], dtype=np.int32))
+                return bound, None, (_cover_weight(kc0[on]), np.ascontiguousarray(on[keep], dtype=np.int32))
             frac, f = nz[fr], xz[fr]
             avg = [ps[s].sum() / pn[s].sum() if pn[s].sum() else 1.0 for s in (0, 1)]
             g = [np.where(pn[s, frac] > 0, ps[s, frac] / np.maximum(pn[s, frac], 1), avg[s]) * d
@@ -288,7 +289,7 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
                            done=lambda: proven.__setitem__(0, True), end=expired)]
 
     if SETPART_DUALS:   # no need to cast unbounded duals when the root proved infeasibility
-        w0 = np.maximum(np.round(u * S), 1).astype(np.int64)
+        w0 = np.clip(np.round(u * S), 1, np.nextafter(float(2**63), 0)).astype(np.int64)
     walk = (m, kn, roff, rcol, coff, crow, kc * S, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024),
             int(SETPART_TARGET * 1024), int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), end)
     eb, xb = dive if dive is not None else (np.inf, None)
@@ -310,7 +311,7 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
     x = np.zeros(n, dtype=np.int32)
     x[K[np.asarray(xb) != 0]] = 1
     cov = np.bincount(pr[x[pc] != 0], minlength=m)   # the check: every row covered once
-    if (cov != 1).any() or int(c[x != 0].sum()) != int(eb):
+    if (cov != 1).any() or _cover_weight(c[x != 0]) != int(eb):
         raise RuntimeError("the best set is not a partition of its cost")
     return int(eb), x
 
@@ -334,7 +335,7 @@ class _SetpartSubset(_Subset):
     def best(self, h):
         bx = np.empty(self.n, dtype=np.int32)
         _lib.pfa_sp_best(h, bx)
-        return int(self.kc[bx != 0].sum()) if bx.any() else np.inf, bx
+        return _cover_weight(self.kc[bx != 0]) if bx.any() else np.inf, bx
 
     def free(self, h):
         _lib.pfa_sp_close(h)
@@ -349,7 +350,7 @@ class _SetpartSubset(_Subset):
         return mv + (self.tree() if k == 0 else [_idle(mv[0])])
 
     def check(self, x, e):
-        self.result = int(self.kc[x != 0].sum())
+        self.result = _cover_weight(self.kc[x != 0])
         if self.result != int(e):
             raise RuntimeError(f"the best set costs {self.result}, the search's best {e}")
 

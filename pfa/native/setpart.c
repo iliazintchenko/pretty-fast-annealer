@@ -12,13 +12,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SP_NONE (INT64_MAX / 4)
-
 typedef struct {
     int m, n, nu, nbest;
     const int64_t *roff, *coff, *c;
     const int32_t *rcol, *crow;
-    int64_t *w, *v, *tabu, cost, best, inc, smooth, rho, target, feas, stall, tt, ttd;
+    __int128 *w, *v, cost, best;   // a sum of scaled column costs or accumulated row penalties
+    int64_t *tabu, inc, smooth, rho, target, feas, stall, tt, ttd;
     int32_t *x, *cov, *U, *upos, *bx, *mark, *ej;
     uint32_t stamp;
     uint64_t rng, work, step, last;
@@ -41,7 +40,7 @@ static void sp_weigh(SetPart *P, int r, int64_t d) {   // w_r += d, v of its col
 
 static void sp_reprice(SetPart *P) {   // v from the weights
     for (int j = 0; j < P->n; j++) {
-        int64_t s = P->c[j];
+        __int128 s = P->c[j];
         for (int64_t q = P->coff[j]; q < P->coff[j + 1]; q++) s -= P->w[P->crow[q]];
         P->v[j] = s;
     }
@@ -64,7 +63,7 @@ static void sp_add(SetPart *P, int j) {   // the chosen columns j meets are ejec
 }
 
 static void sp_record(SetPart *P) {
-    if (P->nu == 0 && P->cost < P->best) {
+    if (P->nu == 0 && (!P->nbest || P->cost < P->best)) {
         P->best = P->cost; P->nbest = 0;
         for (int j = 0; j < P->n; j++) if (P->x[j]) P->bx[P->nbest++] = j;
         P->last = P->step;
@@ -92,13 +91,12 @@ void *pfa_sp_open(int m, int n, const int64_t *roff, const int32_t *rcol, const 
     P->clock.end = end;
     P->m = m; P->n = n; P->roff = roff; P->rcol = rcol; P->coff = coff; P->crow = crow; P->c = c;
     P->inc = inc; P->smooth = smooth; P->rho = rho; P->target = target; P->stall = stall; P->tt = tt; P->ttd = ttd; P->rng = seed;
-    P->w = malloc(sizeof(int64_t) * m); P->v = malloc(sizeof(int64_t) * n); P->tabu = calloc(n, sizeof(int64_t));
+    P->w = malloc(sizeof(*P->w) * m); P->v = malloc(sizeof(*P->v) * n); P->tabu = calloc(n, sizeof(int64_t));
     P->x = calloc(n, sizeof(int32_t)); P->cov = malloc(sizeof(int32_t) * m); P->U = malloc(sizeof(int32_t) * m);
     P->upos = malloc(sizeof(int32_t) * m); P->bx = malloc(sizeof(int32_t) * (m + 1)); P->mark = calloc(n, sizeof(int32_t));
     P->ej = malloc(sizeof(int32_t) * (m + 1));
     for (int r = 0; r < m; r++) { P->w[r] = w0[r]; sp_out(P, r); }
     sp_reprice(P);
-    P->best = SP_NONE;
     return P;
 }
 
@@ -110,8 +108,8 @@ void pfa_sp_close(void *p) {
 
 uint64_t pfa_sp_work(void *p) { return ((SetPart *)p)->work; }
 
-// steps until `left` more work is counted; returns the best partition's cost (SP_NONE before one)
-int64_t pfa_sp_slice(void *p, uint64_t left) {
+// Steps until `left` more work is counted. The caller prices the columns from pfa_sp_best.
+void pfa_sp_slice(void *p, uint64_t left) {
     SetPart *P = p;
     uint64_t end = P->work + left;
     while (P->work < end && !work_late(&P->clock, P->work)) {
@@ -119,13 +117,14 @@ int64_t pfa_sp_slice(void *p, uint64_t left) {
         if (P->nbest > 0 && P->step - P->last > (uint64_t)P->stall) sp_restore(P);
         int r = P->nu > 0 ? P->U[split_next(&P->rng) % (uint64_t)P->nu] : (int)(split_next(&P->rng) % (uint64_t)P->m);
         int pick = -1, ties = 0;
-        int64_t bd = INT64_MAX, st = (int64_t)P->step;
+        __int128 bd = 0;
+        int64_t st = (int64_t)P->step;
         for (int64_t q = P->roff[r]; q < P->roff[r + 1]; q++) {
-            if (!(q & 1023) && work_late(&P->clock, P->work)) return P->best;
+            if (!(q & 1023) && work_late(&P->clock, P->work)) return;
             int j = P->rcol[q];
             if (P->x[j]) continue;
             if (++P->stamp == 0) { memset(P->mark, 0, sizeof(int32_t) * P->n); P->stamp = 1; }
-            int64_t d = P->v[j], dc = P->c[j];
+            __int128 d = P->v[j], dc = P->c[j];
             int64_t nu = P->nu - (P->coff[j + 1] - P->coff[j]);
             for (int64_t a = P->coff[j]; a < P->coff[j + 1]; a++) {
                 int e = P->cov[P->crow[a]];
@@ -134,8 +133,8 @@ int64_t pfa_sp_slice(void *p, uint64_t left) {
                 }
             }
             P->work += P->coff[j + 1] - P->coff[j];
-            if (P->tabu[j] > st && !(nu == 0 && P->cost + dc < P->best)) continue;
-            if (d < bd) { bd = d; pick = j; ties = 1; }
+            if (P->tabu[j] > st && !(nu == 0 && (!P->nbest || P->cost + dc < P->best))) continue;
+            if (pick < 0 || d < bd) { bd = d; pick = j; ties = 1; }
             else if (d == bd && split_next(&P->rng) % (uint64_t)(++ties) == 0) pick = j;
         }
         P->work += P->roff[r + 1] - P->roff[r];
@@ -150,7 +149,6 @@ int64_t pfa_sp_slice(void *p, uint64_t left) {
             P->feas = 0;
         }
     }
-    return P->nbest > 0 ? P->best : SP_NONE;
 }
 
 // the best partition: 1 on its columns

@@ -759,7 +759,7 @@ _bind("cds", ("open", [_I, _i64, _i32, _f64, _i32, ctypes.c_uint64, _D], _V), ("
 # set partitioning (setpart.c): the partial form, rows left out weighted, insertion with ejection
 _bind("sp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, _i64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, _D, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
-      ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
+      ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64]),
       ("best", [ctypes.c_void_p, _i32]), ("take", [ctypes.c_void_p, _i32, ctypes.c_int64], ctypes.c_int))
 _bind("splp", ("open", [_I, _I, _i64, _i32, _i64, _i32, _i64, ctypes.c_uint64, _I, _I, _I], ctypes.c_void_p),
       ("check", [_V, _i64, _I, _i32, _D], ctypes.c_int64),
