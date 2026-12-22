@@ -891,6 +891,7 @@ int pfa_bin_fold(void *h, const int *other, int kb_o, long left) {
     free(lo); free(cand); free(take); free(key);
     B->k = k;
     bin_loads(B);
+    if (B->partial) B->F = 0;   // bin_put charges the trash anew as each item fails to fit
     bin_sort_desc(B, B->tmp, r);
     for (int x = 0; x < r; x++) bin_put(B, B->tmp[x]);
     B->Fb = B->F;
