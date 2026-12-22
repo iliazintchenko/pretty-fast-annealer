@@ -660,7 +660,8 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
             if books is not None:
                 books.update(path="aggregate", work=0)
         x = post(x)
-        problem.check(x)
+        if not problem.check(x, candidate=True):
+            return None, None, None
         if problem.integer_objective:
             cost = problem.integer_cost(x, prices)
         elif np.max(np.abs(prices * x)) >= 2**53 / len(x):
@@ -1557,7 +1558,8 @@ class _Binary:
         if out[0] >= best:
             return None, None, books, out[4], xlp, dlp
         x = np.where(self.cont, x, np.rint(x))
-        self.check(x)
+        if not self.check(x, candidate=True):
+            return None, None, books, out[4], xlp, dlp
         cost = self.integer_cost(x) if whole else float(self.cost @ x)
         return cost, (x if self.cont.any() else x.astype(np.int64)), books, out[4], xlp, dlp
 
@@ -1662,23 +1664,28 @@ class _Binary:
         bound = None if raw == -np.inf else int(np.ceil(raw - 1e-6))
         if best == np.inf:
             return None, None, bound, info
-        self.check(x)
+        if self.cont.any():
+            x = np.where(self.cont, x, np.rint(x))
+        if not self.check(x, candidate=True):
+            return None, None, None, info
         cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
         if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
             raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
-        x = np.where(self.cont, x, np.rint(x)) if self.cont.any() else np.rint(x).astype(np.int64)
+        if not self.cont.any():
+            x = np.rint(x).astype(np.int64)
         return (self.integer_cost(x) if self.integer_objective else best), x, bound, info
 
-    def check(self, x, *, tree=False):
-        """every bound and every row of the model at x, within Local-MIP's feasibility tolerance 1e-6"""
+    def check(self, x, *, tree=False, candidate=False):
+        """Check bounds and rows to 1e-6. A mixed search candidate can fail after rounding its activities."""
         out = np.flatnonzero((x < self.lo - 1e-6) | (x > self.up + 1e-6))
         if len(out):
             raise RuntimeError(f"variable {out[0]} at {x[out[0]]:g} is outside its bounds at the best point")
         if self.m == 0:
-            return
+            return True
         terms = self.rv * x[self.rc]
         a = np.add.reduceat(terms, self.rb[:-1]) - self.rhs   # every row has two terms or more
-        if not self.cont.any() and (self.low or np.max(np.abs(terms)) >= 2**53 / len(terms)):
+        mixed = self.cont.any()
+        if not mixed and (self.low or np.max(np.abs(terms)) >= 2**53 / len(terms)):
             # Even a zero floating residual can hide a violated integer row.
             from fractions import Fraction
             wide = np.maximum.reduceat(np.abs(terms), self.rb[:-1]) >= 2**53 / np.diff(self.rb)
@@ -1689,8 +1696,22 @@ class _Binary:
                 s = slice(self.rb[r], self.rb[r + 1])
                 lhs = sum((Fraction(v) + self.low.get((r, j), 0)) * int(x[j]) for j, v in zip(self.rc[s], self.rv[s]))
                 a[r] = lhs - Fraction(self.rhs[r]) - self.low.get((r, None), 0)
-        bad = np.flatnonzero(((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0)))
-        for r in bad:
+        bad = ((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0))
+        if mixed:
+            from .certificates import exact
+            # Each term sees a product, at most n-1 additions and a subtraction.
+            # Four unit roundoffs per operation cover rounding the bound itself.
+            mag = np.add.reduceat(np.abs(terms), self.rb[:-1]) + np.abs(self.rhs) + 1
+            err = mag * ((np.diff(self.rb) + 1.) * 2**-51)
+            for r in np.flatnonzero(~np.isfinite(a) | (np.abs(np.abs(a) - 1e-6) <= err)):
+                s = slice(self.rb[r], self.rb[r + 1])
+                gap = sum(exact(v) * exact(x[j]) for j, v in zip(self.rc[s], self.rv[s])) - exact(self.rhs[r])
+                bad[r] = (gap > 1e-6 and self.sense[r] != 1) or (gap < -1e-6 and self.sense[r] != 0)
+                if bad[r] and not candidate:
+                    raise RuntimeError(f"row {r} is violated by {gap} at the best point")
+            if candidate:
+                return not bad.any()
+        for r in np.flatnonzero(bad):
             if tree:   # cancellation in the reduction can reject a point checked exactly by tree01
                 from fractions import Fraction
                 s = slice(self.rb[r], self.rb[r + 1])
@@ -1698,3 +1719,4 @@ class _Binary:
                 if (self.sense[r] == 1 or gap <= 1e-6) and (self.sense[r] == 0 or gap >= -1e-6):
                     continue
             raise RuntimeError(f"row {r} is violated by {a[r]:g} at the best point")
+        return True
