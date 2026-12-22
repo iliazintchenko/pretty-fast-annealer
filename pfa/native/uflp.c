@@ -194,8 +194,8 @@ static TabuPrice uf_price(void *ctx, int a, int b) {
     return (TabuPrice){.key = d, .blocked = blocked, .record = blocked && u->cost + d < u->best};
 }
 
-// Compete flips and swaps in one scan. The p-median uses only the dense pairs and
-// pays for another pass without tabu if none was admissible.
+// Compete flips and swaps in one scan. The p-median scans again without tabu
+// if no swap was admissible.
 static long uf_slice(Uf *u, long left, int pmed) {
     int n = u->n, flips = !pmed && !u->w; long until = u->work + left;
     while (u->work < until && !u->capped) {
@@ -210,9 +210,12 @@ static long uf_slice(Uf *u, long left, int pmed) {
         // the sparse swap scan, where m (2 n / open) list entries cost less than closed x open pairs: a swap's
         // change is A[fi] + B[fr] - X[fr][fi] (A = f - S closed, B = S - f open, X >= 0 nonzero only where fi is nearer
         // than d2 to a city whose nearest is fr), so the best swap is the better of best A + best B and the pairs X names
-        if (!pmed && u->X && 2.0 * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen) {
+        // For fixed cardinality require a twofold saving to cover repeated offers and indirect reads.
+        int sparse = u->X && (pmed ? 4.0 : 2.0) * u->m * n < (double)(n - u->nopen) * u->nopen * u->nopen;
+        if (sparse) {
             if (!uf_fits(u, n)) break;
-            long bA = UF_BIG, bB = UF_BIG, gA = UF_BIG, gB = UF_BIG; int iA = -1, iB = -1, jA = -1, jB = -1;
+            long big = pmed ? LONG_MAX : UF_BIG;
+            long bA = big, bB = big, gA = big, gB = big; int iA = -1, iB = -1, jA = -1, jB = -1;
             for (int i = 0; i < n; i++) {
                 int t = tabu_active(&u->walk, i, 0); long v; u->work++;
                 if (u->open[i]) { v = u->S[i] - u->f[i]; if (v < gB) { gB = v; jB = i; } if (!t && v < bB) { bB = v; iB = i; } }
@@ -231,12 +234,13 @@ static long uf_slice(Uf *u, long left, int pmed) {
                 }
             }
             if (u->capped) break;
-        } else if (u->X) {
+        }
+        if (u->X && (!sparse || (pmed && m.a < 0))) {
             if (!uf_fits(u, n + (long)(n - u->nopen) * u->nopen)) break;
             int no = 0, nc = 0, *op = u->sl, *cl = u->sl + n;
             for (int i = 0; i < n; i++) { if (u->open[i]) op[no++] = i; else cl[nc++] = i; } u->work += n;
-            for (scan.all = 0; scan.all <= pmed; scan.all++) {
-                if (scan.all && (m.a >= 0 || !uf_fits(u, (long)nc * no))) break;
+            for (scan.all = sparse; scan.all <= pmed; scan.all++) {
+                if (scan.all && !sparse && (m.a >= 0 || !uf_fits(u, (long)nc * no))) break;
                 u->evals += (long)nc * no; u->work += (long)nc * no;
                 tabu_scan(&m, cl, nc, op, no, 0, &scan, uf_price, uf_tie);
             }
