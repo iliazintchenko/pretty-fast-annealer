@@ -812,6 +812,10 @@ static inline __attribute__((always_inline)) int ls_swapstar_pair_(LS *S, int r1
 #ifdef ROUTE_CC
 #undef CC_REM
 #undef CC_SWAP
+    // Insertion prices already estimate the arrival change. Keep only the load
+    // penalty before pricing arrivals with both removals and insertions in place.
+    const int transfer = (bi < 0 ? 0 : S->dem[A->seq[bi]]) - (bj < 0 ? 0 : S->dem[B->seq[bj]]);
+    best = ls_dpen2(S, A->load, B->load, transfer);
 #endif
     if (S->tw) {   // the best move by length and load, priced again with the routes' time warp (PyVRP's order); kept only if it still gains
         const double w0 = A->warp + B->warp;
