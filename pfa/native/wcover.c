@@ -512,6 +512,40 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
     return trav + (uint64_t)M;
 }
 
+static void wmis_bipartite(Mis *M, int n, const int *ids, int *col) {
+    int64_t edges = 0;
+    for (int i = 0; i < n; i++) {
+        int v = ids[i];
+        if (M->w[v] >= INT64_MAX / 4) return;   // leave scaling to the kernel
+        if (col[v] == 1) edges += M->deg[v];
+    }
+    if (edges + n > INT_MAX / 4) return;   // doubled arc storage uses int offsets
+    char *side = malloc(n), *in = malloc(n);
+    int64_t *w = malloc(n * sizeof(int64_t));
+    int *off = malloc((n + 1) * sizeof(int)), *adj = malloc(edges * sizeof(int));
+    for (int i = 0; i < n; i++) {
+        int v = ids[i];
+        w[i] = M->w[v]; side[i] = col[v]; col[v] = i;
+    }
+    off[0] = 0;
+    for (int i = 0; i < n; i++) {
+        int v = ids[i];
+        off[i + 1] = off[i];
+        if (side[i] == 1) for (int64_t j = M->st[v], e = j + M->ln[v]; j < e; j++) {
+            int y = M->pool[j];
+            if (M->alive[y]) adj[off[i + 1]++] = col[y];
+        }
+    }
+    WFlow F = {0};
+    wflow_mwis(&F, n, side, w, off, adj, in);
+    wflow_free(&F);
+    for (int i = 0; i < n; i++) {
+        M->alive[ids[i]] = 0;
+        if (in[i]) { mis_record(M, ids[i], NULL, 0); M->nt++; }
+    }
+    free(side); free(in); free(w); free(off); free(adj);
+}
+
 // The weighted region move (cover_region.c's Konig region on weights): on an independent set I, a region R of about
 // 2^k vertices (k uniform in [kmin, kmax]) grown by breadth-first search from a root outside I, kept bipartite, its
 // sides I and the rest (a vertex outside I enters with all its neighbours in I, when none of its neighbours outside I

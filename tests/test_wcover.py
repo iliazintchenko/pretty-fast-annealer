@@ -199,14 +199,15 @@ def test_target_record():
         opt, b = optimum(V, e, w), {}
         got = checked(e, V, w, *anneal.cover(e, num_steps=20_000, seed=t, vertices=V, weights=w, target=opt, books=b))
         assert got == opt and (b["presolve"][1] == 0 or b["record"]["why"] == "target"), (t, b["record"])
-    i = np.arange(2500).reshape(50, 50)
-    e = np.concatenate([np.stack([i[:, :-1].ravel(), i[:, 1:].ravel()], 1), np.stack([i[:-1].ravel(), i[1:].ravel()], 1)])
-    w = np.random.default_rng(59).integers(1, 10, 2500)
+    # Odd cycles keep the grid in the search tree after bipartite reduction.
+    i = np.arange(49 * 49).reshape(49, 49)
+    e = np.concatenate([np.stack([i.ravel(), np.roll(i, 1, axis).ravel()], 1) for axis in (0, 1)])
+    w = np.random.default_rng(59).integers(1, 10, i.size)
     b = {}
     anneal.cover(e, num_steps=25_000, seed=1, weights=w, books=b)
     assert "pool" in b and 12_500 <= b["record"]["spent"] <= 37_500, b["record"]
     b = {}
-    got = checked(e, 2500, w, *anneal.cover(e, num_steps=25_000, seed=1, weights=w, target=int(w.sum()), books=b))
+    got = checked(e, i.size, w, *anneal.cover(e, num_steps=25_000, seed=1, weights=w, target=int(w.sum()), books=b))
     assert got <= int(w.sum()) and b["record"]["why"] == "target" and b["record"]["spent"] < 2_500, b["record"]
 
 

@@ -626,9 +626,10 @@ void pfa_combine_close(void *h) {
     free(K);
 }
 
-// After the unit-weight reductions, two-colour each live component. The queue retains just the
-// bipartite components. Their two colour classes are covers whose symmetric difference is the
-// entire retained graph, so the crossover gives a minimum cover of each in one matching call.
+static void wmis_bipartite(Mis *M, int n, const int *ids, int *col);
+
+// Two-colour each live component. The queue retains just the bipartite components.
+// Solve their union by minimum cut on weights or by matching for unit costs.
 static void mis_bipartite(Mis *M) {
     int *col = M->mark, *ids = M->buf, n = 0;
     memset(col, 0, M->n * sizeof(int));
@@ -649,6 +650,7 @@ static void mis_bipartite(Mis *M) {
         if (!bip) while (n > start) col[ids[--n]] = 3;
     }
     if (!n) return;
+    if (M->w) { wmis_bipartite(M, n, ids, col); return; }
     int *at = M->cnt, *ca = M->ins2, *cb = M->nsl, *child = M->dirty;
     int64_t m = 0;
     for (int i = 0; i < n; i++) {

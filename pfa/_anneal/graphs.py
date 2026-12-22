@@ -187,9 +187,9 @@ def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertic
     kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
     vertex.
     weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
-    independent set), by the weighted presolve, then the same loop and tree with the weighted exchange, the
-    weighted region move (re-solved by a minimum cut) and HILS's local search (CHILS's, an import: (w, 1) and (1, 2)
-    swaps, alternating paths, perturbation, undo) as the moves and the crossover by minimum cut; returns (weight,
+    independent set), by the weighted presolve (minimum cut on bipartite components), then the same loop and tree
+    with weighted exchange, weighted region move (re-solved by a minimum cut) and HILS's local search (CHILS's,
+    an import: (w, 1) and (1, 2) swaps, alternating paths, perturbation, undo) and a minimum cut crossover. Returns (weight,
     cover). If necessary the solver divides out a common factor to fit native signed 64-bit sums
     and the search's flow capacities. It raises ValueError if the scaled weights still exceed them.
     """
