@@ -263,12 +263,13 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     one past the largest index). A layout gives each vertex a distinct position 0 .. n - 1; its bandwidth, the longest
     |pos(u) - pos(v)| over the edges, is minimised (a symmetric matrix's bandwidth: a row and column order).
     Solved as a sequence of decision versions, as pcenter() and maxmin(): at k, the best layout's bandwidth less one,
-    the edges longer than k are violated and bandwidth.c's walk lowers their weight, an end of a violated edge swapped
-    into the window its neighbours allow or rotated into it (DRSA's rotation, an import: the vertices between shift
-    one toward its place), the weights rising at each step without a fall (cover()'s failure weights); at a layout
-    within k, k falls, the weights kept. Lane 0 starts from reverse Cuthill-McKee from a
-    pseudo-peripheral vertex (scipy), lane k from Cuthill-McKee from a random vertex; lanes and the loop's clock as
-    maxmin(); a walk ends at the bound max over vertices of ceil(degree / 2), which proves its best.
+    the edges longer than k are violated and bandwidth.c's walk lowers their weight. Components stay packed. On a
+    stall, extra swaps introduce no new violations and favour slack on tight edges. An end of a violated edge takes
+    a short step toward the other end, swaps into the window its neighbours allow or rotates into it (DRSA's rotation,
+    an import: intervening vertices shift one toward its place). Weights rise at each step without a fall (cover()'s
+    failure weights). At a layout within k, k falls, the weights kept. Lane 0 takes the narrowest of component-wise
+    input order, that order grouping true twins, and reverse Cuthill-McKee. Later lanes use Cuthill-McKee from a random
+    vertex. The bound max over vertices of ceil(degree / 2) ends a walk and proves its best.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU from the call, read at slice ends. target: ends the run at the end of the slice in which the bandwidth
     is at most it.
@@ -302,24 +303,41 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     # Every layout has width at least half the largest original degree.
     def proves(b):
         return b == lb and n < 2**31 and np.asarray(edges).dtype.kind in "iu"
-    from scipy.sparse import csr_matrix
-    from scipy.sparse.csgraph import reverse_cuthill_mckee
-    rcm = np.ascontiguousarray(reverse_cuthill_mckee(csr_matrix((np.ones(2 * m), adj, st), shape=(n, n)), symmetric_mode=True),
-                               dtype=np.int32)
+    from scipy.sparse import csr_matrix, eye
+    from scipy.sparse.csgraph import connected_components, reverse_cuthill_mckee
+    graph = csr_matrix((np.ones(2 * m), adj, st), shape=(n, n))
+    rcm = reverse_cuthill_mckee(graph, symmetric_mode=True)
+    # A matrix may already be banded. Preserve its order within each component.
+    components = connected_components(graph, directed=False)[1]
+    given = np.argsort(components, kind="stable")
+
+    def width(order):
+        pos = np.argsort(order)
+        return int(np.abs(pos[eu] - pos[ev]).max())
+
+    # Copies of a vertex with identical closed neighbourhoods can be far apart in
+    # the input. Try packing them at first occurrence, leaving the walk free to split them.
+    closed = graph + eye(n, format="csr")
+    closed.sort_indices()
+    cls, rep, _ = _twins(closed.indptr, closed.indices)
+    starts = [given, rcm]
+    if len(rep) < n:
+        starts.append(np.lexsort((cls, components)))
+    start = np.ascontiguousarray(min(starts, key=width), dtype=np.int32)
     if num_steps < 2 * m:   # the two opening edge scans cannot fit, so return the starting layout
-        pos = np.argsort(rcm)
-        b = int(np.abs(pos[E[:, 0]] - pos[E[:, 1]]).max())
+        b = width(start)
         if books is not None:
-            books.update(spent=0, log=[], lanes=None, walks=[], optimal=_checked(proves, b) and np.array_equal(rcm[pos], np.arange(n)))
+            books.update(spent=0, log=[], lanes=None, walks=[],
+                         optimal=_checked(proves, b) and np.array_equal(np.sort(start), np.arange(n)))
         _report(0, why="num_steps")
-        return b, rcm.astype(np.int64)
+        return b, start.astype(np.int64)
     hs = []
 
     def lane(k):
         if k and not _cap_fits(2 * m):
             return []
         g = np.random.default_rng([int(seed), int(k)])
-        order = rcm if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
+        order = start if k == 0 else _cuthill_mckee(st, adj, deg, int(g.integers(n)), n)
         h = _lib.pfa_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)))
         hs.append(h)
         pos = np.empty(n, dtype=np.int32)
@@ -340,8 +358,10 @@ def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int
     out = {}
     try:
         moves = lane(0)
-        e, order = _planned((moves[0].own(), rcm, 2 * m), moves, int(num_steps), None, target=float(stop),
-                            books=out, lanes=lane, **_clock(BW_UNIT, cpu_limit, t0))
+        # Give small graphs other starts before one lane spends the entire budget.
+        unit = min(BW_UNIT, max(20_000, n**3 / 2))
+        e, order = _planned((moves[0].own(), start, 2 * m), moves, int(num_steps), None, target=float(stop),
+                            books=out, lanes=lane, **_clock(unit, cpu_limit, t0))
         wb = []
         for h in hs:
             a = np.zeros(3, dtype=np.int64); _lib.pfa_bw_books(h, a); wb.append(dict(steps=int(a[0]), rises=int(a[1]), work=int(a[2])))

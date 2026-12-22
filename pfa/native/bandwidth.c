@@ -1,7 +1,8 @@
 // Graph bandwidth as a sequence of decision versions: at k (the best layout's bandwidth less one) the edges longer than
 // k are violated and their weights are minimised by swaps of two vertices' positions. A step takes a random violated
-// edge; each end is tried at BW_CANDS positions drawn from the window its neighbours allow (from the last neighbour's
-// position less k to the first's plus k). For an empty window use the neighbours' span until the walk stalls, then
+// edge. Each end is tried at positions drawn from the window its neighbours allow (from the last neighbour's
+// position less k to the first's plus k) and, for wide bands, at short steps toward the other end.
+// For an empty window use the neighbours' span until the walk stalls, then
 // the interval minimising total excess on the two extreme edges. Each swap with the vertex there is priced in
 // O(degree) by the change of the violated weight (then of the excess length); a vertex displaced within the tenure is
 // not taken unless the step falls while the violated count is at its least at k. Each end outside its window is also
@@ -24,6 +25,7 @@ typedef struct {
     int n, m, k, best_k, nv, least;
     const int *st, *adj, *eid, *eu, *ev;
     int *pos, *at, *best, *vl, *vi;   // vl: the violated edges; vi[e] its index there or -1
+    int *left, *right;   // first and last positions of each component
     long *w, *last, work, steps, rises, fell;   // fell: the step of the last fall of k
     WorkLimit limit;
     uint64_t rng;
@@ -44,10 +46,21 @@ static void bw_level(Bw *B, int k) {   // the decision version at k: the violate
     B->least = B->nv;
 }
 
-static int bw_max(Bw *B) {
+static int bw_max(Bw *B, int opening) {
     WORK_ADD(B, B->m);
     int b = 0;
-    for (int e = 0; e < B->m; e++) { int l = bw_len(B, e); if (l > b) b = l; }
+    for (int e = 0; e < B->m; e++) {
+        int p = B->pos[B->eu[e]], q = B->pos[B->ev[e]];
+        if (p > q) { int t = p; p = q; q = t; }
+        if (q - p > b) b = q - p;
+        if (opening && q > B->right[p]) B->right[p] = q;
+    }
+    // Cuthill-McKee packs components. A cut with no edge across it can stay closed:
+    // deleting other components from an order can only shorten the remaining edges.
+    if (opening) for (int l = 0, r = 0; l < B->n; l = r + 1) {
+        for (int i = r = l; i <= r; i++) if (B->right[i] > r) r = B->right[i];
+        for (int i = l; i <= r; i++) { B->left[i] = l; B->right[i] = r; }
+    }
     return b;
 }
 
@@ -128,6 +141,31 @@ static void bw_swap(Bw *B, int u, int q) {
     }
 }
 
+// An endpoint can be pinned by a tight edge on its other side. Move slack elsewhere
+// in the order without introducing a violation. Charge 1 at length k, halving for
+// each unit of slack, so that tight edges can form but are less likely to accumulate.
+static void bw_mix(Bw *B) {
+    int p = rng_below(&B->rng, B->n);
+    int d = 1 + rng_below(&B->rng, rng_below(&B->rng, 2) ? 4 : B->k + 1);
+    int q = p + (rng_below(&B->rng, 2) ? d : -d);
+    if (q < B->left[p] || q > B->right[p]) return;
+    int u = B->at[p], z = B->at[q];
+    long delta = 0;
+    for (int s = 0; s < 2; s++) {
+        int x = s ? z : u, from = s ? q : p, to = s ? p : q;
+        WORK_ADD(B, B->st[x + 1] - B->st[x]);
+        for (int j = B->st[x]; j < B->st[x + 1]; j++) {
+            int y = B->adj[j];
+            if (y == z || y == u) continue;
+            int h = B->pos[y], a = B->k - abs(h - from), b = B->k - abs(h - to);
+            if (b < 0) return;
+            if (b <= 10) delta += 1024 >> b;
+            if (a >= 0 && a <= 10) delta -= 1024 >> a;
+        }
+    }
+    if (delta <= 0 || rng_unit(&B->rng) < exp(-delta / 1024.0)) bw_swap(B, u, q);
+}
+
 void *pfa_bw_new(int n, int m, const int *st, const int *adj, const int *eid, const int *eu, const int *ev,
                  const int *order, uint64_t seed) {
     Bw *B = calloc(1, sizeof(Bw));
@@ -135,10 +173,11 @@ void *pfa_bw_new(int n, int m, const int *st, const int *adj, const int *eid, co
     B->pos = malloc(sizeof(int) * n); B->at = malloc(sizeof(int) * n); B->best = malloc(sizeof(int) * n);
     B->vl = malloc(sizeof(int) * (m + 1)); B->vi = malloc(sizeof(int) * (m + 1));
     B->w = malloc(sizeof(long) * (m + 1)); B->last = malloc(sizeof(long) * n);
+    B->left = malloc(sizeof(int) * n); B->right = calloc(n, sizeof(int));
     for (int e = 0; e < m; e++) B->w[e] = 1;
     for (int i = 0; i < n; i++) { B->at[i] = order[i]; B->pos[order[i]] = i; B->last[i] = -(1L << 40); }
     B->rng = seed * 0x9E3779B97F4A7C15ULL + 1;
-    B->best_k = bw_max(B);
+    B->best_k = bw_max(B, 1);
     memcpy(B->best, B->pos, sizeof(int) * n);
     bw_level(B, B->best_k - 1);
     return B;
@@ -146,6 +185,7 @@ void *pfa_bw_new(int n, int m, const int *st, const int *adj, const int *eid, co
 
 void pfa_bw_free(void *h) {
     Bw *B = h;
+    free(B->left); free(B->right);
     free(B->pos); free(B->at); free(B->best); free(B->vl); free(B->vi); free(B->w); free(B->last); free(B);
 }
 
@@ -163,12 +203,17 @@ long pfa_bw_best(void *h, int *out) {   // the best layout's position of each ve
 static void bw_walk(Bw *B, long end, int lb) {
     while (B->work < end && B->best_k > lb) {
         if (B->nv == 0) {   // a layout within k: the new best, the next decision version
-            B->best_k = bw_max(B);
+            B->best_k = bw_max(B, 0);
             memcpy(B->best, B->pos, sizeof(int) * B->n);
             if (B->best_k <= lb) break;
             bw_level(B, B->best_k - 1);
             B->fell = B->steps;
             continue;
+        }
+        int stalled = B->steps - B->fell > 8L * B->n;
+        if (stalled) {
+            for (int i = 0; i < BW_CANDS; i++) bw_mix(B);
+            if (!B->nv) continue;
         }
         int e = B->vl[rng_below(&B->rng, B->nv)], k = B->k, bu = -1, bq = -1, rot = 0;
         long bw = 0, bx = 0;
@@ -182,10 +227,20 @@ static void bw_walk(Bw *B, long end, int lb) {
                 if (B->steps - B->fell >= BW_ROT_STALL * (long)B->n) { a = lo + k; b = hi - k; }
                 else { a = lo; b = hi; }
             }
-            if (a < 0) a = 0;
-            if (b > B->n - 1) b = B->n - 1;
+            int p = B->pos[u];
+            if (a < B->left[p]) a = B->left[p];
+            if (b > B->right[p]) b = B->right[p];
+            // Uniform draws in a wide window rarely make small corrections. Include
+            // the adjacent swap and three short jumps even if they only shorten e.
+            int nearby = k > B->n / 6 || (stalled && b - a > 2 * BW_CANDS);
             for (int c = 0; c < BW_CANDS; c++) {
-                int q = a + rng_below(&B->rng, b - a + 1), z = B->at[q];
+                int q;
+                if (nearby && c < BW_CANDS / 2) {
+                    int d = 1 + rng_below(&B->rng, c ? 3 * c : 1);
+                    q = p + (p < B->pos[s ? B->eu[e] : B->ev[e]] ? d : -d);
+                    if (q < B->left[p] || q > B->right[p]) continue;
+                } else q = a + rng_below(&B->rng, b - a + 1);
+                int z = B->at[q];
                 if (z == u) continue;
                 long dw, dx;
                 bw_price(B, u, q, &dw, &dx);

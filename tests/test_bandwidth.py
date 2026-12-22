@@ -44,6 +44,28 @@ for name, n, E, opt in known:
     assert b == opt == width(perm[E], order), (name, b, opt)
 print("path, cycle, grid, complete graph at their bandwidths")
 
+# A banded input should survive even when there is no work for a walk.
+band = np.array([(i, j) for i in range(20) for j in (i + 1, i + 3)])
+b, order = pfa.bandwidth(band, num_steps=1)
+assert width(band, order) == b <= 3
+
+# A king grid with each cell replaced by a pair of true twins, stored in two layers.
+cells = [(i, j) for i in range(40) for j in range(i, 40)
+         if abs(i // 4 - j // 4) <= 1 and abs(i % 4 - j % 4) <= 1]
+expanded = np.array([(i + a, j + b) for i, j in cells for a in (0, 40) for b in (0, 40)])
+b, order = pfa.bandwidth(expanded, num_steps=1)
+assert width(expanded, order) == b == 11
+
+# Components can be laid out independently. Check the packing even after a long
+# search below the optimum on a graph with isolates and a loose degree bound.
+edges = np.vstack([grid(4, 7), 28 + grid(3, 6)])
+labels = np.random.default_rng(3).permutation(53)
+for seed in range(4):
+    b, order = pfa.bandwidth(labels[edges], 53, num_steps=5_000_000, seed=seed)
+    assert b == width(labels[edges], order) == 4
+    pos = np.argsort(order)[labels]
+    assert np.ptp(pos[:28]) == 27 and np.ptp(pos[28:46]) == 17
+
 n = 400
 E = np.array([(i, j) for i in range(n) for j in range(i + 1, min(n, i + 6)) if rng.random() < 0.7], dtype=np.int64)
 perm = rng.permutation(n); E = perm[E]
