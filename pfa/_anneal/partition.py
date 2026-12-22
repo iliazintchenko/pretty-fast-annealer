@@ -45,6 +45,13 @@ def _hp_limit(weight, k, epsilon):
     return mean + mean * eps.numerator // eps.denominator
 
 
+def _hp_loads(n, group, weights):
+    """Weighted bincount rounds away unit increments above 2**53."""
+    loads = np.zeros(n, dtype=np.int64)
+    np.add.at(loads, group, weights)
+    return loads
+
+
 def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
     """Sparsify by shared incidence, then score the expanded start on every net."""
     n, m = len(vw), len(ew)
@@ -69,16 +76,14 @@ def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
     lab = np.empty(n, dtype=np.int64)
     _lib.pfa_hp_components(n, len(offsets) - 1, offsets, np.concatenate(vertices)[order], lab)
     # Contract only the heaviest, nearly equal groups. Leave smaller groups free to fill the blocks.
-    weight = np.zeros(n, dtype=np.int64)
-    np.add.at(weight, lab, vw)
+    weight = _hp_loads(n, lab, vw)
     merge = weight * (1 + epsilon) >= weight.max()
     _, group = np.unique(np.where(merge[lab], lab, n + np.arange(n)), return_inverse=True)
     nc = int(group.max()) + 1
     limit = end - time.process_time() if end else 0
     if nc < k or nc > n // 2 or weight.max() > _hp_limit(int(vw.sum()), k, epsilon) or (end and limit <= 0):
         return empty
-    coarse = np.zeros(nc, dtype=np.int64)
-    np.add.at(coarse, group, vw)
+    coarse = _hp_loads(nc, group, vw)
     book = {}
     try:
         _, x = hypart(group[pins[mask]], np.r_[0, sizes[keep].cumsum()], k, epsilon,
@@ -185,14 +190,16 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
     key = key[np.diff(key, prepend=-1) != 0]
     net, P = key // n, key % n
     O = np.concatenate(([0], np.cumsum(np.bincount(net, minlength=m)))).astype(np.int64)
-    W = int(vw.sum())
+    W = int(vw.sum()) if n * int(vw.max()) < 2**63 else sum(map(int, vw))
+    if W >= 2**63:
+        raise ValueError("total vertex weight must fit in a signed 64-bit integer")
     lmax = _hp_limit(W, k, epsilon)
     if vw.max() > lmax:
         raise ValueError("a vertex weighs more than a block may")
     lslack = lmax + max(int(np.ceil(HP_SLACK * W / k)), int(vw.max()))   # at least one vertex's room, so that a move is open at exact balance
     lab = np.empty(n, dtype=np.int64)
     nc = _lib.pfa_hp_components(n, m, O, P, lab)
-    cw = np.bincount(lab, weights=vw, minlength=nc).astype(np.int64)
+    cw = _hp_loads(nc, lab, vw)
     fill = cw <= (k * lmax - W) // k
     fill[cw.argmax()] = False
     if (~fill[lab]).sum() < k:
@@ -253,12 +260,13 @@ def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None,
         raise RuntimeError("no partition within the balance bound was found")
     part = np.zeros(n, dtype=np.int64)
     part[live] = x
-    bw = np.bincount(part[live], weights=hvw, minlength=k)
-    to = np.zeros(nc, dtype=np.int64)
-    for c in np.flatnonzero(fill)[np.argsort(-cw[fill], kind="stable")]:
-        to[c] = bw.argmin(); bw[to[c]] += cw[c]
-    part[~live] = to[lab[~live]]
-    if part.min() < 0 or part.max() >= k or bw.max() > lmax:
+    if fill.any():
+        bw = _hp_loads(k, x, hvw)
+        to = np.zeros(nc, dtype=np.int64)
+        for c in np.flatnonzero(fill)[np.argsort(-cw[fill], kind="stable")]:
+            to[c] = bw.argmin(); bw[to[c]] += cw[c]
+        part[~live] = to[lab[~live]]
+    if part.min() < 0 or part.max() >= k or _hp_loads(k, part, vw).max() > lmax:
         raise RuntimeError("the best partition breaks the balance bound")
     cost = _hp_cost(net, P, ew, k, part)
     if cost != int(e):
