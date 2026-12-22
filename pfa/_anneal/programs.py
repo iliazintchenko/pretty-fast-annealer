@@ -418,7 +418,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
                    books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """
     A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
-    (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Coefficients and costs below 1e-9 in magnitude
+    (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Input coefficients and costs below 1e-9 in magnitude
     are dropped, as Local-MIP's reader does. A row left with fewer than two terms is refused (ValueError): fixing its
     variable is the caller's. A variable named twice in one row is refused. The search starts from all zeros.
     bounds, (lower, upper) one integer each per variable (+-inf allowed), makes the program an integer one: a variable
@@ -803,6 +803,10 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     return cost, x, bound
 
 
+class _AggregateRows(list):
+    """Rows of an already normalized program. Small residuals in its rows and costs can multiply large bounds."""
+
+
 def _aggregate(c, rows, lo, up, cont):
     """multi-aggregation of defined integers (SCIP's linear presolve, an import of method), on a program where one of
     nonzero cost may be: on an "=" row of integers, a variable outside 0-1 whose coefficient divides the others' and the
@@ -827,7 +831,8 @@ def _aggregate(c, rows, lo, up, cont):
     def finite(v):
         return -np.inf < v < np.inf
 
-    R = [{j: number(v) for j, v in zip(np.asarray(cols).tolist(), coef) if abs(float(v)) >= 1e-9} for cols, coef, _, _ in rows]
+    reduced = isinstance(rows, _AggregateRows)
+    R = [{j: number(v) for j, v in zip(np.asarray(cols).tolist(), coef) if reduced or abs(float(v)) >= 1e-9} for cols, coef, _, _ in rows]
     side = [[number(b) if sn != "<=" else -np.inf, number(b) if sn != ">=" else np.inf] for _, _, sn, b in rows]
     lo, up = (np.fromiter(map(number, ends), dtype=object) for ends in (lo, up))
     at = [set() for _ in range(n)]
@@ -909,7 +914,7 @@ def _aggregate(c, rows, lo, up, cont):
             side[i] = [side[i][0] - e * bj, side[i][1] - e * bj]
             for k, q in rest:
                 v = R[i].get(k, 0) - e * q
-                if abs(v) < 1e-9:
+                if v == 0:
                     R[i].pop(k, None); at[k].discard(i)
                 else:
                     R[i][k] = v; at[k].add(i)
@@ -918,11 +923,11 @@ def _aggregate(c, rows, lo, up, cont):
         return None
     keep = np.flatnonzero(~dead)
     pos = np.full(n, -1); pos[keep] = np.arange(len(keep))
-    lo2, up2, out = lo[keep].copy(), up[keep].copy(), []
+    lo2, up2, out = lo[keep].copy(), up[keep].copy(), _AggregateRows()
     for r, d in enumerate(R):
         if d is None:
             continue
-        (L, U), d = side[r], {k: v for k, v in d.items() if abs(v) >= 1e-9}
+        L, U = side[r]
         if not d:
             if L > 1e-6 or U < -1e-6:   # no point: the program as given proves it
                 return None
@@ -1051,7 +1056,7 @@ def _parity_solve(problem, late):
 
 class _Binary:
     """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
-    terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
+    input terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
 
     def __init__(self, c, rows, bounds=None, continuous=None, Q=None):
         cost = np.asarray(c, dtype=np.float64)
@@ -1072,7 +1077,9 @@ class _Binary:
             raise ValueError("a variable's lower bound above its upper")
         self.lo, self.up, self.cont = lo, up, cont
         self.binary = bool(np.all(lo == 0) and np.all(up == 1) and not cont.any())
-        cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
+        reduced = isinstance(rows, _AggregateRows)
+        if not reduced:
+            cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
         source = rows
         rows = [(np.asarray(cols), np.asarray(coef, dtype=np.float64), sn, float(b)) for cols, coef, sn, b in rows]   # every row's checks at once
         m = len(rows)
@@ -1085,7 +1092,7 @@ class _Binary:
         rid = np.repeat(np.arange(m), lens)
         o = np.lexsort((cc, rid))
         same = (rid[o][1:] == rid[o][:-1]) & (cc[o][1:] == cc[o][:-1])
-        keep = np.abs(cv) >= 1e-9
+        keep = cv != 0 if reduced else np.abs(cv) >= 1e-9
         nkeep = np.bincount(rid, weights=keep, minlength=m).astype(np.int64)
         fails = [~shaped, np.bincount(rid, weights=(cc < 0) | (cc >= n), minlength=m) > 0, np.bincount(rid[o][1:][same], minlength=m) > 0,
                  ~sensed | (np.bincount(rid, weights=~np.isfinite(cv), minlength=m) > 0) | ~np.isfinite(np.array([r[3] for r in rows], dtype=np.float64)),
