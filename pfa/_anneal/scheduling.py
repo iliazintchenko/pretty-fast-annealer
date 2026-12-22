@@ -434,10 +434,17 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     periods exceeds the target by over a quarter, some of these joins push an activity outside
     both its justified starts. A failed placement rules out that start and tightens the
     remaining windows before the next decision. On equal makespans the search
-    favours schedules with slack spread over many activities.
+    favours schedules with slack spread over many activities. With at least 500 repair slots
+    per activity, a handoff makespan over 1.5 times the target and at least two thirds of
+    the interior requests nonzero, the compact search follows wide joins with a mixture of
+    shorter joins and fixed-start block repairs around a core activity. Resource prices use
+    the peak cumulative deficits of the latest-start schedule at the critical path. The
+    sum of interior start times marks recent neighbours to avoid revisiting on a plateau.
     For larger projects or resource profiles it reschedules blocks in time windows or packs them by
     resource use (Goncharov's GANS).
-    num_steps counts schedules generated over all lanes, every decoder pass one, as in the published tables. The GA
+    num_steps counts schedules generated over all lanes, every decoder pass one. The compact search
+    counts complete placements separately from their justification. It also charges failed repairs
+    except in the dense search above, where incomplete trees have a separate limit. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
     Stops at the largest of the critical path, each resource's workload divided by capacity (rounded up)

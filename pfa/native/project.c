@@ -657,12 +657,91 @@ static int pj_place(PjP *p, PjRepair *r, int *lo) {
     return 0;
 }
 
+// Cumulative supply relaxation (Goncharov, GANS, 5-8). At deadline C + d,
+// latest starts minimize demand in every prefix. Delaying them all by d
+// adds d times capacity to every balance. Rank by the delay each resource
+// needs, with a base price of one average activity plus one period.
+static void pj_prices(PjP *p, PjRepair *r) {
+    int n = p->n, K = p->K, tail[256], *delta = p->use;
+    for (int a = n - 1; a >= 0; a--) {
+        int t = 0;
+        for (int e = p->ss[a]; e < p->ss[a + 1]; e++)
+            if (tail[p->sl[e]] > t) t = tail[p->sl[e]];
+        tail[a] = t + p->dur[a];
+    }
+    int C = tail[0];
+    double w[8], total = 0;
+    for (int k = 0; k < K; k++) {
+        memset(delta, 0, sizeof(int) * (C + 1));
+        for (int a = 0; a < n; a++) {
+            int t = C - tail[a], q = p->req[a * K + k];
+            delta[t] += q;
+            delta[t + p->dur[a]] -= q;
+        }
+        int rate = -p->cap[k];
+        long deficit = 0, peak = 0;
+        for (int t = 0; t < C; t++) {
+            rate += delta[t];
+            deficit += rate;
+            if (deficit > peak) peak = deficit;
+        }
+        w[k] = (1.0 + (double)p->H / n) + (double)peak / p->cap[k];
+        total += w[k];
+    }
+    for (int a = 0; a < n; a++) {
+        double v = 0;
+        for (int k = 0; k < K; k++) v += w[k] * p->req[a * K + k] / p->cap[k];
+        r->weight[a] = (int)(100 * (K * v / total));
+    }
+    p->work += n + p->ss[n] + K * (2L * C + 3L * n + 1);
+}
+
+// Choose the nearest activities to a core interval, including touches at
+// distance zero. Sample ties without replacement. A few distant jobs join
+// the block so that it can trade space with other parts of the schedule.
+// All other starts stay fixed until the global left justification.
+static void pj_core(PjGA *g, PjRepair *r, const int *s, int *lo, int size) {
+    PjP *p = &g->p; int n = p->n, *hi = lo + n, end = s[n - 1];
+    int core = 1 + pj_below(p, n - 2), *gap = g->pos, *freq = p->use;
+    memset(freq, 0, sizeof(int) * (end + 1));
+    for (int a = 1; a < n - 1; a++) {
+        int l = s[core] - (s[a] + p->dur[a]), h = s[a] - (s[core] + p->dur[core]);
+        gap[a] = l > 0 ? l : h > 0 ? h : 0;
+        if (a != core) freq[gap[a]]++;
+    }
+    int need = (size < n - 2 ? size : n - 2) - 1, b = 0;
+    while (freq[b] < need) need -= freq[b++];
+    r->m = r->added = 0; r->nodes = 96;
+    for (int t = 0; t < end; t++) r->use[t] = r->empty;
+    lo[0] = hi[0] = 0;
+    lo[n - 1] = hi[n - 1] = end;
+    p->work += 2L * n + 2L * end + b;
+    for (int a = 1; a < n - 1; a++) {
+        int take = a == core || gap[a] < b;
+        if (!take && gap[a] == b && pj_below(p, freq[b]--) < need) { take = 1; need--; }
+        if (take || !pj_below(p, 20)) {
+            lo[a] = p->dur[0]; hi[a] = end - p->dur[a];
+            r->jobs[r->m++] = a;
+            r->priority[a] = (10 + r->weight[a]) * (3 + pj_below(p, 10));
+        } else {
+            lo[a] = hi[a] = s[a];
+            for (int t = s[a]; t < s[a] + p->dur[a]; t++) r->use[t] += r->req[a];
+            p->work += p->dur[a];
+        }
+    }
+    // Often require a real change at the core to avoid rebuilding the same block.
+    if (pj_below(p, 3)) {
+        if (pj_below(p, 2)) lo[core] = s[core] + 1;
+        else hi[core] = s[core] - 1;
+    }
+}
+
 // Join the left and right justifications at a random time, sometimes removing
 // one time unit there. Release nearby activities and a few more elsewhere.
 // Let a wider sample move a short distance so distant bottlenecks can shift
 // together. With more attempts per activity try wider joins and allow more
 // decisions to compensate for the extra freedom.
-static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo, int *list) {
+static void pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo) {
     PjP *p = &g->p; int n = p->n, *hi = lo + n, end = s[n - 1], first = p->dur[0];
     PjWindow w = r->window;
     int cut = end > first && !pj_below(p, w.displace ? 4 : 3), t = first + pj_below(p, end - first + 1 - cut);
@@ -706,7 +785,11 @@ static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo
             else if (l - step >= lo[a]) hi[a] = l - step;
         }
     }
-    // Close the initial windows in topological order, then seed the profile.
+}
+
+// Close the initial windows in topological order, then seed the profile.
+static int pj_close(PjGA *g, PjRepair *r, int *lo, int *list) {
+    PjP *p = &g->p; int *hi = lo + p->n;
     for (int j = 0; j < r->m; j++) {
         int a = r->jobs[j];
         for (int e = p->ps[a]; e < p->ps[a + 1]; e++) {
@@ -728,8 +811,9 @@ static int pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo
     return 1;
 }
 
-// Finish the last slice from the best list across lanes. One count per attempted block,
-// including a failed repair, plus each backward pass, mutation decode and justification.
+// Finish the last slice from the best list across lanes. Count every complete
+// placement and each decoder pass separately. The dense search bounds
+// failed trees independently. Other searches also debit failed attempts.
 int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
     long cap = p->count + count, tabu[24] = {0};
@@ -738,23 +822,29 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
     int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
     PjRepair r = {0};
     int *bounds = NULL, compact = n <= 256 && K <= 8 && best > 0;
+    int dense = 0, ns = 0, misses = 0;
+    long joins = 4 * count / 5;
     for (int k = 0; k < K; k++) if (p->cap[k] >= 128) compact = 0;
     g->weight = NULL;
     if (compact) {
         r.use = malloc(best * sizeof(*r.use));
         r.trail = malloc(p->H * sizeof(*r.trail));   // each activity adds at most its duration along a branch
-        double load = 0;
+        double load = 0; int requests = 0;
         for (int k = 0; k < K; k++) {
             long area = 0;
             r.empty |= (uint64_t)(127 - p->cap[k]) << (8 * k);
             for (int a = 0; a < n; a++) {
                 int v = p->req[a * K + k];
+                requests += v && a && a < n - 1;
                 r.req[a] |= (uint64_t)v << (8 * k);
                 r.weight[a] += 100 * v / p->cap[k];
                 area += (long)v * p->dur[a];
             }
             load += (double)area / p->cap[k];
         }
+        // A large handoff gap with dense requests leaves room to repack
+        // the same activities against several bottlenecks.
+        dense = count >= 500L * n && target > 0 && best > 1.5 * target && 3 * requests >= 2 * K * (n - 2);
         // With enough attempts, force moves when the average work per unit
         // of capacity exceeds the time bound by a quarter. Smaller projects
         // can afford more decisions because propagation scans fewer jobs.
@@ -799,12 +889,37 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
             if (p->count >= cap) break;
         }
         if (bounds) {
-            // Charge failed placements too, and reserve the final serial pass on success.
-            p->count++;
-            if (!pj_join(g, &r, cur, right, bounds, ch) || p->count == cap) continue;
+            // Limit the number of wide joins even when none complete.
+            // Then mix cheaper joins with core blocks in either direction.
+            if (dense && joins-- == 0) {
+                ns = 1;
+                pj_prices(p, &r);
+                r.window = (PjWindow){3, 18, 9, 88, 1};
+            }
+            int core = ns && !pj_below(p, 3);
+            int width = ns ? 5 + pj_below(p, 14) : 0;
+            if (core) pj_core(g, &r, pj_below(p, 2) ? cur : right, bounds, width);
+            else pj_join(g, &r, cur, right, bounds);
+            if (pj_close(g, &r, bounds, ch)) {
+                if (++p->count == cap) break;
+            } else {
+                if (!dense) { p->count++; continue; }
+                if (!ns || ++misses < 18) continue;
+                // Guarantee progress even if every attempted block is infeasible.
+                pj_start_order(g, cur, ch);
+                pj_shift(p, ch, g->pos);
+            }
+            misses = 0;
             int v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
             if (v > best || !memcmp(cur, g->st, sizeof(int) * n)) continue;
             if (v < best) { best = v; slack = -1; memcpy(list, ch, sizeof(int) * n); }
+            if (ns) {
+                long sum = 0; int seen = 0;
+                for (int a = 1; a < n - 1; a++) sum += g->st[a];
+                for (int j = 0; j < 12; j++) seen |= tabu[j] == sum;
+                if (slack >= 0 && seen) continue;
+                tabu[accepted++ % 12] = sum;
+            }
             memcpy(cur, g->st, sizeof(int) * n); fresh = 1;
             continue;
         }
