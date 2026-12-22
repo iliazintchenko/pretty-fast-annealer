@@ -313,7 +313,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     a required distribution return to the unassigned list. The hardest of a few drawn takes the time and room
     minimising UniTime's weighted conflicts, returning displaced classes to the list. Returns (cost, time, room,
     sections): the option chosen per class (room -1: none), the classes of each student; raises when no feasible
-    timetable is found. books as timetable()'s.
+    timetable is found. books as timetable()'s, on one work clock across phases. Each improvement records the
+    penalty in its phase's units (expected pairs in the first phase).
     """
     t0 = time.process_time()
     n, R = len(times), int(np.asarray(travel).shape[0])
@@ -389,7 +390,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     stop = t0 + cpu_limit if cpu_limit > 0 else 0.0   # the sectionings, greedy starts and ejections stop there
     over = lambda: stop and time.process_time() >= stop
     _lib.pfa_tc_deadline(stop)
-    x, log, walks, done, late = None, {}, [], 0.0, 0.0   # late: a sectioning's CPU; the last phase ends that early
+    x, done, late = None, 0.0, 0.0   # late: a sectioning's CPU; the last phase ends that early
+    spent, log, lanes, walks = 0, [], [], []
     for frac in CS_PHASES:   # walks on fixed sections, the students sectioned again against each phase's best
         if x is not None and over():
             break
@@ -406,9 +408,19 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             h0 = lane(0)
             e, x = _tt_best("cs", n)(hs[0])
             end = max(cpu_limit * frac - late * (frac == CS_PHASES[-1]), 1e-9) if cpu_limit > 0 else 0.0
+            phase = {}
             e, x = _planned((e, x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
-                          target=0.0, books=log, lanes=lane, **_clock(CS_UNIT, end, t0))
-            walks += _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
+                            target=0.0, books=phase, lanes=lane, **_clock(CS_UNIT, end, t0))
+            group = _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
+            if books is not None:
+                # The loop counts lane zero's start and all slices. Add later lanes' greedy starts after they open.
+                starts = [(l["opened"], w["work"] - int(l["work"])) for l, w in zip(phase["lanes"][1:], group[1:])]
+                def clock(t):
+                    return spent + t + sum(work for at, work in starts if at < t)
+                log.extend((clock(t), cost) for t, cost in phase["log"])
+                lanes.extend(dict(l, opened=clock(l["opened"])) for l in phase["lanes"])
+                walks.extend(group)
+                spent += sum(w["work"] for w in group)
             x, winner = x[:2], x[2]
             if data[-9]:   # the sections of the same incumbent, even when two lanes tie
                 so = data[-8]
@@ -453,7 +465,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
                     parts[c] not in configs[c] for c in enrolled):
                 raise RuntimeError("sections do not match the requested courses")
     if books is not None:
-        books.update(spent=log.get("spent", 0), log=log.get("log", []), lanes=log.get("lanes"), walks=walks)
+        books.update(spent=spent, log=log, lanes=lanes, walks=walks)
     return int(chk[0]), tidx, ridx, secs
 
 
