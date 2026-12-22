@@ -3083,13 +3083,13 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     if (scores < 0).any() or limit < 0:
         raise ValueError("scores and the limit must be nonnegative")
     n = len(points)
-    tw = np.zeros((n, 3))
+    tw = np.zeros((n, 3), dtype=object if windows is not None or service is not None else float)
     tw[:, 1] = limit
     if windows is not None or service is not None:
         if windows is not None:
-            tw[:, :2] = np.asarray(windows, dtype=np.float64).reshape(n, 2)
+            tw[:, :2] = np.asarray(windows, dtype=object).reshape(n, 2)
         if service is not None:
-            tw[:, 2] = np.asarray(service, dtype=np.float64).reshape(n)
+            tw[:, 2] = np.asarray(service, dtype=object).reshape(n)
         if end:
             tw[end, 0] = 0.0   # the start's ready time is the departure; the end only closes
         tw[[0, end], 1], tw[[0, end], 2] = limit, 0.0
@@ -3159,6 +3159,7 @@ class _Top:
     end), Dg D with the marker last."""
 
     def __init__(self, points, scores, m, limit, end, restarts, tw):
+        original, tw = tw, np.asarray(tw, dtype=np.float64)
         ds = np.sqrt(((points[0] - points) ** 2).sum(axis=1))
         de = np.sqrt(((points - points[end]) ** 2).sum(axis=1))
         a = np.maximum(tw[:, 0], tw[0, 0] + ds)   # service starts alone
@@ -3172,6 +3173,8 @@ class _Top:
         ds, de = ds[cust], de[cust]
         self.prizes = p = np.ascontiguousarray(scores[cust])
         timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
+        if timed:
+            self.clock = [tuple(map(_exact_time, row)) for row in original[np.r_[0, cust]]]
         self.units = [] if timed else None
         step = _score_unit(p, self.units)
         if p.sum() / step >= 2.0**50:   # no such unit a float cost resolves: the least score or difference of scores
@@ -3227,7 +3230,9 @@ class _Top:
         if self.par[8] and restarts and splits[0, 0] >= 0:
             cycles = [] if self.split is None else [self.split]
             cycles.extend(t for t in splits if t[0] >= 0)
-            self.split = self._timed_best(cycles).copy()
+            best = self._timed_best(cycles)
+            if best is not None:
+                self.split = best.copy()
         return fell
 
     def ils(self, iters, rng):
@@ -3263,22 +3268,42 @@ class _Top:
         finally:
             self.ils_low = float(self.plen.min())
 
+    def _keeps_windows(self, path, D):
+        """Replay service and travel against the original times, resetting at depot copies."""
+        now = self.clock[0][0]
+        for a, b in zip(path, path[1:]):
+            ready, due, _ = self.clock[b]
+            now = max(ready, now + self.clock[a][2] + _exact_time(D[a, b]))
+            if now > due:
+                return False
+            if b == 0:
+                now = ready
+        return True
+
     def _timed_best(self, cycles):
         """Compare feasible cycles by exact prize and break ties by travel.
         The weighted lengths in plen still guide the search, including when its score unit is approximate."""
         nc, count = self.nc, len(cycles)
         prize, distance = [0] * count, np.zeros(count)
         D = self.D.reshape(nc + 1, nc + 1)
+        paths = []
         for i, t in enumerate(cycles):
             t = np.roll(t, -np.argmax(t == nc))   # the unvisited route straddles the ends
             depots = np.flatnonzero(t > nc)
             path = t[depots[0]:depots[-1] + 1]
             prize[i] = -sum(self.units[c] for c in path if c < nc)
             v = np.where(path < nc, path + 1, 0)
+            paths.append(v)
             distance[i] = D[v[:-1], v[1:]].sum()
         # Rank the Python integers losslessly even when their common denominator is large.
-        ranks = np.unique(np.asarray(prize, dtype=object), return_inverse=True)[1]
-        return cycles[_lib.pfa_inc_best(count, np.zeros(count, dtype=np.int32), ranks.astype(np.int64), distance)]
+        ranks = np.unique(np.asarray(prize, dtype=object), return_inverse=True)[1].astype(np.int64)
+        late = np.zeros(count, dtype=np.int32)
+        for _ in range(count):
+            i = _lib.pfa_inc_best(count, late, ranks, distance)
+            if cycles[i] is self.split or self._keeps_windows(paths[i], D):
+                return cycles[i]
+            late[i] = 1
+        return None
 
     def best(self):
         empty = 0.0, [[] for _ in range(self.m)]
@@ -3286,7 +3311,8 @@ class _Top:
             cycles = [self.pool[i * self.n:][:self.n] for i in np.flatnonzero(np.isfinite(self.plen))]
             if self.split is not None:
                 cycles.append(self.split)   # on an exact tie keep the earlier pool member
-            return self._result(self._timed_best(cycles)) if cycles else empty
+            best = self._timed_best(cycles)
+            return self._result(best) if best is not None else empty
         i = int(np.argmin(self.plen))
         best = self._result(self.pool[i * self.n:][:self.n]) if np.isfinite(self.plen[i]) else empty
         return self._result(self.split) if self.st[3] > best[0] else best

@@ -5,9 +5,9 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _TwVerify, _lib
 from .drive import _Move
-from .loop import _check_budget, _check_cpu, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report, _walk_books, _within
+from .loop import _check_budget, _check_cpu, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report, _tsptw_kept, _walk_books, _within
 from .run import _Plan, _run
 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
@@ -533,14 +533,38 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
     Cf = C.ravel()
     big = float(C.max()) * n + 1.0   # above any tour's length: a unit of time warp, and the offset of a tour with warp
     st = np.array([1.0, 0.0, 0.0])
-    res = np.zeros(2)
+    res = np.array([0., 0., -1.])
     work = ctypes.c_long(0)
     rng = np.random.default_rng(seed)
 
+    # Waiting starts another sum of at most n legs. Allow for rounding its inputs and additions.
+    scale = big + float(np.abs(W).max())
+    tol = 4 * (n + 1) * np.finfo(float).eps * scale
+    verified = error = None
+    verify = _TwVerify()
+    if not (scale < 2**53 and all(x.dtype.kind in "biuf" and x.dtype.itemsize <= 8 and (x == np.trunc(x)).all()
+                                 for x in (np.asarray(matrix), np.asarray(windows)))):
+        original = matrix if isinstance(matrix, np.ndarray) else np.asarray(matrix, dtype=object)
+        times = np.asarray(windows, dtype=object)
+
+        @_TwVerify
+        def verify(path):
+            nonlocal verified, error
+            try:
+                order = path[:n]
+                if _tsptw_kept(original, times, order):
+                    verified = np.asarray(order, dtype=np.int64)
+                    return 1
+            except BaseException as exc:   # propagate after leaving the native descent
+                error = exc
+            return 0
+
     def ils(t, kicks, rng):   # rank every tour meeting all windows ahead of any late one across pulls too
         _lib.pfa_tsptw_ils(n, Cf, tw, t, kicks, TSPTW_SPAN, TSPTW_TARGET, big, st, int(rng.integers(1, 2**63)),
-                           t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work))
-        score, warp = map(float, res)
+                           t0 + cpu_limit if cpu_limit > 0 else 0.0, res, ctypes.byref(work), verify, tol)
+        if error is not None:
+            raise error
+        score, warp = map(float, res[:2])
         late = warp > 0.0
         # Nonnegative doubles sort by their unsigned bits. Keep feasibility above those bits
         # so even an overflowing penalty cannot tie a feasible tour. The loop counts falls.
@@ -579,7 +603,8 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int = 10**9, seed:
 
     lane = _kick_lanes(energy, first, kick, walked)
     plan = dict(first=(energy, first, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
-    return _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)   # the setup's stream
+    order = _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)
+    return verified if verified is not None and not _tsptw_kept(matrix, windows, order) else order
 
 
 TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next

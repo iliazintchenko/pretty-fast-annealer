@@ -32,6 +32,8 @@ typedef struct {
     int lo, len1, len2;     // the or-opt move kept: [lo, lo + len1) and the next len2 swapped
     int *best;              // the best path summed so far, feasible paths first
     double big, score, bw;  // fixed price of warp, incumbent score and warp
+    int (*verify)(const int *);
+    double tol, verified;   // rounding bound and cost of the best verified path across pulls
 } Tw;
 
 #define TW_TICK 16
@@ -87,6 +89,9 @@ static int tw_sums(Tw *T, int move) {
     T->S[n] = tw_city(T, t[n]);
     for (int i = n - 1; i >= 0; i--) T->S[i] = sg_join(tw_city(T, t[i]), T->S[i + 1], TW_D(t[i], t[i + 1]));
     T->cost = T->pc[n]; T->warp = T->P[n].warp;
+    // Keep a separate verified answer. The rounded scores still guide the moves and restarts.
+    if (T->verify && late <= T->tol && (T->verified < 0 || T->cost < T->verified) && T->verify(t))
+        T->verified = T->cost;
     const double warp = late == 0.0 ? 0.0 : (T->warp > 0.0 ? T->warp : late);
     // Rank incumbents by the same fixed price across descents. Only moves use the adaptive penalty.
     double score = warp > 0 ? T->cost + T->big * warp + T->big : T->cost;
@@ -232,10 +237,11 @@ static void tw_ruin(Tw *T, int k, uint64_t *rng, int *mark, double *key) {
 // higher; kicks = 0: one descent of t_io from every city. cpu_end > 0: no descent or kick past it. st: lam, then
 // descents and descents without warp since lam last moved (both kept across calls); every 10 descents lam x 1.2 when
 // that share is below target - 0.05, x 0.85 when above target + 0.05. Writes the best path met (t_io itself and
-// every path of every descent) to t_io, its score and warp to res. work: added to.
+// every path of every descent) to t_io, its score and warp to res. res[2] carries the verified cost (-1 if none).
 void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kicks, int span, double target, double big, double *st,
-                   uint64_t seed, double cpu_end, double *res, long *work) {
+                   uint64_t seed, double cpu_end, double *res, long *work, int (*verify)(const int *), double tol) {
     Tw T = {n, C, tw, st[0]};
+    T.verify = verify; T.tol = tol; T.verified = res[2];
     T.cpu_end = cpu_end;
     T.t = malloc(sizeof(int) * (n + 1)); T.buf = malloc(sizeof(int) * (n + 1));
     T.P = malloc(sizeof(Seg) * (n + 1)); T.S = malloc(sizeof(Seg) * (n + 1)); T.pc = malloc(sizeof(double) * (n + 1));
@@ -273,6 +279,6 @@ void pfa_tsptw_ils(int n, const double *C, const double *tw, int *t_io, int kick
         if (T.cost + T.lam * T.warp <= cc + T.lam * cw + 1e-9) { memcpy(cur, T.t, sizeof(int) * (n + 1)); cc = T.cost; cw = T.warp; }
     }
     st[0] = T.lam;
-    res[0] = T.score; res[1] = T.bw;
+    res[0] = T.score; res[1] = T.bw; res[2] = T.verified;
     free(T.t); free(T.buf); free(T.act); free(T.P); free(T.S); free(T.pc); free(cur); free(mark); free(key);
 }
