@@ -4,10 +4,10 @@ import time
 
 import numpy as np
 
-from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _u64
+from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _native, _u64
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _Move, _opening
-from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books
+from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books, _whole
 from .run import _Assign, _planned, _run
 
 
@@ -521,17 +521,21 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict when given, gets
     "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
     """
+    def ints(a, name):   # The checker shares the walk's arrays. Accept whole floats without truncation.
+        a = np.asarray(a)
+        return _native(_whole(a, name) if a.dtype.kind == "f" else a, name)
+
     E = len(students)
-    dur = np.ascontiguousarray(durations, dtype=np.int32)
-    pday = np.ascontiguousarray(period_days, dtype=np.int32)
-    pdur = np.ascontiguousarray(period_durations, dtype=np.int32)
-    cap = np.ascontiguousarray(room_capacities, dtype=np.int32)
+    dur = ints(durations, "durations")
+    pday = ints(period_days, "period_days")
+    pdur = ints(period_durations, "period_durations")
+    cap = ints(room_capacities, "room_capacities")
     P, R = pdur.size, cap.size
-    ppen = np.ascontiguousarray(np.zeros(P) if period_penalties is None else period_penalties, dtype=np.int32)
-    rpen = np.ascontiguousarray(np.zeros(R) if room_penalties is None else room_penalties, dtype=np.int32)
+    ppen = np.zeros(P, np.int32) if period_penalties is None else ints(period_penalties, "period_penalties")
+    rpen = np.zeros(R, np.int32) if room_penalties is None else ints(room_penalties, "room_penalties")
     if E < 1 or P < 1 or R < 1 or dur.size != E or pday.size != P or ppen.size != P or rpen.size != R or (dur < 0).any():
         raise ValueError("students and durations one per exam, days and durations (and penalties) one per period, penalties one per room")
-    if P > 1 and (np.diff(pday) < 0).any():
+    if P > 1 and (pday[1:] < pday[:-1]).any():
         raise ValueError("periods must be in time order")
     studs = [np.unique(np.asarray(s, dtype=np.int64)) for s in students]
     size = np.ascontiguousarray([s.size for s in studs], dtype=np.int32)
@@ -585,13 +589,13 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     excl = np.zeros(E, dtype=np.uint8)
     if room_exclusive is not None and len(room_exclusive):
         excl[np.asarray(room_exclusive, dtype=np.int64)] = 1
-    nl, kl, wl = (int(x) for x in front_load)
+    nl, kl, wl = front_load
     large = np.zeros(E, dtype=np.uint8)
-    large[np.argsort(-size, kind="stable")[:nl]] = 1
+    large[np.argsort(-size, kind="stable")[:int(nl)]] = 1
     _, dcl = np.unique(dur, return_inverse=True)
     dcl = np.ascontiguousarray(dcl, dtype=np.int32)
     ND = int(dcl.max()) + 1
-    w = np.ascontiguousarray([two_in_a_row, two_in_a_day, period_spread, mixed_durations, wl, kl], dtype=np.int32)
+    w = ints([two_in_a_row, two_in_a_day, period_spread, mixed_durations, wl, kl], "exam penalties and front load")
     _check_budget(num_steps, seed, cpu_limit)
     data = (E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, cap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
             g_of, g_off, g_mem, excl, large, w)
