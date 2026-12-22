@@ -1830,6 +1830,14 @@ def _mcs_lists(n, E):
     return ptr, np.ascontiguousarray(key % n, dtype=np.int32)
 
 
+def _mcs_induced(E, keep):
+    """Renumber an induced graph in the order of the retained vertices."""
+    index = np.full(len(keep), -1, dtype=np.int64)
+    index[keep] = np.arange(keep.sum())
+    edges = index[E]
+    return edges[(edges >= 0).all(axis=1)]
+
+
 @_clocked
 def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int = 10**14, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
@@ -1859,15 +1867,22 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     l2 = np.zeros(n2, dtype=np.int64) if labels2 is None else _integer_ids(labels2)
     if l1.shape != (n1,) or l2.shape != (n2,):
         raise ValueError("labels1 and labels2 must give one integer per vertex")
-    flip = n1 > n2   # the smaller graph as the table's rows
-    if flip:
-        n1, n2, E1, E2, l1, l2 = n2, n1, E2, E1, l2, l1
     # Only the kernel and the upper bound use the compressed labels. Check the map against the originals.
     _, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
     c1, c2 = np.bincount(li[:n1], minlength=li.max() + 1), np.bincount(li[n1:], minlength=li.max() + 1)
     top = int(np.minimum(c1, c2).sum())
-    a1, h2 = _mcs_adj(n1, E1, "edges"), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
     i1, i2 = np.ascontiguousarray(li[:n1], dtype=np.int32), np.ascontiguousarray(li[n1:], dtype=np.int32)
+    # Vertices without partners cannot extend any prefix. Counting them can favour a dead end.
+    reduced = top > 0 and (not c1.all() or not c2.all())
+    if reduced:
+        keep1, keep2 = c2[i1] > 0, c1[i2] > 0
+        E1, E2 = _mcs_induced(E1, keep1), _mcs_induced(E2, keep2)
+        l1, l2, i1, i2 = l1[keep1], l2[keep2], i1[keep1], i2[keep2]
+        n1, n2 = len(l1), len(l2)
+    flip = n1 > n2   # the smaller graph as the table's rows
+    if flip:
+        n1, n2, E1, E2, l1, l2, i1, i2 = n2, n1, E2, E1, l2, l1, i2, i1
+    a1, h2 = _mcs_adj(n1, E1, "edges"), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
     log = {} if books is not None else None
     f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, h2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
              target=float(n1 - top), books=log)
@@ -1881,6 +1896,11 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     if flip:
         g = np.full(n2, -1, dtype=np.int64)
         g[v] = u
+        f = g
+    if reduced:
+        g = np.full(len(keep1), -1, dtype=np.int64)
+        mapped = f >= 0
+        g[np.flatnonzero(keep1)[mapped]] = np.flatnonzero(keep2)[f[mapped]]
         f = g
     if books is not None:
         books.update(spent=log["spent"], log=[(w, n1 - c) for w, c in log["log"]], lanes=log.get("lanes"),
