@@ -128,7 +128,13 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
     # Coarsening sums submatrices before the native kernels see them. Match the sparse path's precision.
     A = couplings.astype(np.float64, copy=False) if isinstance(couplings, np.ndarray) else couplings.tocsr()
-    problem = _Swap(A, table, fields, counts, tabu_lambda, tabu_tenure)
+    # A singleton cannot pair with itself. Its diagonal can swamp the gain before the exchange correction.
+    single = np.flatnonzero((counts == 1) & (table.diagonal() != 0))
+    T = table
+    if len(single):
+        T = table.copy()
+        T[single, single] = 0
+    problem = _Swap(A, T, fields, counts, tabu_lambda, tabu_tenure)
     # The two-value cold move only needs the dense couplings. Its scan is priced at the array rate.
     cold = False
     if problem.q == 2 and not _cut_table(table):
@@ -141,8 +147,16 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
     _lib.pfa_swap_deadline(until)   # a slice of the walks stops there
     try:
         if cold:   # the cold move alone: beside it the scan's first doublings only took its time
-            first = (np.inf, None, 0) if start is None else (problem.fields_of(start)[1], start, 0)
-            return _drive(first, [_swap_cold_move(problem, rng, end, start)], num_steps, rng, unit=W * n, end=end,
+            first, compare = (np.inf, None, 0), False
+            if start is not None:
+                F, e = problem.fields_of(start)
+                first = (e, start, 0)
+                # Retain the start on ordinary ties. If a discarded term masked a field, compare ties exactly.
+                for j in single:
+                    d = problem.A_arr[:, np.argmax(start == j)] * table[j, j]
+                    compare |= bool(np.any((F[:, j] + d) - d != F[:, j]))
+            move = _swap_cold_move(problem, rng, end, start, compare)
+            return _drive(first, [move], num_steps, rng, unit=W * n, end=end,
                           piece=W * n / 16 if end else 0)[1].astype(np.int64)
         if RUN_LEVELS and start is None and _cut_table(table) and counts[counts > 0].min() >= 2 * LEVEL_MIN:
             if until and num_steps == UNBOUNDED and problem.q in (4, 8, 16):
@@ -165,7 +179,7 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
         _lib.pfa_swap_deadline(0.0)
 
 
-def _swap_cold_move(problem, rng, end=None, start=None):
+def _swap_cold_move(problem, rng, end=None, start=None, compare=False):
     """The cold move for exchanges of two values, the loop's only move: the exchange walk at zero
     temperature (pfa_anneal_swap_sep at beta = inf: each step the exchange of lowest dE the tabu allows, a tabu one
     only below the walk's lowest), its tenure OBMA's (an import): SWAP_TENURE steps at each value, 0.7 of it at the
@@ -197,13 +211,15 @@ def _swap_cold_move(problem, rng, end=None, start=None):
     rate = [7.0 * n]   # entries per step of the walk, in the last call
 
     def go(energy, state, rng, left):
+        nonlocal compare
         done = 0
         while done < max(left, 1):
             cap = _lib.pfa_cap_get()   # what is left of the run's budget in the scan's steps (-1: none), less each call's charge
             k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
             if end is not None:   # end() read after at most 2^25 entries
                 k = max(1, min(k, int(2**25 / rate[0])))
-            first_c, late_c, marks = ctypes.c_double(w["e"].value), ctypes.c_double(), np.empty(2)
+            # Keep a first exchange tied by rounding for the exact comparison with the supplied start.
+            first_c, late_c, marks = ctypes.c_double(np.inf if compare else w["e"].value), ctypes.c_double(), np.empty(2)
             p_first, p_late = w["pos"].copy(), np.empty(n, dtype=np.int32)
             i0 = int(w["it"][0])
             # the entries that keep the charged work within the run's end: (carry + read) // per_step <= cap
@@ -221,10 +237,11 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             done += c
             _cap_count(c)   # the run's end lowered by it: a later call of the slice (a CPU-limited piece) starts there
             value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
-            if value < energy:
+            if value < energy or (compare and value == energy):
                 energy = value
                 state = np.empty(n, dtype=np.int32)
                 state[p] = val
+            compare = False
             if _lib.pfa_cap_refused() > refused:   # a step refused at the run's end
                 break
             if end is not None and end():
