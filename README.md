@@ -40,13 +40,16 @@ After moving to a different CPU or changing build flags, use `make -B`.
 Start with the call that fits your constraints. The examples generate their own inputs, pass explicit
 budgets and check the returned plans. Run them like `python3 -m examples.bakery` from the repository root.
 
-| I need to… | Start with | What to check | Example |
-|---|---|---|---|
-| Deliver loads within time windows | [`route`](#vehicle-routing) | Free fleet, capacity, service starts and return to depot | [bakery](examples/bakery.py) |
-| Schedule jobs on machines | [`shop`](#shops-and-sequencing) | Job order and machine order together determine start times | [machining](examples/machining.py) |
-| Open a fixed number of sites | [`pmedian`](#location-and-diversity) | Assign users to the cheapest open sites | [lockers](examples/lockers.py) |
-| Avoid simultaneous bookings | [`colour`](#graphs-and-hypergraphs) | Require zero conflicts | [workshops](examples/workshops.py) |
-| Minimise cost under linear constraints | [`binary_program`](#satisfiability-set-systems-and-programs) | Check for a point, then compare cost and lower bound if available | [staffing](examples/staffing.py) |
+- Deliver loads within time windows: [`route`](#vehicle-routing), [bakery](examples/bakery.py).
+  Check the free fleet, capacity, service starts and return to depot.
+- Schedule jobs on machines: [`shop`](#shops-and-sequencing), [machining](examples/machining.py).
+  Job order and machine order together determine start times.
+- Open a fixed number of sites: [`pmedian`](#location-and-diversity), [lockers](examples/lockers.py).
+  Assign users to the cheapest open sites.
+- Avoid simultaneous bookings: [`colour`](#graphs-and-hypergraphs), [workshops](examples/workshops.py).
+  Require zero conflicts.
+- Minimise cost under linear constraints: [`binary_program`](#satisfiability-set-systems-and-programs),
+  [staffing](examples/staffing.py). Check for a point, then compare cost and lower bound if available.
 
 Use keywords for optional arguments. Many defaults allow billions of work units. For a first look,
 try `cpu_limit=0.1` for roughly a tenth of a second of process CPU. For repeatable comparisons on the
