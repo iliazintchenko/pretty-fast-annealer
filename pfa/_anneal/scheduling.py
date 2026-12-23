@@ -443,10 +443,14 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     fixed-start block repairs around a core activity. For projects eligible for larger reversed
     populations, the best initial chromosome's relative gap above the critical path sets the
     repair share (Goncharov's GANS). As this gap rises from 50% to 150% a full reserve of
-    75,000 grows linearly to 150,000, capped at 30% of the budget. The restart sizes use the
-    original reserve. When at least two thirds of the interior requests are nonzero and the
-    handoff exceeds 1.5 times the target, wide joins get four attempts per five slots up to
-    60,000 attempts. Otherwise each failed wide join reserves a slot for the mixture.
+    75,000 grows linearly to 150,000, capped at 30% of the budget. With the full reserve and
+    at least 500 slots per activity, a mean workload above the critical path triggers a second
+    search from the best list. It often releases two groups at different times so that whole
+    blocks can exchange activities. The total repair allowance is then 30% up to 150,000 schedules,
+    or 40% up to 200,000 for projects eligible for larger reversed populations.
+    Restart sizes use the original reserve. When at least two thirds of the interior requests
+    are nonzero and the handoff exceeds 1.5 times the target, wide joins get four attempts per
+    five slots up to 60,000 attempts. Otherwise each failed wide join reserves a slot for the mixture.
     Resource prices use the peak cumulative deficits of the latest-start schedule at the
     critical path. The sum of interior start times marks recent neighbours to avoid revisiting
     on a plateau.
@@ -809,6 +813,8 @@ class _Project:
                 blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
         reserve = blocks   # size restarts before transferring any extra schedules to repairs
+        primary = reserve
+        staged = reserve == 75_000 and reserve >= 500 * n
         # No schedule can use more than capacity times makespan. Use this only
         # for stopping, since the block search also uses target to choose moves.
         stop, heavy = target, False
@@ -816,7 +822,10 @@ class _Project:
             if modes is None:
                 work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
                 if blocks and gr > 1 and PROJECT_FIT and num_steps - blocks > PROJECT_FIT:
-                    heavy = (work / self.cap).mean() > 1.25 * self.cp
+                    load = (work / self.cap).mean()
+                    heavy = load > 1.25 * self.cp
+                    if staged and load > self.cp:
+                        blocks = min(200_000, 2 * num_steps // 5) if heavy else min(150_000, 3 * num_steps // 10)
             else:
                 area = md[1].astype(np.int64)[:, None] * md[2].reshape(-1, self.K)
                 work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
@@ -851,18 +860,18 @@ class _Project:
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
-                nonlocal blocks
+                nonlocal primary
                 bl = np.zeros(len(first), dtype=np.int32); w0 = _lib.pfa_project_work(h)
                 before = int(_lib.pfa_project_count(h))
                 remaining = num_steps - 1 - total()
                 effort = max(1, int(left))
-                if heavy and k == 0 and before == 0 and reserve == 75_000 and reserve >= 500 * n:
+                if heavy and k == 0 and before == 0 and staged:
                     # A zero-work slice initializes the population without breeding.
-                    # Spend more on packing for large initial gaps, keeping the restart sizes.
+                    # Larger initial gaps leave more of the reserve for the first search.
                     ub = _lib.pfa_project_slice(h, 0, remaining - reserve, bl)
                     sigma = (ub - self.cp) / self.cp
                     extra = min(reserve, max(0, int(reserve * (sigma - 0.5))))
-                    blocks = min(reserve + extra, 3 * num_steps // 10)
+                    primary = min(reserve + extra, 3 * num_steps // 10)
                     effort = max(0, effort - (_lib.pfa_project_work(h) - w0))
                 cap = before + max(0, remaining - blocks)
                 m = _lib.pfa_project_slice(h, effort, cap, bl)
@@ -870,7 +879,10 @@ class _Project:
                 if 0 < remaining <= blocks and (stop is None or min(m, e) > stop):
                     if e <= m:
                         bl[:] = x
-                    m = _lib.pfa_project_blocks(h, remaining, int(seed), int(target or 0), bl)
+                    first_pass = min(remaining, primary)
+                    m = _lib.pfa_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
+                    if remaining > first_pass and (stop is None or m > stop) and (not end or time.process_time() < end):
+                        m = _lib.pfa_project_pair(h, remaining - first_pass, int(seed), int(target or 0), bl)
                 work = int(_lib.pfa_project_work(h) - w0)
                 if m < (1 << 30) and m < owns[i]:   # 2^30: the GA's best before its population exists
                     owns[i] = float(m)
