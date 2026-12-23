@@ -176,7 +176,8 @@ static int route_inherit(PopChild *z, GSet *A, GSet *B) {
 // length for a route of a and plus its length for a route of b. A customer differs when its route differs (some
 // customer on it has other neighbours in the other set); the groups are then the routes of the two sets that share
 // customers, joined, and each group covers the same customers in both, so either reading of it is a set of routes
-// within the capacity when both sets are. The child is a with every group b has shorter: no descent, exact, O(n).
+// within the capacity when both sets are. Take the cheaper routes of each group. For cumulative costs an overfull
+// child can trade some of the saving for fewer routes.
 // Both sets as the pool holds them: a cycle of the customers 0 .. nc - 1 and m depot copies nc .. nc + m - 1.
 typedef struct { const GSet *A, *B; double *gain; uint32_t *stamp; } GCtx;   // stamp: per term (a's routes, then b's) the pass that read it
 
@@ -231,6 +232,43 @@ static void gf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u
 }
 static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
 
+#ifdef ROUTE_CC
+// The cheapest groups together can require too many vehicles. Minimise the loss
+// for saving at least j routes, then undo the selected groups in reverse order.
+static void gf_fleet(PfaFold *F, GSet *A, GSet *B, int nc, int extra, int groups,
+                     const double *gain, int *taken, double *won, unsigned char *pick) {
+    int *delta = calloc(nc, sizeof(int)), *root = malloc(sizeof(int) * groups);
+    for (GSet *G = A; G; G = G == A ? B : NULL)
+        for (int r = 0; r < G->nr; r++) if (G->diff[r])
+            delta[pfa_fold_root(F, G->seq[G->start[r]])] += G == B ? 1 : -1;
+    int width = extra + 1, n = 0;
+    unsigned char *undo = calloc(groups, width);
+    double *cost = malloc(sizeof(double) * width);
+    cost[0] = 0;
+    for (int j = 1; j <= extra; j++) cost[j] = INFINITY;
+    for (int i = 0; i < nc; i++) if (F->par[i] == (uint32_t)i) {
+        pick[i] = gain[i] < -1e-9;
+        if (!pick[i]) delta[i] = -delta[i];
+        if (delta[i] <= 0) continue;
+        double loss = pick[i] ? -gain[i] : gain[i];
+        for (int j = extra; j > 0; j--) {
+            double v = cost[j > delta[i] ? j - delta[i] : 0] + loss;
+            if (v < cost[j]) { cost[j] = v; undo[n * width + j] = 1; }
+        }
+        root[n++] = i;
+    }
+    *won -= cost[extra];
+    for (int k = n - 1; k >= 0 && extra > 0; k--) if (undo[k * width + extra]) {
+        int i = root[k];
+        *taken += pick[i] ? -1 : 1;
+        pick[i] ^= 1;
+        extra -= delta[i];
+    }
+    if (*won <= 1e-9) *taken = 0;
+    free(delta); free(root); free(undo); free(cost);
+}
+#endif
+
 // a, b: two sets of routes within the capacity. Writes to child a with every group of routes b has shorter and
 // returns its length (each route also costing fixed); *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
 // differ, nothing is shorter, or the child would need more than m routes). pz (route_prize.c) or NULL: per customer a
@@ -269,9 +307,18 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
         pfa_fold(F, &gf_class, &X, dv, nd);
         int routes = 0, k = 0, dep = nc; double won = 0.0;
         for (int32_t i = 0; i < nd; i++) if (pfa_fold_root(F, (uint32_t)dv[i]) == (uint32_t)dv[i]) { (*groups)++; if (gain[dv[i]] < -1e-9) { (*taken)++; won -= gain[dv[i]]; } }
-#define GF_TAKEN(G, r) ((G).diff[r] && gain[pfa_fold_root(F, (uint32_t)(G).seq[(G).start[r]])] < -1e-9)
+        unsigned char *pick = NULL;
+#define GF_ROOT(G, r) pfa_fold_root(F, (uint32_t)(G).seq[(G).start[r]])
+#define GF_TAKEN(G, r) ((G).diff[r] && (pick ? pick[GF_ROOT(G, r)] : gain[GF_ROOT(G, r)] < -1e-9))
         for (int r = 0; r < A.nr; r++) routes += !GF_TAKEN(A, r);
         for (int r = 0; r < B.nr; r++) routes += GF_TAKEN(B, r);
+#ifdef ROUTE_CC
+        if (routes > m && (size_t)*groups * (routes - m + 1) <= (1u << 20)) {
+            pick = calloc(nc, 1);
+            gf_fleet(F, &A, &B, nc, routes - m, *groups, gain, taken, &won, pick);
+            routes = m;   // the fleet now suffices, possibly with spare copies
+        }
+#endif
         if (*taken && routes <= m && vt_nv && !cdep) {   // vehicles: each route keeps its slot, or takes a free one of its
             // vehicle (none free, no child); a vehicle over the duration, no child; the child with the slots in order
             int *at = malloc(sizeof(int) * m), ok = 1;   // per slot its route: r of a, nr + r of b, -1 free
@@ -334,6 +381,8 @@ static double route_gfold(int nc, int m, const double *x, const double *y, int r
             total -= won;
         } else *taken = 0;
 #undef GF_TAKEN
+#undef GF_ROOT
+        free(pick);
         pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(X.stamp);
     }
     gf_free(&A); gf_free(&B); free(gain); free(dv);
