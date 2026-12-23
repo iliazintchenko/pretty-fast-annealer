@@ -78,7 +78,8 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
     lanes, no step past it; a run is a function of the seed and the budget. The loop's nominal second is UFLP_UNIT x n x m of it.
     cpu_limit > 0 also ends the run after that many seconds of process CPU (time.process_time, all threads), read at
     slice ends, counted from the call (the cities' sorted lists included); such a run depends on the machine. seed: 0
-    to 2^32 - 1. There is no bound.
+    to 2^32 - 1. The walk supplies no bound. If presolve solves every component exactly,
+    books["optimal"] is True and books["spent"] is zero.
     target: None ends nothing; an integer ends the run at the end of the slice in which the best reaches it.
     Returns (cost, open): open one 0/1 per facility, its cost recomputed and checked against the search's. books, a
     dict when given, gets "spent" (counted work), "log" ((work, cost) at each fall), "lanes" (the loop's books per
@@ -99,15 +100,17 @@ def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
     """
     The p-median: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the cost of serving user j from facility
     i, every value an integer below 2^31. Exactly p facilities are open (1 <= p < n), each user is served by its
-    cheapest open facility, and the serving costs are minimised.
+    cheapest open facility, and the serving costs are minimised. Returns (cost, mask) with one 0/1
+    entry per facility. For an array costs, use sites = np.flatnonzero(mask) and then
+    sites[costs[sites].argmin(axis=0)] to get one nearest open facility per user.
     The state keeps locate's swap terms for at most min(p + 1, m) facilities serving users, including the incoming
     facility during a swap. Each swap's change of cost is read in O(1). The swap tabu search follows Mladenovic, Moreno
     and Moreno-Vega with Resende and Werneck's two tabu lists: each step the best non-tabu closed x open pair, or a
     tabu one that beats the walk's best (the best pair if none is admissible); both facilities tabu for a tenure
     uniform in [PMED_TMIN, PMED_TMAX], from a random p-subset. Lanes, num_steps (pairs evaluated, users visited,
     sorted-list entries walked), cpu_limit, seed and target are as in locate.
-    Returns (cost, open): open one 0/1 per facility, p of them 1, its cost recomputed and checked against the search's.
-    books gets the same books as locate's.
+    The cost is recomputed and checked against the search's. As in locate's walk, books includes
+    work and improvement history. There is no optimality certificate.
     """
     t0 = time.process_time()
     c = np.asarray(costs)
