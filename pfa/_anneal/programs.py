@@ -462,8 +462,13 @@ def _binary_params():
 def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
                    books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """
-    A 0-1 linear program: minimise c x over x in {0, 1}^n, c one number per variable, subject to rows, each
-    (columns, coefficients, sense, rhs) with sense "<=", ">=" or "=". Input coefficients and costs below 1e-9 in magnitude
+    Minimise c x with one cost per variable. Variables are binary by default. Use bounds for integer
+    ranges and continuous flags for real variables. Q adds a quadratic term for binary variables.
+    Returns (cost, x, bound). If no feasible point was found, cost and x are None. A missing lower
+    bound is None. A feasible point with cost equal to the returned lower bound is optimal.
+
+    Each row is (zero-based columns, coefficients, sense, rhs) with sense "<=", ">=" or "=".
+    Input coefficients and costs below 1e-9 in magnitude
     are dropped, as Local-MIP's reader does. A row left with fewer than two terms is refused (ValueError): fixing its
     variable is the caller's. A variable named twice in one row is refused. The search starts from all zeros.
     bounds, (lower, upper) one integer each per variable (+-inf allowed), makes the program an integer one: a variable
@@ -590,8 +595,7 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     Hao's iterated hyperplane exploration, an import of method): a greedy randomized construction and a descent, then
     per iteration tabu searches over swaps in the hyperplane of one more item with the densest selected items fixed,
     and a perturbation of the least dense; each lane its own such search.
-    Returns (cost, x, bound): x one 0/1 per variable, checked against every row; cost an int when every cost is an
-    integer; bound a lower bound, or None. Cost and x are None when no feasible point was found.
+    The point x has one value per variable, in input order, checked against every row.
     Bounds and proofs require exact verification on the original input, including terms dropped for search.
     If a proof cannot be checked within the verification budget, the point and cost are still returned.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
