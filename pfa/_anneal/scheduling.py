@@ -647,6 +647,8 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     t0 = time.process_time()
     dur, req, cap = np.asarray(durations), np.asarray(requests), np.asarray(capacities)
     arcs = np.asarray(lags).reshape(-1, 3)
+    if not arcs.size:   # An empty list has no dtype to infer for the index columns.
+        arcs = np.empty((0, 3), dtype=np.int64)
     n = len(dur)
     if arcs.dtype.kind not in "iu" or (arcs[:, :2] < 0).any() or (arcs[:, :2] >= n).any():
         raise ValueError("lags must be integer (a, b, l) with a and b activity indices")
