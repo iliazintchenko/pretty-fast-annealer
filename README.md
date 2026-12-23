@@ -426,8 +426,8 @@ reproducibility on the same build. `num_steps` must be at least 1. A positive `c
 seconds including setup. Given alone it sets `num_steps` to `pfa.anneal.UNBOUNDED` (10¹⁵). Timed runs depend on
 the machine and count other threads' CPU too. Checks are periodic, so a call can overrun the limit.
 
-Pass a fresh dict as `books` to get `books["record"]` after a normal return. A call that raises can
-leave the record absent or, if you reused a dict, left over from a previous call.
+Pass a dict as `books` to get `books["record"]` after a normal return. Each call clears the dict
+on entry. If it raises, the dict may contain work from that call but has no result record.
 
 | Key | Meaning |
 |---|---|

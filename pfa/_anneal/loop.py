@@ -266,13 +266,31 @@ def _clocked(f):
     also takes stop, a function read where the run reads its CPU limit in Python (at slice ends), which ends the run
     once true (sdvrp(): its kernel reads the CPU limit alone, so stop() ends only its start, tour())."""
     sig = inspect.signature(f)
+    ps = list(sig.parameters.values())
     own = "books" in sig.parameters
+    books_pos = next((i for i, p in enumerate(ps) if p.name == "books" and p.kind == p.POSITIONAL_OR_KEYWORD), None)
     routing = f.__name__ in _ROUTING
 
     @functools.wraps(f)
     def g(*args, **kwargs):
         t0 = time.process_time()
-        books = None if own else kwargs.pop("books", None)
+        # Clear both forms before binding, which can itself fail.
+        books = kwargs.get("books") if own else kwargs.pop("books", None)
+        if books is not None:
+            books.clear()
+        if books_pos is not None and books_pos < len(args):
+            books = args[books_pos]
+            if books is not None:
+                books.clear()
+        try:
+            return solve(args, kwargs, books, t0)
+        except BaseException:
+            # Keep this call's work counts, but never report a nested solver's result.
+            if books is not None:
+                books.pop("record", None)
+            raise
+
+    def solve(args, kwargs, books, t0):
         stop = kwargs.pop("stop", None) if routing else None
         bound = sig.bind(*args, **kwargs)
         a = bound.arguments
@@ -281,12 +299,6 @@ def _clocked(f):
         num_steps = a.get("num_steps", sig.parameters["num_steps"].default)
         if not num_steps >= 1:
             raise ValueError("num_steps must be at least 1")
-        if own:
-            books = a.get("books")
-            if books is not None:
-                # An early return must not publish another model's proof or work count.
-                for key in ("spent", "tree", "lproot", "lptree", "proven", "lp", "bound_raw", "bound", "optimal", "lower", "da"):
-                    books.pop(key, None)
         outer = _CALL.current
         parent = _cpu_end()
         limit = a.get("cpu_limit", 0.0)
@@ -318,7 +330,6 @@ def _clocked(f):
         return out
     extra = ([] if own else [inspect.Parameter("books", inspect.Parameter.KEYWORD_ONLY, default=None)]) + \
         ([inspect.Parameter("stop", inspect.Parameter.KEYWORD_ONLY, default=None)] if routing else [])
-    ps = list(sig.parameters.values())
     tail = [q for q in ps if q.kind == inspect.Parameter.VAR_KEYWORD]
     g.__module__ = __package__.rsplit(".", 1)[0] + ".anneal"
     g.__signature__ = sig.replace(parameters=[q for q in ps if q.kind != inspect.Parameter.VAR_KEYWORD] + extra + tail)
