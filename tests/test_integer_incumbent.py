@@ -1,0 +1,38 @@
+"""An integer point must meet the input rows even when the solver offers no bound."""
+from fractions import Fraction
+
+import numpy as np
+
+import pfa
+
+
+u = 2**-20
+definitions = [([0, 1], [1, 1], "=", 2), ([0, 1], [1, 2], "=", 3)]
+bounds = ([0, 0], [2, 2])
+for sense, b in (("<=", u), (">=", 3*u), ("=", u)):
+    rows = definitions + [([0, 1], [u, u], sense, b)]
+    books = {}
+    result = pfa.binary_program([1, 0], rows, bounds=bounds, books=books)
+    assert result == (None, None, None) and not books["record"]["feasible"], (result, books)
+
+# The zero-cost third column survives substitution, so a one-step walk gives no proof.
+rows = definitions + [([0, 1], [1, 1], "<=", 2-u)]
+assert pfa.binary_program([1, 0, 0], rows, bounds=([0]*3, [2]*3), num_steps=1) == (None, None, None)
+assert pfa.binary_program([1, 0, 0], rows, bounds=([0]*3, [2, 2, 0]),
+                          continuous=[False, False, True]) == (None, None, None)
+
+# A row can look integral after conversion to double.
+rows = definitions + [([0, 1], [1, 1], "<=", 2 - Fraction(1, 2**60))]
+assert pfa.binary_program([1, 0], rows, bounds=bounds) == (None, None, None)
+rows = definitions + [([0, 1], np.ones(2, dtype=bool), "<=", 2.5)]
+assert pfa.binary_program([1, 0], rows, bounds=bounds)[0] == 1
+
+# A dropped term can break an otherwise exact cover. Reversing its sign is harmless.
+for d in (-2**-40, 2**-40):
+    rows = [([0, 1, 2], [1, 1, d], ">=", 1)]
+    cost, x, bound = pfa.binary_program([1, 2, -1], rows)
+    if d < 0:
+        assert cost is x is bound is None
+    else:
+        assert cost == 0 and list(x) == [1, 0, 1]
+print("integer points meet the original rows with and without a bound")

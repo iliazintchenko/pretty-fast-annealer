@@ -595,8 +595,9 @@ def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, 
     Hao's iterated hyperplane exploration, an import of method): a greedy randomized construction and a descent, then
     per iteration tabu searches over swaps in the hyperplane of one more item with the densest selected items fixed,
     and a perturbation of the least dense; each lane its own such search.
-    The point x has one value per variable, in input order, checked against every row.
-    Bounds and proofs require exact verification on the original input, including terms dropped for search.
+    The point x has one value per variable, in input order, checked against every row. Integer-only rows are
+    checked exactly on the original input, including terms dropped for search; bounds and proofs also require
+    exact verification.
     If a proof cannot be checked within the verification budget, the point and cost are still returned.
     books, a dict when given, gets "work" (counted work spent, may pass num_steps), "steps", "over" (ended at target
     or bound), "path" ("assignment" or "general"), "dives" ((clock at start, count, point or -1) each), "bound_raw",
@@ -615,6 +616,8 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
     proof flags and bounds copied into books by specialized searches."""
     cost, x, bound = result
     b = books if books is not None else {}
+    p = dual.get("model")
+    rejected = x is not None and p is not None and not p.recheck(x, rows, bounds)
     lp = b.get("lp")
     if lp and x is not None and lp[0] > cost:
         b["lp"] = lp = (None, *lp[1:])
@@ -623,9 +626,8 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
     tree = b.get("tree", (False,))[0] and (bound is None or isinstance(cost, int))
     if tree or b.get("proven") or any(b.get(k, {}).get("exhausted") for k in ("lptree", "lproot")):
         claims.append(cost if x is not None else np.inf)
-    if not claims:
-        return result
-    if Q is None and (x is not None or bound is None) and _certify(c, rows, cost, x, claims, bounds, continuous, dual):
+    if not rejected and (not claims or Q is None and (x is not None or bound is None)
+                         and _certify(c, rows, cost, x, claims, bounds, continuous, dual)):
         return result
     if "bound_raw" in b:
         b["bound_raw"] = -np.inf
@@ -638,7 +640,7 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
         b["proven"] = False
     if lp:
         b["lp"] = (None, *lp[1:])
-    return cost, x, None
+    return (None, None, None) if rejected else (cost, x, None)
 
 
 def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, continuous, Q, dual):
@@ -1743,6 +1745,26 @@ class _Binary:
             if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
                 raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
         return (price if price is not None else best), x, bound, info
+
+    def recheck(self, x, rows, bounds):
+        """Check the integer incumbent independently of the proof and its deadline."""
+        from .certificates import exact
+        integer = self.cont == 0
+        if bounds is not None and np.any(integer & ((x < bounds[0]) | (x > bounds[1]))):
+            return False
+
+        def number(v):
+            return int(v) if isinstance(v, np.bool_) else exact(v)
+
+        # Retain the mixed solver's activity tolerance only where a real variable contributes.
+        mixed = self.cont.any()
+        for ids, coeff, sense, rhs in rows:
+            if mixed and any(self.cont[j] and a for j, a in zip(ids, coeff)):
+                continue
+            gap = sum(number(a) * int(x[j]) for j, a in zip(ids, coeff) if x[j] and a) - number(rhs)
+            if gap > 0 and sense != ">=" or gap < 0 and sense != "<=":
+                return False
+        return True
 
     def check(self, x, *, tree=False, candidate=False):
         """Check binary rows exactly. Mixed search candidates allow rounded activities."""
