@@ -269,7 +269,7 @@ void *pfa_cds_open(int V, const int64_t *off, const int32_t *adj, const double *
         for (int64_t q = off[v]; q < off[v + 1]; q++) R->setw[v] += off[adj[q] + 1] - off[adj[q]] + 1;
     }
     R->nu = V; R->pwsum = decision_reset(R->pw, V);
-    R->goal = (Decision){1e300, -INFINITY, 0, malloc(sizeof(int) * V), R->D, 0};
+    R->goal = (Decision){INFINITY, -INFINITY, 0, malloc(sizeof(int) * V), R->D, 0};
     cds_rescore(R);
     cds_greedy(R);
     decision_record(&R->goal, cds_candidate(R), R->D);
@@ -320,7 +320,7 @@ static int cds_attempt(void *p, double target, long until, double *value) {
         }
         return 1;
     }
-    if (!cds_enter(R, 1e300)) return 0;
+    if (!cds_enter(R, INFINITY)) return 0;
     while (R->wd >= target && cds_leave(R, 2)) {}
     for (int a = 1; !R->capped && R->nu && a < CDS_ADDS; a++)
         if (!cds_enter(R, target - R->wd)) break;
@@ -344,7 +344,7 @@ double pfa_cds_slice(void *p, uint64_t left) {
     CDS *R = p;
     long w0 = R->work;
     R->cend = cap_open(w0); R->capped = 0;
-    R->goal.step = 1e-9 * (R->goal.best < 1e300 ? R->goal.best : 1.0);   // fixed for the slice
+    R->goal.step = 1e-9 * (R->goal.records ? R->goal.best : 1.0);   // fixed for the slice
     decision_search(&R->goal, R, w0 + left, cds_attempt, NULL, NULL);
     cap_close(R->work - w0);
     return R->goal.best;
