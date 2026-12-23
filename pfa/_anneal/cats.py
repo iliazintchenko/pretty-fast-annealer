@@ -9,7 +9,7 @@ from .bindings import _lib
 from .core import W, _Slicer, _solve
 from .levels import LEVEL_SHARE, _descend, _kept, _ladder, _random_scale, _refine
 from .run import _array, _ends, _entries, _memory, _spin_form, _use_sparse, _walk_over
-from .spins import _run_spins, _sparse_region
+from .spins import _spin_search, _sparse_region
 
 
 def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tabu_tenure, until=0.0):
@@ -219,7 +219,8 @@ def _anneal_categorical(form, fields, num_steps, seed, tabu_lambda, tabu_tenure,
         # constant); the scale is read, so the factor plays no part
         spin = _spin_form(couplings, m)
         sums = np.bincount(spin[0], weights=spin[2], minlength=m) if isinstance(spin, tuple) else spin.sum(axis=1)
-        spins = _run_spins(spin, 2.0 * fields + sums, num_steps, seed, tabu_lambda, tabu_tenure, until=until)
+        spins = _spin_search(spin, 2.0 * fields + sums, num_steps, seed, tabu_lambda, tabu_tenure, None, until,
+                             binary=fields)
         return values(np.where(spins > 0, np.arange(V), -1))
 
     problem = _Cats(form, np.ascontiguousarray(fields, dtype=np.float64), tabu_lambda, tabu_tenure)

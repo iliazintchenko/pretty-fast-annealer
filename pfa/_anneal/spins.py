@@ -449,7 +449,7 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
     return s
 
 
-def _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until):
+def _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until, binary=None):
     """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
     move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
     eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
@@ -464,7 +464,9 @@ def _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, s
         packed = np.empty(couplings.shape, np.int8)
         if not _lib.pfa_spin_pack(couplings, fields, len(fields), packed):
             packed = None
-    pre = _presolve(couplings, fields) if packed is None else None
+    pre = None
+    if packed is None:
+        pre = _presolve(couplings, fields) if binary is None else _presolve(couplings, fields, binary=binary)
     if pre is not None:
         keep, sub, subfields, order = pre
         values = ()
@@ -655,7 +657,7 @@ def _refine_until(problem, x, rng, beta_from, end, rate):
     return _folded(problem.fold, states)[1]
 
 
-def _presolve(couplings, fields, frozen=None):
+def _presolve(couplings, fields, frozen=None, binary=None):
     """Exact elimination of the spins with at most two neighbours, or three and no field; None if there are none.
     A spin v's part of the energy at its best side, -|h_v + sum over neighbours u of J_vu s_u|, is written exactly as
     a constant, a field on each neighbour and a coupling between the two (couplings that become 0 are dropped). With
@@ -673,7 +675,8 @@ def _presolve(couplings, fields, frozen=None):
         degree = np.bincount(row, minlength=n)
     else:
         degree = np.count_nonzero(couplings, axis=1) - (np.diag(couplings) != 0)
-    queue = np.flatnonzero((degree <= 2) | ((degree == 3) & (fields == 0.0))).tolist()
+    replay = binary is not None and frozen is not None
+    queue = np.flatnonzero((degree <= 2) | ((degree == 3) & (replay | (fields == 0.0)))).tolist()
     if not queue:
         return None
     if not degree[queue].any():   # isolated spins change no neighbours, so the core needs only renumbering
@@ -691,8 +694,8 @@ def _presolve(couplings, fields, frozen=None):
             adj[i][j] = w
     else:   # the eliminations' updates in place on a copy, its rows read as the dicts are (_DenseRows)
         adj = _DenseRows(couplings)
-    h, alive = [float(x) for x in fields], [True] * n
-    free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and h[v] == 0.0)
+    h, alive = fields.tolist(), [True] * n
+    free = lambda v: len(adj[v]) <= 2 or (len(adj[v]) == 3 and (replay or h[v] == 0.0))
 
     def add_field(u, term):
         # Even comparable fields can lose a bit that breaks a tie on reconstruction.
@@ -769,9 +772,18 @@ def _presolve(couplings, fields, frozen=None):
         if not alive[v] or (frozen is not None and frozen[v]) or not free(v):
             return None
         nb = list(adj[v].items())
-        if exact and any(bond(v, u) in exact for u, _ in nb):
+        # Restoring a categorical field can invalidate a zero-field star. A strictly
+        # dominant bond still fixes the centre relative to that neighbour.
+        star = len(nb) == 3 and h[v] != 0
+        if star or (exact and any(bond(v, u) in exact for u, _ in nb)):
             h[v] = _Fraction(h[v])
-            nb = [(u, exact.pop(bond(v, u), _Fraction(a))) for u, a in nb]
+            nb = [(u, exact.get(bond(v, u), _Fraction(a))) for u, a in nb]
+            if star:
+                root, strong = max(nb, key=lambda e: abs(e[1]))
+                if 2 * abs(strong) <= abs(h[v]) + sum(abs(a) for _, a in nb):
+                    return None
+            for u, _ in nb:
+                exact.pop(bond(v, u), None)
         alive[v] = False
         for u, _ in nb:
             del adj[u][v]
@@ -814,6 +826,12 @@ def _presolve(couplings, fields, frozen=None):
                 add_field(u, du)
                 add_field(w, dw)
             add_bond(u, w, induced)
+        elif star:
+            sign = -1 if strong > 0 else 1
+            add_field(root, sign * h[v])
+            for u, a in nb:
+                if u != root:
+                    add_bond(root, u, sign * a)
         elif len(nb) == 3:
             (u, a), (w, b), (t, c) = nb
             # A dominant bond fixes the centre relative to its neighbour. Substitute that relation
@@ -844,11 +862,27 @@ def _presolve(couplings, fields, frozen=None):
     keep = np.flatnonzero(alive)
     if frozen is not None:   # Only the undo records are needed for reconstruction.
         return keep, None, None, order
+    if binary is not None:
+        # A rounded 2 f + C 1 can turn a strict preference into a tie. Restore
+        # the lost terms on eliminated vertices only, leaving the search core intact.
+        fields = fields.astype(object)
+        if sparse:
+            at = np.r_[0, np.cumsum(degree)]
+        for v in np.flatnonzero(np.logical_not(alive)):
+            edges = val[at[v]:at[v + 1]] if sparse else couplings[v, np.flatnonzero(couplings[v])]
+            terms = [binary[v], binary[v], *edges.tolist()]
+            try:
+                if math.fsum([*terms, -fields[v]]) == 0:
+                    continue
+            except OverflowError:
+                pass
+            fields[v] = sum(map(_Fraction, terms))
+            retry = True
     if retry:
         # Direct substitution can erase a tiny bond or turn a zero field into a nonzero
         # one. Keep the search problem intact and correct only the reverse reconstruction.
         # If a reduction no longer applies, lift its spin first with the original records.
-        remaining, _, _, corrected = _presolve(couplings, fields, alive)
+        remaining, _, _, corrected = _presolve(couplings, fields, alive, binary)
         order = corrected if len(remaining) == len(keep) else corrected + order
     fields = np.array([h[v] for v in keep.tolist()], dtype=np.float64)
     if not sparse:   # the rows left, compacted once (a -0.0 left by the input read as the dicts' absent entry)
