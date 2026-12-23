@@ -19,9 +19,12 @@ from .sat import _setcover_presolve, _setcover_unfold
 def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
            vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
-    Graph colouring with k colours: edges is E x 2, a pair of vertex indices per edge (0-based; vertices defaults to
-    one more than the largest index); the number of edges whose ends share a colour minimised, zero being a legal
-    colouring. Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
+    Minimise conflicts on a nonempty E x 2 list of zero-based edges. Pass vertices=n by keyword to
+    include isolated vertices beyond the largest index. The third positional argument is num_steps.
+    Returns (conflicts, colours), one colour in 0 .. k - 1 per vertex. A legal colouring has zero
+    conflicts. A positive count leaves k-colourability undecided, even if the record says feasible.
+
+    Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
     Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
     from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
     with its smallest colour class emptied, its vertices put where they conflict least, and searched.
@@ -31,15 +34,14 @@ def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 4
     the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations, no
     generation or fresh start made whose searches could pass it. The best of the eight initial colourings is kept
     even if no generation fits. cpu_limit > 0 also ends the run after that many
-    seconds of process CPU from the call, read after each generation; a legal colouring returns early. Returns
-    (conflicts, colours), colours one per vertex in 0 .. k - 1.
+    seconds of process CPU from the call, read after each generation; a legal colouring returns early.
     """
     t0 = time.process_time()
     _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
     _check_seed(seed)
     edges = np.asarray(edges)
     if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
-        raise ValueError("edges must be E x 2 non-negative vertex indices")
+        raise ValueError("edges must be E x 2 non-negative vertex indices with at least one edge")
     V = int(edges.max()) + 1 if vertices is None else int(vertices)
     if V <= int(edges.max()) or k < 1:
         raise ValueError("vertices must exceed every index and k must be positive")
