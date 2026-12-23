@@ -1616,6 +1616,8 @@ class _Binary:
             return None, None, books, out[4], xlp, dlp
         x = self._point(x)
         if not self.check(x, candidate=True):
+            if self.binary:
+                books["exhausted"] = False   # a rejected point may have cut off feasible branches
             return None, None, books, out[4], xlp, dlp
         cost = self.integer_cost(x) if whole else float(self.cost @ x)
         return cost, x, books, out[4], xlp, dlp
@@ -1739,15 +1741,16 @@ class _Binary:
         return (price if price is not None else best), x, bound, info
 
     def check(self, x, *, tree=False, candidate=False):
-        """Check bounds and rows to 1e-6. A mixed search candidate can fail after rounding its activities."""
-        out = np.flatnonzero((x < self.lo - 1e-6) | (x > self.up + 1e-6))
+        """Check binary rows exactly. Mixed search candidates allow rounded activities."""
+        tol = 0 if self.binary else 1e-6
+        out = np.flatnonzero((x < self.lo - tol) | (x > self.up + tol))
         if len(out):
             raise RuntimeError(f"variable {out[0]} at {x[out[0]]:g} is outside its bounds at the best point")
         if self.m == 0:
             return True
         terms = self.rv * np.asarray(x[self.rc], dtype=np.float64)
         a = np.add.reduceat(terms, self.rb[:-1]) - self.rhs   # every row has two terms or more
-        bad = ((a > 1e-6) & (self.sense != 1)) | ((a < -1e-6) & (self.sense != 0))
+        bad = ((a > tol) & (self.sense != 1)) | ((a < -tol) & (self.sense != 0))
         # Integer variables alone do not make the activity an exact integer.
         if self.cont.any() or self.low or np.max(np.abs(terms)) >= 2**53 / len(terms) or np.any(self.rv != np.trunc(self.rv)):
             from .certificates import exact
@@ -1755,7 +1758,7 @@ class _Binary:
             # Four unit roundoffs per operation cover rounding the bound itself.
             mag = np.add.reduceat(np.abs(terms), self.rb[:-1]) + np.abs(self.rhs) + 1
             err = mag * ((np.diff(self.rb) + 1.) * 2**-51)
-            uncertain = ~np.isfinite(a) | (np.abs(np.abs(a) - 1e-6) <= err)
+            uncertain = ~np.isfinite(a) | (np.abs(np.abs(a) - tol) <= err)
             for r, _ in self.low:
                 if r != self.m:
                     uncertain[r] = True
@@ -1763,17 +1766,19 @@ class _Binary:
                 s = slice(self.rb[r], self.rb[r + 1])
                 lhs = sum((exact(v) + self.low.get((r, j), 0)) * exact(x[j]) for j, v in zip(self.rc[s], self.rv[s]))
                 gap = lhs - exact(self.rhs[r]) - self.low.get((r, None), 0)
-                bad[r] = (gap > 1e-6 and self.sense[r] != 1) or (gap < -1e-6 and self.sense[r] != 0)
+                bad[r] = (gap > tol and self.sense[r] != 1) or (gap < -tol and self.sense[r] != 0)
                 if bad[r] and not candidate:
                     raise RuntimeError(f"row {r} is violated by {gap} at the best point")
             if candidate:
                 return not bad.any()
+        if candidate and self.binary:
+            return not bad.any()
         for r in np.flatnonzero(bad):
             if tree:   # cancellation in the reduction can reject a point checked exactly by tree01
                 from fractions import Fraction
                 s = slice(self.rb[r], self.rb[r + 1])
                 gap = sum(map(Fraction, self.rv[s][x[self.rc[s]] != 0])) - Fraction(self.rhs[r])
-                if (self.sense[r] == 1 or gap <= 1e-6) and (self.sense[r] == 0 or gap >= -1e-6):
+                if (self.sense[r] == 1 or gap <= tol) and (self.sense[r] == 0 or gap >= -tol):
                     continue
             raise RuntimeError(f"row {r} is violated by {a[r]:g} at the best point")
         return True

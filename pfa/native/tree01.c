@@ -8,8 +8,6 @@
 
 #include "common.c"
 
-#define TZ_EPS 1e-6
-
 typedef struct {
     int m, *rb, *rc, *vb, *vr, *nfree, *queue, *inq, qh, nq, *trail, nt;
     const double *rv, *lo; double *va, *hi, *mn, *mx;
@@ -26,11 +24,13 @@ static int tz_crosses(const Tz *t, int r, int maximum, int upper, double b) {
     double side = upper ? t->hi[r] : t->lo[r];
     if (!t->wide[r]) {
         double v = maximum ? t->mx[r] : t->mn[r];
-        return b > (upper ? side - v : v - side) + TZ_EPS;
+        return b > (upper ? side - v : v - side);
     }
     if (r == t->m ? !upper || !t->incumbent : isinf(side)) return 0;
     ExactSum s = {0};
-    exact_add(s, TZ_EPS); exact_add(s, -b);
+    // Only the objective has an improvement tolerance. Every constraint must hold.
+    if (r == t->m) exact_add(s, 1e-6);
+    exact_add(s, -b);
     exact_add(s, r == t->m ? -t->delta : upper ? side : -side);
     for (int k = t->rb[r]; k < t->rb[r + 1]; k++) {
         int j = t->rc[k]; double a = t->rv[k];
