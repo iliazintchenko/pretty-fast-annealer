@@ -10,6 +10,8 @@ hard = [list(np.where(rng.random(3) < 0.5, 1, -1) * (rng.choice(n, 3, replace=Fa
 soft = [[int(v)] for v in rng.choice([-1, 1], n) * np.arange(1, n + 1)]
 
 cost, x = pfa.maxsat(hard, soft, num_steps=1_000_000_000, seed=1)
+if cost == -1:
+    raise SystemExit("No assignment satisfying all hard clauses found within the budget")
 true = lambda lit: x[abs(lit) - 1] == (lit > 0)
 print(f"cost {cost}; hard clauses falsified: {sum(not any(true(l) for l in c) for c in hard)}, "
       f"soft falsified: {sum(not true(c[0]) for c in soft)}")
