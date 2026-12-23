@@ -435,16 +435,22 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     both its justified starts. A failed placement rules out that start and tightens the
     remaining windows before the next decision. On equal makespans the search
     favours schedules with slack spread over many activities. With at least 500 repair slots
-    per activity, a handoff makespan over 1.5 times the target and at least two thirds of
-    the interior requests nonzero, the compact search follows wide joins with a mixture of
-    shorter joins and fixed-start block repairs around a core activity. Resource prices use
-    the peak cumulative deficits of the latest-start schedule at the critical path. The
-    sum of interior start times marks recent neighbours to avoid revisiting on a plateau.
+    per activity the compact search follows wide joins with a mixture of shorter joins and
+    fixed-start block repairs around a core activity. For projects eligible for larger reversed
+    populations, the best initial chromosome's relative gap above the critical path sets the
+    repair share (Goncharov's GANS). As this gap rises from 50% to 150% a full reserve of
+    75,000 grows linearly to 150,000, capped at 30% of the budget. The restart sizes use the
+    original reserve. When at least two thirds of the interior requests are nonzero and the
+    handoff exceeds 1.5 times the target, wide joins get four attempts per five slots up to
+    60,000 attempts. Otherwise each failed wide join reserves a slot for the mixture.
+    Resource prices use the peak cumulative deficits of the latest-start schedule at the
+    critical path. The sum of interior start times marks recent neighbours to avoid revisiting
+    on a plateau.
     For larger projects or resource profiles it reschedules blocks in time windows or packs them by
     resource use (Goncharov's GANS).
     num_steps counts schedules generated over all lanes, every decoder pass one. The compact search
-    counts complete placements separately from their justification. It also charges failed repairs
-    except in the dense search above, where incomplete trees have a separate limit. The GA
+    counts complete placements separately from their justification. The two-stage search
+    limits incomplete trees separately. Other searches also charge failed repairs. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
     Stops at the largest of the critical path, each resource's workload divided by capacity (rounded up)
@@ -798,6 +804,7 @@ class _Project:
             else:
                 blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
+        reserve = blocks   # size restarts before transferring any extra schedules to repairs
         # No schedule can use more than capacity times makespan. Use this only
         # for stopping, since the block search also uses target to choose moves.
         stop, heavy = target, False
@@ -827,7 +834,7 @@ class _Project:
             # On resource-bound projects a few lanes can consume most of the search.
             # Let both population and generations grow with the available GA budget.
             if heavy and left > blocks:
-                fit = max(fit, int(pop * ((left - blocks) / PROJECT_FIT) ** 0.5))
+                fit = max(fit, int(pop * ((left - reserve) / PROJECT_FIT) ** 0.5))
             p = max(pop, min(pop * gr ** min(k, 32), PROJECT_MAXPOP, fit))
             h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), p, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
@@ -840,11 +847,21 @@ class _Project:
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
+                nonlocal blocks
                 bl = np.zeros(len(first), dtype=np.int32); w0 = _lib.pfa_project_work(h)
                 before = int(_lib.pfa_project_count(h))
                 remaining = num_steps - 1 - total()
+                effort = max(1, int(left))
+                if heavy and k == 0 and before == 0 and reserve == 75_000 and reserve >= 500 * n:
+                    # A zero-work slice initializes the population without breeding.
+                    # Spend more on packing for large initial gaps, keeping the restart sizes.
+                    ub = _lib.pfa_project_slice(h, 0, remaining - reserve, bl)
+                    sigma = (ub - self.cp) / self.cp
+                    extra = min(reserve, max(0, int(reserve * (sigma - 0.5))))
+                    blocks = min(reserve + extra, 3 * num_steps // 10)
+                    effort = max(0, effort - (_lib.pfa_project_work(h) - w0))
                 cap = before + max(0, remaining - blocks)
-                m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
+                m = _lib.pfa_project_slice(h, effort, cap, bl)
                 remaining -= int(_lib.pfa_project_count(h)) - before
                 if 0 < remaining <= blocks and (stop is None or min(m, e) > stop):
                     if e <= m:

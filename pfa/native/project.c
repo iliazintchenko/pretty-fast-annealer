@@ -812,8 +812,8 @@ static int pj_close(PjGA *g, PjRepair *r, int *lo, int *list) {
 }
 
 // Finish the last slice from the best list across lanes. Count every complete
-// placement and each decoder pass separately. The dense search bounds
-// failed trees independently. Other searches also debit failed attempts.
+// placement and each decoder pass separately. With enough repair slots,
+// limit failed trees independently so they leave room for narrower blocks.
 int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
     long cap = p->count + count, tabu[24] = {0};
@@ -822,8 +822,8 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
     int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
     PjRepair r = {0};
     int *bounds = NULL, compact = n <= 256 && K <= 8 && best > 0;
-    int dense = 0, ns = 0, misses = 0;
-    long joins = 4 * count / 5;
+    int dense = 0, ns = 0, misses = 0, staged = count >= 500L * n;
+    long joins = count < 75000 ? 4 * count / 5 : 60000, wide = cap;
     for (int k = 0; k < K; k++) if (p->cap[k] >= 128) compact = 0;
     g->weight = NULL;
     if (compact) {
@@ -844,7 +844,7 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
         }
         // A large handoff gap with dense requests leaves room to repack
         // the same activities against several bottlenecks.
-        dense = count >= 500L * n && target > 0 && best > 1.5 * target && 3 * requests >= 2 * K * (n - 2);
+        dense = target > 0 && best > 1.5 * target && 3 * requests >= 2 * K * (n - 2);
         // With enough attempts, force moves when the average work per unit
         // of capacity exceeds the time bound by a quarter. Smaller projects
         // can afford more decisions because propagation scans fewer jobs.
@@ -889,9 +889,9 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
             if (p->count >= cap) break;
         }
         if (bounds) {
-            // Limit the number of wide joins even when none complete.
-            // Then mix cheaper joins with core blocks in either direction.
-            if (dense && joins-- == 0) {
+            // Dense packings get a fixed number of wide attempts. Otherwise
+            // limit wide search by its schedules plus its failed attempts.
+            if (staged && !ns && (dense ? joins-- == 0 : p->count >= wide)) {
                 ns = 1;
                 pj_prices(p, &r);
                 r.window = (PjWindow){3, 18, 9, 88, 1};
@@ -903,8 +903,9 @@ int pfa_project_blocks(void *h, long count, uint64_t seed, int target, int *list
             if (pj_close(g, &r, bounds, ch)) {
                 if (++p->count == cap) break;
             } else {
-                if (!dense) { p->count++; continue; }
-                if (!ns || ++misses < 18) continue;
+                if (!staged) { p->count++; continue; }
+                if (!ns) { wide--; continue; }
+                if (++misses < 18) continue;
                 // Guarantee progress even if every attempted block is infeasible.
                 pj_start_order(g, cur, ch);
                 pj_shift(p, ch, g->pos);
