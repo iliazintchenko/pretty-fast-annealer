@@ -747,7 +747,19 @@ def _presolve(couplings, fields, frozen=None):
         elif _spin_positive(lambda: [z, -x, -y]):
             direct = (0.0, -a, -b) if c > 0 else (0.0, a, b)
         else:
-            return pairs
+            # With no dominant term the two incident pair magnitudes sum to
+            # the original magnitude. Check the inverse without rounding away a residual.
+            def signed(t, u, v):
+                return -t if (u > 0) == (v > 0) else t
+
+            ab, ac, bc = signed(pairs[0], a, b), signed(pairs[1], a, c), signed(pairs[2], b, c)
+            if math.fsum((x, -ab, -ac)) == math.fsum((y, -ab, -bc)) == math.fsum((z, -ac, -bc)) == 0:
+                return pairs
+            if frozen is None:
+                retry = True
+                return pairs
+            x, y, z = map(_Fraction, (x, y, z))
+            return signed((x+y-z)/2, a, b), signed((x+z-y)/2, a, c), signed((y+z-x)/2, b, c)
         if frozen is not None:
             return direct
         retry = pairs != direct
