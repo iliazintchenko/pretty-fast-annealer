@@ -379,7 +379,8 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
             for (int g = 0; g < w; g++) for (uint64_t x = rq[g]; x; x &= x - 1) {
                 const int v = g * 64 + __builtin_ctzll(x);
                 const double c = cc[o + q] + row[v], r = rr[o + q] - B->minin[v];
-                if (c + r >= ub - 1e-9) continue;
+                // A proof must keep even improvements smaller than the descent tolerance.
+                if (c + r >= ub) continue;
                 if (c > thr) { cut = 1; continue; }
                 kid[nk].c = c; kid[nk].r = r; kid[nk].q = (int)q; kid[nk].v = v; nk++;
                 if (nk >= bufcap - n) {   // compacted to the `keep` shortest; longer children dropped from here on
@@ -404,7 +405,7 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
                 const uint64_t a = ha[pq] ^ B->za[k->v], b = hb[pq] ^ B->zb[k->v];
                 SopState *s = sop_state(B, (a ^ B->la[k->v]) | 1ULL, b ^ B->lb[k->v], 1);
                 if (s) {
-                    if (s->c < k->c - 1e-9 || (s->pass == B->pass && s->c <= k->c + 1e-9)) continue;   // dominated
+                    if (s->c < k->c || (s->pass == B->pass && s->c == k->c)) continue;   // dominated
                     s->c = k->c; s->pass = B->pass;
                 }
                 const long nq = o2 + mk;
