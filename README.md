@@ -4,19 +4,72 @@
 
 PFA is a single-core solver for discrete optimisation. Use `pfa.run()` for pairwise energies or a class-specific
 function for problems such as tours, schedules and integer programs. Give the search a work budget (`num_steps`),
-a process CPU limit in seconds (`cpu_limit`), or both. See [Usage](#usage) for the build and API.
+a process CPU limit in seconds (`cpu_limit`), or both.
+
+[Build details](#usage) · [Budgets and results](#budgets-and-results) · [General solver](#general-solver) ·
+[Class solvers](#class-solvers) · [Tests](#settings-examples-and-tests) · [Algorithm](#algorithm)
+
+## Quick start
+
+Run from the checkout with Python 3.10+, NumPy and SciPy (OpenBLAS or Apple Accelerate), Make and GCC
+or Clang. A working Linux combination is Python 3.12, NumPy 2.5.5 and SciPy 1.18.1 with OpenBLAS.
+Some [packing](#packing-and-cutting) paths use a private SciPy interface.
+
+```sh
+# Optional setup for Python 3.12. Other Python versions may need different wheels.
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install numpy==2.5.5 scipy==1.18.1
+```
+
+With dependencies available, build and run a smoke test from the repository root.
+
+```sh
+make
+python3 -c 'import pfa; print(pfa.__file__, pfa.simd_path())'
+python3 -m examples.lockers
+```
+
+Use the built tree directly. There is no `pip install .` step. For a script elsewhere use
+`PYTHONPATH=/path/to/checkout python3 my_script.py`. If Python cannot find `pfa`, check the working
+directory and import path. If it finds `pfa` but cannot load `libpfa.so`, run `make` in that checkout.
+After moving to a different CPU or changing build flags, use `make -B`.
+
+### Choose a solver
+
+Start with the call that fits your constraints. The examples generate their own inputs, pass explicit
+budgets and check the returned plans. Run them like `python3 -m examples.bakery` from the repository root.
+
+| I need to… | Start with | What to check | Example |
+|---|---|---|---|
+| Deliver loads within time windows | [`route`](#vehicle-routing) | Free fleet, capacity, service starts and return to depot | [bakery](examples/bakery.py) |
+| Schedule jobs on machines | [`shop`](#shops-and-sequencing) | Job order and machine order together determine start times | [machining](examples/machining.py) |
+| Open a fixed number of sites | [`pmedian`](#location-and-diversity) | Assign users to the cheapest open sites | [lockers](examples/lockers.py) |
+| Avoid simultaneous bookings | [`colour`](#graphs-and-hypergraphs) | Require zero conflicts | [workshops](examples/workshops.py) |
+| Minimise cost under linear constraints | [`binary_program`](#satisfiability-set-systems-and-programs) | Check for a point, then compare cost and lower bound if available | [staffing](examples/staffing.py) |
+
+Use keywords for optional arguments. Many defaults allow billions of work units. For a first look,
+try `cpu_limit=0.1` for roughly a tenth of a second of process CPU. For repeatable comparisons on the
+same build, choose a fixed `num_steps` and `seed` without a time limit. Pass a dictionary as
+`books` to inspect the [termination record](#budgets-and-results). A good feasible plan may still
+have room for improvement.
+
+### Pairwise costs
 
 ```python
 import numpy as np
 import pfa
 
 edges = np.array([[0., 3., 2.], [3., 0., 1.], [2., 1., 0.]])
-spins = pfa.run(edges, num_steps=3000, seed=42)
+books = {}
+spins = pfa.run(edges, num_steps=3000, seed=42, books=books)
 cut = edges[spins == 1][:, spins == -1].sum()
+print(cut, books["record"])
 ```
 
 This example searches for a maximum cut. An edge of weight w contributes +w to the spin energy
-when its ends agree and −w when they differ. Minimising energy maximises cut weight.
+when its ends agree and −w when they differ. Minimising energy maximises cut weight. The best
+cut here weighs 5, separating vertex 0 from the other two vertices.
 
 PFA aims to match or beat the strongest published solver in each of 89 classes at equal CPU cost.
 
@@ -794,5 +847,16 @@ The modules in `pfa/_anneal/` give defaults and explain each setting.
 Run each `tests/test_*.py` from the repository root, e.g. `PYTHONPATH=. python3 tests/test_run.py`
 for the moves or `PYTHONPATH=. python3 tests/test_drive.py` for the loop. Success exits with status 0.
 `test_locate.py` needs `PFA_LOCATE_DATA` pointing to the folder with UflLib's `gs250a-1` and `gs250a-1.opt`.
-`test_project.py` needs `PFA_PROJECT_DATA` pointing to the parent of PSPLIB's `j120/`.
+`test_project.py` needs `PFA_PROJECT_DATA` pointing to the parent of PSPLIB's `j120/`, containing
+`j1201_2.sm` and `j12036_4.sm`.
 Each exits with status 1 if its variable is unset.
+
+With both variables exported, run the full suite as standalone scripts. Some tests compile helpers
+with `cc`, allocate several GB of memory or check CPU timing.
+
+```sh
+for test in tests/test_*.py; do
+    echo "$test"
+    PYTHONPATH=. python3 "$test" || exit 1
+done
+```
