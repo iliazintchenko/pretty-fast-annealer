@@ -2034,7 +2034,6 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     full = (1 << H) - 1
     flips = [0] + [1 << a for a in range(H)] + [1 << a | 1 << b for a in range(H) for b in range(a + 1, H)]
     shared = {}   # a table's day sets (in order) -> their neighbourhoods, shared by customers with equal sets
-    small_need = False
     for i in range(1, n):
         tab, seen, bm, small = {}, set(), {}, {}
         ri, ui = r[i], U[i]
@@ -2070,8 +2069,6 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         # Keep the usual neighbourhood when possible. A small visit can be indispensable
         # if every other option runs short or exceeds the stock, vehicle or storage limit.
         if small:
-            small_need |= any(0 < ri * day - I0[i] <= 1e-9 for day in range(1, H + 1))
-
             def fits(q):
                 delivered, stock = 0., I0[i]
                 for t, amount in enumerate(q):
@@ -2082,7 +2079,6 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     stock -= ri
                 return True
             if not any(fits(q) for q, _ in tab.values()):
-                small_need = True
                 tab = {o: v for o, v in small.items() if fits(v[0])}
                 if not tab:
                     raise RuntimeError(none)
@@ -2415,24 +2411,43 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             best[:] = [c, list(mask), [[list(rt) for rt in Rt] for Rt in R]]
         spent[0] += IRP_WORK * IRP_DAY * H
 
+    # Replay every candidate on the original quantities. Even a large delivery can hide a tiny shortfall.
+    exact = _exact_time   # also accepts unbounded storage
+    initial = list(map(exact, start))
+    need, upper = ([0, *map(exact, a[1:])] for a in (demands, maximum))
+    made, cap = exact(production), exact(capacity)
+
     def balanced(plan):
-        # LP tolerances can permit an empty visit even when its delivery is required.
-        # Keep the usual tolerances for plans without small needs or deliveries.
-        if not small_need and all(q > 1e-9 for day in plan for rt in day for _, q in rt):
-            return True
-        stock = I0.copy()
+        stock = initial.copy()
         for day in plan:
-            stock[0] += production
+            stock[0] += made
             for rt in day:
-                if sum(q for _, q in rt) > Q:
-                    return False
+                room = cap
                 for i, q in rt:
+                    q = exact(q)
+                    if not 0 < q <= room or q > stock[0]:
+                        return False
+                    room -= q
                     stock[0] -= q
                     stock[i] += q
-            if stock[0] < 0 or (stock[1:] < r[1:]).any() or (stock[1:] > U[1:]).any():
-                return False
-            stock[1:] -= r[1:]
+            for i in range(1, n):
+                if not need[i] <= stock[i] <= upper[i]:
+                    return False
+                stock[i] -= need[i]
         return True
+
+    def minimum(plan):
+        # On an interrupted fill, reserve each customer's needs up to its next visit.
+        until = [H] * n
+        for t in reversed(range(H)):
+            for rt in plan[t]:
+                for j, (i, _) in enumerate(rt):
+                    q = until[i] * need[i] - max(initial[i], t * need[i])
+                    rt[j] = i, float(q)
+                    until[i] = t
+                rt[:] = [(i, q) for i, q in rt if q > 0]
+            plan[t] = [rt for rt in plan[t] if rt]
+        return balanced(plan)
 
     plan = None
     if best[1] is not None:
@@ -2440,10 +2455,14 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         if plan is None or not balanced(plan[1]):
             plan = delivery(*best)
     plans = [p for p in (plan, best_lp[1], constructed) if p is not None and balanced(p[1])]
-    if not plans:
-        raise RuntimeError("no plan within the capacity and the supply was found in num_steps moves")
+    if plans:
+        result = min(plans, key=lambda p: p[0])[1]
+    elif constructed and minimum(constructed[1]):
+        result = constructed[1]
+    else:
+        raise RuntimeError(none)
     _report(spent[0], loops=False)
-    return min(plans, key=lambda p: p[0])[1]
+    return result
 
 
 PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3 and a greedy's routes (_pair_greedy)
