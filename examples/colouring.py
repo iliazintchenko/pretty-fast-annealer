@@ -1,6 +1,6 @@
-"""Graph colouring, natively: pfa.colour() takes the edges and a number of colours k and returns a colouring with the
-fewest edges whose ends share a colour, zero when the graph is k-colourable and the search finds it. The chromatic
-number is found by lowering k while a legal colouring is still found within the budget."""
+"""Find an upper bound on the chromatic number by trying successively fewer colours.
+Only a zero conflict count establishes that the requested number of colours suffices.
+Failure to find a colouring within the budget leaves the minimum unknown."""
 import os
 import sys
 
@@ -23,9 +23,10 @@ for v in range(V):
 k = int(colours.max()) + 1
 print(f"{V} vertices, {len(edges)} edges: greedy uses {k} colours")
 while True:
-    conflicts, colouring = pfa.colour(edges, k - 1, num_steps=20_000_000)
+    conflicts, colouring = pfa.colour(edges, k - 1, vertices=V, num_steps=20_000_000)
     if conflicts > 0:
-        print(f"{k - 1} colours: {conflicts} edges with both ends the same colour after the budget; {k} colours it is")
+        print(f"With {k - 1} colours, {conflicts} conflicts remain after the search.")
+        print(f"A legal colouring with {k} colours gives an upper bound.")
         break
     k -= 1
     assert np.all(colouring[edges[:, 0]] != colouring[edges[:, 1]])
