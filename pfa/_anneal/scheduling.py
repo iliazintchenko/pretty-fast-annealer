@@ -673,8 +673,9 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12
     fin = st + d
     T = int(fin.max())
     use = np.zeros((T + 1, len(cap)), dtype=np.int64)
+    requests = problem.req.reshape(N, problem.K)
     for a in range(n):
-        use[st[a]:fin[a]] += req[a]
+        use[st[a]:fin[a]] += requests[inner[a]]
     if (st < 0).any() or (st[arcs[:, 1]] - st[arcs[:, 0]] < arcs[:, 2]).any() or (use > cap).any():
         raise RuntimeError("no schedule within the lags and capacities found")
     if mk != T:
