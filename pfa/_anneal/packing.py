@@ -1385,11 +1385,12 @@ def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 4
              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     One-dimensional cutting stock: demands[j] pieces of length sizes[j] (distinct integers 1 .. capacity) cut from the
-    fewest rolls of length capacity. The problem is held by item type throughout: Gilmore and Gomory's LP over the
+    fewest rolls of length capacity. Total requested length must be below 2^62. The model by item type uses
+    Gilmore and Gomory's LP over the
     types, its knapsack pricing bounded by the demands, first fit decreasing a type at a time with bins of equal content
     kept as one pattern and count, and a dive that fixes the LP's patterns with their multiplicity (_bin_lp). When the
-    demands sum to at most CUT_ITEMS, the pieces are packed by binpack() (its LP the same, its walks on the pieces);
-    above that, the dive is the start; its bins of most waste (fullest last, holding CUT_FREE times the waste of the
+    demands sum to at most CUT_ITEMS and the total length divided by the sizes' GCD is below 2^31,
+    binpack() packs the individual pieces. Otherwise the dive is the start; its bins of most waste (fullest last, holding CUT_FREE times the waste of the
     rolls above the bound, at most CUT_ITEMS pieces) are released and their pieces packed by binpack() with the share
     CUT_REPACK of the budget left, aiming at the bound; then the tree over the dives (_lp_tree, as in binpack()) runs on
     the types until the budget ends, the bins reach the bound or the tree is searched whole. num_steps and cpu_limit as in
