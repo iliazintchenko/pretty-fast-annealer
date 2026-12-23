@@ -12,7 +12,7 @@ from .choice import _check_choices
 from .drive import _Move
 from .location import _NoAssignment, cflp
 from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _exact_time, _pool_out, _report,
-    _stop_of, _whole, _within)
+    _stop_of, _top_leg, _whole, _within)
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _run
@@ -3096,6 +3096,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
     t0 = _entry_t0()   # run()'s clock's origin too
+    original = points
     points = np.ascontiguousarray(points, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(scores) != len(points) or not 0 <= end < len(points) or vehicles < 1:
@@ -3103,7 +3104,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     if (scores < 0).any() or limit < 0:
         raise ValueError("scores and the limit must be nonnegative")
     n = len(points)
-    tw = np.zeros((n, 3), dtype=object if windows is not None or service is not None else float)
+    tw = np.zeros((n, 3), dtype=object)
     tw[:, 1] = limit
     if windows is not None or service is not None:
         if windows is not None:
@@ -3118,6 +3119,8 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     problem = _Top(points, scores, int(vehicles), float(limit), end, restarts=num_steps, tw=tw)
     if problem.nc == 0:
         return 0.0, [[] for _ in range(vehicles)]
+    if np.max(np.abs(points)) >= 2**52:
+        problem.positions = np.asarray(original, dtype=object)[np.r_[0, problem.cust, end]]
     stop = _end(cpu_limit, t0)
     if cpu_limit > 0:   # the limit, read after every restart, bounds the restarts: the pool grows as they are made
         problem.made = 0
@@ -3186,15 +3189,15 @@ class _Top:
         fit = (a <= tw[:, 1]) & (a + tw[:, 2] + de <= limit) & (scores > 0)
         fit[[0, end]] = False
         self.cust = cust = np.flatnonzero(fit)
-        self.points, self.scores, self.m, self.limit, self.end, self.T = points, scores, m, limit, end, tw
+        self.scores, self.m, self.positions = scores, m, None
         self.nc = nc = len(cust)
         if nc == 0:
             return
         ds, de = ds[cust], de[cust]
         self.prizes = p = np.ascontiguousarray(scores[cust])
-        timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())   # windows or service times
-        if timed:
-            self.clock = [tuple(map(_exact_time, row)) for row in original[np.r_[0, cust]]]
+        # A window can bind even when it rounds to the full horizon in the kernel.
+        self.clock = [tuple(map(_exact_time, row)) for row in original[np.r_[0, cust]]]
+        timed = bool(tw[:, 0].any() or tw[:, 2].any() or (tw[:, 1] < limit).any())
         self.units = [] if timed else None
         step = _score_unit(p, self.units)
         if p.sum() / step >= 2.0**50:   # no such unit a float cost resolves: the least score or difference of scores
@@ -3288,16 +3291,20 @@ class _Top:
         finally:
             self.ils_low = float(self.plen.min())
 
-    def _keeps_windows(self, path, D):
-        """Replay service and travel against the original times, resetting at depot copies."""
-        now = self.clock[0][0]
-        for a, b in zip(path, path[1:]):
+    def _keeps_windows(self, path, D, route=None):
+        """Check a cycle, or collect a returned route while skipping late visits."""
+        a, now = 0, self.clock[0][0]
+        for b in path[1:]:
             ready, due, _ = self.clock[b]
-            now = max(ready, now + self.clock[a][2] + _exact_time(D[a, b]))
-            if now > due:
+            leg = _exact_time(D[a, b]) if self.positions is None else _top_leg(self.positions[a], self.positions[b or -1])
+            arrival = max(ready, now + self.clock[a][2] + leg)
+            if arrival > due:
+                if route is not None and b:
+                    continue
                 return False
-            if b == 0:
-                now = ready
+            if route is not None and b:
+                route.append(int(self.cust[b - 1]))
+            a, now = b, arrival if b else ready
         return True
 
     def _timed_best(self, cycles):
@@ -3335,26 +3342,27 @@ class _Top:
             return self._result(best) if best is not None else empty
         i = int(np.argmin(self.plen))
         best = self._result(self.pool[i * self.n:][:self.n]) if np.isfinite(self.plen[i]) else empty
-        return self._result(self.split) if self.st[3] > best[0] else best
+        if self.st[3] > best[0]:
+            split = self._result(self.split)
+            if split[0] > best[0]:
+                return split
+        return best
 
     def _result(self, t):
         nc = self.nc
+        D = self.D.reshape(nc + 1, nc + 1)
         first = int(np.flatnonzero(t > nc)[0])
         routes, cur, skip = [], [], False
         for c in list(np.roll(t, -first)) + [nc + 1]:
             if c > nc:
-                if cur and not skip: routes.append([int(self.cust[i]) for i in cur])
+                route = []
+                if cur and not skip and self._keeps_windows([0, *cur, 0], D, route) and route:
+                    routes.append(route)
                 cur, skip = [], False
             elif c == nc:
                 skip = True
             else:
-                cur.append(int(c))
+                cur.append(int(c) + 1)   # D and clock have the depot first
         routes += [[] for _ in range(self.m - len(routes))]
         assert len(routes) == self.m and len({c for r in routes for c in r}) == sum(map(len, routes))
-        for r in routes:   # recounted from the coordinates
-            t, tol = self.T[0, 0], self.limit * 1e-9 + 1e-9
-            for a, b in zip([0] + r, r + [self.end]):
-                distance = np.sqrt(((self.points[a] - self.points[b]) ** 2).sum())
-                t = max(self.T[b, 0], t + self.T[a, 2] + distance)
-                assert t <= self.T[b, 1] + tol, ("a route over the limit or a window", t, self.T[b, 1])
         return float(sum(self.scores[c] for r in routes for c in r)), routes

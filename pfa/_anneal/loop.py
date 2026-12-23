@@ -159,13 +159,24 @@ def _exact_time(t):
     return float(t) if t in (-np.inf, np.inf) else _exact_number(t)
 
 
+def _top_leg(a, b):
+    """Subtract before rounding large coordinates and keep integral distances exact."""
+    import math
+    dx, dy = (_exact_time(x) - _exact_time(y) for x, y in zip(a, b))
+    d2 = dx * dx + dy * dy
+    if isinstance(d2, int):
+        d = math.isqrt(d2)
+        if d * d == d2:
+            return d
+    return _exact_time(np.hypot(float(dx), float(dy)))
+
+
 def _top_reachable(points, end, limit, windows):
     """Even the empty routes returned after filtering or a timeout travel from the start to the finish."""
     if not end:
         return True
-    p = np.asarray(points, dtype=np.float64)
     ready = 0 if windows is None else np.asarray(windows, dtype=object).flat[0]
-    return _exact_time(ready) + _exact_time(np.hypot(*(p[end] - p[0]))) <= _exact_time(limit)
+    return _exact_time(ready) + _top_leg(points[0], points[end]) <= _exact_time(limit)
 
 
 def _tsptw_kept(matrix, windows, order):
