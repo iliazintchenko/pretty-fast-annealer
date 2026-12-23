@@ -577,7 +577,16 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         raise ValueError(f"m must be an integer in 2 .. n = {n}")
     _check_budget(num_steps, seed, cpu_limit)
     ints = d.dtype.kind in "iu" and np.abs(d).max() < 2**31   # integers are their own ranks, other values ranks of their distinct values
-    W = d.copy() if d.dtype.kind == "f" else d.astype(np.int64, casting="same_kind" if ints else "safe")   # keys in the ranks' order
+    wide = d.dtype.kind == "u" and d.itemsize == 8 and not ints
+    if wide:   # Rank before reserving a negative diagonal. Unsigned distances can exceed INT64_MAX.
+        from bisect import bisect_left
+        values, inv = np.unique(d, return_inverse=True)
+        W = inv.reshape(d.shape)
+        if target is not None:
+            target = bisect_left(values, _exact_number(target), key=int)
+        ints = True
+    else:
+        W = d.copy() if d.dtype.kind == "f" else d.astype(np.int64)
     np.fill_diagonal(W, -np.inf if d.dtype.kind == "f" else np.iinfo(np.int64).min)   # the diagonal below every rank
     kth = np.partition(W, n - m + 1, axis=1)[:, n - m + 1]   # each item's (m-1)-th largest key
     top = np.partition(kth, n - m)[n - m]                    # the m-th largest: no m items all reach above it
@@ -677,6 +686,8 @@ def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float
         raise RuntimeError(f"the best set has {len(S)} items, not m = {m}")
     found = d[np.ix_(S, S)][np.triu_indices(m, 1)].min()
     r = -int(e)
+    if wide:
+        vals, top = values, values[top]
     if found != (r if vals is None else vals[r]):
         raise RuntimeError(f"the best set's least distance is {found}, the search's rank {r}")
     if books is not None:
