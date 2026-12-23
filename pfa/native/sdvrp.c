@@ -12,6 +12,7 @@ typedef struct { SdVisit *a; size_t cap; } SdVisits;
 
 typedef struct {
     int N, M, Q, K;                  // nodes (0 the depot), route slots, capacity, neighbours a customer
+    int end;                         // slots at or above this index are empty
     const double *D; const int *nn;
     int *len, *load; double *dist;   // per slot (len 0: free)
     SdVisits *row, *saved;           // visits per slot and per touched slot
@@ -74,6 +75,7 @@ static void sd_remove(Sd *s, int r, int i) {   // visit i of route r out; its am
 
 static void sd_insert(Sd *s, int r, int i, int v, int x) {   // v at position i of route r, delivering x
     sd_touch(s, r);
+    if (r >= s->end) s->end = r + 1;
     SdVisit *c = sd_room(s, &s->row[r], s->len[r] + 1);
     if (!c) return;
     int p = sd_at(s, r, i - 1), q = sd_at(s, r, i);
@@ -112,13 +114,14 @@ static double sd_place(const Sd *s, int r, int v, int *pos) {   // cheapest inse
 // cost per unit (a fresh route always offered: 2 d(0, v) for up to Q); a route already visiting v adds at no distance.
 static void sd_recreate(Sd *s, int v, double *ca, int *sp, int *ps, int *pick) {
     int R = 0, free_slot = -1, savings = 0;
-    for (int r = 0; r < s->M; r++) {
+    for (int r = 0; r < s->end; r++) {
         if (s->len[r] == 0) { if (free_slot < 0) free_slot = r; continue; }
         if (s->load[r] >= s->Q) continue;
         ca[R] = sd_place(s, r, v, &ps[R]);
         savings += ca[R] < -1e-9;
         sp[R] = s->Q - s->load[r]; pick[R] = r; R++;
     }
+    if (free_slot < 0 && s->end < s->M) free_slot = s->end;
     double fresh = free_slot >= 0 ? 2.0 * SDD(s, 0, v) : INFINITY;
     int rem = s->un[v];
     // single route
@@ -163,7 +166,7 @@ typedef struct { Sd *s; Ruin batch; int *seen; double *ca; int *sp, *ps, *pick; 
 
 static int sd_row(void *model, int v, int *r, int *pos) {
     Sd *s = ((SdRepair *)model)->s;
-    for (; *r < s->M; (*r)++)
+    for (; *r < s->end; (*r)++)
         if (s->stamp[*r] != s->it && (*pos = sd_find(s, *r, v)) >= 0) return s->len[*r];
     return 0;
 }
@@ -190,7 +193,7 @@ static int sd_free(Sd *s, int r, int v, int x) {
     for (int i = 0; i < s->len[r] && got < x; i++) {
         int c = s->row[r].a[i].v;
         if (c == v) continue;
-        for (int q = 0; q < s->M && got < x; q++) {
+        for (int q = 0; q < s->end && got < x; q++) {
             if (q == r || s->len[q] == 0 || s->load[q] >= s->Q) continue;
             int j = sd_find(s, q, c);
             if (j < 0) continue;
@@ -219,7 +222,7 @@ static int sd_full_singles(const Sd *s, const int *rs, int n) {
 // spare freed by one move of another split customer's amount; else its amount shrinks by what they absorb.
 static void sd_drop(Sd *s, int v, int *rs, double *sv) {
     int nv = 0;
-    for (int r = 0; r < s->M; r++) if (s->len[r] && sd_find(s, r, v) >= 0) rs[nv++] = r;
+    for (int r = 0; r < s->end; r++) if (s->len[r] && sd_find(s, r, v) >= 0) rs[nv++] = r;
     if (nv < 2 || sd_full_singles(s, rs, nv)) return;
     for (int k = 0; k < nv; k++) {
         int i = sd_find(s, rs[k], v);
@@ -280,26 +283,33 @@ static void sd_redist(Sd *s, int r) {   // route r's length and load recomputed 
 // One improving move between two of the routes rs[0..n): a visit relocated whole (into the other route's visit of
 // the same customer at no distance, or at its cheapest place), or 2-opt* (tails exchanged), within capacity, no
 // customer twice on a route. Returns 1 if a move was made.
-static int sd_inter(Sd *s, const int *rs, int n) {
+static int sd_inter(Sd *s, const int *rs, int n, uint64_t *tried) {
     int Q = s->Q, *pos = s->pos;
     if (sd_full_singles(s, rs, n)) return 0;
     for (int x = 0; x < n; x++) for (int y = 0; y < n; y++) {
         if (n >= 64 && !y && sd_expired(s)) return 0;
         int r = rs[x], q = rs[y];
-        if (r == q || !s->len[r] || !s->len[q]) continue;
+        if (r == q || !s->len[r] || !s->len[q] || (x > y && s->load[q] == Q)) continue;
+        if (n <= 64 && (tried[x] >> y & 1)) continue;
         SdVisit *c = s->row[r].a, *e = s->row[q].a;
         int lr = s->len[r], lq = s->len[q];
         for (int j = 0; j < lq; j++) pos[e[j].v] = j;
-        for (int i = 0; i < lr; i++) {   // relocate visit i of r into q
+        for (int i = 0; s->load[q] < Q && i < lr; i++) {   // relocate visit i of r into q
             if (lr >= 64 && !(i & 63) && sd_expired(s)) break;
+            if (Q - s->load[q] < c[i].x) continue;
             int v = c[i].v, p = i ? c[i - 1].v : 0, w = i + 1 < lr ? c[i + 1].v : 0;
             double g = SDD(s, p, v) + SDD(s, v, w) - SDD(s, p, w);
-            if (g <= 1e-9 || Q - s->load[q] < c[i].x) continue;
+            if (g <= 1e-9) continue;
+            int ip = 0;
+            double ins = pos[v] < 0 ? sd_place(s, q, v, &ip) : 0.0;
+            if (ins >= g - 1e-9) continue;
+            int a = sd_at(s, q, ip - 1), b = sd_at(s, q, ip);
+            const double edge[] = {SDD(s, p, w), -SDD(s, p, v), -SDD(s, v, w),
+                                   SDD(s, a, v), SDD(s, v, b), -SDD(s, a, b)};
+            if (!seg_gain(ins - g, edge, pos[v] < 0 ? 6 : 3)) continue;
             if (pos[v] >= 0) {
                 e[pos[v]].x += c[i].x;
             } else {
-                int ip; double ins = sd_place(s, q, v, &ip);
-                if (ins >= g - 1e-9) continue;
                 e = sd_room(s, &s->row[q], lq + 1);
                 if (!e) return 0;
                 memmove(e + ip + 1, e + ip, (lq - ip) * sizeof(SdVisit));
@@ -307,22 +317,24 @@ static int sd_inter(Sd *s, const int *rs, int n) {
             }
             memmove(c + i, c + i + 1, (lr - i - 1) * sizeof(SdVisit));
             s->len[r]--;
-            for (int j = 0; j < s->len[q]; j++) pos[e[j].v] = -1;
-            sd_redist(s, r); sd_redist(s, q);
-            return 1;
+            goto moved;
         }
         if (x < y) {   // 2-opt*: r = c[..i] + e[j+1..], q = e[..j] + c[i+1..]
-            int pr = 0;
+            // The feasible interval for q's prefix slides forward as r's prefix grows.
+            int pr = 0, lo = -1, low = 0;
             for (int i = -1; i < lr; i++) {
                 if (lr >= 64 && !((i + 1) & 63) && sd_expired(s)) break;
                 if (i >= 0) pr += c[i].x;
-                int ci = i >= 0 ? c[i].v : 0, cn = i + 1 < lr ? c[i + 1].v : 0, pq = 0;
-                for (int j = -1; j < lq; j++) {
-                    if (j >= 0) pq += e[j].x;
+                while (pr - low > Q - s->load[q]) low += e[++lo].x;
+                int ci = i >= 0 ? c[i].v : 0, cn = i + 1 < lr ? c[i + 1].v : 0, pq = low;
+                for (int j = lo; j < lq; j++) {
+                    if (j > lo) pq += e[j].x;
+                    if (pq - pr > Q - s->load[r]) break;
                     if ((i < 0 && j < 0) || (i == lr - 1 && j == lq - 1)) continue;
                     int ej = j >= 0 ? e[j].v : 0, en = j + 1 < lq ? e[j + 1].v : 0;
-                    double dl = SDD(s, ci, en) + SDD(s, ej, cn) - SDD(s, ci, cn) - SDD(s, ej, en);
-                    if (dl >= -1e-9 || pr + s->load[q] - pq > Q || pq + s->load[r] - pr > Q) continue;
+                    const double edge[] = {SDD(s, ci, en), SDD(s, ej, cn), -SDD(s, ci, cn), -SDD(s, ej, en)};
+                    double dl = edge[0] + edge[1] + edge[2] + edge[3];
+                    if (dl >= -1e-9 || !seg_gain(dl, edge, 4)) continue;
                     int dup = 0;
                     for (int k = 0; k < lr && !dup; k++) if (pos[c[k].v] >= 0) dup = (k <= i) != (pos[c[k].v] <= j);
                     if (dup) continue;
@@ -334,14 +346,24 @@ static int sd_inter(Sd *s, const int *rs, int n) {
                     memcpy(s->tail, c + (i + 1), tr * sizeof(SdVisit));
                     memcpy(c + (i + 1), e + (j + 1), tq * sizeof(SdVisit));
                     memcpy(e + (j + 1), s->tail, tr * sizeof(SdVisit));
-                    for (int k = 0; k < s->len[q]; k++) pos[e[k].v] = -1;
                     for (int k = 0; k < s->len[r]; k++) pos[c[k].v] = -1;
-                    sd_redist(s, r); sd_redist(s, q);
-                    return 1;
+                    goto moved;
                 }
             }
         }
         for (int j = 0; j < lq; j++) pos[e[j].v] = -1;
+        if (n <= 64) tried[x] |= UINT64_C(1) << y;
+        continue;
+moved:
+        for (int j = 0; j < s->len[q]; j++) pos[e[j].v] = -1;
+        sd_redist(s, r); sd_redist(s, q);
+        // An unsuccessful pair stays exhausted until either route changes.
+        if (n <= 64) {
+            uint64_t mask = (UINT64_C(1) << x) | (UINT64_C(1) << y);
+            tried[x] = tried[y] = 0;
+            for (int k = 0; k < n; k++) tried[k] &= ~mask;
+        }
+        return 1;
     }
     return 0;
 }
@@ -380,7 +402,7 @@ static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_vi
         }
         qsort(o, N - 1, sizeof(SdAng), sd_ang_cmp);
         for (int k = 0; k < N - 1 && nv < want; k++)
-            for (int r = 0; r < s->M && nv < want; r++)
+            for (int r = 0; r < s->end && nv < want; r++)
                 if (s->len[r] && !in[r] && sd_find(s, r, o[k].v) >= 0) { in[r] = 1; rs[nr++] = r; nv += s->len[r]; }
         free(o);
     }
@@ -389,7 +411,7 @@ static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_vi
         if (!loc[c]) { cs[++n] = c; loc[c] = n; }
         while (h < n && nv < want) {
             int u = cs[++h];
-            for (int r = 0; r < s->M && nv < want; r++) {
+            for (int r = 0; r < s->end && nv < want; r++) {
                 if (!s->len[r] || in[r] || sd_find(s, r, u) < 0) continue;
                 in[r] = 1; rs[nr++] = r; nv += s->len[r];
                 for (int i = 0; i < s->len[r]; i++) {
@@ -456,6 +478,7 @@ static long sd_region(Sd *s, int v0, int want, int wedge, double t0, long per_vi
             for (int j = 0, f = 0; j < m; j++) {
                 int r = j < nr ? rs[j] : -1;
                 if (r < 0) { while (s->len[f]) f++; r = f; }
+                if (r >= s->end) s->end = r + 1;
                 SdVisit *row = sd_room(s, &s->row[r], ost[j + 1] - ost[j]);
                 if (!row) break;
                 s->len[r] = ost[j + 1] - ost[j];
@@ -476,7 +499,7 @@ done_region:
 static int sd_save(Sd *s, int *start, SdVisits *best) {
     int nr = 0;
     start[0] = 0;
-    for (int r = 0; r < s->M; r++) if (s->len[r]) {
+    for (int r = 0; r < s->end; r++) if (s->len[r]) {
         int end = start[nr] + s->len[r];
         SdVisit *a = sd_room(s, best, end);
         if (!a) return -1;
@@ -490,7 +513,7 @@ void pfa_sdvrp_free(SdVisit *out) { free(out); }
 
 // The search from the routes given (CSR: start, customers, amounts; none: everything recreated). D: N x N with the
 // depot 0; nn: per node its K nearest customers. Ends after iters iterations or at cpu_end (process CPU seconds, 0:
-// none). Temperature from t0 mean edges of the start to a hundredth of it, geometric in the budget's share spent.
+// none). Each cooling pass ends at a hundredth of the initial temperature (t0 mean edges of the start).
 // region > 0: as many iterations again go to region re-solves of about region visits (sd_region). Writes the best
 // (out_start of size M + 1, *out packed visits released with pfa_sdvrp_free), returns its route count or -1 on
 // allocation failure; *best its length.
@@ -531,16 +554,15 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
     if (s.oom) goto done_search;
     for (int v = 1; v < N; v++) if (s.un[v] > 0) sd_recreate(&s, v, ca, sp, ps, pick);
     if (s.oom) goto done_search;
-    for (int r = 0; r < M; r++) if (s.len[r]) sd_two_opt(&s, r);
+    for (int r = 0; r < s.end; r++) if (s.len[r]) sd_two_opt(&s, r);
     s.nt = 0;
     int ok = 1;
     for (int v = 1; v < N; v++) if (s.un[v]) ok = 0;
     int edges = 0;
-    for (int r = 0; r < M; r++) if (s.len[r]) edges += s.len[r] + 1;
+    for (int r = 0; r < s.end; r++) if (s.len[r]) edges += s.len[r] + 1;
     double t0r = t0;
     t0 *= s.cost / (edges ? edges : 1);   // in mean distance of an edge of the start
     if (ok) bestc = s.cost;
-    double tf = t0 / 100.0;
     double cpu0 = cpu_now(), frac = 0.0;
     if (ok) nr = sd_save(&s, out_start, &packed);
     for (; !s.oom && it + rit < iters; it++) {
@@ -548,12 +570,19 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
             double now = cpu_now();
             if (s.deadline > 0.0 && now >= s.deadline) break;
             frac = cpu_end > 0.0 ? (now - cpu0) / (cpu_end - cpu0) : (double)(it + rit) / iters;
+            // Reheat the outer walk to escape cold plateaus. Skip the hottest quarter on later passes.
+            if (region) {
+                frac *= 4;
+                if (frac >= 1) frac = 0.25 + 0.75 * (frac - (int)frac);
+            }
             if (region && ok && rit < it) {
                 int v = 1 + rng_below(&rng, N - 1), wedge = rng_unit(&rng) < SD_WEDGE;
                 double outer = sd_end;
                 if (cpu_end > 0.0) sd_end = cpu_end;
-                // within the budget, this iteration's own kept
-                rit += sd_region(&s, v, region, wedge, t0r, SD_REGION_ITERS, iters - (it + rit) - 1, ruin_max, strings,
+                // On long routes, give a region room for several route boundaries to move together.
+                int want = nr ? 5 * out_start[nr] / nr : 0;
+                if (want < region) want = region;
+                rit += sd_region(&s, v, want, wedge, t0r, SD_REGION_ITERS, iters - (it + rit) - 1, ruin_max, strings,
                                  rng_next(&rng), rs, U, inU, inR);
                 sd_end = outer;
                 if (s.oom) break;
@@ -562,13 +591,16 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
             }
         }
         if (N >= 128 && sd_expired(&s)) break;
-        double T = t0 * pow(tf / t0, frac), c0 = s.cost;
+        double T = t0 * pow(0.01, frac), c0 = s.cost;
         s.it++; s.nt = 0;
-        int v0 = 1 + rng_below(&rng, N - 1), m = 1 + rng_below(&rng, ruin_max);
+        while (s.end && !s.len[s.end - 1]) s.end--;
+        // Large repairs rarely survive cold acceptance. Shorten the cuts as the walk cools.
+        int limit = ruin_max - (int)(0.4 * frac * ruin_max);
+        int v0 = 1 + rng_below(&rng, N - 1), m = 1 + rng_below(&rng, limit);
         SdRepair a = {&s, {U}, inU, ca, sp, ps, pick};
         if (rng_unit(&rng) >= strings) {   // remove every visit of the selected customers
             a.batch = ruin_near(U, inU, v0, m, nn + K, K, 0);
-            for (int r = 0; r < M; r++)
+            for (int r = 0; r < s.end; r++)
                 for (int i = s.len[r] - 1; i >= 0; i--) if (inU[s.row[r].a[i].v]) sd_remove(&s, r, i);
         } else ruin_strings(v0, nn + (size_t)v0 * K, K, m, 0, &rng, rng_below, &a, sd_row, sd_cut);
         int nu = a.batch.n;
@@ -584,7 +616,8 @@ int pfa_sdvrp_rr(int N, const double *D, const int *dem, int Q, int K, const int
         int nt = s.nt;
         for (int t = 0; t < nt; t++) if (s.len[s.tl[t]]) sd_two_opt(&s, s.tl[t]);
         int moved = 0;
-        while (moved < SD_INTER && sd_inter(&s, s.tl, nt)) moved++;
+        uint64_t tried[64] = {0};
+        while (moved < SD_INTER && sd_inter(&s, s.tl, nt, tried)) moved++;
         if (s.oom) break;
         if (moved) for (int t = 0; t < nt; t++) if (s.len[s.tl[t]]) sd_two_opt(&s, s.tl[t]);
         int left = 0;

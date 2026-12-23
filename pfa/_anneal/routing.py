@@ -744,8 +744,8 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     exceed the capacity. The start: a giant tour (tour()) split exactly into routes, a customer split between
     consecutive routes (_sd_split). A search over whole visits, the amounts free (_sd_visits): ruin and recreate,
     each demand re-delivered by its cheapest cover by routes, visits dropped when the customer's other routes absorb
-    their amount, a descent by moves between the routes touched, annealed; as many iterations again re-solve regions
-    of routes linked by the customers they share or in a sector around the depot, each by a walk of its own.
+    their amount, a descent between the routes touched, annealed in four passes. As many iterations re-solve
+    regions of routes linked by the customers they share or in a sector around the depot, each by a walk of its own.
     num_steps is the budget in SDVRP_ITERS iterations a step; cpu_limit > 0 ends the run at that many seconds of
     process CPU instead. If setup exhausts it before an exact split is ready, fill vehicles in tour order
     (input order before the tour). Returns the routes, each a list of (customer, amount) in visiting order.
@@ -815,7 +815,7 @@ SDVRP_ITERS = 20   # _sd_visits' iterations a step when the run is counted in nu
 SDVRP_RUIN = 20   # at most this many customers (or visits, by strings) removed an iteration
 SDVRP_T0 = 0.6   # the first temperature, in mean distance of an edge of the start
 SDVRP_STRINGS = 0.5   # the share of ruins that cut strings of visits through a region (else whole customers)
-SDVRP_REGION = 40   # visits in a region re-solved by a walk of its own (as many iterations as the main walk's)
+SDVRP_REGION = 40   # target visits per region, raised to five average routes for long routes
 SDVRP_TOUR = 200   # tour()'s steps for the giant tour whose exact split starts the walk
 
 
@@ -878,10 +878,9 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     routes by distance per unit; a route already visiting the customer adds to its visit), then drops a visit whose
     amount the customer's other routes absorb, directly or after one move of another split customer's amount, and
     2-opts the routes it touched, then descends over them by moves between two (a visit relocated whole, 2-opt*);
-    kept by annealing on the clock. Between iterations, the routes reached from a customer through the customers
-    they share (then its nearest), or in half the cases every route through the customers in order of their angle at
-    the depot from it (a sector), SDVRP_REGION visits, are a smaller instance searched afresh by the same walk; its
-    best replaces them when shorter. Returns the best routes as dicts."""
+    kept by annealing, with smaller cuts as each pass cools. Between iterations, select routes linked by shared
+    customers (then nearest neighbours), or in half the cases by angle at the depot (a sector). Search this
+    smaller instance in one cooling pass and replace the region when shorter. Returns the best routes as dicts."""
     N = len(d)
     D = np.ascontiguousarray(d, dtype=np.float64).ravel()
     dem = np.ascontiguousarray(demands, dtype=np.int32)
