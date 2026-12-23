@@ -28,9 +28,13 @@ SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL
 def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42,
          cpu_limit: float = 0.0) -> tuple[int, list[list[int]]]:
     """
-    The job shop: machines and durations are n x m, row j the operations of job j in order, machines[j, i] the machine
-    (0 .. m - 1, each once per job) and durations[j, i] its processing time; one operation at a time per machine;
-    the makespan minimised. Kernel: Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at zero
+    Minimise makespan for n jobs on m machines (both at least two). Both arrays have shape (n, m).
+    Column i is operation i of job j in row j. machines[j, i] gives its machine (0 .. m - 1, each
+    once per job) and durations[j, i] its positive integer processing time. Each machine processes
+    one job at a time. Returns (makespan, orders) where orders[k] lists job IDs on machine k in
+    sequence. To recover start times, respect both the job and machine orders.
+
+    Kernel: Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at zero
     temperature. Loop: Peng, Lu and Cheng's path relinking over a pool of schedules, resumable at any count of its clock.
     Each swap matches a position to the guide. The best of the repaired, briefly searched samples starts the
     long search. A second pass starts from its best schedule with a fresh tabu list. The initial pool holds
@@ -38,7 +42,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed
     After as many rejections in a row as there are pairs, the pool keeps its best, doubles up to its limit and refills.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU from the
     call, read after each sixteenth of a slice (in time windows, inside the trajectory); a search cut there offers its
-    best to the pool. Returns (makespan, orders): orders[k] the jobs on machine k in sequence.
+    best to the pool.
     """
     t0 = _entry_t0()
     _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
