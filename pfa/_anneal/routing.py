@@ -70,9 +70,14 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
           rounding: str | None = None, windows: np.ndarray | None = None, cpu_limit: float = 0.0,
           pickups: np.ndarray | None = None) -> list[list[int]]:
     """
-    Capacitated vehicle routes: points (n x 2 coordinates, the depot first), demands (n, zero at the depot) and the
-    capacity of a vehicle; the routes of least total length, each from the depot and back with load at most the
-    capacity, every customer on one route, the number of routes free. Kernel: local search with relocate, swap, 2-opt,
+    Find short vehicle routes from depot 0 and back with a free fleet. Supply at least three customers.
+    points has n rows of two coordinates, depot first. Give one integer demand per point, zero at the depot.
+    Without pickups, each customer needs 1 .. capacity units. Each customer appears exactly once.
+    Returns lists of customer indices (1 .. n - 1), omitting the depot. To score a route r, sum the
+    distances between successive points in [0] + r + [0], applying rounding to each leg.
+    Raises RuntimeError if the search finds no feasible routes within budget.
+
+    Kernel: local search with relocate, swap, 2-opt,
     2-opt* and SWAP* over each customer's nearest customers, at zero temperature, excess load penalised, the penalty
     adapted by the loop (ROUTE_TARGET). Loop: a pool of feasible solutions kept by cost and diversity and one of
     infeasible ones; restarts are children of two members (ordered crossover then Split) or walks biased to a member,
@@ -97,14 +102,14 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int
     pickups and peak load (concatenated in O(1)), and a whole route's peak over the capacity is read as time warp, so
     every move, Split and the fold price it (windows open when not given). cpu_limit > 0: the run also ends after that
     many seconds of process CPU, read at slice ends and before each restart and each iteration of the local search.
-    Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
     _check_budget(num_steps, seed, cpu_limit)
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     original_windows = windows
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
-        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first")
+        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first "
+                         "(n >= 4 including the depot)")
     if pickups is not None:
         pickups = _whole(pickups, "pickups")
         if len(pickups) != len(points) or pickups[0] != 0 or demands[0] != 0 or (demands < 0).any() or (pickups < 0).any() \
