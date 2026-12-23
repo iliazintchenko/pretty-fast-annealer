@@ -325,7 +325,8 @@ it uses Local-MIP moves or, for integral data on binary variables outside packin
   enumeration PFA keeps the best feasible point so far or continues to search if none was found.
 - For linear binary problems of at most `BINARY_TREE` (256) variables, depth-first search with propagation
   gets `BINARY_TREE_SHARE` (1/8) of the run. Exhaustion establishes the optimum for integer costs.
-  For fractional costs the reported lower bound is the best cost minus `BINARY_TREE_DELTA` (0.000002).
+  For fractional costs the candidate lower bound is the best cost minus `BINARY_TREE_DELTA` (0.000002).
+  Bounds and proof flags are subject to verification on the original model.
 - Linear problems outside assignment can use LP branch and bound. For binary problems outside packing,
   variables must outnumber both rows and `BINARY_TREE`, and the root must solve within `BINARY_LPTREE_ROOT`
   of the budget. The tree's initial share is `BINARY_LPTREE` (5%) and can grow to `BINARY_LPTREE_CAP` (50%).
@@ -358,8 +359,8 @@ Run `make` with GCC or Clang before importing `pfa`. It builds `pfa/native/pfa.c
 on 64-bit ARM, AVX-512 or AVX2 on x86-64, otherwise scalar). To rebuild for AVX2 with FMA, use
 `make -B ARCH_FLAGS="-mavx2 -mfma"`. See [third-party notices](THIRD_PARTY.md).
 
-Use Python 3.10+ with NumPy and SciPy linked to OpenBLAS or Apple Accelerate. PFA loads SciPy's BLAS at import
-and rejects other BLAS libraries. It sets OpenBLAS to one thread during solves so idle workers don't consume the
+Use Python 3.10+ with NumPy and SciPy linked to OpenBLAS or Apple Accelerate. PFA checks both libraries'
+BLAS implementations at import. It sets OpenBLAS to one thread during solves so idle workers don't consume the
 CPU budget, restoring the original thread counts when the last call finishes.
 
 ### Budgets and results
@@ -369,7 +370,8 @@ reproducibility on the same build. `num_steps` must be at least 1. A positive `c
 seconds including setup. Given alone it sets `num_steps` to `pfa.anneal.UNBOUNDED` (10¹⁵). Timed runs depend on
 the machine and count other threads' CPU too. Checks are periodic, so a call can overrun the limit.
 
-Pass a dict as `books` to get `books["record"]` after a solve.
+Pass a fresh dict as `books` to get `books["record"]` after a normal return. A call that raises can
+leave the record absent or, if you reused a dict, left over from a previous call.
 
 | Key | Meaning |
 |---|---|
@@ -379,6 +381,15 @@ Pass a dict as `books` to get `books["record"]` after a solve.
 | `why` | `"target"` (goal or bound), `"num_steps"`, `"cpu_limit"`, `"stop"`, `"stalled"` or `"done"` |
 | `feasible` | Whether the solver returned a result satisfying the hard constraints |
 
+**Check the objective separately.** For example, `colour` treats conflicts as a cost. A result can
+have `feasible=True` and still contain conflicts. To schedule without clashes, require zero conflicts.
+Likewise, `why` describes termination. A user-supplied target may just be a satisfactory score, and
+`"done"` alone gives no proof of optimality. Check the solver's return values and any documented bounds.
+For minimisation, a feasible cost U and a valid lower bound L leave at most U − L to gain.
+Failing to find a feasible point within budget generally leaves feasibility undecided.
+
+Work units differ across solvers. A search can stop short when the next operation would exceed the
+budget. For example, `colour` can report `why="num_steps"` and `spent=0` if no generation fits.
 Some searches finish a phase past `num_steps`. The record includes the full cost of that phase.
 
 - A tour finishes its first descent. Routes with windows can need another restart to find a feasible state.
@@ -413,7 +424,9 @@ the same result at fixed work. Fields default to zero. The result is the lowest-
   energy ends the run. `pfa.anneal.LABEL_LOG` lists (elapsed process CPU, energy) for each cycle of
   the latest completed label solve on the calling thread.
 
-Budget at least `K * W` steps per variable (16 by default), or one for labels. For spins and fixed counts,
+Budget at least `K * W` steps per variable (16 by default), or one for labels. At these settings the
+default 1,000 steps cover at most 62 spin, categorical or fixed-count variables. With `sizes`, count
+`len(sizes)` variables, even when the coupling matrix has more rows. For spins and fixed counts,
 `start` accepts a valid state in output form and the result is no worse in energy. Setting `tabu_lambda` or
 `tabu_tenure` to zero disables the [annealing penalty](#annealing-and-restarts). Cold moves use their own rules.
 
@@ -450,8 +463,11 @@ Class wrappers also call `run` with a size and a class-specific `cost` object, o
 
 ## Class solvers
 
-The abbreviated calls below show problem arguments and targets. Pass the common budget, seed and reporting
-options by keyword. See `help(pfa.run)` or the individual solver's docstring for full signatures and methods.
+The calls below abbreviate signatures by leaving out some parameters **even in the middle**.
+Pass optional arguments by keyword, including `vertices=`, `rounding=`, `target=`, budgets and `books=`.
+For example, the third argument in `colour(edges, k, n)` sets `num_steps`. To include n vertices use
+`colour(edges, k, vertices=n)`. See `help(pfa.colour)` or `inspect.signature(pfa.colour)` for the
+calling convention, and likewise for the other solvers.
 
 ### Timetabling and rostering
 
@@ -507,9 +523,13 @@ Use n × 2 `points` with the depot first and one demand per point, zero at depot
 solvers minimise total travel, respect vehicle capacity and return lists of customer indices omitting depots.
 Rounding follows `tour` where available. `route`, `sdvrp` and `vrpb` also take `"floor"` for truncated distances.
 
-- `pfa.route(points, demands, capacity, rounding=None, windows=None, pickups=None)` serves each customer once
-  with a free fleet. Use n × 3 `windows` (ready, due, service), including the depot. Travel time equals distance.
-  With `pickups` (length n, zero at depot), `demands` are deliveries. The load must fit at every point.
+- `pfa.route(points, demands, capacity, rounding=None, windows=None, pickups=None)` needs at least three
+  customers plus depot 0. It serves each customer once with a free fleet. With deliveries alone,
+  use whole demands from 1 to capacity per customer. With `pickups` (length n, zero at depot),
+  `demands` are deliveries. The load must fit at every point. Use n × 3 `windows` (ready, due, service),
+  including the depot. Travel time equals distance. Waiting is allowed. Service must **start** by the
+  customer's due time, and the vehicle must return by the depot's due time. For each returned route r,
+  sum travel on `[0] + r + [0]`, rounding each leg separately. Failure to find routes raises `RuntimeError`.
 - `pfa.sdvrp(points, demands, capacity, rounding=None)` permits split deliveries and demands above capacity.
   Routes list (customer, amount) pairs. The default is 1000 steps of 20 iterations. A positive CPU limit
   replaces the step budget for the walk.
@@ -554,8 +574,9 @@ Rounding follows `tour` where available. `route`, `sdvrp` and `vrpb` also take `
 Processing times are integers. Unless specified otherwise, `p` has n job rows and m machine columns.
 `shop`, `fjsp` and `openshop` default to 100 restarts, `nwfsp` to 10⁹ chains and the others to 10¹² work units.
 
-- `pfa.shop(machines, durations)` returns the makespan and the job order on each machine. Both arrays
-  are n × m in operation order. Each job visits each machine once, with a positive duration.
+- `pfa.shop(machines, durations)` needs at least two jobs and two machines. Both input arrays are n × m
+  in operation order. Each job visits every machine (0 … m − 1) once, with a positive duration.
+  The result is `(makespan, orders)`. Each of the m rows `orders[k]` lists job IDs on machine k.
 - `pfa.fjsp(jobs)` takes a list of jobs, each an ordered list of operations, each a list of
   `(machine, duration)` alternatives. It returns the makespan and each machine's sequence of
   `(job, operation index)` pairs.
@@ -598,8 +619,9 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
 | `kplex`, `kdc`, `qclique`, `dom`, `cds`, `mcs` | 10¹⁴ work units |
 | Feedback sets, bandwidth, treewidth, treedepth and twin-width | 10¹² work units |
 
-- `pfa.colour(edges, k, vertices=None)` returns the conflict count and a colour in 0 … k − 1 per vertex.
-  It stops at zero conflicts.
+- `pfa.colour(edges, k, vertices=None)` needs at least one edge. Duplicate edges count once and
+  self-loops are dropped. It returns the conflict count and a colour in 0 … k − 1 per vertex.
+  Zero conflicts establish a legal colouring. A positive count leaves k-colourability undecided.
 - `pfa.cover(edges, vertices=None, target=0, weights=None)` returns the size and mask of a vertex cover.
   A cover of size at most `target` ends the search. With positive integer weights it minimises total
   weight, returns weight in place of size and reads `target` as a weight. The complement is an
@@ -663,8 +685,9 @@ The budget defaults to 10¹³ work units for one-dimensional packing and cutting
   Integer sizes must lie in 1 … capacity and sum to less than 2³¹.
 - `pfa.cutstock(sizes, demands, capacity, *, target=None)` takes distinct sizes and positive integer
   demands. It returns the roll count, distinct cutting patterns (pieces per size in each row) and
-  rolls per pattern. Up to `CUT_ITEMS` (5,000) pieces it calls `binpack`. Larger orders use counts
-  by size and can repack pieces from the rolls with the most waste.
+  rolls per pattern. Total requested length must be below 2⁶². It calls `binpack` for up to
+  `CUT_ITEMS` (5,000) pieces if the total length divided by the sizes' greatest common divisor
+  is below 2³¹. Otherwise it uses counts by size and can repack pieces from the rolls with the most waste.
 - `pfa.binpack2d(widths, heights, W, H, *, rotation=False)` returns the count of W × H bins and one
   `(bin, x, y, turned)` per rectangle, with lower-left coordinates. Set `rotation=True` to allow 90°
   turns. The run stops at the area bound. Oriented runs of up to `BP2_SKY_N` (2,000) items decode on
@@ -700,14 +723,18 @@ The budget defaults to 10¹⁴ work units for `setpartition` and 10¹⁰ for the
   indices. `columns` defaults to the largest index plus one. Costs are positive integers, default one.
 - `pfa.setpartition(rows, costs=None, *, columns=None)` uses the same format, allows zero costs and
   requires every row to be covered exactly once. It returns `(-1, None)` if no partition was found.
+  Check `books.get("proven")` for verified optimality (with a point) or infeasibility (without one).
 - `pfa.binary_program(c, rows, *, target=None, bounds=None, continuous=None, Q=None)` minimises cᵀx
   over binary variables by default. Each row gives `(indices, coefficients, sense, rhs)` with sense
   `"<="`, `">="` or `"="`. Indices must be distinct and at least two terms must remain after dropping
-  coefficients below 10⁻⁹ in magnitude. The same threshold applies to linear costs. Use `bounds=(lo, hi)`
-  for integer variables and `continuous` flags for real ones. For binary variables a dense or sparse
-  matrix `Q` adds xᵀQx. Supply only a guaranteed lower bound as `target`. The result is
+  coefficients below 10⁻⁹ in magnitude. The same threshold applies to linear costs. Columns are zero-based.
+  For linear programs use `bounds=(lo, hi)` with one lower and upper limit per variable, including
+  any marked real by `continuous`. Tighten a bound instead of adding a one-term row. To fix a value
+  set `lo[i] = hi[i]`. A dense or sparse matrix `Q` adds xᵀQx and requires every variable to be
+  binary with bounds [0, 1]. Supply only a guaranteed lower bound as `target`. The result is
   `(cost, point, bound)`. Cost and point are `None` without a feasible point. The bound is `None`
-  when unavailable. The assignment search and exhausted trees can supply bounds.
+  when unavailable, including when verification fails to establish a bound. In that case a feasible
+  point can still be returned. Check for `None` before comparing cost and bound.
 
 ### Projects
 
@@ -738,9 +765,12 @@ The budget defaults to 10¹⁰ work units for location problems and 10¹⁴ for 
 
 - `pfa.locate(open_costs, costs, *, target=None)` returns total opening and service cost and the open
   set. Each customer uses its cheapest open facility. Costs are non-negative integers below 2³¹.
-  There is no automatic bound. `books` includes work, improvements and lane statistics.
+  The walk supplies no automatic bound. If presolve solves every component exactly, it reports
+  `books["optimal"] = True` with zero search work. `books` includes work, improvements and lane statistics.
 - `pfa.pmedian(costs, p, *, target=None)` minimises total service cost with exactly p facilities,
-  1 ≤ p < n. It returns cost and open set with the same cost format and diagnostics as `locate`.
+  1 ≤ p < n. It returns cost and a 0/1 mask with the same cost format as `locate`. For an array of
+  costs, `sites = np.flatnonzero(mask)` gives the open indices. Use
+  `sites[costs[sites].argmin(axis=0)]` to assign each customer to a cheapest open site.
 - `pfa.cflp(open_costs, capacities, demands, costs, *, single_source=True, target=None)` adds capacities.
   `costs[i, j]` prices all of j's demand at i. Inputs are non-negative integers below 2⁴⁰ with positive
   demands. The default returns `(cost, assignment)` with one facility per customer. Set
