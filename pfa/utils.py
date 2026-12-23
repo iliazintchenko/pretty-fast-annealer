@@ -119,12 +119,19 @@ def from_binary(
                 return object
         return dtype
 
-    qtype = sum_type(couplings)
+    qtype, ftype = sum_type(couplings), sum_type(fields)
     if offset is None:
         offset = 0.0
-    offset += np.sum(fields, dtype=sum_type(fields)) / 2 + np.sum(couplings, dtype=qtype) / 8
-    rows = np.sum(couplings, axis=1, dtype=qtype)
-    fields = fields.astype(dtype, copy=False) / 2 + rows.astype(dtype, copy=False) / 4
+    if (qtype is object or ftype is object) and couplings.dtype.kind in "iu" and fields.dtype.kind in "iu":
+        # A large row sum can cancel a linear term. Round only the combined numerator.
+        rows = np.sum(couplings, axis=1, dtype=object if qtype is object else np.int64)
+        linear = fields.astype(object)
+        offset += (4 * linear.sum() + rows.sum(dtype=object)) / 8
+        fields = (2 * linear + rows).astype(dtype) / 4
+    else:
+        offset += np.sum(fields, dtype=ftype) / 2 + np.sum(couplings, dtype=qtype) / 8
+        rows = np.sum(couplings, axis=1, dtype=qtype)
+        fields = fields.astype(dtype, copy=False) / 2 + rows.astype(dtype, copy=False) / 4
     couplings = couplings.astype(dtype, copy=False) / 4
 
     return couplings, fields, offset
