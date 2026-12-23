@@ -247,9 +247,25 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 
     first.plan, first.answer = plan, lambda x, rng: x
     out = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if out is None:
+    if out is None or not _within_shifts(points, service, duration, ((0, trips) for trips in out)):
         raise RuntimeError("no trips within the capacity and the duration were found in num_steps restarts")
     return out
+
+
+def _within_shifts(points, service, duration, shifts):
+    """Include every return trip and retain service times below the spacing of the clock."""
+    xy = np.asarray(points, dtype=np.float64)
+    limit = _exact_time(duration)
+    for depot, trips in shifts:
+        used = 0
+        for route in trips:
+            dx, dy = np.diff(xy[[depot, *route, depot]], axis=0).T
+            used += sum(map(_exact_time, np.sqrt(dx * dx + dy * dy)))
+            if service is not None:
+                used += sum(_exact_time(service[c]) for c in route)
+        if used > limit:
+            return False
+    return True
 
 
 MTVRP_SLOTS = 1.3   # mtvrp(): initial slots per vehicle, ceil(this times the trips the total demand needs, or _fleet_floor's
@@ -1516,8 +1532,8 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     _check_cpu(cpu_limit)
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:
-        raise RuntimeError("no routes within the capacity were found in num_steps restarts")
+    if routes is None or (duration is not None and not _within_shifts(points, service, duration, ((d, [r]) for d, r in routes))):
+        raise RuntimeError("no routes within the capacity and duration were found in num_steps restarts")
     return routes
 
 

@@ -647,7 +647,7 @@ static double ils_cost(const LS *S, double *ex, double *wp) {
     *ex = X; *wp = 0.0;   // the cumulative cost (mu 1)
     return W + S->lambda * X;
 #endif
-    *ex = X; *wp = W < 1e-9 ? 0.0 : W;
+    *ex = X; *wp = !S->vof && W < 1e-9 ? 0.0 : W;
     return L + S->lambda * X + (S->tw || S->vof ? S->mu * W : 0.0);
 }
 // route r's route neighbours (0 the depot) into rn, rp: the current's, which the adaptive mode's distance reads

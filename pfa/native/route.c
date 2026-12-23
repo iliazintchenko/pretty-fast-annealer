@@ -1262,7 +1262,8 @@ static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, lon
     L += Wp; Wp = 0.0; mu = 1.0;   // the cumulative cost is the length
 #endif
     *length = L; *excess = X; *moves = S.moves;
-    if (warp) *warp = Wp < 1e-9 ? 0.0 : Wp;   // (a sum of rounded segment reads: below this it is none)
+    // Only window segments need a rounding allowance. Positive vehicle overtime excludes the schedule.
+    if (warp) *warp = !S.vof && Wp < 1e-9 ? 0.0 : Wp;
     free(aback);
     *S_ = S;
     return tw || S.vof ? L + lambda * X + mu * Wp : L + lambda * X;
