@@ -366,6 +366,7 @@ class _Walk:
     deadline = False
     clock = "perm"
     first = (np.inf, None, 0)
+    opening_work = 0   # extra first-state work, or None to account for openings from the native totals
     settle = False
     fallback = True
     drive_books = False
@@ -543,6 +544,12 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
                     first = first(hs)
                 elif first[1] is None:
                     first = (*first[:2], first[2] + before - _lib.pfa_cap_get())
+                if c.opening_work:
+                    first = (*first[:2], first[2] + c.opening_work)
+                    if first[1] is None and target is not None:
+                        e, x = c.best(hs[0])
+                        if e <= target:
+                            first = (e, x, first[2])
                 cut = refused()
             e, x = first[:2]
             clocked = c.clocked(cpu_limit, t0)
@@ -558,6 +565,8 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0):
                               books=log, lanes=lane if c.lanes else None, **clocked)
             if books is not None and not c.drive_books and c.keys is not None:
                 walks = _walk_books(hs, lib("books"), c.keys)
+                if c.opening_work is None:   # a CPU-only budget leaves the slice schedule independent of openings
+                    log["spent"] = sum(w["work"] for w in walks)
         finally:
             deadline(0.0)
         if x is None and first[0] == np.inf and c.fallback:   # the budget spent in the first walk's start

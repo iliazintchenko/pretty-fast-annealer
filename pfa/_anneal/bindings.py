@@ -718,7 +718,7 @@ _bind("tc", ("partial", [_V], _I))
 _WALK = (("free", [_V]), ("work", [_V], _L), ("books", [_V, _i64]))
 # the permutation flow shop (flowshop.c), with or without blocking, makespan or flowtime: a walk of NEH, the insertion
 # descent, kicks and folds
-_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("flow", ("new", [_I, _I, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _I, _I, _I], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("makespan", [_I, _I, _i32, _i32, _I], _I),
       ("flowtime", [_I, _I, _i32, _i32, _I], _L))
 # the linear ordering problem (lop.c on perm.c): a walk of the insertion descent, kicks and folds

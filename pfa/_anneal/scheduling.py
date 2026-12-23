@@ -9,7 +9,7 @@ from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _LOOP_SLOTS, _Move
-from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
+from .loop import (UNBOUNDED, _check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
     _report, _within)
 from .run import _Order, _Plan, _run
 from .tours import ATSP_REGION, ATSP_SCHEDULE, _atsp
@@ -1072,8 +1072,12 @@ class _FlowOrder(_Order):
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move, and for flowshop() and flowtime() the fold move
         cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if self.blocking else (FT_D, FT_TP, 0, FT_REACH) if self.sum_ else
               (FLOW_D, FLOW_TP, 0, FLOW_REACH))
-        return _lib.pfa_flow_new(self.n, self.m, self.pf, seed, *cf, self.sum_, FT_SWAP if self.sum_ else 0,
-                                 int(not (self.blocking or self.sum_)))   # the partial descent on the plain makespan form
+        counted = not (cpu_limit and num_steps == UNBOUNDED)
+        h = _lib.pfa_flow_new(self.n, self.m, self.pf, seed, *cf, self.sum_, FT_SWAP if self.sum_ else 0,
+                              int(not (self.blocking or self.sum_)), int(k > 0 and counted))
+        if not k:
+            self.opening_work = _lib.pfa_flow_work(h) if counted else None
+        return h
 
     def cost(self, order):
         return int((_lib.pfa_flow_flowtime if self.sum_ else _lib.pfa_flow_makespan)(

@@ -373,7 +373,7 @@ static void flow_profile(void *ctx, int k, int pass, Choice *c) {
 // move clearing the bits within reach positions of its ends; with part, the kick's partial sequence descended by the
 // same move. With sum, swap > 0: the exchange descent (flow_tswap)
 void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, int blocking, int reach, int sum,
-                   int swap, int part) {
+                   int swap, int part, int later) {
     Flow *F = calloc(1, sizeof(Flow));
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
@@ -420,7 +420,11 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
         }
     }
     free(tj);
+    // The first order must be complete even on a tiny budget. A later lane
+    // has to fit in the remaining work or the loop discards its opening.
+    if (later) perm_open(P);
     perm_start(P, P->rem, keep);
+    if (later) perm_shut(P);
     return F;
 }
 
