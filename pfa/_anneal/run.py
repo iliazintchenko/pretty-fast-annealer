@@ -244,7 +244,7 @@ def run(
         if int(labels) < 1:
             raise ValueError("labels must be at least 1")
         if num_steps < n:
-            raise ValueError("num_steps must be at least one step per variable")
+            raise ValueError(f"num_steps must be at least one step per variable (minimum {n} for labels)")
         from .labels import _run_labels
         return _run_labels(A, U, min(int(labels), n), num_steps, seed, cpu_limit, t0)[0].astype(np.int64)
     original = (couplings, fields) if start is not None else None
@@ -289,7 +289,8 @@ def run(
     if K < 1 or W < 1:
         raise ValueError("K and W must be positive")
     if num_steps < K * W * variables:
-        raise ValueError(f"num_steps must be at least {K * W} per variable, one doubling of the scan")
+        raise ValueError(f"num_steps must be at least {K * W} per variable, one doubling of the scan "
+                         f"(minimum {K * W * variables} for {variables} variables)")
     if tabu_lambda < 0.0:
         raise ValueError("tabu_lambda must be non-negative")
     if tabu_tenure < 0.0:
