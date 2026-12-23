@@ -446,7 +446,10 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
     75,000 grows linearly to 150,000, capped at 30% of the budget. With the full reserve and
     at least 500 slots per activity, a mean workload above the critical path triggers a second
     search from the best list. It often releases two groups at different times so that whole
-    blocks can exchange activities. The total repair allowance is then 30% up to 150,000 schedules,
+    blocks can exchange activities. When mean workload exceeds the target by over a quarter,
+    the search can shift the intervening activities together, giving one window time from the
+    other. It skips the serial replay of placements that stay within the current left and
+    right starts. The total repair allowance is then 30% up to 150,000 schedules,
     or 40% up to 200,000 for projects eligible for larger reversed populations.
     Restart sizes use the original reserve. When at least two thirds of the interior requests
     are nonzero and the handoff exceeds 1.5 times the target, wide joins get four attempts per

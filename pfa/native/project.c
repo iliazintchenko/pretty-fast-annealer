@@ -565,7 +565,7 @@ static int pj_pack(PjGA *g, const int *start, int size, int *list) {
 // overload. Even adding the largest request to a feasible profile cannot carry.
 #define PJ_OVER UINT64_C(0x8080808080808080)
 #define PJ_MOBILE 60
-typedef struct { int span, release, radius, nodes, displace, pair; } PjWindow;
+typedef struct { int span, release, radius, nodes, displace, pair, shift; } PjWindow;
 typedef struct {
     uint64_t empty, req[256], *use;
     struct { int t, a; } *trail;
@@ -641,13 +641,26 @@ static int pj_place(PjP *p, PjRepair *r, int *lo, const int *jobs, int m) {
             int a = jobs[j], l = lo[a], h = hi[a], d = p->dur[a];
             if (l == h) continue;
             open[count++] = a;   // Fixed jobs stay fixed throughout the subtree.
-            for (int t = (l + d < h ? l + d : h) - 1; t >= l; t--) {
-                p->work++;
-                if ((u[t] + r->req[a]) & PJ_OVER) { l = t + 1; break; }
-            }
-            for (int t = l + d > h ? l + d : h; t < h + d; t++) {
-                p->work++;
-                if ((u[t] + r->req[a]) & PJ_OVER) { h = t - d; break; }
+            if (r->window.shift) {
+                // Sliding a whole block can leave several consecutive conflicts.
+                // Follow each moving endpoint until it fits or the bounds meet.
+                for (int t = l; t < h && t < l + d; t++) {
+                    p->work++;
+                    if ((u[t] + r->req[a]) & PJ_OVER) l = t + 1;
+                }
+                for (int t = h + d - 1; t >= l + d && t >= h; t--) {
+                    p->work++;
+                    if ((u[t] + r->req[a]) & PJ_OVER) h = t - d;
+                }
+            } else {
+                for (int t = (l + d < h ? l + d : h) - 1; t >= l; t--) {
+                    p->work++;
+                    if ((u[t] + r->req[a]) & PJ_OVER) { l = t + 1; break; }
+                }
+                for (int t = l + d > h ? l + d : h; t < h + d; t++) {
+                    p->work++;
+                    if ((u[t] + r->req[a]) & PJ_OVER) { h = t - d; break; }
+                }
             }
             if (l != lo[a] || h != hi[a]) {
                 if (!pj_narrow(p, r, lo, a, l, h)) {
@@ -777,9 +790,21 @@ static void pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *l
     int width = pj_below(p, 1 + (w.span < n ? w.span : n) * (p->H / n)), out = pj_below(p, w.release);
     // Let two short windows exchange whole groups of activities. Keep fewer
     // mobile jobs elsewhere so that these joins can still close quickly.
-    int pair = w.pair && pj_below(p, 3), center = pair ? first + pj_below(p, end - first + 1) : 0;
+    int pair = w.pair && pj_below(p, w.shift ? 4 : 3), center = pair ? first + pj_below(p, end - first + 1) : 0;
+    // Trade time between the windows by translating the packing between them.
+    // Widen the window we move towards so fixed sections cannot overlap.
+    int delta = 0;
+    if (w.shift && pair) {
+        if (t > center) { int swap = center; center = t; t = swap; }
+        if (pj_below(p, 3)) delta = 1 + pj_below(p, 1 + p->H / n);
+        if (pj_below(p, 2)) delta = -delta;
+    }
     int second = pair ? 1 + pj_below(p, 1 + 2 * (p->H / n)) : 0;
-    int radius = 1 + pj_below(p, w.radius), mobile = pj_below(p, (w.pair ? 40 : PJ_MOBILE) + 15) - 15, top = end - cut;
+    if (delta > 0 && second < delta + cut) second = delta + cut;
+    if (width < -delta) width = -delta;
+    if (w.shift) out /= 2;
+    int limit = w.shift ? 24 : w.pair ? 40 : PJ_MOBILE;
+    int radius = 1 + pj_below(p, w.radius), mobile = pj_below(p, limit + 15) - 15, top = end - cut;
     r->m = r->added = 0; r->nodes = w.nodes + (mobile > 0 ? mobile : 0);
     for (int i = 0; i < top; i++) r->use[i] = r->empty;
     lo[0] = hi[0] = 0;
@@ -790,7 +815,8 @@ static void pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *l
         lo[a] = first; hi[a] = top - d;
         if ((!pair || s[a] + d <= center - second || s[a] - center >= second) &&
             (early || s[a] - t >= width + cut) && pj_below(p, 100) >= out) {
-            int at = early ? s[a] : right[a] - cut;
+            int middle = w.shift && pair && s[a] + d <= center - second;
+            int at = early ? s[a] : middle ? s[a] + delta : right[a] - cut;
             if (at - first > radius) lo[a] = at - radius;
             if (hi[a] - at > radius) hi[a] = at + radius;
             if (pj_below(p, 100) >= mobile || lo[a] == hi[a]) {
@@ -805,7 +831,7 @@ static void pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *l
     }
     // On a plateau the two halves can simply reassemble the old packing.
     // Push one activity past both its justified starts to force a different fit.
-    if (w.displace && !cut && r->m && pj_below(p, 4)) {
+    if (w.displace && !cut && !delta && r->m && (w.shift || pj_below(p, 4))) {
         int pivot = -1, seen = 0;
         p->work += r->m;
         for (int j = 0; j < r->m; j++) {
@@ -856,7 +882,7 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
     int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
     PjRepair r = {0};
     int *bounds = NULL, compact = n <= 256 && K <= 8 && best > 0;
-    int dense = 0, ns = 0, misses = 0, staged = pair || count >= 500L * n;
+    int dense = 0, shift = 0, ns = 0, misses = 0, staged = pair || count >= 500L * n;
     long joins = count < 75000 ? 4 * count / 5 : 60000, wide = cap;
     for (int k = 0; k < K; k++) if (p->cap[k] >= 128) compact = 0;
     g->weight = NULL;
@@ -882,8 +908,10 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         // With enough attempts, force moves when the average work per unit
         // of capacity exceeds the time bound by a quarter. Smaller projects
         // can afford more decisions because propagation scans fewer jobs.
+        int heavy = target > 0 && load > 1.25 * K * target;
+        shift = pair && heavy;
         if (count < 200L * n) r.window = (PjWindow){3, 18, 8, 96, 0};
-        else if (target > 0 && load > 1.25 * K * target)
+        else if (heavy)
             r.window = n <= 64 ? (PjWindow){6, 28, 18, 6400, 1} : (PjWindow){4, 22, 12, 304, 1};
         else r.window = n <= 64 ? (PjWindow){6, 28, 18, 1024, 0} : (PjWindow){4, 22, 11, 192, 0};
         bounds = malloc((r.window.nodes + PJ_MOBILE) * 3 * n * sizeof(int));
@@ -930,18 +958,27 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
             if (staged && !ns && (pair || (dense ? joins-- == 0 : p->count >= wide))) {
                 ns = 1;
                 pj_prices(p, &r);
-                r.window = (PjWindow){3, 18, 9, 88, 1, pair};
+                r.window = (PjWindow){3, 18, 9, shift ? 40 : 88, 1, pair, shift};
             }
-            int core = ns && !pj_below(p, pair ? 5 : 3);
+            // In a tight packing, try the smaller core only after a run of failed joins.
+            int core = ns && (shift ? misses >= 12 : !pj_below(p, pair ? 5 : 3));
             int width = !ns ? 0 : pair ? 4 + pj_below(p, 10) : 5 + pj_below(p, 14);
             if (core) pj_core(g, &r, pj_below(p, 2) ? cur : right, bounds, width);
             else pj_join(g, &r, cur, right, bounds);
             if (pj_close(g, &r, bounds, ch)) {
                 if (++p->count == cap) break;
+                if (shift) {
+                    // Moves within the current slack often replay to the same
+                    // packing. Keep the placement charge but skip that replay.
+                    int a = 1;
+                    while (a < n - 1 && bounds[a] >= cur[a] && bounds[a] <= right[a]) a++;
+                    p->work += a;
+                    if (a == n - 1) { misses = 0; continue; }
+                }
             } else {
                 if (!staged) { p->count++; continue; }
                 if (!ns) { wide--; continue; }
-                if (++misses < 18) continue;
+                if (++misses < (shift ? 30 : 18)) continue;
                 // Guarantee progress even if every attempted block is infeasible.
                 pj_start_order(g, cur, ch);
                 pj_shift(p, ch, g->pos);
