@@ -514,24 +514,21 @@ long pfa_setcover_wswap(int m, int n, long nnz, const int *ri, const int *cj, co
 }
 
 // Union-find over the columns of each row. Return the part ids of the n columns followed by those of the m rows.
-static int scs_root(int *up, int j) { while (up[j] != j) j = up[j] = up[up[j]]; return j; }
-static int *scs_parts(int m, int n, long nnz, const int *ri, const int *cj) {
+static int *scs_parts(int m, int n, long nnz, const int *ri, const int *cj, int *count) {
     int *up = malloc(((size_t)n + m + 1) * sizeof(int)), *first = up + n;
-    for (int j = 0; j < n; j++) up[j] = j;
+    order_init(up, n, NULL);
     for (int i = 0; i < m; i++) first[i] = -1;
     for (long e = 0; e < nnz; e++) {
-        int k = scs_root(up, cj[e]);
-        if (first[ri[e]] < 0) { first[ri[e]] = k; continue; }
-        int r = scs_root(up, first[ri[e]]);
-        if (r != k) up[k] = r;
+        int i = ri[e];
+        if (first[i] < 0) first[i] = cj[e]; else uf_pin(up, first[i], cj[e], 0);
     }
-    for (int j = 0; j < n; j++) up[j] = scs_root(up, j);
+    *count = uf_number(up, n);
     for (int i = 0; i < m; i++) if (first[i] >= 0) first[i] = up[first[i]];
     return up;
 }
 long pfa_setcover_largest_part(int m, int n, long nnz, const int *ri, const int *cj) {
-    int *part = scs_parts(m, n, nnz, ri, cj);
-    long *size = calloc(n ? n : 1, sizeof(long)), most = 0;
+    int count, *part = scs_parts(m, n, nnz, ri, cj, &count);
+    long *size = calloc(count, sizeof(long)), most = 0;
     for (int j = 0; j < n; j++) { long t = ++size[part[j]]; if (t > most) most = t; }
     free(part); free(size);
     return most;
@@ -573,11 +570,11 @@ static void scs_prefix(void *state, int token) {
 }
 // Exact small components (Root). Only a completed search replaces 0 (open) by 1 (in) or 2 (out).
 long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *cj, int k, long nodes, long total, int *out) {
-    int *part = scs_parts(m, n, nnz, ri, cj), *row = part + n;
-    long *cs = calloc((size_t)n + 1, sizeof(long)), *rs = calloc((size_t)n + 1, sizeof(long));   // per root: columns, rows (offsets)
+    int count, *part = scs_parts(m, n, nnz, ri, cj, &count), *row = part + n;
+    long *cs = calloc((size_t)count + 1, sizeof(long)), *rs = calloc((size_t)count + 1, sizeof(long));
     for (int j = 0; j < n; j++) { out[j] = 0; cs[part[j]]++; }
     for (int i = 0; i < m; i++) if (row[i] >= 0) rs[row[i]]++;
-    for (int j = 0; j < n; j++) { cs[j + 1] += cs[j]; rs[j + 1] += rs[j]; }
+    for (int j = 0; j < count; j++) { cs[j + 1] += cs[j]; rs[j + 1] += rs[j]; }
     int *pc = malloc(((size_t)n + m + 1) * sizeof(int)), *pr = pc + n, *loc = part;
     for (int j = n; j-- > 0;) pc[--cs[part[j]]] = j;
     for (int i = m; i-- > 0;) if (row[i] >= 0) pr[--rs[row[i]]] = i;
@@ -586,7 +583,7 @@ long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *
     for (int i = 0; i < m; i++) roff[i + 1] += roff[i];   // entries ascending by row: row i is [roff[i], roff[i + 1])
     uint64_t *mk = malloc((2 * (size_t)m + 1) * sizeof(uint64_t));
     long closed = 0, spent = 0;
-    for (int r = 0; r < n && spent <= total; r++) {
+    for (int r = 0; r < count && spent <= total; r++) {
         long nc = cs[r + 1] - cs[r], nr = rs[r + 1] - rs[r];
         if (nc == 0 || nc > k || nc > 64) continue;
         if (scs_late()) break;

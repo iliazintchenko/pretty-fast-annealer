@@ -94,29 +94,11 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     if (scs_open(S, m, n, nnz, ri, cj, seed, 0)) abort();   // every closed neighbourhood is nonempty
     S->cpu_end = cpu_end;
     D->best = calloc(n, sizeof(int));
-    int *up = malloc(n * sizeof(int)), *pid = malloc(n * sizeof(int));   // the parts by union-find over each row's columns
-    for (int j = 0; j < n; j++) up[j] = j;
-    for (int i = 0; i < m; i++) {
-        int r0 = S->rcol[S->roff[i]];
-        while (up[r0] != r0) r0 = up[r0] = up[up[r0]];
-        for (long q = S->roff[i] + 1; q < S->roff[i + 1]; q++) {
-            int k = S->rcol[q];
-            while (up[k] != k) k = up[k] = up[up[k]];
-            if (k != r0) up[k] = r0;
-        }
-    }
-    D->np = 0;
-    for (int j = 0; j < n; j++) { int k = j; while (up[k] != k) k = up[k]; pid[j] = k == j ? D->np++ : -1; }
-    S->cpart = malloc(n * sizeof(int)); S->rpart = malloc((m ? m : 1) * sizeof(int));
-    for (int j = 0; j < n; j++) { int k = j; while (up[k] != k) k = up[k]; S->cpart[j] = pid[k]; }
-    for (int i = 0; i < m; i++) S->rpart[i] = S->cpart[S->rcol[S->roff[i]]];
-    free(up); free(pid);
+    S->cpart = scs_parts(m, n, nnz, ri, cj, &D->np); S->rpart = S->cpart + n;
     D->poff = calloc(D->np + 1, sizeof(long)); D->pcol = malloc(n * sizeof(int));
-    for (int j = 0; j < n; j++) D->poff[S->cpart[j] + 1]++;
+    for (int j = 0; j < n; j++) D->poff[S->cpart[j]]++;
     for (int c = 0; c < D->np; c++) D->poff[c + 1] += D->poff[c];
-    long *at = malloc((D->np + 1) * sizeof(long)); memcpy(at, D->poff, (D->np + 1) * sizeof(long));
-    for (int j = 0; j < n; j++) D->pcol[at[S->cpart[j]]++] = j;
-    free(at);
+    for (int j = n; j-- > 0;) D->pcol[--D->poff[S->cpart[j]]] = j;
     S->punc = calloc(D->np, sizeof(long)); S->pcnt = calloc(D->np, sizeof(long));
     S->anc = calloc(n ? n : 1, 1);
     S->dnext = malloc(n * sizeof(int)); S->dhead = malloc((D->np ? D->np : 1) * sizeof(int));   // every column on its part's lists
@@ -189,6 +171,6 @@ void pfa_dom_books(void *h, int64_t *out) {   // steps, bumps, drops, fallback s
 void pfa_dom_free(void *h) {
     Dom *D = h; Scs *S = &D->S;
     scs_close(S);
-    free(S->rpart); free(S->cpart); free(S->punc); free(S->pcnt); free(S->dnext); free(S->dhead); free(S->anc); free(S->rnext); free(S->rhead);
+    free(S->cpart); free(S->punc); free(S->pcnt); free(S->dnext); free(S->dhead); free(S->anc); free(S->rnext); free(S->rhead);
     free(D->best); free(D->pbest); free(D->poff); free(D->pcol); free(D);
 }

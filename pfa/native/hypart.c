@@ -2356,14 +2356,11 @@ void pfa_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool,
 // numbered in the order of their least vertex; returns their count
 int pfa_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, int64_t *lab) {
     int *p = malloc(sizeof(int) * (n + 1));
-    for (int v = 0; v < n; v++) p[v] = v;
+    order_init(p, n, NULL);
     for (int e = 0; e < m; e++)
-        for (int64_t i = eptr[e] + 1; i < eptr[e + 1]; i++) {
-            int a = uf_find(p, (int)pins[eptr[e]]), b = uf_find(p, (int)pins[i]);
-            if (a != b) p[a > b ? a : b] = a < b ? a : b;
-        }
-    int nc = 0;
-    for (int v = 0; v < n; v++) { int r = uf_find(p, v); lab[v] = r == v ? nc++ : lab[r]; }
+        for (int64_t i = eptr[e] + 1; i < eptr[e + 1]; i++) uf_pin(p, (int)pins[eptr[e]], (int)pins[i], 1);
+    int nc = uf_number(p, n);
+    for (int v = 0; v < n; v++) lab[v] = p[v];
     free(p);
     return nc;
 }

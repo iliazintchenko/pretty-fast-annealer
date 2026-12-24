@@ -97,6 +97,22 @@ static void order_init(int *a, int n, uint64_t *rng) {
     if (rng) rng_shuffle(rng, a, n);
 }
 
+// Join a pin to its row, keeping the first pin's root or the least root.
+static inline void uf_pin(int *p, int row, int v, int least) {
+    int a = uf_find(p, row), b = uf_find(p, v);
+    if (least && b < a) p[a] = b; else p[b] = a;
+}
+
+// Flatten first. Negative labels at roots distinguish them from links until all columns have labels.
+static int uf_number(int *p, int n) {
+    int count = 0;
+    for (int j = 0; j < n; j++) p[j] = uf_find(p, j);
+    for (int j = 0; j < n; j++) if (p[j] == j) p[j] = ~(count++);
+    for (int j = 0; j < n; j++) if (p[j] >= 0) p[j] = p[p[j]];
+    for (int j = 0; j < n; j++) p[j] = ~p[j];
+    return count;
+}
+
 // Rank by a long key or by one or two int keys, largest first unless ascending.
 typedef struct { const long *key; const int *first, *second; int ascending; } OrderKeys;
 static inline int order_before(OrderKeys k, int x, int y) {
