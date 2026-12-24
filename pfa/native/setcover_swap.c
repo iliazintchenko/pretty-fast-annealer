@@ -13,7 +13,7 @@
 // When no pair exists, a two-stage step is taken instead (the heap's best leaves, a column chosen by configuration checking
 // enters; counted in stats[4], ccfall). The joint step has no configuration checking.
 // Work is counted in common.c's units, so a run is a function of the seed, the start and the budget. The fallback step's reads in
-// scs_best_remove and its two stamps are not counted.
+// hp_best and its two stamps are not counted.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,46 +56,16 @@ typedef struct {
     double cpu_end;             // the greedy's process-CPU deadline (0: none)
 } Scs;
 
-static inline int scs_better(const Scs *S, int a, int b) {   // a before b in the heap's order
-    if (S->sc[a] != S->sc[b]) return S->sc[a] > S->sc[b];
-    if (S->walk.stamp[a] != S->walk.stamp[b]) return S->walk.stamp[a] < S->walk.stamp[b];
-    return a < b;
+static inline CoverHeap scs_heap(Scs *S) {
+    return (CoverHeap){S->heap, S->hpos, &S->nc, NULL, S->sc, S->walk.stamp, &S->work, &S->limit};
 }
-static void scs_up(Scs *S, int p) {
-    int j = S->heap[p];
-    while (p > 0) {
-        int q = (p - 1) / 2, k = S->heap[q];
-        WORK_ADD(S, 3 * MEM_LINE);
-        if (!scs_better(S, j, k)) break;
-        S->heap[p] = k; S->hpos[k] = p; p = q;
-    }
-    S->heap[p] = j; S->hpos[j] = p;
-}
-static void scs_down(Scs *S, int p) {
-    int j = S->heap[p];
-    for (;;) {
-        int c = 2 * p + 1;
-        if (c >= S->nc) break;
-        WORK_ADD(S, 4 * MEM_LINE);
-        if (c + 1 < S->nc && scs_better(S, S->heap[c + 1], S->heap[c])) c++;
-        if (!scs_better(S, S->heap[c], j)) break;
-        S->heap[p] = S->heap[c]; S->hpos[S->heap[p]] = p; p = c;
-    }
-    S->heap[p] = j; S->hpos[j] = p;
-}
-static inline void scs_dirty(Scs *S, int j, int was) {   // j changed from was: onto its part's list, once
+static inline int scs_better(Scs *S, int a, int b) { return hp_above(scs_heap(S), a, b); }
+// Track part membership and changed columns alongside the removal heap.
+static inline void scs_member(Scs *S, int j, int was) {
+    if (S->pcnt) S->pcnt[S->cpart[j]] += was ? -1 : 1;
     if (S->dnext && S->dnext[j] == -2) { int c = S->cpart[j]; S->dnext[j] = S->dhead[c]; S->dhead[c] = j; S->anc[j] = (char)was; WORK_ADD(S, 2 * MEM_LINE); }
     if (S->rnext && S->rnext[j] == -2) { int c = S->cpart[j]; S->rnext[j] = S->rhead[c]; S->rhead[c] = j; WORK_ADD(S, 2 * MEM_LINE); }
-}
-static void scs_insert(Scs *S, int j) { if (S->pcnt) S->pcnt[S->cpart[j]]++; scs_dirty(S, j, 0); S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; WORK_ADD(S, 2 * MEM_LINE); scs_up(S, S->nc - 1); }
-static void scs_delete(Scs *S, int j) {
-    int p = S->hpos[j], last = S->heap[--S->nc];
-    if (S->pcnt) S->pcnt[S->cpart[j]]--;
-    scs_dirty(S, j, 1);
-    S->hpos[j] = -1; WORK_ADD(S, 3 * MEM_LINE);
-    if (p == S->nc) return;
-    S->heap[p] = last; S->hpos[last] = p;
-    scs_up(S, p); scs_down(S, S->hpos[last]);
+    if (was) hp_del(scs_heap(S), j); else hp_insert(scs_heap(S), j);
 }
 // A lower score or a later stamp can only sink a column. A higher score can only lift it.
 // Charge the single failed comparison in the other direction when the neighbour exists.
@@ -103,18 +73,19 @@ static void scs_update(Scs *S, int j) {
     int p = S->hpos[j];
     WORK_ADD(S, MEM_LINE);
     if (p) WORK_ADD(S, 3 * MEM_LINE);
-    scs_down(S, p);
+    hp_down(scs_heap(S), p);
 }
 static void scs_raise(Scs *S, int j) {
     WORK_ADD(S, MEM_LINE);
-    scs_up(S, S->hpos[j]);
+    hp_up(scs_heap(S), S->hpos[j]);
     if (S->hpos[j] < S->nc / 2) WORK_ADD(S, 4 * MEM_LINE);
 }
 static void scs_build(Scs *S) {
     S->nc = 0;
     WORK_ADD(S, (uint64_t)S->n * (2 * MEM_SEQ));
-    for (int j = 0; j < S->n; j++) { S->hpos[j] = -1; if (S->inc[j]) { S->heap[S->nc] = j; S->hpos[j] = S->nc; S->nc++; } }
-    for (int p = S->nc / 2 - 1; p >= 0; p--) scs_down(S, p);
+    CoverHeap h = scs_heap(S);
+    for (int j = 0; j < S->n; j++) { S->hpos[j] = -1; if (S->inc[j]) hp_put(h, S->nc++, j); }
+    hp_build(h);
 }
 
 static inline void scs_uncover(Scs *S, int i) { if (S->punc) S->punc[S->rpart[i]]++; S->upos[i] = S->nu; S->ulist[S->nu++] = i; WORK_ADD(S, 2 * MEM_LINE); }
@@ -139,7 +110,7 @@ static int scs_conf(Scs *S, int k) {
 // Both ends of the exchange depend on the number of coverers other than j.
 // With none, the whole row changes gain. With one, only its loss changes.
 static inline void scs_change(Scs *S, int j, int remove) {
-    if (remove) scs_delete(S, j);
+    if (remove) scs_member(S, j, 1);
     S->inc[j] = !remove; S->sc[j] = -S->sc[j]; S->ev++;
     if (remove) S->crem[j] = S->ev;
     WORK_ADD(S, (4 + remove) * MEM_LINE);
@@ -160,7 +131,7 @@ static inline void scs_change(Scs *S, int j, int remove) {
         }
         if (!remove) { S->cnt[i]++; S->csum[i] += j; S->rtouch[i] = S->ev; }
     }
-    if (!remove) scs_insert(S, j);
+    if (!remove) scs_member(S, j, 0);
 }
 static void scs_add(Scs *S, int j) { scs_change(S, j, 0); }
 static void scs_remove(Scs *S, int j) { scs_change(S, j, 1); }
@@ -192,45 +163,18 @@ static void scs_bump(Scs *S, int i) {   // i is uncovered
 // The greedy completion over every column (lazy heap: a score only falls while it runs). Past cpu_end (read every 1024 pops) each
 // uncovered row takes its first column instead.
 static void scs_greedy(Scs *S) {
-    uint64_t *h = (uint64_t *)S->ramt;   // the relief array is idle until the first joint step
-    WORK_ADD(S, (uint64_t)S->n * (MEM_SEQ8 + MEM_LINE));
-    long hn = 0;
-    for (int j = 0; j < S->n; j++) {
-        uint64_t k = (uint64_t)(uint32_t)S->sc[j] << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)j);
-        long i = hn++;
-        while (i > 0 && h[(i - 1) / 2] < k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
-        h[i] = k;
-    }
+    uint64_t *keys = (uint64_t *)S->ramt;   // idle until the first joint step
+    CoverHeap h = scs_heap(S);
+    long hn = S->n;
+    greedy_build(h, keys, S->n);
     for (long pops = 0; S->nu > 0 && hn > 0; pops++) {
         if (S->cpu_end > 0 && (pops & 1023) == 0 && cpu_now() >= S->cpu_end) {
             while (S->nu > 0) scs_add(S, S->rcol[S->roff[S->ulist[0]]]);
             break;
         }
-        uint64_t top = h[0], k = h[--hn];
-        long i = 0;
-        for (;;) { long c = 2 * i + 1; if (c >= hn) break; if (c + 1 < hn && h[c + 1] > h[c]) c++; if (h[c] <= k) break; h[i] = h[c]; i = c; WORK_ADD(S, MEM_LINE); }
-        if (hn > 0) h[i] = k;
-        WORK_ADD(S, 3 * MEM_LINE);
-        int j = (int)(0xFFFFFFFFu - (uint32_t)top);
-        int64_t s = (int64_t)(top >> 32);
-        if (S->inc[j]) continue;
-        if (s != S->sc[j]) {
-            uint64_t kk = (uint64_t)(uint32_t)S->sc[j] << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)j);
-            long ii = hn++;
-            while (ii > 0 && h[(ii - 1) / 2] < kk) { h[ii] = h[(ii - 1) / 2]; ii = (ii - 1) / 2; WORK_ADD(S, MEM_LINE); }
-            h[ii] = kk;
-            continue;
-        }
-        scs_add(S, j);
+        int j = greedy_pop(h, keys, &hn, S->inc);
+        if (j >= 0) scs_add(S, j);
     }
-}
-
-static int scs_best_remove(const Scs *S) {
-    int top = S->heap[0];
-    if (top != S->walk.a || S->nc == 1) return top;
-    int b = S->heap[1];
-    if (S->nc > 2 && scs_better(S, S->heap[2], b)) b = S->heap[2];
-    return b;
 }
 
 static int scs_choose(Scs *S, int i) {   // the column to add for the uncovered row i (the fallback step)
@@ -333,7 +277,7 @@ static int scs_swap(Scs *S, long end) {
         scs_pairs(S, a, nr, &m);
     }
     int ba = m.a, bb = m.b;
-    if (ba < 0) { S->ccfall++; bb = scs_best_remove(S); }
+    if (ba < 0) { S->ccfall++; bb = hp_best(scs_heap(S), S->walk.a); }
     else {
         if (end >= 0 && !cap_fits(S->work, scs_change_most(S, ba, 0), end)) return 0;
         scs_add(S, ba);

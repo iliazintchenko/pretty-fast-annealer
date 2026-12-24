@@ -28,7 +28,7 @@ typedef struct {
     uint64_t *w;                 // edge weights (bounded: the mean is kept under V/2 by the forgetting, so a score is an int)
     int *ds;                     // scores (bounded by a vertex's weighted degree)
     int *conf;                   // configuration changed since the vertex left C
-    long *ts;                    // step of the vertex's last move
+    int64_t *ts;                 // step of the vertex's last move
     int *ulist, *upos, nu;       // uncovered edges, a list with positions
     int *clist, *cpos, nc;       // C, a list with positions
     int *dsc; long *tsc;         // scores and time stamps of C by position: all the removal scan reads
@@ -45,42 +45,84 @@ typedef struct {
 
 static inline void cov_uncover(Cov *S, int e) { S->upos[e] = S->nu; S->ulist[S->nu++] = e; }
 static inline void cov_cover(Cov *S, int e) { int p = S->upos[e], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[e] = -1; }
-// The heap's order and moves; each level a sift passes is counted as three lines (hp, hpos, the compared key).
-static inline int hp_above(const Cov *S, int a, int b) {
-    return S->ds[a] > S->ds[b] || (S->ds[a] == S->ds[b] && (S->ts[a] < S->ts[b] || (S->ts[a] == S->ts[b] && a < b)));
+
+// Indexed removal heap. With a work limit each comparison is charged before the sift
+// can proceed. A walk counting only traffic charges upward moves and all child probes.
+typedef struct {
+    int *heap, *pos, *size;
+    const int *score;
+    const int64_t *wide, *stamp;
+    uint64_t *work;
+    WorkLimit *limit;
+} CoverHeap;
+
+static inline CoverHeap cov_heap(Cov *S) {
+    return (CoverHeap){S->hp, S->hpos, &S->nh, S->ds, NULL, S->ts, &S->touch, NULL};
 }
-static void hp_up(Cov *S, int i) {
-    int v = S->hp[i];
-    while (i > 0 && hp_above(S, v, S->hp[(i - 1) / 2])) { int p = (i - 1) / 2; S->hp[i] = S->hp[p]; S->hpos[S->hp[i]] = i; i = p; S->touch += 3 * MEM_LINE; }
-    S->hp[i] = v; S->hpos[v] = i;
+static inline void hp_charge(CoverHeap h, uint64_t cost) {
+    if (h.limit) work_check(h.limit, *h.work, cost);
+    *h.work += cost;
 }
-static void hp_down(Cov *S, int i) {
-    int v = S->hp[i];
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= S->nh) break;
-        if (c + 1 < S->nh && hp_above(S, S->hp[c + 1], S->hp[c])) c++;
-        S->touch += 4 * MEM_LINE;
-        if (!hp_above(S, S->hp[c], v)) break;
-        S->hp[i] = S->hp[c]; S->hpos[S->hp[i]] = i; i = c;
+static inline int64_t hp_score(CoverHeap h, int v) { return h.wide ? h.wide[v] : h.score[v]; }
+static inline int hp_above(CoverHeap h, int a, int b) {
+    int64_t x = hp_score(h, a), y = hp_score(h, b);
+    if (x != y) return x > y;
+    return h.stamp[a] != h.stamp[b] ? h.stamp[a] < h.stamp[b] : a < b;
+}
+static inline void hp_put(CoverHeap h, int i, int v) { h.heap[i] = v; h.pos[v] = i; }
+static inline void hp_up(CoverHeap h, int i) {
+    int v = h.heap[i];
+    while (i > 0) {
+        int p = (i - 1) / 2, u = h.heap[p];
+        int lift = hp_above(h, v, u);
+        if (lift || h.limit) hp_charge(h, 3 * MEM_LINE);
+        if (!lift) break;
+        hp_put(h, i, u); i = p;
     }
-    S->hp[i] = v; S->hpos[v] = i;
+    hp_put(h, i, v);
 }
-static inline void hp_fix(Cov *S, int v) { int i = S->hpos[v]; hp_up(S, i); if (S->hpos[v] == i) hp_down(S, i); }
-static void hp_del(Cov *S, int v) {
-    int i = S->hpos[v], u = S->hp[--S->nh];
-    S->hpos[v] = -1;
-    if (u != v) { S->hp[i] = u; S->hpos[u] = i; hp_fix(S, u); }
+static inline void hp_down(CoverHeap h, int i) {
+    int v = h.heap[i], n = *h.size;
+    while (i < n / 2) {
+        int c = 2 * i + 1;
+        hp_charge(h, 4 * MEM_LINE);
+        if (c + 1 < n && hp_above(h, h.heap[c + 1], h.heap[c])) c++;
+        if (!hp_above(h, h.heap[c], v)) break;
+        hp_put(h, i, h.heap[c]); i = c;
+    }
+    hp_put(h, i, v);
 }
-static void hp_build(Cov *S) {   // C's members in heap order
+static inline void hp_insert(CoverHeap h, int v) {
+    int i = (*h.size)++;
+    hp_put(h, i, v);
+    if (h.limit) hp_charge(h, 2 * MEM_LINE);
+    hp_up(h, i);
+}
+static inline void hp_del(CoverHeap h, int v) {
+    int i = h.pos[v], u = h.heap[--*h.size];
+    h.pos[v] = -1;
+    if (h.limit) hp_charge(h, 3 * MEM_LINE);
+    if (u == v) return;
+    hp_put(h, i, u); hp_up(h, i);
+    if (h.limit || h.pos[u] == i) hp_down(h, h.pos[u]);
+}
+static inline void hp_build(CoverHeap h) {
+    for (int i = *h.size / 2 - 1; i >= 0; i--) hp_down(h, i);
+}
+static inline int hp_best(CoverHeap h, int except) {
+    if (h.heap[0] != except || *h.size == 1) return h.heap[0];
+    return *h.size > 2 && hp_above(h, h.heap[2], h.heap[1]) ? h.heap[2] : h.heap[1];
+}
+static void cov_build(Cov *S) {
     S->nh = S->nc;
-    for (int i = 0; i < S->nc; i++) { S->hp[i] = S->clist[i]; S->hpos[S->hp[i]] = i; }
-    for (int i = S->nh / 2 - 1; i >= 0; i--) hp_down(S, i);
+    CoverHeap h = cov_heap(S);
+    for (int i = 0; i < S->nc; i++) hp_put(h, i, S->clist[i]);
+    hp_build(h);
 }
 
 static inline void cov_cadd(Cov *S, int v) {
     S->cpos[v] = S->nc; S->dsc[S->nc] = S->ds[v]; S->tsc[S->nc] = S->ts[v]; S->clist[S->nc++] = v;
-    if (S->hp) { S->hp[S->nh] = v; S->hpos[v] = S->nh++; hp_up(S, S->nh - 1); }
+    if (S->hp) hp_insert(cov_heap(S), v);
 }
 static inline void cov_cdel(Cov *S, int v) {
     int p = S->cpos[v], u = S->clist[--S->nc];
@@ -98,14 +140,14 @@ static void cov_add(Cov *S, int v) {
     for (int i = i0; i < i1; i++) {
         int n = nbr[i], p = cpos[n], w = wa[i];
         if (p < 0) { ds[n] -= w; conf[n] = 1; cov_cover(S, S->ned[i]); out++; }
-        else { dsc[p] += w; if (!lean) { ds[n] += w; if (S->hp) hp_up(S, S->hpos[n]); } }
+        else { dsc[p] += w; if (!lean) { ds[n] += w; if (S->hp) hp_up(cov_heap(S), S->hpos[n]); } }
     }
     S->touch += 8 * MEM_LINE + (uint64_t)(i1 - i0) * (2 * MEM_SEQ + 5 * MEM_LINE) + out * 4 * MEM_LINE;   // inc, ds, off twice; cpos, dsc, tsc, clist
     cov_cadd(S, v);
 }
 
 static void cov_remove(Cov *S, int v) {
-    if (S->hp) hp_del(S, v);
+    if (S->hp) hp_del(cov_heap(S), v);
     S->inc[v] = 0; S->ds[v] = -(S->lean ? S->dsc[S->cpos[v]] : S->ds[v]); S->conf[v] = 0;
     int *ds = S->ds, *dsc = S->dsc, *conf = S->conf, lean = S->lean;
     const int *nbr = S->nbr, *wa = S->wa, *cpos = S->cpos;
@@ -114,7 +156,7 @@ static void cov_remove(Cov *S, int v) {
     for (int i = i0; i < i1; i++) {
         int n = nbr[i], p = cpos[n], w = wa[i];
         if (p < 0) { ds[n] += w; conf[n] = 1; cov_uncover(S, S->ned[i]); out++; }
-        else { dsc[p] -= w; if (!lean) { ds[n] -= w; if (S->hp) hp_down(S, S->hpos[n]); } }
+        else { dsc[p] -= w; if (!lean) { ds[n] -= w; if (S->hp) hp_down(cov_heap(S), S->hpos[n]); } }
     }
     S->touch += 13 * MEM_LINE + (uint64_t)(i1 - i0) * (2 * MEM_SEQ + 5 * MEM_LINE) + out * MEM_LINE;   // inc, ds, conf, off twice; cpos twice, clist twice, dsc twice, tsc twice
     cov_cdel(S, v);
@@ -148,7 +190,7 @@ static void cov_resum(Cov *S) {
         else if (c == 1) S->ds[S->inc[a] ? a : b] -= (int)S->w[e];
     }
     for (int i = 0; i < S->nc; i++) S->dsc[i] = S->ds[S->clist[i]];
-    if (S->hp) hp_build(S);
+    if (S->hp) cov_build(S);
 }
 
 static void cov_risen(void *ctx, uint32_t e, uint64_t d) {   // both ends outside C: no score of C to mirror
@@ -167,7 +209,7 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
     S->wa = malloc(2L * E * sizeof(int)); S->slot = malloc(2L * E * sizeof(int));
     csr_new(V, E, eu, ev, &S->off, &S->nbr, (CsrData){.id = S->ned, .slot = S->slot});
     cov_mirror(S);
-    S->ds = malloc(V * sizeof(int)); S->conf = malloc(V * sizeof(int)); S->ts = calloc(V, sizeof(long));
+    S->ds = malloc(V * sizeof(int)); S->conf = malloc(V * sizeof(int)); S->ts = calloc(V, sizeof(*S->ts));
     S->ulist = malloc(E * sizeof(int)); S->upos = malloc(E * sizeof(int));
     S->clist = malloc(V * sizeof(int)); S->cpos = malloc(V * sizeof(int));
     S->dsc = malloc(V * sizeof(int)); S->tsc = malloc(V * sizeof(long)); S->bmax = malloc((V / 32 + 1) * sizeof(int));
@@ -191,19 +233,14 @@ static void cov_heap_on(Cov *S) {
     if (64 * (deg + 1) * lg >= 2 * (uint64_t)S->V) return;
     S->hp = malloc(S->V * sizeof(int)); S->hpos = malloc(S->V * sizeof(int));
     for (int v = 0; v < S->V; v++) S->hpos[v] = -1;
-    hp_build(S);
+    cov_build(S);
 }
 
 // The vertex of C with the greatest score, the one just added excepted, ties to the oldest (the first in C's order
 // among equals). One pass over C's contiguous scores keeps each block of 32's maximum; the stamps are read only in the
 // blocks at the greatest. With the heap, its top, or with the tabu on top the better of its children.
 static int cov_best_remove(Cov *S) {
-    if (S->hp) {
-        int t = S->hp[0];
-        if (t != S->tabu || S->nh == 1) return t;
-        if (S->nh == 2) return S->hp[1];
-        return hp_above(S, S->hp[1], S->hp[2]) ? S->hp[1] : S->hp[2];
-    }
+    if (S->hp) return hp_best(cov_heap(S), S->tabu);
     int nc = S->nc, tp = S->tabu >= 0 ? S->cpos[S->tabu] : -1;
     int saved = 0, m = -(1 << 30);
     const int *d = S->dsc;
@@ -231,45 +268,53 @@ static int cov_argmax_c(Cov *S) {
     return S->clist[b];
 }
 
-// The greedy's heap: a max-heap of keys (score, then the lower index first), one 64-bit word each.
-static inline uint64_t cov_hkey(int s, int v) { return (uint64_t)(uint32_t)s << 32 | (uint32_t)(0xFFFFFFFFu - (uint32_t)v); }
-static void cov_hpush(uint64_t *h, long *n, uint64_t k) {
-    long i = (*n)++;
-    while (i > 0 && h[(i - 1) / 2] < k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
-    h[i] = k;
-}
-static uint64_t cov_hpop(uint64_t *h, long *n) {
-    uint64_t top = h[0], k = h[--*n];
-    long i = 0, m = *n;
-    for (;;) {
-        long c = 2 * i + 1;
-        if (c >= m) break;
-        if (c + 1 < m && h[c + 1] > h[c]) c++;
-        if (h[c] <= k) break;
-        h[i] = h[c]; i = c;
+// During greedy completion scores only fall. Reinsert stale maxima until a current
+// key wins. The low word breaks ties by smallest index. Initial sifts are prepaid.
+static inline void greedy_push(CoverHeap h, uint64_t *keys, long i, int v, int initial) {
+    uint64_t k = (uint64_t)hp_score(h, v) << 32 | ~(uint32_t)v;
+    while (i > 0 && keys[(i - 1) / 2] < k) {
+        keys[i] = keys[(i - 1) / 2]; i = (i - 1) / 2;
+        if (!initial && h.limit) hp_charge(h, MEM_LINE);
     }
-    if (m > 0) h[i] = k;
-    return top;
+    keys[i] = k;
+}
+static inline void greedy_build(CoverHeap h, uint64_t *keys, int n) {
+    if (h.limit) hp_charge(h, (uint64_t)n * (MEM_SEQ8 + MEM_LINE));
+    for (int v = 0; v < n; v++) greedy_push(h, keys, v, v, 1);
+}
+// One pop per call so the caller can poll its clock even on stale keys.
+static inline int greedy_pop(CoverHeap h, uint64_t *keys, long *size, const int *inc) {
+    uint64_t top = keys[0], k = keys[--*size];
+    long i = 0, n = *size;
+    while (i < n / 2) {
+        long c = 2 * i + 1;
+        if (c + 1 < n && keys[c + 1] > keys[c]) c++;
+        if (keys[c] <= k) break;
+        keys[i] = keys[c]; i = c;
+        if (h.limit) hp_charge(h, MEM_LINE);
+    }
+    if (n) keys[i] = k;
+    if (h.limit) hp_charge(h, 3 * MEM_LINE);
+    int v = (int)~(uint32_t)top;
+    if (inc[v]) return -1;
+    int64_t score = h.wide ? (int64_t)(top >> 32) : (int)(top >> 32);
+    if (score == hp_score(h, v)) return v;
+    greedy_push(h, keys, (*size)++, v, 0);
+    return -1;
 }
 
-// The greedy on S from the empty set: the vertex of greatest score (the weighted uncovered edges it covers) added until
-// every edge is covered, ties to the lowest index, by S's own weights. The pick comes off a max-heap of (score, lowest
-// index) with stale entries left in place: a vertex's score only falls while the greedy runs, so an entry on top whose
-// key is its vertex's score is the pick a full scan would make, and an entry above its score goes back at the score.
-// At most V entries; O((V + E) log V). Returns the heap's pushes and pops.
 static long cov_heap_greedy(Cov *S) {
-    uint64_t *h = malloc(((size_t)S->V + 1) * sizeof(uint64_t));
-    long n = 0, ops = S->V;
-    for (int v = 0; v < S->V; v++) cov_hpush(h, &n, cov_hkey(S->ds[v], v));
+    uint64_t *keys = malloc(((size_t)S->V + 1) * sizeof(uint64_t));
+    long n = S->V, ops = n;
+    CoverHeap h = cov_heap(S);
+    greedy_build(h, keys, S->V);
     while (S->nu > 0) {
-        uint64_t k = cov_hpop(h, &n);
-        int v = (int)(0xFFFFFFFFu - (uint32_t)k), s = (int)(k >> 32);
-        ops++;
-        if (S->inc[v]) continue;
-        if (s != S->ds[v]) { cov_hpush(h, &n, cov_hkey(S->ds[v], v)); ops++; continue; }
-        cov_add(S, v);
+        long before = n;
+        int v = greedy_pop(h, keys, &n, S->inc);
+        ops += 1 + (n == before);   // one pop and possibly a push
+        if (v >= 0) cov_add(S, v);
     }
-    free(h);
+    free(keys);
     return ops;
 }
 
@@ -343,11 +388,9 @@ CovRun *pfa_cover_open(int V, int E, const int *eu, const int *ev, int *inc, uin
     // from the empty set (nothing to remove), the greedy cover by the run's own weights first; counted: the adds, and
     // per heap push or pop a line per heap level plus two (inc, ds)
     if (R->S.nc == 0 && R->S.nu > 0) {
-        uint64_t lv = 1;
-        while ((1ULL << lv) <= (uint64_t)V) lv++;
         R->S.touch = 0;
         long ops = cov_heap_greedy(&R->S);
-        R->work += R->S.touch + (uint64_t)ops * (lv + 2) * MEM_LINE;
+        R->work += R->S.touch + (uint64_t)ops * (R->lg + 2) * MEM_LINE;
     }
     memcpy(best_out, inc, V * sizeof(int));
     return R;
@@ -389,7 +432,7 @@ long pfa_cover_slice(CovRun *R, long max_steps, uint64_t work, double *stats) {
         R->work += 9 * MEM_LINE + 4 * MEM_LINE + (uint64_t)S->nu * (MEM_SEQ + 5 * MEM_LINE);   // the edge drawn: ulist, ends, conf, ds, ts; the stamps; the rise: w, the ends, their ds
         S->touch = 0; cov_add(S, av); R->work += S->touch;
         S->ts[av] = S->ts[rv] = S->step; S->tsc[S->cpos[av]] = S->step;
-        if (S->hp) { S->touch = 0; hp_down(S, S->hpos[av]); R->work += S->touch; }   // the newest sinks
+        if (S->hp) { S->touch = 0; hp_down(cov_heap(S), S->hpos[av]); R->work += S->touch; }   // the newest sinks
         S->tabu = av;
         long forgets = S->fw.forgets;
         S->touch = 0; cov_weights(S);
