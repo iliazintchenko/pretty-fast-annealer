@@ -254,6 +254,13 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     return out
 
 
+def _route_coordinates(points):
+    xy = np.ascontiguousarray(points, dtype=np.float64)
+    if np.abs(xy).max(initial=0) >= 2**53 and not _exact_distances(points, xy):
+        raise ValueError("large coordinates must be exactly representable as doubles")
+    return xy
+
+
 def _within_shifts(points, service, duration, shifts):
     """Include every return trip and retain service times below the spacing of the clock."""
     xy = np.asarray(points, dtype=np.float64)
@@ -426,12 +433,8 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = _entry_t0()   # the construction's offer reads the kernel's deadline
-    original = points, stations
-    points = np.ascontiguousarray(points, dtype=np.float64)
-    stations = np.ascontiguousarray(stations, dtype=np.float64).reshape(-1, 2)
-    for raw, xy in zip(original, (points, stations)):
-        if np.abs(xy).max(initial=0) >= 2**53 and not _exact_distances(raw, xy):
-            raise ValueError("large coordinates must be exactly representable as doubles")
+    points = _route_coordinates(points)
+    stations = _route_coordinates(stations).reshape(-1, 2)
     demands = _whole(demands)
     n, ns = len(points), len(stations)
     if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or ns < 1:
@@ -1567,7 +1570,7 @@ class _Depots(_Routes):
         return super().plan(num_steps, cpu_limit, t0, rng)
 
     def __init__(self, points, demands, capacity, depots, fleet, duration=None, service=None, restarts=None):
-        points = np.ascontiguousarray(points, dtype=np.float64)
+        points = _route_coordinates(points)
         demands = _whole(demands)
         k = int(depots)
         if points.ndim != 2 or points.shape[1] != 2 or len(demands) != len(points) or not 1 <= k <= len(points) - 3:
