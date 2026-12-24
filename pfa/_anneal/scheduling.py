@@ -1746,9 +1746,13 @@ class _WtOrder(_Order):
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move
         pf, wf, df, sf, ff, rf = self.arrays
         mode = self.mode
-        return _lib.pfa_wt_new(self.n, pf, wf, df, sf, ff, self.has, rf, self.rel, seed, WT_D[mode], WT_TP[mode],
-                               int(k > 0), WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_RUN, WT_LEARN,
-                               WT_QUANT, self.thr)
+        counted = not (cpu_limit and num_steps == UNBOUNDED)
+        h = _lib.pfa_wt_new(self.n, pf, wf, df, sf, ff, self.has, rf, self.rel, seed, WT_D[mode], WT_TP[mode],
+                            int(k > 0), WT_SEG[mode], WT_SPAN[mode], WT_REACH, WT_WIN, WT_RUN, WT_LEARN,
+                            WT_QUANT, self.thr, int(counted))
+        if not k:
+            self.opening_work = _lib.pfa_wt_work(h) if counted else None
+        return h
 
     def cost(self, order):
         pf, wf, df, sf, ff, rf = self.arrays

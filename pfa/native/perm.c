@@ -313,6 +313,7 @@ static void perm_start(Perm *P, int *order, int keep) {
     memcpy(P->cur, order, sizeof(int) * keep);
     long s = P->cost(P, P->cur, keep);
     perm_build(P, P->cur, keep, order + keep, P->n - keep, &s);
+    if (P->capped) return;   // a partial order cannot replace the incumbent
     if (P->dl) memset(P->dl, 0, P->n);
     perm_descend(P, P->cur, &s);
     P->cc = P->bc = s;

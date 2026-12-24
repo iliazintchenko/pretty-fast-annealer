@@ -341,7 +341,7 @@ static long wt_move(Perm *P, const int *seq, int at, int *to) {
     if (W->win) { W->plo = at > W->win ? at - W->win : 0; W->phi = at + W->win; }
     *to = wt_pos(P, W->rs, n - 1, x, 0, &v);
     W->plo = 0; W->phi = n;
-    return v - c;
+    return P->capped ? 0 : v - c;
 }
 
 // Charge the removal. The next insertion prices the whole order without reading its base cost.
@@ -458,7 +458,7 @@ static void wt_dispatch(Wt *W, int *ord, double pm, int idle) {
 // learn: its filter learns over the walk's first learn x n kicks, quant; shared: the run's thresholds, 18 entries).
 void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, const int *s0, int setups, const int *r,
                  int release, uint64_t seed, int d_kick, double Tp, int shuffle, int seg, int span, int reach,
-                 int win, int lmax, double learn, double quant, int64_t *shared) {
+                 int win, int lmax, double learn, double quant, int64_t *shared, int counted) {
     Wt *W = calloc(1, sizeof(Wt));
     Perm *P = &W->P;
     perm_init(P, n, d_kick, seed);
@@ -488,19 +488,26 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     order_init(P->ord, n, shuffle ? &P->rng : NULL);
     if (!shuffle) order_rank(P->ord, n, (OrderKeys){.first = d, .second = W->r, .ascending = 1});
     memcpy(P->rem, P->ord, sizeof(int) * n);
+    if (shuffle && counted) perm_open(P);
     perm_start(P, P->rem, 0);
+    if (shuffle && counted) perm_shut(P);
     if (release && !shuffle) {
+        // Only the first start is unconditional. Its work counts against both dispatches.
+        if (counted) P->end = cap_open(0);
         int *keep = malloc(sizeof(int) * n);
         long kc = P->bc;
         memcpy(keep, P->best, sizeof(int) * n);
         double end = perm_cpu_end;   // with a deadline, the first dispatch's descent leaves room for the second
         for (int idle = 0; idle < 2; idle++) {
+            if (!perm_fits(P, 2L * n * n)) break;
             double t = end > 0 ? cpu_now() : 0;
             wt_dispatch(W, P->rem, mp / n, idle);
             if (end > 0) perm_cpu_end = idle ? end : end - (cpu_now() - t);
             perm_start(P, P->rem, idle ? 0 : n);
             if (P->bc < kc) { kc = P->bc; memcpy(keep, P->best, sizeof(int) * n); }
         }
+        perm_cpu_end = end;
+        P->end = LONG_MAX;
         memcpy(P->cur, keep, sizeof(int) * n); memcpy(P->best, keep, sizeof(int) * n);
         P->cc = P->bc = kc;
         free(keep);
