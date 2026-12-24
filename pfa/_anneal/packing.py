@@ -1267,6 +1267,10 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
     _check_budget(num_steps, seed, cpu_limit)
     n = w.size
     wf = np.ascontiguousarray(w, dtype=np.int32)
+    # Every load is a multiple of the common unit. Discard the unusable tail before sizing pricing tables.
+    unit = int(np.gcd.reduce(wf))
+    if unit > 1:
+        wf, C = wf // unit, C // unit
     bound = _bin_bound(wf, C)
     goal = float(bound if target is None else int(target))
 
@@ -1323,6 +1327,8 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
                                                          draw=np.random.default_rng(int(seed)), end=_end(cpu_limit, t0)))
     c = _BinAssign(n, wf, C, goal, dive, tree)
     x = _run(assign=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=goal, books=books)
+    if unit > 1 and np.bincount(x, weights=w).max() > capacity:
+        raise RuntimeError("a bin exceeds the original capacity")
     if books is not None:
         books.update(_bin_certificates(sz, d, C, c.result, bound, lp, node), dive=None if dive is None else int(dive.max() + 1))
         if rf is not None: books.update(rf=rf[0])
@@ -1413,8 +1419,9 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
     s, q = s.astype(np.int64), q.astype(np.int64)
     _check_budget(num_steps, seed, cpu_limit)
     m, n = s.size, int(q.sum())
+    original = s
     # Recover the piece solver or type pricing. No pattern can use the tail below one common unit.
-    if total >= 2**31 and (n <= CUT_ITEMS or m > 1):
+    if n <= CUT_ITEMS or m > 1:
         unit = int(np.gcd.reduce(s))
         if unit > 1:
             s, C, total = s // unit, C // unit, total // unit
@@ -1423,6 +1430,8 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
         P = np.zeros((k, m), dtype=np.int64)
         np.add.at(P, (x, np.repeat(np.arange(m), q)), 1)
         pats, cnt = np.unique(P, axis=0, return_counts=True)
+        if s is not original and (pats @ original > capacity).any():
+            raise RuntimeError("a pattern exceeds the original capacity")
         return k, pats, cnt.astype(np.int64)
     o = np.argsort(s, kind="stable")
     sz, d = s[o], q[o]
@@ -1477,7 +1486,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
     pats = np.zeros((len(merged), m), dtype=np.int64)
     pats[:, o] = np.array([a for a, _ in merged.values()], dtype=np.int64).reshape(len(merged), m)
     cnt = np.array([c for _, c in merged.values()], dtype=np.int64)
-    if (pats < 0).any() or (cnt <= 0).any() or (pats @ s.astype(object) > C).any() or \
+    if (pats < 0).any() or (cnt <= 0).any() or (pats @ original.astype(object) > capacity).any() or \
             (cnt.astype(object) @ pats != q).any() or sum(map(int, cnt)) != k:
         raise RuntimeError("the best cutting plan does not check")
     if books is not None:
