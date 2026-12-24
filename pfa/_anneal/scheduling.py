@@ -1457,6 +1457,8 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     _run(order=n + 1, cost=c, num_steps=max(1, int(num_steps * (1 - share))), seed=seed,
          cpu_limit=cpu_limit * (1 - share), target=lb, books=books)
     mk, st, ma = c.result
+    if books is not None and not books["log"]:   # the construction remained the walks' best
+        books["log"].append((0, mk))
     if share > 0 and mk > lb and (cpu_limit <= 0 or time.process_time() < t0 + cpu_limit):
         st32, ma32 = np.ascontiguousarray(st, dtype=np.int32).ravel(), np.ascontiguousarray(ma, dtype=np.int32).ravel()
         _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
@@ -1507,6 +1509,9 @@ class _HfsOrder(_Order):
             self.dirs[h] = rev
             hs.append(h)
         return tuple(hs)
+
+    def first(self, hs):
+        return (*min(map(self.best, hs), key=lambda pair: pair[0]), 0)
 
     def best(self, h):   # the order, then its walk's direction (1: the shop read backwards)
         bx = np.empty(self.n, dtype=np.int32); e = _lib.pfa_hfs_best(h, bx); bx[self.jobs] = self.dirs[h]; return e, bx
