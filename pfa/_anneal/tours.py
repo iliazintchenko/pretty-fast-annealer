@@ -81,11 +81,14 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
         raise ValueError("points must be n x 2 coordinates of at least eight cities")
     deadline = t0 + cpu_limit if cpu_limit else 0.0
     with _tour_clock(deadline):
-        problem = _Tour(points, _rounding(rounding),
+        problem = _Tour(points, _rounding(rounding), schedule=-1,
                         end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0)
         if deadline and time.process_time() >= deadline:   # candidate rows may be incomplete
             _report(0, why="cpu_limit")
             return np.arange(len(points), dtype=np.int64)
+        if problem.cycle is not None:
+            _report(0, why="target", proven=True)
+            return problem.cycle
         problem.stop = deadline
         return _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0))
 
@@ -984,6 +987,7 @@ def _tour_loop(problem, num_steps, seed, end=None):
 
 class _Tour:
     """A tour problem: the coordinates, the candidates, the kernel's calls. Tours are the city at each position."""
+    cycle = None
     stop = 0.0   # the descents' process-CPU deadline (pfa_tour_deadline); 0: none
 
     def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
@@ -1014,7 +1018,10 @@ class _Tour:
         elif sparse:   # returns the Held-Karp bound, not used
             _lib.pfa_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, extra, end)
         else:
+            self.nn[0] = -1
             _lib.pfa_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end)
+            if schedule < 0 and self.nn[0] == 0:   # a candidate list never starts with its own city
+                self.cycle = self.nn[:n].astype(np.int64)
         if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the
             self.pi = np.round(self.pi)   # lengths reach n M (fractional ones let rounding pass as gains, without end)
 

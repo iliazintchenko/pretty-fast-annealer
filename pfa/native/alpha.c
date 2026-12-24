@@ -14,7 +14,7 @@
 // cache is bounded independently of n. nn_out: n x K candidate cities; pi_out: the penalties;
 // the bound reached is returned.
 // When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
-// from pi = 0 with the penalties returned to the best whenever lambda halves. schedule != 0: steps by a schedule
+// from pi = 0 with the penalties returned to the best whenever lambda halves. schedule > 0: steps by a schedule
 // instead (below), about 5n trees; schedule 2: on the asymmetric transform's graph, its trees by alpha_tree_pairs.
 // end > 0: the ascent (either kind) stops once the process CPU passes end (seconds).
 #include <math.h>
@@ -188,6 +188,9 @@ static void alpha_candidates(int n, const double *x, const double *y, int round_
 
 double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
                       int schedule, double end) {
+    // With schedule -1 a proved cycle starting at 0 can replace the candidate lists.
+    int cycle = schedule < 0 && (round_mode == 1 || round_mode == 2);
+    if (schedule < 0) schedule = 0;
     double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
     double *key = malloc(sizeof(double) * n);
     int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
@@ -257,6 +260,17 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
         for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
         double W = L - 2.0 * sum;
+        // At zero penalties every selected nonnegative integer cost below 2^24
+        // survives the float keys exactly, and no cheaper edge can round past it.
+        if (cycle && !it && !norm && W < 0x1p24) {
+            // Removing 0 leaves a path. The last Prim vertex is an endpoint.
+            memset(deg, 0, sizeof(int) * n);
+            for (int u = 2; u < n; u++) { deg[u] ^= parent[u]; deg[parent[u]] ^= u; }
+            nn_out[0] = 0; nn_out[1] = order[n-2];
+            for (int i = 2; i < n; i++) nn_out[i] = deg[nn_out[i-1]] ^ nn_out[i-2];
+            Wbest = W;
+            goto done;
+        }
         if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
         else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
         if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
