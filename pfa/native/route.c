@@ -226,13 +226,25 @@ static inline int ls_samedep(const LS *S, const Route *A, const Route *B) { retu
 #define SP_M (1 << 29)
 static _Thread_local const int *sp_dl, *sp_pk;
 static _Thread_local int sp_n, sp_top;
-void pfa_route_pickups(int n, int q, const int *dl, const int *pk) { sp_n = n; sp_top = 2 * SP_M + q; sp_dl = dl; sp_pk = pk; }
+void pfa_route_pickups(int n, int q, const int *dl, const int *pk) { sp_n = n; sp_top = dl ? 2 * SP_M + q : q; sp_dl = dl; sp_pk = pk; }
 static inline Seg sg_city(const double *tw, int c, int id) {
+    // With separate backhauls the ordinary load counts deliveries. Store the pickup load
+    // in dur and count customers of each kind to price pickup-before-delivery pairs.
+    if (!sp_dl) {
+        int customer = c > 0 && c <= sp_n, pick = customer ? sp_pk[c] : 0;
+        return (Seg){.dur=pick, .a=id, .b=id, .dl=customer && !pick, .pk=pick > 0};
+    }
     const double *w = tw + 3 * c;
     const int dep = c == 0 || c > sp_n, dl = dep ? SP_M : sp_dl[c], pk = dep ? SP_M : sp_pk[c];
     return (Seg){w[2], 0.0, w[0], w[1], id, id, dl, pk, dl > pk ? dl : pk};
 }
 static inline Seg sg_join(Seg A, Seg B, double d) {   // A then B, d the travel from A's last city to B's first
+    if (!sp_dl) {
+        Seg C = {.dur=A.dur + B.dur, .a=A.a, .b=B.b, .dl=A.dl + B.dl, .pk=A.pk + B.pk,
+                 .pl=A.pl + B.pl + A.pk * B.dl};
+        C.warp = fmax(0, C.dur - sp_top) + (double)sp_top * C.pl + (C.pk && !C.dl);
+        return C;
+    }
     const double delta = A.dur - A.warp + d, wait = fmax(B.e - delta - A.l, 0.0), warp = fmax(A.e + delta - B.l, 0.0);
     const int x = A.pl + B.dl, y = B.pl + A.pk, pl = x > y ? x : y;   // B's deliveries ride through A, A's pickups through B
     Seg C = {A.dur + B.dur + d + wait, A.warp + B.warp + warp, fmax(B.e - delta, A.e) - wait, fmin(B.l - delta, A.l) + warp, A.a, B.b, A.dl + B.dl, A.pk + B.pk, pl};

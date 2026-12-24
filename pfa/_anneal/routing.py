@@ -1461,7 +1461,8 @@ class _Routes:
             _lib.pfa_route_trips(self.trip[0], self.trip[1], self.lam, self.trip[2].ctypes.data if on else None,
                                  self.trip[3], self.trip[4])
         if self.pick is not None:
-            _lib.pfa_route_pickups(self.nc, self.Q, self.pick[0].ctypes.data if on else None, self.pick[1].ctypes.data if on else None)
+            dl, pk = self.pick
+            _lib.pfa_route_pickups(self.nc, self.Q, dl.ctypes.data if on and dl is not None else None, pk.ctypes.data if on else None)
 
     def loop(self, restarts, rng, elim=False):
         self.par[4] = float(elim)   # the route elimination's restarts (with time windows)
@@ -2961,8 +2962,9 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     backhauls (n booleans, False at the depot: the customers whose load is picked up and brought back; the others are
     linehauls, delivered from the depot) and the number of routes (vehicles, exactly; None: free). On each route every linehaul
     precedes every backhaul, the linehaul load and the backhaul load are each at most the capacity, and a route serves
-    at least one linehaul; the least total length (rounding as route()'s). route()'s machinery with time windows, the
-    class read as a VRPTW priced inside its moves: the linehauls' window closes at H, the backhauls' opens at H (H above
+    at least one linehaul; the least total length (rounding as route()'s). With a free fleet the kernel prices both
+    loads, pickup-before-delivery pairs and missing linehauls directly. With a fixed fleet it uses time windows.
+    The linehauls' window closes at H, the backhauls' opens at H (H above
     any route's length), so a backhaul before a linehaul is time warp; a backhaul's service time is S times its demand
     (S above any route's length) with the depot due back by H + S (Q + 1) - 1, so a backhaul load over Q is time warp;
     the kernel's load is the linehaul load; the arc from the depot to a backhaul costs a route's length bound more,
@@ -2993,16 +2995,16 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
         raise ValueError("too few vehicles for the linehaul or the backhaul load")
     if (vehicles if vehicles is not None else -(-int(demands[back].sum()) // capacity)) > int((~back[1:]).sum()):
         raise ValueError("more routes than linehauls: every route serves one at least")
-    d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-    d = np.floor(d + 0.5) if rounding == "nint" else np.ceil(d) if rounding == "ceil" else np.floor(d) if rounding == "floor" else d
-    C = 2.0 * (float(d.max()) + 1.0) if vehicles else 0.0   # per arc between customers: every route more pays
-    H = float(n + 1) * (float(d.max()) + C) + 2.0   # above any route's length
-    S = H
     windows = np.zeros((n, 3))
-    windows[:, 1] = H                          # linehauls: by H
-    windows[back, 0] = H                       # backhauls: from H, service S per unit of load
-    windows[back, 2] = S * demands[back]
-    windows[0, 1] = windows[back, 1] = H + S * (capacity + 1) - 1.0
+    if vehicles:
+        d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
+        d = np.floor(d + 0.5) if rounding == "nint" else np.ceil(d) if rounding == "ceil" else np.floor(d) if rounding == "floor" else d
+        C = 2.0 * (float(d.max()) + 1.0)
+        S = H = float(n + 1) * (float(d.max()) + C) + 2.0
+        windows[:, 1] = H
+        windows[back, 0] = H
+        windows[back, 2] = S * demands[back]
+        windows[0, 1] = windows[back, 1] = H + S * (capacity + 1) - 1.0
     # a free fleet: at least first fit decreasing's routes of either load (routes pair a linehaul bin with a backhaul
     # bin), at most one a linehaul
     free = 0 if vehicles else min(int((~back[1:]).sum()), max(_fleet_floor(line[1:], capacity),
@@ -3010,13 +3012,15 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     model = _Backhauls if vehicles and n <= 513 and back.any() else _Routes
     problem = model(points, line, int(capacity), rm, windows,
                     restarts=num_steps, copies=vehicles or 0, fleet=free)
-    problem.D = np.ascontiguousarray(problem.D.copy())
-    problem.D[0, 1:][back[1:]] += H            # from the depot to a backhaul (the depot's row is read as from the start)
-    problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
-    problem.D16 = None
-    problem.st[3] = problem.lam / S
     problem.flags, problem.halt = dict(fixed=vehicles is not None), end
-    if vehicles is not None:
+    if vehicles is None:
+        problem.pick = (None, _native(demands - line, "backhauls"))
+        problem.st[3] = problem.lam
+    else:
+        problem.D[0, 1:][back[1:]] += H
+        problem.D[1:, 1:] += C * (1.0 - np.eye(n - 1))
+        problem.D16 = None
+        problem.st[3] = problem.lam / S
         problem.adaptive(num_steps, cpu_limit, _entry_t0())
         if model is _Backhauls:
             problem.paths(d, back, demands, C, S)
