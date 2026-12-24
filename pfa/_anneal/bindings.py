@@ -62,6 +62,7 @@ _lib.pfa_anneal_spin_asp.restype = None
 _byte_matrix = np.ctypeslib.ndpointer(dtype=np.int8, ndim=2, flags="C_CONTIGUOUS")
 _lib.pfa_spin_pack.argtypes = [_f64_2d, _f64, ctypes.c_int, _byte_matrix]
 _lib.pfa_spin_pack.restype = ctypes.c_int
+_lib.pfa_spin_cut.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, _f64, _f64, ctypes.c_double, _i32]
 _lib.pfa_spin_cold.argtypes = [_byte_matrix, _f64, ctypes.c_int, _i32, _f32, ctypes.POINTER(ctypes.c_double),
                                ctypes.c_long, ctypes.c_uint64, ctypes.c_double, ctypes.c_int]
 _lib.pfa_spin_cold.restype = ctypes.c_double

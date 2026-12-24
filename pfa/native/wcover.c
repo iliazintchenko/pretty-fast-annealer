@@ -340,6 +340,84 @@ static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
     return trav;
 }
 
+static void wflow_arc(WFlow *F, int x, int y, int64_t c, int64_t back) {
+    int p = F->it[x]++, r = F->it[y]++;
+    F->ato[p] = y; F->cap[p] = c; F->rev[p] = r;
+    F->ato[r] = x; F->cap[r] = back; F->rev[r] = p;
+}
+
+// A residual bond can reach twice its capacity. Scale by an exact power of
+// two and refuse any term that would lose a bit.
+static int spin_arc(WFlow *f, int x, int y, double value, int shift, int bond) {
+    double w = ldexp(fabs(value), shift);
+    if (!(w < 0x1p62) || w != trunc(w) || (!w && value)) return 0;
+    wflow_arc(f, x, y, w, bond ? w : 0);
+    return 1;
+}
+
+// Change signs so every bond prefers agreement. In these coordinates the excess
+// over satisfying every term is twice the cut, with fields as terminal arcs.
+// Zero in out leaves a frustrated or unfinished component to the walk.
+int pfa_spin_cut(int n, const int64_t *off, const int *col, const double *J, const double *h, double end, int *out) {
+    int *q = malloc(n * sizeof(int)), *at = malloc(n * sizeof(int)), *deg = malloc(n * sizeof(int));
+    WFlow f = {.end = end};
+    int fixed = 0;
+    for (int root = 0; root < n; root++) if (!out[root]) {
+        if (end && cpu_now() >= end) break;
+        int k = 1, ok = 1, pos = 0, neg = 0;
+        long arcs = 0;
+        double high = 0;
+        q[0] = root; out[root] = 1;
+        for (int i = 0; i < k; i++) {
+            if (end && !(i & 255) && cpu_now() >= end) { ok = 0; break; }
+            int x = q[i];
+            at[x] = i; deg[i] = 1;
+            pos += h[x] * out[x] > 0; neg += h[x] * out[x] < 0;
+            if (fabs(h[x]) > high) high = fabs(h[x]);
+            for (long a = off ? off[x] : (long)x*n, b = off ? off[x+1] : (long)(x+1)*n; a < b; a++) {
+                if (!J[a]) continue;
+                int y = col ? col[a] : a - (long)x*n;
+                if (x == y) continue;
+                int sign = J[a] < 0 ? out[x] : -out[x];
+                if (!out[y]) { out[y] = sign; q[k++] = y; }
+                else if (out[y] != sign) ok = 0;
+                if (!ok && k == n) break;
+                deg[i]++;
+                if (ok && fabs(J[a]) > high) high = fabs(J[a]);
+            }
+            if (!ok && k == n) break;
+            arcs += deg[i] + 1L;
+        }
+        if (arcs > INT_MAX || !isfinite(high)) ok = 0;
+        if (ok && pos && neg) {
+            int shift = 61 - ilogb(high);
+            wflow_room(&f, k+2, arcs);
+            f.aoff[0] = 0;
+            for (int i = 0; i < k; i++) f.aoff[i+1] = f.aoff[i] + deg[i];
+            f.aoff[k+1] = f.aoff[k] + neg; f.aoff[k+2] = arcs;
+            memcpy(f.it, f.aoff, (k+2)*sizeof(int));
+            for (int i = 0; i < k && ok; i++) {
+                if (end && !(i & 255) && cpu_now() >= end) { ok = 0; break; }
+                int x = q[i], plus = h[x] * out[x] < 0;
+                ok = spin_arc(&f, plus ? k : i, plus ? i : k+1, h[x], shift, 0);
+                for (long a = off ? off[x] : (long)x*n, b = off ? off[x+1] : (long)(x+1)*n; a < b; a++) {
+                    int y = col ? col[a] : a - (long)x*n;
+                    if (y > x && J[a] && !spin_arc(&f, i, at[y], J[a], shift, 1)) { ok = 0; break; }
+                }
+            }
+            if (ok) { wflow_cut(&f, k+2, k, k+1); ok = f.cut; }
+        }
+        for (int i = 0; i < k; i++) {
+            if (!ok) out[q[i]] = 2;
+            else if (pos && (!neg || !f.lev[i])) out[q[i]] *= -1;
+        }
+        if (ok) fixed += k;
+    }
+    for (int i = 0; i < n; i++) if (out[i] == 2) out[i] = 0;
+    free(q); free(at); free(deg); wflow_free(&f);
+    return fixed;
+}
+
 // A maximum weight independent set is the reachable left side and the unreachable right side.
 // Each edge runs from side 1 to side 2. Only left rows have entries in ladj.
 static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, const int *loff, const int *ladj, char *in) {
@@ -354,14 +432,12 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
     F->aoff[0] = 0;
     for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
     for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
-    #define WF_ARC(x, y, c) do { int p = fill[x]++, r = fill[y]++; F->ato[p] = y; F->cap[p] = c; F->ato[r] = x; F->cap[r] = 0; F->rev[p] = r; F->rev[r] = p; } while (0)
     // Cutting either whole side costs less than INT64_MAX. Each residual pair sums to its initial capacity.
     const int64_t INF = INT64_MAX;
     for (int i = 0; i < n; i++) {
-        if (side[i] == 1) { WF_ARC(s, i, w[i]); for (int j = loff[i]; j < loff[i + 1]; j++) WF_ARC(i, ladj[j], INF); }
-        else WF_ARC(i, t, w[i]);
+        if (side[i] == 1) { wflow_arc(F, s, i, w[i], 0); for (int j = loff[i]; j < loff[i + 1]; j++) wflow_arc(F, i, ladj[j], INF, 0); }
+        else wflow_arc(F, i, t, w[i], 0);
     }
-    #undef WF_ARC
     uint64_t trav = wflow_cut(F, N, s, t);
     if (F->cut) for (int i = 0; i < n; i++) in[i] = (side[i] == 1) == (F->lev[i] == 1);
     return trav;

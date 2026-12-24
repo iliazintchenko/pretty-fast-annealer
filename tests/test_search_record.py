@@ -8,10 +8,10 @@ import pfa
 from pfa import anneal as A
 
 
-# Six neighbours per spin. Stop partway through a native batch's nominal length.
+# Six neighbours per spin, with an odd cycle to require a walk. Stop partway through a native batch.
 n = 600
 u = np.arange(n)
-v = (u[:, None] + [1, 7, 31]) % n
+v = (u[:, None] + [1, 7, 30]) % n
 J = sp.csr_matrix((np.ones(v.size), (u.repeat(3), v.ravel())), shape=(n, n))
 books, flips = {}, []
 advance = A._lib.pfa_breakout

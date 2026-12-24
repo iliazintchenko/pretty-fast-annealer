@@ -449,7 +449,8 @@ def _run_spins(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, sta
 def _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until):
     """run() for spins, on validated input, couplings as _spin_form() returns them: the scan and restarts, the cold
     move and the region move under one loop. Spins with at most two neighbours, or three and no field, are first
-    eliminated exactly (_presolve); the rest run with the whole budget and the eliminated spins are set from them. A
+    eliminated exactly (_presolve). A cut solves sign-consistent components where the capacities fit.
+    The rest run with the whole budget and the eliminated spins are set from them. A
     start, when given, is cut to the spins that run; the cold move keeps its own random start. On the array kernel
     without a start, the cold move (restarting after SPIN_RESTART flips a spin without a new lowest of its own) and
     the region move run alone, with no scan and restarts. until > 0: the process
@@ -474,6 +475,18 @@ def _spin_search(couplings, fields, num_steps, seed, tabu_lambda, tabu_tenure, s
             return -1 if h + sum(_Fraction(w) * int(s[u]) for u, w in nb) > 0 else 1
         return _lift_vertices(np.ones(len(fields), dtype=np.int8), keep, values, order, side)
     problem = _Spins(couplings, fields, tabu_lambda, tabu_tenure, packed)
+    fixed = np.zeros(problem.n, np.int32)
+    ptr, col, data = problem.stored if problem.sparse else (None, None, couplings.ravel())
+    if _lib.pfa_spin_cut(problem.n, ptr.ctypes.data if problem.sparse else None,
+                         col.ctypes.data if problem.sparse else None, data, fields, until, fixed):
+        free = np.flatnonzero(fixed == 0)
+        if len(free):
+            sub = problem.sub(free, fixed)
+            fixed[free] = _spin_search(sub.couplings, sub.fields, num_steps, seed, tabu_lambda, tabu_tenure,
+                                       None if start is None else start[free], until)
+        else:
+            _report(0)
+        return fixed.astype(np.int8)
     if not problem.sparse and start is None and SPIN_RESTART:
         rng = np.random.default_rng(seed)
         made = [_cold_move(problem, rng, SPIN_RESTART * problem.n), _region_move(problem, rng)]
