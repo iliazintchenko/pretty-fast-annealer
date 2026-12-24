@@ -42,7 +42,7 @@ typedef struct {
     unsigned char *ex, *ea;            // its depths per vertex subset and the best top vertex
     int rounds, bands, big;            // BFS rounds per separator, minimum cuts per round (one past big vertices)
     WFlow F;
-    int rmin, lb;
+    int rmin, lb, component;           // degree bound and deepest part solved exactly at a root
     double noise, gamma;
     uint64_t rng;
     long work, kicks, accepted, improved, wcap, hwork;   // hwork: the Hall moves' share of the work
@@ -397,8 +397,9 @@ static int dp_exact(Dp *D, const int *v, int c, int np) {
             uint32_t cc = S & -S, fr = cc;
             while (fr) { int u = __builtin_ctz(fr); fr &= fr - 1; uint32_t g = D->enb[u] & S & ~cc; cc |= g; fr |= g; }
             S &= ~cc;
-            dp_ex(D, cc);
+            int depth = dp_ex(D, cc);
             if (D->capped) return np;
+            if (pa < 0 && depth > D->component) D->component = depth;
             int a = D->ea[cc], u = v[a];
             D->tpar[u] = pa; D->tpre[np++] = u;
             if (cc & ~(1u << a)) { stk[sp] = cc & ~(1u << a); spar[sp++] = u; }
@@ -711,10 +712,10 @@ void pfa_tdp_free(void *h) { dp_free(h); }
 
 long pfa_tdp_work(void *h) { return ((Dp *)h)->work; }
 
-// books: kicks, accepted, new bests, work, the lower bound
+// books: kicks, accepted, new bests, work, the degree bound, the exact component bound
 void pfa_tdp_books(void *h, int64_t *out) {
     Dp *D = h;
-    out[0] = D->kicks; out[1] = D->accepted; out[2] = D->improved; out[3] = D->work; out[4] = D->lb;
+    out[0] = D->kicks; out[1] = D->accepted; out[2] = D->improved; out[3] = D->work; out[4] = D->lb; out[5] = D->component;
 }
 
 long pfa_tdp_best(void *h, int *out) {

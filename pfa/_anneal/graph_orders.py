@@ -299,8 +299,8 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     violator); the segment's subtree is rebuilt as the elimination tree of the order M, the rest of P, the violator, the
     rest by preorder (the path through T0 shortens), kept when no deeper. Fresh walks open as lanes; a walk from its own first
     build whose depth has not fallen for twice the work its last fall and its build took starts again from a fresh one. The
-    degeneracy plus one is a lower bound; a walk at it
-    ends the run. num_steps is the budget in counted work (no move past it; the first state's excepted); cpu_limit > 0
+    walk stops at degeneracy plus one or the depth of a component solved exactly, including on the kernel.
+    num_steps is the budget in counted work (no move past it; the first state's excepted); cpu_limit > 0
     also ends the run after that many seconds of
     process CPU (from the call), read between region moves, between the construction's parts and a separator's cuts
     (past it, a part's rest is its DFS tree, a region's rebuild is dropped); the kernel's walk ends TD_LIFT times the CPU
@@ -316,13 +316,16 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     hs, owns = [], []
     out, KE = _td_kernel(n, off, adj)
     kb = {"spent": 0, "lower": 0}
+    goal = 0
     limit = cpu_limit   # the whole graph's walk's: less the lifted forest's check's CPU (the final check costs as much)
     if out.any():   # the kernel's walk, its forest lifted: each piece taken out built alone, under its deepest neighbour
         keep, rid = np.flatnonzero(~out), np.flatnonzero(out)
         loc = _kernel_index(n, keep); loc[rid] = np.arange(len(rid))
-        _, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
-                          cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (1 + TD_LIFT) * (time.process_time() - t0))
-                          if cpu_limit > 0 else 0.0)
+        kd, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
+                           cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (1 + TD_LIFT) * (time.process_time() - t0))
+                           if cpu_limit > 0 else 0.0)
+        if kb["record"]["why"] == "target":
+            goal = kd
         lift = np.full(n, -1, dtype=np.int64)
         lift[keep] = np.where(kx >= 0, keep[kx], -1)
         lev = np.zeros(n, dtype=np.int64); lev[keep] = _td_levels(kx)[0]
@@ -359,13 +362,13 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
 
     log = {}
     first = lane(0)
-    lb = np.empty(5, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"] or 0)
+    lb = np.empty(6, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"] or 0)
     d0, x0 = best(hs[0])
     try:
         e, x = _planned((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
-                      target=float(lower),
+                      target=float(max(lower, goal, lb[5])),
                       books=log, lanes=lane, **_clock(TD_UNIT, limit, t0))
-        walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"))
+        walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"), size=6)
     finally:
         for g in hs:
             _lib.pfa_tdp_free(g)
@@ -375,7 +378,8 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         raise RuntimeError(f"the best forest checks at {d}, not its depth {int(e)}")
     if books is not None:
         lower = _checked_lower(edges, off, adj, lower, walks, kb["lower"] or 0)
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
+        books.update(spent=kb["spent"] + log["spent"], log=[(kb["spent"] + w, d) for w, d in log["log"]],
+                     lanes=log.get("lanes"), walks=walks, lower=lower)
     return d, par.astype(np.int64)
 
 DFVS_T0 = 0.15          # the closing walk's first temperature (TRSA's, as calibrated on its rebuild)
