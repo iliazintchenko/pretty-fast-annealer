@@ -441,11 +441,9 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     remaining windows before the next decision. On equal makespans the search
     favours schedules with slack spread over many activities. With at least 500 repair slots
     per activity the compact search follows wide joins with a mixture of shorter joins and
-    fixed-start block repairs around a core activity. For projects eligible for larger reversed
-    populations, the best initial chromosome's relative gap above the critical path sets the
-    repair share (Goncharov's GANS). As this gap rises from 50% to 150% a full reserve of
-    75,000 grows linearly to 150,000, capped at 30% of the budget. With the full reserve and
-    at least 500 slots per activity, a mean workload above the critical path triggers a second
+    fixed-start block repairs around a core activity. The first search uses 30% of the budget
+    up to 75,000 schedules. With the full reserve and at least 500 slots per activity, a mean
+    workload above the critical path can transfer more schedules from the GA to a second
     search from the best list. It often releases two groups at different times so that whole
     blocks can exchange activities. When mean workload exceeds the target by over a quarter,
     the search can shift the intervening activities together, giving one window time from the
@@ -822,8 +820,7 @@ class _Project:
             else:
                 blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
 
-        reserve = blocks   # size restarts before transferring any extra schedules to repairs
-        primary = reserve
+        reserve = blocks   # size restarts and the first search before funding the second
         staged = reserve == 75_000 and reserve >= 500 * n
         # No schedule can use more than capacity times makespan. Use this only
         # for stopping, since the block search also uses target to choose moves.
@@ -871,26 +868,16 @@ class _Project:
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
-                nonlocal primary
                 bl = np.zeros(len(first), dtype=np.int32); w0 = _lib.pfa_project_work(h)
                 before = int(_lib.pfa_project_count(h))
                 remaining = num_steps - 1 - total()
-                effort = max(1, int(left))
-                if heavy and k == 0 and before == 0 and staged:
-                    # A zero-work slice initializes the population without breeding.
-                    # Larger initial gaps leave more of the reserve for the first search.
-                    ub = _lib.pfa_project_slice(h, 0, remaining - reserve, bl)
-                    sigma = (ub - self.cp) / self.cp
-                    extra = min(reserve, max(0, int(reserve * (sigma - 0.5))))
-                    primary = min(reserve + extra, 3 * num_steps // 10)
-                    effort = max(0, effort - (_lib.pfa_project_work(h) - w0))
                 cap = before + max(0, remaining - blocks)
-                m = _lib.pfa_project_slice(h, effort, cap, bl)
+                m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
                 remaining -= int(_lib.pfa_project_count(h)) - before
                 if 0 < remaining <= blocks and (stop is None or min(m, e) > stop):
                     if e <= m:
                         bl[:] = x
-                    first_pass = min(remaining, primary)
+                    first_pass = min(remaining, reserve)
                     m = _lib.pfa_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
                     if remaining > first_pass and (stop is None or m > stop) and (not end or time.process_time() < end):
                         m = _lib.pfa_project_pair(h, remaining - first_pass, int(seed), int(target or 0), bl)
