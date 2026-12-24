@@ -586,7 +586,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     Every move then reads its change of objective from a field kept per
     variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
     coupling touched is counted work); the assignment moves are off. Unconstrained objectives use spins
-    when the transformed fields are exact and a scan fits. On packing structure the greedy by gain per unit of
+    and a prescribed cardinality uses exchanges when the fields are exact and a scan fits.
+    On packing structure the greedy by gain per unit of
     weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
     coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
     answer while the walk's best is above it, and with BINARY_TABU the steered descent is a tabu walk over flips and
@@ -680,7 +681,7 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
                     books.update(path="linear", work=0)
                 cost = problem.integer_cost(x) if problem.integer_objective else float(lin @ x)
                 return cost, x, cost
-    if problem.Q is not None and not problem.m:
+    if problem.Q is not None and (not problem.m or problem.m == 1 and problem.sense[0] == 2):
         result = problem.anneal(num_steps, seed, cpu_limit, books)
         if result is not None:
             return result
@@ -1334,6 +1335,12 @@ class _Binary:
         _, ptr, col, data, _ = self.quad
         n = self.n
         unit = 1 + (len(data) + n - 1) // n
+        if self.m:
+            k = self.rhs[0] * self.rv[0]
+            if not (len(self.rc) == n and abs(self.rv[0]) == 1 and np.all(self.rv == self.rv[0]) and
+                    0 <= k <= n and k == np.floor(k)):
+                return None
+            unit *= 2
         steps = int(num_steps) // unit
         if not len(data) or steps < K * W * n:
             return None
@@ -1345,14 +1352,18 @@ class _Binary:
             return None
         A = csr_matrix((data, col, ptr), shape=(n, n))
         b = {}
-        # x = (s+1)/2. Multiplying the objective by four keeps every coupling integral.
-        h = 2 * self.lin + A.sum(axis=1).A1
-        s = run(A, fields=h, num_steps=steps, seed=seed, cpu_limit=cpu_limit, books=b)
-        x = (s > 0).astype(np.int64)
+        options = dict(num_steps=steps, seed=seed, cpu_limit=cpu_limit, books=b)
+        if not self.m:
+            # x = (s+1)/2. Multiplying the objective by four keeps every coupling integral.
+            h = 2 * self.lin + A.sum(axis=1).A1
+            x = (run(A, fields=h, **options) > 0).astype(np.int64)
+        else:
+            fields = np.column_stack((np.zeros(n), self.lin))
+            x = run(A, fields=fields, counts=[n-k, k], table=[[0, 0], [0, 1]], **options)
         self.check(x)
         if books is not None:
             used = b["record"]["spent"] or 0
-            books.update(path="spins", steps=used, work=unit * used)
+            books.update(path="counts" if self.m else "spins", steps=used, work=unit * used)
             _report(unit * used)
         cost = self.integer_cost(x) if self.integer_objective else float(self.cost @ x + x @ (self.Q @ x))
         return cost, x, None
