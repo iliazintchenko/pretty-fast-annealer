@@ -108,6 +108,10 @@ static inline int st_over(StW *W) {   // past the work's stop or, in a slice, it
     return W->send > 0 && W->work >= W->stick && st_tick(W);
 }
 static inline double st_eps(double c) { return 1e-9 * (c > 1 ? c : 1); }
+// Unperturbed edge sums below 2^53 are exact integers in the plain problem.
+static inline double st_margin(const StW *W, double c) {
+    return !W->pz && W->wt == W->w && c < 0x1p53 ? 0 : st_eps(c);
+}
 // the rounding a rebuilt cost may carry (with prizes, ecost + ptot less the prizes taken cancels to ~k ulps of ptot)
 static inline double st_slack(StW *W) { return W->pz ? 1e-15 * W->ptot * (W->k + 2) : 0; }
 
@@ -225,7 +229,7 @@ static void st_frame(StW *W, int r) {
     if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
     // A hard stop can interrupt the next candidate. Keep only complete, true-weight spanning trees.
     if (W->limit.end && !W->force && !W->stale && W->wt == W->w &&
-        (!W->has || W->cost < W->bcost - st_eps(W->bcost))) {
+        (!W->has || W->cost < W->bcost - st_margin(W, W->bcost))) {
         W->bcost = W->cost;
         memcpy(W->bin, W->in, W->n);
     }
@@ -427,7 +431,7 @@ static int st_exchange(StW *W, int v, int branch) {
     W->kvs[0] = k - (W->tout[top] - W->tin[top] + 1);
     for (int q = 0; q < nb; q++) W->kvs[q + 1] = W->tout[bot[q]] - W->tin[bot[q]] + 1;
     StForest f = {W, {nb + 1, W->kvp, W->kvs, rooted ? CHOICE_ROOT : CHOICE_LIGHT, !branch,
-                      W->force ? INFINITY : c, W->force ? 0 : st_eps(W->cost)}};
+                      W->force ? INFINITY : c, W->force ? 0 : st_margin(W, W->cost)}};
     if (!choice_connect(&f.cuts, &f, st_link)) return 0;
     int place = !branch && !W->pz && !W->force && W->rbw > ST_LARGE, nn = 0;
     if (place) for (int u = W->pred[f.hit]; W->pred[u] >= 0; u = W->pred[u]) if (!W->in[u]) W->uf[nn++] = u;
@@ -455,7 +459,7 @@ static int st_exchange(StW *W, int v, int branch) {
         st_frame(W, W->terms[0]);
     } else st_rebuild(W);
     if (W->force) return 1;
-    if (!(W->cost < c0 - st_eps(c0) + st_slack(W))) abort();
+    if (!(W->cost < c0 - st_margin(W, c0) + st_slack(W))) abort();
     W->gains[branch]++;
     return 1;
 }
@@ -501,7 +505,7 @@ static int st_try_insert(StW *W, int u) {
     for (int r = 2; r <= d && !hope; r++) { sum += W->tw[r - 1]; if (sum - pu < (r - 1) * maxw) { hope = 1; break; } }
     if (!hope) return 0;
     WORK_ADD(W, k);
-    ChoiceForest cuts = {k + 1, W->uf, W->usz, CHOICE_EDGES, .limit = W->ecost + pu - st_eps(W->cost)};
+    ChoiceForest cuts = {k + 1, W->uf, W->usz, CHOICE_EDGES, .limit = W->ecost + pu - st_margin(W, W->cost)};
     if (!choice_connect(&cuts, &(StInsert){W, d}, st_edge)) return 0;
     W->in[u] = 1; st_touch(W, u);
     if (W->pz) for (int a = W->off[u]; a < W->off[u + 1]; a++) {
@@ -509,7 +513,7 @@ static int st_try_insert(StW *W, int u) {
         if (!W->in[y] && W->pzt[y] > W->wat[a]) { W->in[y] = 1; st_touch(W, y); }
     }
     double c0 = W->cost; st_rebuild(W);
-    if (!(W->cost < c0 - st_eps(c0) + st_slack(W))) abort();
+    if (!(W->cost < c0 - st_margin(W, c0) + st_slack(W))) abort();
     W->gains[2]++;
     st_sort_tree(W);
     return 1;
@@ -677,7 +681,7 @@ static void st_tie(StW *W) { st_true(W); if (W->pz) st_noise(W, ST_TIE); }
 static void st_keep(StW *W) {
     if (W->stale) st_rebuild(W);
     double c = st_true_cost(W);
-    if (!W->has || c < W->bcost - st_eps(W->bcost)) { W->bcost = c; memcpy(W->bin, W->in, W->n); W->has = 1; }
+    if (!W->has || c < W->bcost - st_margin(W, W->bcost)) { W->bcost = c; memcpy(W->bin, W->in, W->n); W->has = 1; }
     else if (W->pz && c <= W->bcost + st_eps(W->bcost)) memcpy(W->bin, W->in, W->n);
 }
 
