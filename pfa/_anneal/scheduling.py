@@ -11,6 +11,7 @@ from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _LOOP_SLOTS, _Move
 from .loop import (UNBOUNDED, _Phase, _Rate, _Split, _check_budget, _check_cpu, _check_seed, _clock, _clocked,
     _end, _entry_t0, _lower, _perm_fold, _piece, _report, _resume, _within)
+from .packing import _capacity_bound
 from .run import _Order, _Plan, _run
 from .tours import ATSP_REGION, ATSP_SCHEDULE, _atsp
 
@@ -475,7 +476,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     limits incomplete trees separately. Other searches also charge failed repairs. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
-    Stops at the largest of the critical path, each resource's workload divided by capacity (rounded up)
+    Stops at the largest of the critical path, the resource workload and capacity threshold bounds
     and target, an optional integer lower bound the caller guarantees.
     Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
@@ -860,6 +861,11 @@ class _Project:
                 work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
             if target is not None:
                 workload = int(((work + self.cap - 1) // self.cap).max())
+                if modes is None:
+                    for C, r in zip(self.cap, self.req.reshape(n, self.K).T):
+                        o = np.argsort(r)
+                        o = o[r[o] > 0]
+                        workload = max(workload, _capacity_bound(r[o], C, np.r_[0, np.cumsum(self.dur[o])]))
                 stop = max(target, workload)
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode

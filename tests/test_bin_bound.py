@@ -1,4 +1,4 @@
-"""Check L2 against all integer thresholds, including unsorted sizes, ties and multiplicities."""
+"""Check L2 and capacity bounds at all integer thresholds, including unsorted sizes, ties and multiplicities."""
 import time
 
 import numpy as np
@@ -13,6 +13,8 @@ def bound(items, C):
         free = sum(C - w for w in items if C // 2 < w <= C - a)
         need = sum(w for w in items if a <= w <= C // 2)
         best = max(best, big + max(0, (need - free + C - 1) // C))
+        if a:
+            best = max(best, -(-sum(w >= a for w in items) // (C // a)))
     return best
 
 

@@ -287,6 +287,11 @@ RF_ROUNDS = 10         # _bin_rf: the most rounds of cuts at a node
 RF_IDLE = 100          # _bin_rf: a cut is dropped after this many LPs at price 0
 
 
+def _capacity_bound(w, C, prefix):
+    """Sorted positive demands and prefix counts or durations. At most C // w[i] of the suffix fit at once."""
+    return int(-((prefix[:-1] - prefix[-1]) // (C // w)).min(initial=0))
+
+
 def _bin_bound(w, C, d=None):
     """Martello and Toth's L2. Items above C - a need a bin each. The remaining items of size at least
     a need at least their total size in bins, and at least one bin per item above C/2. Only a = 0 and
@@ -303,11 +308,12 @@ def _bin_bound(w, C, d=None):
     lo, hi = np.searchsorted(w, a), np.searchsorted(w, C - a, side="right")
     mid = len(a) - 1   # number of sizes <= C // 2, so hi >= mid at every threshold
     bins = -((size[lo] - size[hi]) // C)
-    return int(np.max(count[-1] - count[hi] + np.maximum(count[hi] - count[mid], bins)))
+    l2 = int(np.max(count[-1] - count[hi] + np.maximum(count[hi] - count[mid], bins)))
+    return max(l2, _capacity_bound(w, C, count))
 
 
 def _bin_certificates(sz, d, C, count, bound, lp, node):
-    """The integer L2 bound suffices unless Farley claims more bins."""
+    """The integer bounds suffice unless Farley claims more bins."""
     from .certificates import checked
 
     def farley():
@@ -1244,7 +1250,7 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
     num_steps is the budget in counted work (move evaluations) over all lanes, none past it once a first packing is
     held (binpack.c checks each part of an iteration, fold or drop before it is done); cpu_limit > 0 also ends the run
     after that many seconds of process CPU, read at slice ends. target: the run ends as soon as the bins reach it; by
-    default the larger of Martello and Toth's lower bound L2 and the LP's bound rounded up. Returns (bins, bin of each
+    default the maximum of L2, the capacity thresholds and the LP bound rounded up. Returns (bins, bin of each
     item in 0 .. bins - 1). books, a dict when given, gets "bound", "lp" (Farley's bound on the number of bins,
     None if unverified), "dive" (the dive's bins),
     "rf" (the relax-and-fix's bins, when it ran), "spent", "log" ((work, bins) at each fall), "lanes" and "walks"
@@ -1390,7 +1396,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
     CUT_REPACK of the budget left, aiming at the bound; then the tree over the dives (_lp_tree, as in binpack()) runs on
     the types until the budget ends, the bins reach the bound or the tree is searched whole. num_steps and cpu_limit as in
     binpack() (the tree's LP work counted at BIN_UNIT / BIN_LP_UNIT). target: the run ends once the rolls reach it; by
-    default the larger of L2 and the LP's bound rounded up. Returns (rolls, patterns: one row per distinct cutting
+    default the maximum of L2, the capacity thresholds and the LP bound rounded up. Returns (rolls, patterns: one row per distinct cutting
     pattern, pieces of each type; counts: rolls cut by each pattern). books, a dict when given, gets on types "bound",
     "lp" (a bound on rolls, None if unverified), "dive", "nodes" (LP solves in the tree) and "spent" (the LP's work),
     else binpack()'s books.

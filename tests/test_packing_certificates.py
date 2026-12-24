@@ -7,11 +7,11 @@ from pfa._anneal.packing import _bin_certificates
 
 
 def bounds(price):
-    return _bin_certificates(np.array([4]), np.array([5]), 10, 4, 2, 2.5, SimpleNamespace(dual=price))
+    return _bin_certificates(np.array([4, 3]), np.array([5, 3]), 10, 4, 3, 3.25, SimpleNamespace(dual=price))
 
 
-assert bounds([1.0]) == dict(bound=2, lp=2.5)
-assert bounds([0.0]) == bounds(None) == dict(bound=2, lp=None)
+assert bounds([1., .5]) == dict(bound=3, lp=3.25)
+assert bounds([0., 0.]) == bounds(None) == dict(bound=3, lp=None)
 assert _bin_certificates(np.array([1]), np.array([5]), 10, 3, 2, 2, None) == dict(bound=None, lp=None)
 # The smallest positive excess above three would claim four bins.
 node = SimpleNamespace(dual=[1.])
