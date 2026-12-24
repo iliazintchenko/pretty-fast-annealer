@@ -11,7 +11,7 @@ from .certificates import certify as _certify, exact as _exact_number
 from .graphs import _cover_weight, cover
 from .loop import _Split, _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _report, _resume, _tree_move
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices, _spans, _twins
-from .run import _Subset, _planned, _run
+from .run import _Subset, _memory, _planned, _run
 from .sat import setcover
 
 SETPART_DUALS = 300   # > 0: the rows' starting weights are Lagrangian multipliers from this many subgradient steps (at least 1); 0: SETPART_W0
@@ -488,8 +488,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     a bound, the jump's threshold, no rounding), and their values in the point are returned as they are.
     The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
-    rhs, its agent, either row optionally negated; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
-    agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
+    rhs, its agent, either row optionally negated; at most one variable per pair; integer costs) also the exchange of two jobs'
+    agents and the kick from the best. Complete job-agent tables also have pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
     agents or more, PREC's path relinking with ejection chains (Yagiura, Ibaraki and Glover's; an import, mip01.c's ec_*)
     takes that share of the search's work on the same best (the walk first in each slice, a step that outruns its share
     paid from its next shares; from the walk's first point on, else its dives or half the run; its own generator;
@@ -1450,7 +1450,7 @@ class _Binary:
     def _assignment(self, row, rv, sense, rhs):
         """the scope test on sign-normalized rows: every variable in one "=" row with coefficient and right-hand side 1
         (its job) and in exactly one other row, a "<=" row of nonnegative integer coefficients and right-hand side under
-        2^31, its coefficients' sum under 2^31 (its agent); every (job, agent) pair exactly one variable; integer costs
+        2^31, its coefficients' sum under 2^31 (its agent); at most one variable per (job, agent) pair; integer costs
         under 2^31; every variable 0-1"""
         if not self.binary or not (np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**31)):
             return False
@@ -1471,7 +1471,10 @@ class _Binary:
         job[self.rc[eq]] = row[eq]; agent[v] = r
         pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
         self.agents = len(ag)
-        return len(pairs) == self.n == len(np.unique(job)) * len(ag)
+        cells = len(np.unique(job)) * len(ag)
+        self.complete = cells == self.n
+        # Missing pairs also take a variable index, a cost and a weight in the walk's tables.
+        return len(pairs) == self.n and (self.complete or 32 * cells <= _memory())
 
     def tree(self, budget, cpu_end):
         """the depth-first search with bound propagation (tree01.c) on a 0-1 program, the objective its last row, each row's
@@ -1675,7 +1678,7 @@ class _Binary:
             if late:
                 books["log"], j = [], 0
             else:
-                if self.scope and BINARY_EC > 0 and self.agents > 1:
+                if self.scope and self.complete and BINARY_EC > 0 and self.agents > 1:
                     _lib.pfa_mip01_ec_new(hs[0])
                     split = _Split(BINARY_EC)
                 _, j = _planned((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
