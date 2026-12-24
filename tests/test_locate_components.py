@@ -26,3 +26,12 @@ c[:14, :14] = 2
 np.fill_diagonal(c, 0)
 cost, x = pfa.locate(np.full(15, 3), c, num_steps=1, books=b)
 assert cost == 32 and x.sum() == 2 and x[-1] and b["spent"] == 0
+
+# The final component has too many edges for the LP. Keep the singleton solutions.
+c = np.full((162, 162), 100, np.int32)
+c[:65, 65:], c[65:130, 65:130], c[130:, 65] = 2, 1, 1
+np.fill_diagonal(c, 0)
+b = {}
+cost, x = pfa.locate(np.ones(len(c), int), c, num_steps=1, books=b)
+assert x[:65].all() and not b.get("optimal")
+assert cost == b["log"][-1][1] == x.sum() + c[x != 0].min(0).sum()

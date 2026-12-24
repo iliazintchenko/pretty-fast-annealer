@@ -188,13 +188,14 @@ def _uflp_lp(f, c, limit, end):
 
 
 def _uflp_factor(f, c):
-    """An exact open set only if the cities split and every component is proved before search."""
+    """Fix proved components and leave the remaining sites and cities for one search."""
     n, m = c.shape
     site, city, limit = np.empty(n, np.int32), np.empty(m, np.int32), np.empty(m, np.int64)
     if _lib.pfa_uflp_parts(n, m, f, c.ravel(), site, city, limit) == 1:
         return None
     end = _cpu_end()
     x, total = np.zeros(n, np.int64), 0
+    pending = []
     for root in np.unique(city):
         if end and time.process_time() >= end:
             return None
@@ -203,14 +204,14 @@ def _uflp_factor(f, c):
         if k <= 12 and (k * l << k) <= 1 << 20:
             total += _lib.pfa_uflp_small(m, f, c.ravel(), k, ii, l, jj, x)
         else:
-            if k * l > 1 << 20:
-                return None
-            sol = _uflp_lp(f[ii], c[np.ix_(ii, jj)], limit[jj], end)
+            sol = None if k * l > 1 << 20 else _uflp_lp(f[ii], c[np.ix_(ii, jj)], limit[jj], end)
             if sol is None:
-                return None
+                pending.append(root)
+                continue
             cost, x[ii] = sol
             total += cost
-    return total, x
+    if x.any():
+        return total, x, np.flatnonzero(np.isin(site, pending)), np.flatnonzero(np.isin(city, pending))
 
 
 class _Locate:
@@ -229,8 +230,8 @@ class _Locate:
         self.f = np.ascontiguousarray(f, dtype=np.int32)
         c = np.ascontiguousarray(c, dtype=np.int32)
         self.c = c.ravel()
-        self.exact = _uflp_factor(self.f, c) if factor else None
-        if self.exact is not None:
+        self.parts = _uflp_factor(self.f, c) if factor else None
+        if self.parts is not None:
             return
         order = _rank_rows(c.T)
         self.ord = order.ravel()
@@ -250,12 +251,23 @@ class _Locate:
         No step passes num_steps (uflp.c's cap); once one is refused, no kernel call follows in the slice (live()).
         Returns (cost, open, books)."""
         _check_budget(num_steps, seed, cpu_limit)
-        if self.exact is not None:
-            cost, x = self.exact
+        if self.parts is not None:
+            cost, x, ii, jj = self.parts
+            if len(jj):
+                c = self.c.reshape(self.n, self.m)
+                # At a short budget a fixed site may still serve a remaining city more cheaply.
+                cap = c[np.ix_(x != 0, jj)].min(axis=0)
+                sub = _Locate(self.f[ii], np.minimum(c[np.ix_(ii, jj)], cap))
+                goal = None if target is None else target - cost
+                value, x[ii], info = sub.run(num_steps, seed, cpu_limit, goal, p=0, t0=t0)
+                info["log"] = [(w, cost + v) for w, v in info["log"]]
+                cost += value
+            else:
+                info = dict(spent=0, log=[(0, cost)], lanes=[], walks=[], optimal=True,
+                            kicks=0, kept=0, weighed=0, folds=0, hybrids=0, fbest=0)
             if self.cost(x) != cost:
                 raise RuntimeError("component costs disagree with the open set")
-            return cost, x, dict(spent=0, log=[(0, cost)], lanes=[], walks=[], optimal=True,
-                                 kicks=0, kept=0, weighed=0, folds=0, hybrids=0, fbest=0)
+            return cost, x, info
         n, m = self.n, self.m
         hs, owns = [], []   # the lanes' walks (the kick lane has two), and each lane's own best
         # (locate) the kick move's kicks made, kept, weighted walks' bests; the fold move's folds made, hybrids and
