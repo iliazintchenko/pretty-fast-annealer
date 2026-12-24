@@ -10,7 +10,7 @@ from .certificates import checked as _checked
 from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
-from .reduction import _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans, _split_csr
+from .reduction import _edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans, _split_csr
 from .run import _Subset, _deadline, _ends, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
@@ -40,13 +40,9 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
     t0 = time.process_time()
     _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
     _check_seed(seed)
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
-        raise ValueError("edges must be E x 2 non-negative vertex indices with at least one edge")
-    V = int(edges.max()) + 1 if vertices is None else int(vertices)
-    if V <= int(edges.max()) or k < 1:
-        raise ValueError("vertices must exceed every index and k must be positive")
-    e = _edges(edges)
+    V, e = _simple_graph(edges, vertices)
+    if k < 1:
+        raise ValueError("k must be positive")
     deg = np.bincount(e.ravel(), minlength=V)
     off, nbr = _split_csr(V, *e.T)
     k = int(k)
@@ -166,22 +162,6 @@ def _search(V, E, num_steps, weighted=False, until=0.0):
     return functools.partial(_cover, until=until) if until else _cover
 
 
-def _rising(u, v):
-    """Whether every row has u < v and the rows strictly rise in (u, v) order: an edge list already without self-loops,
-    oriented, sorted and unique."""
-    return bool((u < v).all()) and bool(((u[1:] > u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] > v[:-1]))).all())
-
-
-def _edges(edges):
-    """A graph's edges as cover() and colour() read them: self-loops dropped, each edge once as (min, max), in
-    lexicographic order, of the input's dtype, as np.unique(np.sort(e, axis=1), axis=0). An integer list already in that
-    form is returned as is; its first 1,024 rows are checked first, so other lists go straight to the unique."""
-    u, v = edges[:, 0], edges[:, 1]
-    if np.issubdtype(edges.dtype, np.integer) and _rising(u[:1024], v[:1024]) and _rising(u, v):
-        return edges
-    return np.unique(np.sort(edges[u != v], axis=1), axis=0)
-
-
 def _cover_weight(w):
     """Exact total of positive int64 weights. Use the vector sum only when its range is safe."""
     return int(w.sum()) if len(w) * int(w.max(initial=0)) < 2**63 else sum(map(int, w))
@@ -224,13 +204,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     """
     _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
-        raise ValueError("edges must be E x 2 non-negative vertex indices")
-    V = int(edges.max()) + 1 if vertices is None else int(vertices)
-    if V <= int(edges.max()):
-        raise ValueError("vertices must exceed every index")
-    e = _edges(edges)
+    V, e = _simple_graph(edges, vertices)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     weighted = weights is not None
     if weighted:
@@ -303,18 +277,12 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     """
     _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any():
-        raise ValueError("edges must be E x 2 non-negative vertex indices")
-    V = int(edges.max()) + 1 if vertices is None else int(vertices)
-    if V <= int(edges.max()):
-        raise ValueError("vertices must exceed every index")
+    V, e = _simple_graph(edges, vertices)
     w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
     if w.shape != (V,) or (w <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
     if weights is not None and _cover_weight(w) >= 2**63:
         raise ValueError("total weight must fit a signed 64-bit integer")
-    e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
     g = np.random.default_rng(seed)
@@ -470,9 +438,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     """Bound missing edges per member (k-plex) or in total at each size (defective and quasi-cliques).
     The greedy set stays in original vertex numbers. Only a larger set needs lifting from the kernel."""
     t0 = _entry_t0()
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or len(edges) == 0 or (edges < 0).any() or edges.dtype.kind not in "iu":
-        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
+    V, e = _simple_graph(edges, vertices, integer=True)
     plex = name == "kplex"
     if name == "qclique":
         if not 0.0 < float(limit) <= 1.0:
@@ -481,10 +447,6 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
         minimum = 1 if plex else 0
         if not isinstance(limit, (int, np.integer)) or isinstance(limit, bool) or limit < minimum:
             raise ValueError(f"k must be an integer >= {minimum}")
-    last = int(edges.max())
-    V = last + 1 if vertices is None else int(vertices)
-    if V <= last:
-        raise ValueError("vertices must exceed every index")
     _check_budget(num_steps, seed, cpu_limit)
     # Every degree is at least V-k. Check before narrowing k to a native int.
     if plex and int(limit) >= V:
@@ -492,7 +454,6 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             books[name] = (V, 0, V)
         _report(proven=True)
         return V, np.ones(V, dtype=np.int32)
-    e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
     draw = int(g.integers(1, 2**63))
@@ -566,17 +527,11 @@ def cds(edges: np.ndarray, *, weights: np.ndarray | None = None, vertices: int |
     (vertices, cut vertices, the greedy weight), "spent", "log", "lanes".
     """
     t0 = _entry_t0()   # the setup counts against cpu_limit
-    edges = np.asarray(edges)
-    if edges.ndim != 2 or edges.shape[1] != 2 or (edges < 0).any() or edges.dtype.kind not in "iu":
-        raise ValueError("edges must be E x 2 non-negative integer vertex indices")
-    V = (int(edges.max()) + 1 if len(edges) else 1) if vertices is None else int(vertices)
-    if V < 1 or (len(edges) and V <= int(edges.max())):
-        raise ValueError("vertices must exceed every index")
+    V, e = _simple_graph(edges, vertices, integer=True, empty=1)
     w = np.ones(V) if weights is None else np.ascontiguousarray(weights, dtype=np.float64)
     if w.shape != (V,) or not (np.isfinite(w) & (w > 0)).all():
         raise ValueError("weights must be one finite positive weight per vertex")
     _check_budget(num_steps, seed, cpu_limit)
-    e = _edges(edges) if len(edges) else edges.astype(np.int64).reshape(0, 2)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     fix = np.zeros(V, dtype=np.int32)
     if _lib.pfa_cds_cuts(V, off, adj, fix) != V:

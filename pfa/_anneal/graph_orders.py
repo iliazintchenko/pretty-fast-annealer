@@ -7,7 +7,7 @@ import numpy as np
 from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
-from .reduction import _kernel_index, _lift_vertices, _spans, _split_csr
+from .reduction import _simple_graph, _kernel_index, _lift_vertices, _spans, _split_csr
 from .run import _Order, _Subset, _planned, _run
 
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
@@ -104,15 +104,10 @@ TWIN_SPARE = 0.001      # the share of cpu_limit the walks' deadline is kept bac
 
 
 def _order_graph(n, edges, twin=False, keep_edges=False):
-    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if n < 1 or (twin and n >= 2**30) or (E.size and (E.min() < 0 or E.max() >= n)):
-        valid = "in 1 .. 2^30 - 1" if twin else "at least 1"
-        raise ValueError(f"n must be {valid} and the edges' ends in 0 .. n - 1")
-    E = np.sort(E[E[:, 0] != E[:, 1]], axis=1)
-    key = np.sort(E[:, 0] * n + E[:, 1])   # one key per edge, repeats dropped (sorted, not np.unique: many times faster)
-    key = key[np.diff(key, prepend=-1) != 0]
-    u, v = key // n, key % n
-    return (np.stack((u, v), 1) if keep_edges else None), *_split_csr(n, u, v)
+    if twin and n >= 2**30:
+        raise ValueError("n must be in 1 .. 2^30 - 1")
+    n, E = _simple_graph(edges, n, coerce=True, empty=0)
+    return E if keep_edges else None, *_split_csr(n, *E.T)
 
 
 def _twin_eval(n, off, adj, x, cap):   # the replay's width (pfa_twin_eval), -1 for a sequence that does not contract

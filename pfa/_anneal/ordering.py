@@ -7,7 +7,7 @@ from .bindings import _lib
 from .certificates import checked as _checked
 from .drive import _Move, _cap_count, _cap_fits
 from .loop import _check_budget, _clock, _clocked, _report
-from .reduction import _spans, _split_csr, _twins
+from .reduction import _simple_graph, _spans, _split_csr, _twins
 from .run import _Order, _planned, _run
 
 LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
@@ -284,15 +284,8 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
     "optimal" (the bound reached).
     """
     t0 = time.process_time()
-    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if len(E) and E.min() < 0:
-        raise ValueError("vertices must be non-negative integers")
-    n = int(E.max()) + 1 if n is None and len(E) else int(n or 0)
-    if n < 1 or (len(E) and E.max() >= n):
-        raise ValueError("n must exceed every vertex index")
+    n, E = _simple_graph(edges, n, coerce=True, empty=0)
     _check_budget(num_steps, seed, cpu_limit)
-    E = E[E[:, 0] != E[:, 1]]
-    E = np.unique(np.sort(E, axis=1), axis=0) if len(E) else E.reshape(0, 2)
     m = len(E)
     if m == 0:
         _report(0)

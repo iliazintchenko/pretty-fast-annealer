@@ -4,6 +4,40 @@ import numpy as np
 from .bindings import _lib
 
 
+def _rising(u, v):
+    return (u < v).all() and ((u[1:] > u[:-1]) | ((u[1:] == u[:-1]) & (v[1:] > v[:-1]))).all()
+
+
+def _edges(edges, n=None):
+    """Unique non-loop edges in lexicographic order. Check a prefix first to reject disordered lists cheaply."""
+    u, v = edges.T
+    if edges.dtype.kind in "iu" and _rising(u[:1024], v[:1024]) and _rising(u, v):
+        return edges
+    pairs = np.sort(edges[u != v], axis=1)
+    if n is None or n > 2**31:
+        return np.unique(pairs, axis=0)
+    # Bounded int64 endpoints fit in one sortable key per pair.
+    key = np.sort(pairs[:, 0] * n + pairs[:, 1])
+    key = key[np.diff(key, prepend=-1) != 0]
+    return np.column_stack((key // n, key % n))
+
+
+def _simple_graph(edges, n, *, integer=False, coerce=False, empty=None, reject_loops=False):
+    """Infer n before dropping loops. Empty lists need an explicit count unless empty supplies a positive default."""
+    e = np.asarray(edges, dtype=np.int64).reshape(-1, 2) if coerce else np.asarray(edges)
+    if e.ndim != 2 or e.shape[1] != 2 or (not len(e) and empty is None) or (e < 0).any():
+        raise ValueError("edges must be E x 2 non-negative vertex indices")
+    if integer and e.dtype.kind not in "iu":
+        raise ValueError("edges must be integer vertex indices")
+    last = int(e.max()) if len(e) else -1
+    n = (last + 1 if len(e) else empty) if n is None else int(n)
+    if n <= last or n < 1:
+        raise ValueError("vertices must exceed every index")
+    if reject_loops and (e[:, 0] == e[:, 1]).any():
+        raise ValueError("edges must join distinct vertices")
+    return n, _edges(e, n if coerce else None)
+
+
 def _integer_ids(values):
     """Graph identifiers for joint compression. Concatenating signed and unsigned 64-bit arrays can promote to float."""
     a = np.asarray(values)

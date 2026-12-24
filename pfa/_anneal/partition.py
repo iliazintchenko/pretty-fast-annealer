@@ -7,7 +7,7 @@ from .bindings import _lib
 from .drive import _CALL
 from .labels import _ranks, _run_labels
 from .loop import _clock, _clocked, _lane, _report
-from .reduction import _twins
+from .reduction import _simple_graph, _twins
 from .run import _planned
 
 HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
@@ -305,16 +305,10 @@ def cluster_edit(edges, n: int, *, num_steps: int | None = None, seed: int = 42,
     (edits, cluster of each vertex).
     """
     t0 = time.process_time()
-    n = int(n)
-    E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if n < 1 or (len(E) and (E.min() < 0 or E.max() >= n or np.any(E[:, 0] == E[:, 1]))):
-        raise ValueError("n must be at least 1 and edges pairs of distinct vertices in 0 .. n - 1")
+    n, E = _simple_graph(edges, int(n), coerce=True, empty=0, reject_loops=True)
     if num_steps < n or not 0 <= cpu_limit < np.inf:
         raise ValueError("num_steps must be at least one step per vertex, cpu_limit finite and >= 0")
     from scipy.sparse import csr_matrix
-    key = np.sort(np.minimum(E[:, 0], E[:, 1]) * n + np.maximum(E[:, 0], E[:, 1]), kind="stable")
-    key = key[np.diff(key, prepend=-1) != 0]
-    E = np.stack([key // n, key % n], axis=1)
     # Identical closed rows form a clique. Between classes the graph is complete or empty, so one
     # representative per class gives the exact quotient and cls expands the labels in one gather.
     v = np.arange(n)
