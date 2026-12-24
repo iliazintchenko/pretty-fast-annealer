@@ -1,0 +1,1 @@
+Correction: the beam now certifies optimality only when its path sums are safe integers. Rounded costs had let it prove a tour 2h longer than the optimum (h = 2^-53); with rounded costs the search continues uncertified.
