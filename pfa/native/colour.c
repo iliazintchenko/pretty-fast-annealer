@@ -106,9 +106,8 @@ static inline int col_allowed(const Col *S, int v, int c, int d) {
     return S->tabu[(size_t)v * S->k + c] <= S->it || S->total + d < S->best;
 }
 
-// One TabuCol iteration: the best allowed move over the conflicting vertices, ties uniform. Returns 0 when C is empty.
+// One TabuCol iteration. Return the moved vertex, or -1 if every move was tabu.
 static int col_step(Col *S) {
-    if (S->nc == 0) return 0;
     const int k = S->k;
     int best = 1 << 30, nb = 0, bv = -1, bc = -1;
     for (int i = 0; i < S->nc; i++) {
@@ -136,7 +135,7 @@ static int col_step(Col *S) {
     S->csum += S->nc;
     S->it++;
     if (bv >= 0) col_apply(S, bv, bc);
-    return 1;
+    return bv;
 }
 
 
@@ -160,9 +159,15 @@ long pfa_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, 
     col_init(&S, V, k, off, nbr, col_io, seed);
     memcpy(best_out, col_io, V * sizeof(int));
     long start = S.total, t_level = S.total <= col_target ? 0 : -1, first_best = 0;
-    while (S.it < iters && col_step(&S)) {
+    while (S.it < iters && S.nc) {
+        int v = col_step(&S);
         if (S.total < S.best) first_best = S.it;
-        if (S.total <= S.best) { S.best = S.total; S.best_it = S.it; memcpy(best_out, col_io, V * sizeof(int)); }   // the most recent of the best
+        if (S.total <= S.best) {
+            // On consecutive bests only this move separates the two colourings.
+            if (S.it > S.best_it + 1) memcpy(best_out, col_io, V * sizeof(int));
+            else if (v >= 0) best_out[v] = col_io[v];
+            S.best = S.total; S.best_it = S.it;
+        }
         if (t_level < 0 && S.total <= col_target) t_level = S.it;
     }
     if (stats) {
