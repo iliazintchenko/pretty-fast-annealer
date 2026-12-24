@@ -38,21 +38,113 @@
 // only when X holds at most a given share of the vertices; otherwise the step is dead for the run.
 // Every step checks itself: R's edges join the two colours, the matching maximum, |I| = |R| - |M|, F | I independent.
 
+// Matching, DFS and BFS scratch share one allocation.
+typedef struct {
+    int *mate, *dist, *it, *queue, *stack;
+    char *side, *in;
+} Matching;
+
+static Matching matching_open(int n) {
+    int *p = malloc(5L * (n + 1L) * sizeof(int));
+    return (Matching){p, p + n, p + 2L * n, p + 3L * n, p + 4L * n, malloc(n + 1L), malloc(n + 1L)};
+}
+
+static void matching_close(Matching m) { free(m.mate); free(m.side); free(m.in); }
+
 typedef struct {
     Arw *A;
     int V, kmin, kmax;
     int *rstamp, *xstamp, *ridx, stamp;        // per vertex: in this region, left out of it, its local index
     int *rl;                                   // local index -> vertex (BFS order)
-    signed char *col; char *inP, *inI, *z;     // per local index: colour, in P, in I, in Z
+    signed char *col;
     int *poff, *padj;                          // G[P] on local indices (rows of vertices outside P empty)
-    int *mate, *dist, *itp, *qu, *sk;          // Hopcroft-Karp and Konig
+    Matching match;
     double regions, gains, gain_sum, plateau, same, size_sum, p_sum, rej_sum, fill_sum, local_sum, empty, abandoned, phases;
     double cls_n[REGION_NCLS], cls_gain[REGION_NCLS], cls_work[REGION_NCLS], cls_size[REGION_NCLS], cls_ab[REGION_NCLS];
     int phase;                                 // 1: the phase step is drawn beside the scales (pfa_region_phase_init)
-    signed char *gcol; char *inX, *pF, *pR, *pZ;   // the phase step's colouring and transversal (built at its first step) and work arrays
-    int *pmate, *pdist, *pit, *pq, *psk, *pcov;
+    signed char *gcol; char *inX, *pF;
+    int *pcov;
     double xmax; int dead; long nx;            // the structure gate: dead for the run when |X| = nx > xmax V (built once)
 } Region;
+
+typedef struct { Arw *walk; double *phases; uint64_t fixed, cap; } MatchLimit;
+
+// Extend the supplied matching greedily, then by layered augmenting paths. Side 1 is left,
+// 2 right, all other vertices excluded. Count each traversed edge before filtering.
+// Return the minimum cover size and mark its complement in m.in, or -1 on a refused phase.
+static int bipartite_mis(int V, const int *off, const int *nbr, Matching m, uint64_t *traversed, const MatchLimit *limit) {
+    int *mate = m.mate, *dist = m.dist, *itp = m.it, *qu = m.queue, *sk = m.stack;
+    char *side = m.side, *z = m.in;
+    uint64_t trav = *traversed;
+    for (int a = 0; a < V; a++) if (side[a] == 1 && mate[a] < 0) {
+        for (int i = off[a]; i < off[a + 1]; i++) {
+            int j = nbr[i]; trav++;
+            if (side[j] == 1) abort();
+            if (side[j] == 2 && mate[j] < 0) { mate[a] = j; mate[j] = a; break; }
+        }
+    }
+    for (;;) {
+        if (limit) {
+            uint64_t cost = (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + limit->fixed;
+            if (!arw_fits(limit->walk, cost) || trav > limit->cap) { *traversed = trav; return -1; }
+            (*limit->phases)++;
+        }
+        int qh = 0, qt = 0, found = 0;
+        for (int a = 0; a < V; a++) {
+            if (side[a] != 1) continue;
+            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
+        }
+        while (qh < qt) {
+            int a = qu[qh++];
+            for (int i = off[a]; i < off[a + 1]; i++) {
+                int j = nbr[i]; trav++;
+                if (side[j] != 2) continue;
+                int b = mate[j];
+                if (b < 0) found = 1;
+                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
+            }
+        }
+        if (!found) break;   // no augmenting path remains
+        for (int a = 0; a < V; a++) if (side[a] == 1) itp[a] = off[a];
+        for (int a0 = 0; a0 < V; a0++) {
+            if (side[a0] != 1 || mate[a0] >= 0) continue;
+            int sp = 0; sk[sp++] = a0;
+            while (sp > 0) {
+                int x = sk[sp - 1];
+                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
+                int j = nbr[itp[x]++]; trav++;
+                if (side[j] != 2) continue;
+                int b = mate[j];
+                if (b < 0) {   // each stack vertex takes its last edge
+                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
+                    break;
+                }
+                if (dist[b] == dist[x] + 1) sk[sp++] = b;
+            }
+        }
+    }
+    // Alternating reachability Z from free left vertices gives I = (left & Z) | (right \ Z).
+    int qh = 0, qt = 0, msize = 0;
+    for (int v = 0; v < V; v++) z[v] = 0;
+    for (int a = 0; a < V; a++) {
+        if (side[a] != 1) continue;
+        if (mate[a] >= 0) msize++; else { z[a] = 1; qu[qt++] = a; }
+    }
+    while (qh < qt) {
+        int a = qu[qh++];
+        for (int i = off[a]; i < off[a + 1]; i++) {
+            int j = nbr[i]; trav++;
+            if (side[j] != 2 || z[j]) continue;
+            z[j] = 1;
+            int b = mate[j];
+            if (b < 0) abort();   // an augmenting path remains
+            if (!z[b]) { z[b] = 1; qu[qt++] = b; }
+        }
+    }
+    for (int v = 0; v < V; v++) z[v] = side[v] == 1 ? z[v] : side[v] == 2 && !z[v];
+    *traversed = trav;
+    return msize;
+}
 
 static void phase_judge(Region *G) {   // the structure gate: far from bipartite (X above the share), no phase to cross
     G->dead = (double)G->nx > G->xmax * G->V;
@@ -69,11 +161,9 @@ uint64_t pfa_cover_opening(int V, int E, int alone) {
 static void phase_setup(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
-    G->gcol = malloc(V); G->inX = calloc(V, 1); G->pF = malloc(V); G->pR = malloc(V); G->pZ = malloc(V);
-    G->pmate = malloc(V * sizeof(int)); G->pdist = malloc(V * sizeof(int)); G->pit = malloc(V * sizeof(int));
-    G->pq = malloc(V * sizeof(int)); G->psk = malloc(V * sizeof(int)); G->pcov = malloc(V * sizeof(int));
+    G->gcol = malloc(V); G->inX = calloc(V, 1); G->pF = malloc(V); G->pcov = malloc(V * sizeof(int));
     signed char *gc = G->gcol;
-    int *qu = G->pq, *cnt = G->pit;   // pit as the same-colour counts here, before any matching uses it
+    int *qu = G->match.queue, *cnt = G->match.it;
     for (int v = 0; v < V; v++) { gc[v] = -1; cnt[v] = 0; }
     for (int r = 0; r < V; r++) {
         if (gc[r] >= 0) continue;
@@ -109,14 +199,13 @@ static void phase_step(Region *G) {
     if (G->dead) { G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0); return; }   // the structure gate closed: no step
     const signed char *gc = G->gcol;
     const char *inX = G->inX;
-    char *F = G->pF, *R = G->pR, *z = G->pZ;
-    int *mate = G->pmate, *dist = G->pdist, *itp = G->pit, *qu = G->pq, *sk = G->psk;
-    // F, its neighbours left out of R and the warm start (a pass over the edges each, two for the warm start), with the
-    // first phase and the solve after it at their most: checked before any of it is made
+    char *F = G->pF, *R = G->match.side;
+    // Reserve for F, its neighbours left out of R and the warm start, with the
+    // first phase and the solve after it at their most.
     if (!arw_fits(A, 8 * (uint64_t)off[V] * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE)) return;
     uint64_t trav = 0;
-    int nF = 0, s0 = 0, s1 = 0;
-    for (int v = 0; v < V; v++) { F[v] = 0; R[v] = (char)!inX[v]; if (A->in[v]) { if (gc[v]) s1++; else s0++; } }
+    int nF = 0;
+    for (int v = 0; v < V; v++) { F[v] = 0; R[v] = inX[v] ? 0 : 1 + gc[v]; }
     for (int v = 0; v < V; v++) {   // F: X \ S, pruned to an independent set in vertex order
         if (!inX[v] || A->in[v]) continue;
         int ok = 1;
@@ -124,93 +213,24 @@ static void phase_step(Region *G) {
         if (ok) { F[v] = 1; nF++; }
     }
     for (int v = 0; v < V; v++) if (F[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; R[nbr[i]] = 0; }
-    const int cto = s0 < s1 ? 0 : 1;   // the colour S holds least: the phase the step moves to
-    for (int v = 0; v < V; v++) mate[v] = -1;
-    for (int pass = 0; pass < 2; pass++)   // the warm start, greedy: left (colour 0) outside W to W, then left in W to outside W
-        for (int a = 0; a < V; a++) {
-            if (!R[a] || gc[a] != 0 || mate[a] >= 0) continue;
-            const int aw = (cto == 0);
-            if ((pass == 0) == aw) continue;
-            for (int i = off[a]; i < off[a + 1]; i++) {
-                int j = nbr[i]; trav++;
-                if (!R[j]) continue;
-                if (gc[j] == 0) abort();   // an edge inside R joins the two colours (X covers every same-colour edge)
-                const int jw = (gc[j] == cto);
-                if (mate[j] < 0 && (pass == 0 ? jw : !jw)) { mate[a] = j; mate[j] = a; break; }
-            }
-        }
-    for (;;) {   // Hopcroft and Karp's phases, the left side colour 0
-        // this phase and the solve after it at their most (each a pass over the edges at most), counted at the end; a
-        // refused phase charges the phases made (within the last check's room)
-        if (!arw_fits(A, (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE)) {
-            A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
-            G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
-            return;
-        }
-        G->phases++;
-        int qh = 0, qt = 0, found = 0;
-        for (int a = 0; a < V; a++) {
-            if (!R[a] || gc[a] != 0) continue;
-            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
-        }
-        while (qh < qt) {
-            int a = qu[qh++];
-            for (int i = off[a]; i < off[a + 1]; i++) {
-                int j = nbr[i]; trav++;
-                if (!R[j]) continue;
-                int b = mate[j];
-                if (b < 0) found = 1;
-                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
-            }
-        }
-        if (!found) break;
-        for (int a = 0; a < V; a++) if (R[a] && gc[a] == 0) itp[a] = off[a];
-        for (int a0 = 0; a0 < V; a0++) {
-            if (!R[a0] || gc[a0] != 0 || mate[a0] >= 0) continue;
-            int sp = 0; sk[sp++] = a0;
-            while (sp > 0) {
-                int x = sk[sp - 1];
-                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
-                int j = nbr[itp[x]++]; trav++;
-                if (!R[j]) continue;
-                int b = mate[j];
-                if (b < 0) {   // an augmenting path: each stack vertex takes the edge it took last
-                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
-                    break;
-                }
-                if (dist[b] == dist[x] + 1) sk[sp++] = b;
-            }
-        }
-    }
-    // Konig: Z from the free left vertices by alternating paths; I = (left & Z) | (right \ Z)
-    int qh = 0, qt = 0, msize = 0, nR = 0;
-    for (int v = 0; v < V; v++) z[v] = 0;
-    for (int a = 0; a < V; a++) {
-        if (!R[a]) continue;
-        nR++;
-        if (gc[a] != 0) continue;
-        if (mate[a] >= 0) msize++; else { z[a] = 1; qu[qt++] = a; }
-    }
-    while (qh < qt) {
-        int a = qu[qh++];
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; trav++;
-            if (!R[j] || z[j]) continue;
-            z[j] = 1;
-            int b = mate[j];
-            if (b < 0) abort();   // an augmenting path left: the matching is not maximum
-            if (!z[b]) { z[b] = 1; qu[qt++] = b; }
-        }
+    int nR = 0;
+    for (int v = 0; v < V; v++) { nR += R[v] != 0; G->match.mate[v] = -1; }
+    const MatchLimit limit = {A, &G->phases, (uint64_t)V * 12 * MEM_LINE, UINT64_MAX};
+    int msize = bipartite_mis(V, off, nbr, G->match, &trav, &limit);
+    if (msize < 0) {
+        A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
+        G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
+        return;
     }
     int newk = 0;
     for (int v = 0; v < V; v++) {   // the new set, as a cover (0: in the set) in pcov
-        int x = F[v] || (R[v] && (gc[v] == 0 ? z[v] : !z[v]));
+        int x = F[v] || G->match.in[v];
         G->pcov[v] = !x; newk += x;
     }
     if (newk != nF + nR - msize) abort();
     for (int v = 0; v < V; v++)
         if (!G->pcov[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!G->pcov[nbr[i]]) abort(); }   // independent
-    A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
+    A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
     G->cls_n[REGION_PHASE_CLS]++; G->cls_size[REGION_PHASE_CLS] += nR;
     const uint64_t reb = (uint64_t)V * 8 * MEM_LINE + (uint64_t)off[V] * (MEM_SEQ + MEM_LINE);   // the rebuild's own reads
     if (newk > A->ns && arw_fits(A, reb + arw_set_fixed(A))) {   // larger: S becomes the new set (arw.c's rebuild, its fill and (1,2)-swaps, its best kept)
@@ -265,6 +285,7 @@ static void region_step(Region *G) {
         }
     }
     // P, and S & R (all of it lies in P: S is independent)
+    char *side = G->match.side;
     int np = 0, k0 = 0;
     for (int i = 0; i < nr; i++) {
         int v = G->rl[i], p = 1;
@@ -276,123 +297,61 @@ static void region_step(Region *G) {
                 A->work += MEM_SEQ + 2 * MEM_LINE;
                 if (A->in[w] && G->rstamp[w] != sm) { p = 0; break; }
             }
-        G->inP[i] = (char)p; np += p;
+        side[i] = (char)p; np += p;
         if (A->in[v]) { if (!p) abort(); k0++; }
     }
     // G[P] on local indices
     int ne = 0;
     for (int i = 0; i < nr; i++) {
         G->poff[i] = ne;
-        if (!G->inP[i]) continue;
+        if (!side[i]) continue;
         int v = G->rl[i];
         if (!arw_fits(A, 2 * MEM_LINE + arw_deg(A, v) * (MEM_SEQ + 2 * MEM_LINE))) return;
         A->work += 2 * MEM_LINE + (uint64_t)(off[v + 1] - off[v]) * (MEM_SEQ + 2 * MEM_LINE);
         for (int j = off[v]; j < off[v + 1]; j++) {
             int w = nbr[j];
-            if (G->rstamp[w] == sm && G->inP[G->ridx[w]]) G->padj[ne++] = G->ridx[w];
+            if (G->rstamp[w] == sm && side[G->ridx[w]]) G->padj[ne++] = G->ridx[w];
         }
     }
     G->poff[nr] = ne;
     // a maximum matching of the bipartite G[P]: warm start from S (each vertex outside S matched to a free neighbour in
     // S: a pair always joins the two colours), then greedy on the left, then Hopcroft and Karp's phases
-    int *mate = G->mate, *dist = G->dist, *itp = G->itp, *qu = G->qu, *sk = G->sk;
+    int *mate = G->match.mate;
+    char *inI = G->match.in;
     // the warm start (two passes over G[P]'s entries at most) with the first phase and the solve after it at their most:
     // checked before any of it is made
     if (!arw_fits(A, 6 * (uint64_t)ne * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE)) return;
     const signed char Lc = (signed char)(rng_next(&A->rng) >> 63);
     uint64_t trav = 0;
-    for (int i = 0; i < nr; i++) mate[i] = -1;
+    for (int i = 0; i < nr; i++) {
+        mate[i] = -1;
+        if (side[i]) side[i] = 1 + (G->col[i] != Lc);
+    }
     for (int a = 0; a < nr; a++) {
-        if (!G->inP[a] || A->in[G->rl[a]]) continue;
+        if (!side[a] || A->in[G->rl[a]]) continue;
         for (int e = G->poff[a]; e < G->poff[a + 1]; e++) {
             int j = G->padj[e]; trav++;
             if (mate[j] < 0 && A->in[G->rl[j]]) { mate[a] = j; mate[j] = a; break; }
         }
     }
-    for (int a = 0; a < nr; a++) {
-        if (!G->inP[a] || G->col[a] != Lc || mate[a] >= 0) continue;
-        for (int e = G->poff[a]; e < G->poff[a + 1]; e++) {
-            int j = G->padj[e]; trav++;
-            if (mate[j] < 0) { mate[a] = j; mate[j] = a; break; }
-        }
-    }
-    const uint64_t tcap = 64 * ((uint64_t)ne + (uint64_t)nr) + 4096;   // about 64 phases: past it the region is abandoned
-    for (;;) {
-        // this phase and the solve after it at their most (each a pass over G[P]'s entries at most), counted at the end;
-        // a refused phase charges the warm start and the phases made (within the last check's room)
-        if (!arw_fits(A, (trav + 4 * (uint64_t)ne) * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE)) {
-            A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE;
-            G->cls_work[cls] += (double)(A->work - w0);
-            return;
-        }
-        if (trav > tcap) {
-            G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr;
-            A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE;
-            G->cls_work[cls] += (double)(A->work - w0);
-            return;
-        }
-        G->phases++;
-        int qh = 0, qt = 0, found = 0;
-        for (int a = 0; a < nr; a++) {
-            if (!G->inP[a] || G->col[a] != Lc) continue;
-            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
-        }
-        while (qh < qt) {
-            int a = qu[qh++];
-            for (int e = G->poff[a]; e < G->poff[a + 1]; e++) {
-                int b = mate[G->padj[e]]; trav++;
-                if (b < 0) found = 1;
-                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
-            }
-        }
-        if (!found) break;
-        for (int a = 0; a < nr; a++) if (G->inP[a] && G->col[a] == Lc) itp[a] = G->poff[a];
-        for (int a0 = 0; a0 < nr; a0++) {
-            if (!G->inP[a0] || G->col[a0] != Lc || mate[a0] >= 0) continue;
-            int sp = 0; sk[sp++] = a0;
-            while (sp > 0) {
-                int x = sk[sp - 1];
-                if (itp[x] == G->poff[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
-                int j = G->padj[itp[x]++]; trav++;
-                int b = mate[j];
-                if (b < 0) {   // an augmenting path: the stack, each with the edge it took last
-                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = G->padj[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
-                    break;
-                }
-                if (dist[b] == dist[x] + 1) sk[sp++] = b;
-            }
-        }
-    }
-    // Konig: Z from the free left vertices by alternating paths; I = (L & Z) | (R \ Z), of size |P| - |M|
-    int qh = 0, qt = 0, msize = 0;
-    for (int i = 0; i < nr; i++) G->z[i] = 0;
-    for (int a = 0; a < nr; a++) {
-        if (!G->inP[a] || G->col[a] != Lc) continue;
-        if (mate[a] >= 0) msize++; else { G->z[a] = 1; qu[qt++] = a; }
-    }
-    while (qh < qt) {
-        int a = qu[qh++];
-        for (int e = G->poff[a]; e < G->poff[a + 1]; e++) {
-            int j = G->padj[e]; trav++;
-            if (G->z[j]) continue;
-            G->z[j] = 1;
-            int b = mate[j];
-            if (b < 0) abort();   // an augmenting path left: the matching is not maximum
-            if (!G->z[b]) { G->z[b] = 1; qu[qt++] = b; }
-        }
+    const MatchLimit limit = {A, &G->phases, (uint64_t)nr * 8 * MEM_LINE, 64 * ((uint64_t)ne + nr) + 4096};
+    int msize = bipartite_mis(nr, G->poff, G->padj, G->match, &trav, &limit);
+    if (msize < 0) {
+        if (!A->capped) { G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr; }
+        A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
+        G->cls_work[cls] += (double)(A->work - w0);
+        return;
     }
     int newk = 0, add = 0;
-    for (int i = 0; i < nr; i++) {
-        char x = 0;
-        if (G->inP[i]) x = (char)(G->col[i] == Lc ? G->z[i] : !G->z[i]);
-        G->inI[i] = x; newk += x;
-        if (x && !A->in[G->rl[i]]) add++;
+    for (int i = 0; i < nr; i++) if (inI[i]) {
+        newk++;
+        if (!A->in[G->rl[i]]) add++;
     }
     if (newk != np - msize) abort();
     for (int i = 0; i < nr; i++)
-        if (G->inI[i]) for (int e = G->poff[i]; e < G->poff[i + 1]; e++) { trav++; if (G->inI[G->padj[e]]) abort(); }
+        if (inI[i]) for (int e = G->poff[i]; e < G->poff[i + 1]; e++) { trav++; if (inI[G->padj[e]]) abort(); }
     if (newk < k0) abort();
-    A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)nr * 8 * MEM_LINE;
+    A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
     G->size_sum += nr; G->p_sum += np; G->rej_sum += rej;
     G->cls_n[cls]++; G->cls_size[cls] += nr;
     if (newk > k0) { G->gains++; G->gain_sum += newk - k0; G->cls_gain[cls] += newk - k0; }
@@ -402,16 +361,16 @@ static void region_step(Region *G) {
     uint64_t swap = 0;   // the replacement's removals and insertions at their most
     for (int i = 0; i < nr; i++) {
         int v = G->rl[i];
-        if (A->in[v] && !G->inI[i]) swap += arw_rem_most(A, v);
-        else if (G->inI[i] && !A->in[v]) swap += arw_ins_most(A, v);
+        if (A->in[v] && !inI[i]) swap += arw_rem_most(A, v);
+        else if (inI[i] && !A->in[v]) swap += arw_ins_most(A, v);
     }
     if (!arw_fits(A, swap)) { G->cls_work[cls] += (double)(A->work - w0); return; }
     const int ns0 = A->ns;
     A->logging = 0;
-    for (int i = 0; i < nr; i++) { int v = G->rl[i]; if (A->in[v] && !G->inI[i]) arw_remove(A, v); }
+    for (int i = 0; i < nr; i++) { int v = G->rl[i]; if (A->in[v] && !inI[i]) arw_remove(A, v); }
     for (int i = 0; i < nr; i++) {
         int v = G->rl[i];
-        if (G->inI[i] && !A->in[v]) { if (A->tau[v] != 0) abort(); arw_insert(A, v); }
+        if (inI[i] && !A->in[v]) { if (A->tau[v] != 0) abort(); arw_insert(A, v); }
     }
     const int ns1 = A->ns;
     if (ns1 - ns0 != newk - k0) abort();
@@ -430,10 +389,9 @@ Region *pfa_region_open(int V, int E, const int *eu, const int *ev, const int *c
     G->A = pfa_arw_open(V, E, eu, ev, cover, seed);
     G->V = V; G->kmin = kmin; G->kmax = kmax < kmin ? kmin : kmax; G->xmax = 1.0;   // no structure gate unless set
     G->rstamp = calloc(V, sizeof(int)); G->xstamp = calloc(V, sizeof(int)); G->ridx = malloc(V * sizeof(int));
-    G->rl = malloc(V * sizeof(int)); G->col = malloc(V); G->inP = malloc(V); G->inI = malloc(V); G->z = malloc(V);
+    G->rl = malloc(V * sizeof(int)); G->col = malloc(V);
+    G->match = matching_open(V);
     G->poff = malloc((V + 1) * sizeof(int)); G->padj = malloc((2L * E + 1) * sizeof(int));
-    G->mate = malloc(V * sizeof(int)); G->dist = malloc(V * sizeof(int)); G->itp = malloc(V * sizeof(int));
-    G->qu = malloc(V * sizeof(int)); G->sk = malloc(V * sizeof(int));
     G->A->work += region_stamps(V);
     return G;
 }
@@ -491,13 +449,11 @@ long pfa_region_phase_x(const Region *G) { return G->gcol ? G->nx : -1; }
 int pfa_region_phase_dead(const Region *G) { return G->dead; }
 
 void pfa_region_close(Region *G) {
-    if (G->gcol) {
-        free(G->gcol); free(G->inX); free(G->pF); free(G->pR); free(G->pZ);
-        free(G->pmate); free(G->pdist); free(G->pit); free(G->pq); free(G->psk); free(G->pcov);
-    }
+    free(G->gcol); free(G->inX); free(G->pF); free(G->pcov);
+    matching_close(G->match);
     pfa_arw_close(G->A);
-    free(G->rstamp); free(G->xstamp); free(G->ridx); free(G->rl); free(G->col); free(G->inP); free(G->inI); free(G->z);
-    free(G->poff); free(G->padj); free(G->mate); free(G->dist); free(G->itp); free(G->qu); free(G->sk); free(G);
+    free(G->rstamp); free(G->xstamp); free(G->ridx); free(G->rl); free(G->col);
+    free(G->poff); free(G->padj); free(G);
 }
 
 // The exact crossover. Of two independent sets A and B, given as covers (1 in the cover), the common part C = A & B
@@ -509,8 +465,7 @@ void pfa_region_close(Region *G) {
 // and work arrays, and counts work in common.c's units.
 typedef struct {
     int V, *off, *nbr;
-    char *side, *z;                            // per vertex: 1 in A only, 2 in B only, 3 in both, 0 in neither; Konig's marks
-    int *mate, *dist, *itp, *qu, *sk;          // Hopcroft-Karp and Konig
+    Matching match;
     uint64_t work;
 } Comb;
 
@@ -519,9 +474,7 @@ void *pfa_combine_open(int V, int E, const int *eu, const int *ev) {
     Comb *K = calloc(1, sizeof *K);
     K->V = V;
     csr_new(V, E, eu, ev, &K->off, &K->nbr, (CsrData){0});
-    K->side = malloc(V + 1); K->z = malloc(V + 1);
-    K->mate = malloc((V + 1) * sizeof(int)); K->dist = malloc((V + 1) * sizeof(int)); K->itp = malloc((V + 1) * sizeof(int));
-    K->qu = malloc((V + 1) * sizeof(int)); K->sk = malloc((V + 1) * sizeof(int));
+    K->match = matching_open(V);
     K->work = (uint64_t)V * 4 * MEM_LINE + (uint64_t)E * 6 * (MEM_SEQ + MEM_LINE);
     return K;
 }
@@ -530,8 +483,7 @@ void *pfa_combine_open(int V, int E, const int *eu, const int *ev) {
 long pfa_combine(void *h, const int *ca, const int *cb, int *child) {
     Comb *K = h;
     const int V = K->V, *off = K->off, *nbr = K->nbr;
-    char *side = K->side, *z = K->z;
-    int *mate = K->mate, *dist = K->dist, *itp = K->itp, *qu = K->qu, *sk = K->sk;
+    char *side = K->match.side;
     uint64_t trav = 0;
     long na = 0, nb = 0, nl = 0, nr = 0;
     for (int v = 0; v < V; v++) {
@@ -540,68 +492,11 @@ long pfa_combine(void *h, const int *ca, const int *cb, int *child) {
     }
     for (int v = 0; v < V; v++)   // both parents independent (an edge inside A or inside B: not a pair of independent sets)
         if (side[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (side[v] & side[nbr[i]]) abort(); }
-    for (int v = 0; v < V; v++) mate[v] = -1;
-    for (int a = 0; a < V; a++) {   // the warm start, greedy: each left vertex (A \ B) to its first free right one (B \ A)
-        if (side[a] != 1) continue;
-        for (int i = off[a]; i < off[a + 1]; i++) { int j = nbr[i]; trav++; if (side[j] == 2 && mate[j] < 0) { mate[a] = j; mate[j] = a; break; } }
-    }
-    for (;;) {   // Hopcroft and Karp's phases, the left side A \ B
-        int qh = 0, qt = 0, found = 0;
-        for (int a = 0; a < V; a++) {
-            if (side[a] != 1) continue;
-            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
-        }
-        while (qh < qt) {
-            int a = qu[qh++];
-            for (int i = off[a]; i < off[a + 1]; i++) {
-                int j = nbr[i]; trav++;
-                if (side[j] != 2) continue;
-                int b = mate[j];
-                if (b < 0) found = 1;
-                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
-            }
-        }
-        if (!found) break;   // no free right vertex reachable: the matching is maximum (Berge)
-        for (int a = 0; a < V; a++) if (side[a] == 1) itp[a] = off[a];
-        for (int a0 = 0; a0 < V; a0++) {
-            if (side[a0] != 1 || mate[a0] >= 0) continue;
-            int sp = 0; sk[sp++] = a0;
-            while (sp > 0) {
-                int x = sk[sp - 1];
-                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
-                int j = nbr[itp[x]++]; trav++;
-                if (side[j] != 2) continue;
-                int b = mate[j];
-                if (b < 0) {   // an augmenting path: each stack vertex takes the edge it took last
-                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
-                    break;
-                }
-                if (dist[b] == dist[x] + 1) sk[sp++] = b;
-            }
-        }
-    }
-    // Konig: Z from the free left vertices by alternating paths; I = (left & Z) | (right \ Z)
-    int qh = 0, qt = 0;
-    long msize = 0;
-    for (int v = 0; v < V; v++) z[v] = 0;
-    for (int a = 0; a < V; a++) {
-        if (side[a] != 1) continue;
-        if (mate[a] >= 0) msize++; else { z[a] = 1; qu[qt++] = a; }
-    }
-    while (qh < qt) {
-        int a = qu[qh++];
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; trav++;
-            if (side[j] != 2 || z[j]) continue;
-            z[j] = 1;
-            int b = mate[j];
-            if (b < 0) abort();   // an augmenting path left: the matching is not maximum
-            if (!z[b]) { z[b] = 1; qu[qt++] = b; }
-        }
-    }
+    for (int v = 0; v < V; v++) K->match.mate[v] = -1;
+    int msize = bipartite_mis(V, off, nbr, K->match, &trav, NULL);
     long nin = 0;
     for (int v = 0; v < V; v++) {   // the child: C, and the maximum set of G[A ^ B]
-        int in = side[v] == 3 || (side[v] == 1 && z[v]) || (side[v] == 2 && !z[v]);
+        int in = side[v] == 3 || K->match.in[v];
         child[v] = !in; nin += in;
     }
     if (nin != (na - nl) + nl + nr - msize) abort();   // |I| = |A ^ B| - |M|
@@ -616,7 +511,7 @@ uint64_t pfa_combine_counted(const void *h) { return ((const Comb *)h)->work; }
 
 void pfa_combine_close(void *h) {
     Comb *K = h;
-    free(K->off); free(K->nbr); free(K->side); free(K->z); free(K->mate); free(K->dist); free(K->itp); free(K->qu); free(K->sk);
+    free(K->off); free(K->nbr); matching_close(K->match);
     free(K);
 }
 
