@@ -413,7 +413,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     coordinates, a trip's load its travel, so every move, Split, the fold and the iterated local search price a trip
     over the battery as time warp; the copies and two of the depot's are at zero distance from each other, so the
     unused ones park in a route of their own at no cost, and a hop between two of them in a route with a customer is
-    priced as a trip one battery over (none is in an answer: no two stations in a row). A constructed answer
+    priced as a trip one battery over. A constructed answer
     (_charge_routes) sets each station's copies (at least its visits there plus one, and EVRP_COPIES' share) and is
     the pool's first member when it fits. After each pull of restarts the infeasible members are repaired into the
     pool (_charge_repair). The best construction or repair needing more slots stays in reserve if the pool finds
@@ -427,6 +427,7 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     none is within the capacity, its routes over the capacity cut in order. Where _Routes finds long routes (route()'s
     rule: the capacity over the mean demand, the copies counted), its iterated local search is a move beside the
     restarts, route elimination and the repair rather than the only move once the pool holds an answer.
+    Either representation allows a final station-to-station hop joining two routes within capacity.
     num_steps is the budget in restarts; cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns the routes, each the points it visits in order without the depot: a customer as its index (1 .. n - 1),
     station j as n + j.
@@ -524,7 +525,21 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
                 cur = []
             elif c < n or not cur or cur[-1] != n + owner[c - n]:   # (two copies of a station in a row: one visit)
                 cur.append(c if c < n else n + int(owner[c - n]))
-    return out
+    # Both endpoints recharge. Bypassing the depot cannot lengthen the trip or affect other charge intervals.
+    loads = [sum(int(demands[c]) for c in r if c < n) for r in out]
+    for i, r in enumerate(out):
+        if not r or r[-1] < n or loads[i] == capacity:
+            continue
+        for j, s in enumerate(out):
+            if i == j or not s or s[0] < n or loads[i] + loads[j] > capacity:
+                continue
+            if np.hypot(*(stations[r[-1] - n] - stations[s[0] - n])) <= reach:
+                r.extend(s[int(r[-1] == s[0]):])
+                loads[i] += loads[j]
+                s.clear()
+                if r[-1] < n or loads[i] == capacity:
+                    break
+    return [r for r in out if r]
 
 
 EVRP_COPIES = 1.0   # copies of each station at least this times the routes the total demand needs over the stations, plus one
