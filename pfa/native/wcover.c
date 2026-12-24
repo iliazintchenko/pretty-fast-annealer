@@ -272,155 +272,21 @@ void pfa_wmis_kernel(void *h, int *ku, int *kv, int64_t *kw) {
 void pfa_wmis_lift(void *h, const int *kcover, int *cover) { pfa_mis_lift(h, kcover, cover); }
 void pfa_wmis_close(void *h) { pfa_mis_close(h); }
 
-// The weighted exact crossover: of two independent sets A and B (given as covers), the common part C and a maximum
-// weight independent set of the bipartite G[A ^ B] (A \ B on the left, B \ A on the right), by a minimum cut: source to
-// each left vertex at its weight, left to right unbounded, each right vertex to the sink at its weight (Dinic). The
-// set is the left vertices reachable from the source in the residual graph and the right ones not reachable. The child
-// is never heavier as a cover than either parent; checked, any failure aborts.
-typedef struct {
-    int V, *off, *nbr;
-    char *side; int *loc, *ids, *aoff, *ato, *lev, *it, *qu; int64_t *cap;
-    uint64_t work;
-} WComb;
-
-void *pfa_wcombine_open(int V, int E, const int *eu, const int *ev) {
-    WComb *K = calloc(1, sizeof *K);
-    K->V = V;
-    csr_new(V, E, eu, ev, &K->off, &K->nbr, (CsrData){0});
-    K->side = malloc(V + 1); K->loc = malloc((V + 1) * sizeof(int)); K->ids = malloc((V + 2) * sizeof(int));
-    K->aoff = malloc((V + 3) * sizeof(int)); K->lev = malloc((V + 2) * sizeof(int)); K->it = malloc((V + 2) * sizeof(int));
-    K->qu = malloc((V + 2) * sizeof(int));
-    long A = 4L * E + 4L * V + 8;
-    K->ato = malloc(A * sizeof(int)); K->cap = malloc(A * sizeof(int64_t));
-    K->work = (uint64_t)V * 4 * MEM_LINE + (uint64_t)E * 6 * (MEM_SEQ + MEM_LINE);
-    return K;
-}
-
-int64_t pfa_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, int *child) {
-    WComb *K = h;
-    const int V = K->V, *off = K->off, *nbr = K->nbr;
-    char *side = K->side;
-    uint64_t trav = 0;
-    int64_t wa = 0, wb = 0;
-    int n = 0;
-    for (int v = 0; v < V; v++) {
-        side[v] = (char)((!ca[v]) | (!cb[v]) << 1);
-        wa += ca[v] ? vw[v] : 0; wb += cb[v] ? vw[v] : 0;
-        if (side[v] == 1 || side[v] == 2) { K->loc[v] = n; K->ids[n++] = v; }
-    }
-    for (int v = 0; v < V; v++)
-        if (side[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (side[v] & side[nbr[i]]) abort(); }
-    // the network: nodes 0 .. n - 1 the difference, n the source, n + 1 the sink; arcs as (tail-sorted) pairs, built
-    // by counting: each left vertex: source arc pair, one pair per right neighbour; each right vertex: sink arc pair
-    int s = n, t = n + 1, N = n + 2;
-    int *deg = K->lev;   // a count per node, reused
-    for (int x = 0; x < N; x++) deg[x] = 0;
-    for (int i = 0; i < n; i++) {
-        int v = K->ids[i];
-        if (side[v] == 1) {
-            deg[s]++; deg[i]++;
-            for (int j = off[v]; j < off[v + 1]; j++) if (side[nbr[j]] == 2) { deg[i]++; deg[K->loc[nbr[j]]]++; trav++; }
-        } else { deg[i]++; deg[t]++; }
-    }
-    K->aoff[0] = 0;
-    for (int x = 0; x < N; x++) K->aoff[x + 1] = K->aoff[x] + deg[x];
-    int *fill = K->it;
-    for (int x = 0; x < N; x++) fill[x] = K->aoff[x];
-    // pairs are not adjacent in a tail-sorted layout: each arc keeps its reverse's index (rev)
-    int M = K->aoff[N];
-    int *rev = malloc((M + 1) * sizeof(int));
-    #define WC_ARC(x, y, c) do { int p = fill[x]++, r = fill[y]++; K->ato[p] = y; K->cap[p] = c; K->ato[r] = x; K->cap[r] = 0; rev[p] = r; rev[r] = p; } while (0)
-    const int64_t INF = INT64_MAX / 4;
-    for (int i = 0; i < n; i++) {
-        int v = K->ids[i];
-        if (side[v] == 1) {
-            WC_ARC(s, i, vw[v]);
-            for (int j = off[v]; j < off[v + 1]; j++) if (side[nbr[j]] == 2) WC_ARC(i, K->loc[nbr[j]], INF);
-        } else WC_ARC(i, t, vw[v]);
-    }
-    #undef WC_ARC
-    int64_t flow = 0;
-    for (;;) {   // Dinic: levels by breadth-first search, then blocking flow by depth-first search (iterative)
-        for (int x = 0; x < N; x++) K->lev[x] = -1;
-        int qh = 0, qt = 0; K->qu[qt++] = s; K->lev[s] = 0;
-        while (qh < qt) {
-            int x = K->qu[qh++];
-            for (int a = K->aoff[x]; a < K->aoff[x + 1]; a++) { trav++; int y = K->ato[a]; if (K->cap[a] > 0 && K->lev[y] < 0) { K->lev[y] = K->lev[x] + 1; K->qu[qt++] = y; } }
-        }
-        if (K->lev[t] < 0) break;
-        for (int x = 0; x < N; x++) K->it[x] = K->aoff[x];
-        int *stk = malloc((N + 1) * sizeof(int)), *arc = malloc((N + 1) * sizeof(int));
-        for (;;) {   // one augmenting path along levels, a stack of arcs
-            int sp = 0, x = s;
-            while (x != t) {
-                int a = K->it[x], found = 0;
-                for (; a < K->aoff[x + 1]; a++) { trav++; int y = K->ato[a]; if (K->cap[a] > 0 && K->lev[y] == K->lev[x] + 1) { found = 1; break; } }
-                K->it[x] = a;
-                if (!found) {
-                    K->lev[x] = -2;   // dead end
-                    if (sp == 0) break;
-                    x = stk[--sp]; K->it[x]++;
-                    continue;
-                }
-                stk[sp] = x; arc[sp++] = a; x = K->ato[a];
-            }
-            if (x != t) break;
-            int64_t f = INF;
-            for (int i = 0; i < sp; i++) if (K->cap[arc[i]] < f) f = K->cap[arc[i]];
-            for (int i = 0; i < sp; i++) { K->cap[arc[i]] -= f; K->cap[rev[arc[i]]] += f; }
-            flow += f;
-        }
-        free(stk); free(arc);
-    }
-    free(rev);
-    // the cut: reachable from the source in the residual graph
-    for (int x = 0; x < N; x++) K->lev[x] = 0;
-    int qh = 0, qt = 0; K->qu[qt++] = s; K->lev[s] = 1;
-    while (qh < qt) {
-        int x = K->qu[qh++];
-        for (int a = K->aoff[x]; a < K->aoff[x + 1]; a++) { trav++; int y = K->ato[a]; if (K->cap[a] > 0 && !K->lev[y]) { K->lev[y] = 1; K->qu[qt++] = y; } }
-    }
-    int64_t wchild = 0, wdiff = 0;
-    for (int v = 0; v < V; v++) {
-        int in = side[v] == 3;
-        if (side[v] == 1 || side[v] == 2) { wdiff += vw[v]; in = (side[v] == 1) == (K->lev[K->loc[v]] == 1); }
-        child[v] = !in; wchild += child[v] ? vw[v] : 0;
-    }
-    (void)wdiff;
-    if (wchild > wa || wchild > wb) abort();
-    for (int v = 0; v < V; v++)
-        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
-    (void)flow;
-    K->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
-    return wchild;
-}
-
-uint64_t pfa_wcombine_counted(const void *h) { return ((const WComb *)h)->work; }
-
-void pfa_wcombine_close(void *h) {
-    WComb *K = h;
-    free(K->off); free(K->nbr); free(K->side); free(K->loc); free(K->ids); free(K->aoff); free(K->lev); free(K->it); free(K->qu);
-    free(K->ato); free(K->cap); free(K);
-}
-
-// A maximum weight independent set of a bipartite graph by a minimum cut (as pfa_wcombine's): n nodes, side[i] 1 left or
-// 2 right, weights w[i], each left node's right neighbours ladj[loff[i] .. loff[i + 1]] (local indices). in[i] set to
-// 1 for the set's nodes. The workspace F grows on demand. Returns the traversals made (the work's measure): the arc
-// count M (2 n plus twice the left nodes' ladj entries) and the cut's; F->tend limits the cut alone.
+// Minimum cut workspace. The caller charges construction separately from cut traversals.
 // end > 0: wflow_cut gives up at that process CPU time with cut 0 (no cut); cut 1 when it ends with one.
 // tend > 0: wflow_cut's traversals stay below tend; it stops before the one that would reach it, with cut 0 and tstop 1
 // (F's arcs, levels and in[] then hold nothing to read). tend 0 (as calloc leaves it): no such limit.
-typedef struct { int ncap, acap, *aoff, *ato, *rev, *lev, *it, *qu, *stk, *arc; int64_t *cap; double end; int cut; uint64_t tend; int tstop; } WFlow;
+typedef struct { long ncap, acap; int *aoff, *ato, *rev, *lev, *it, *qu, *stk, *arc; int64_t *cap; double end; int cut; uint64_t tend; int tstop; } WFlow;
 
 static void wflow_room(WFlow *F, int N, int M) {
-    if (N + 1 > F->ncap) {
-        F->ncap = 2 * (N + 1);
+    if (N + 1L > F->ncap) {
+        F->ncap = 2L * (N + 1L);
         F->aoff = realloc(F->aoff, (F->ncap + 1) * sizeof(int)); F->lev = realloc(F->lev, F->ncap * sizeof(int));
         F->it = realloc(F->it, F->ncap * sizeof(int)); F->qu = realloc(F->qu, F->ncap * sizeof(int));
         F->stk = realloc(F->stk, F->ncap * sizeof(int)); F->arc = realloc(F->arc, F->ncap * sizeof(int));
     }
     if (M > F->acap) {
-        F->acap = 2 * M;
+        F->acap = 2L * M;
         F->ato = realloc(F->ato, F->acap * sizeof(int)); F->rev = realloc(F->rev, F->acap * sizeof(int));
         F->cap = realloc(F->cap, F->acap * sizeof(int64_t));
     }
@@ -474,11 +340,11 @@ static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
     return trav;
 }
 
+// A maximum weight independent set is the reachable left side and the unreachable right side.
+// Each edge runs from side 1 to side 2. Only left rows have entries in ladj.
 static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, const int *loff, const int *ladj, char *in) {
-    int s = n, t = n + 1, N = n + 2, M = 2 * n;
-    for (int i = 0; i < n; i++) if (side[i] == 1) M += 2 * (loff[i + 1] - loff[i]);
-    wflow_room(F, N, M);
-    uint64_t trav = 0;
+    int s = n, t = n + 1, N = n + 2;
+    wflow_room(F, N, 2 * (n + loff[n]));
     int *deg = F->lev, *fill = F->it;
     for (int x = 0; x < N; x++) deg[x] = 0;
     for (int i = 0; i < n; i++) {
@@ -495,10 +361,76 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
         else WF_ARC(i, t, w[i]);
     }
     #undef WF_ARC
-    trav += wflow_cut(F, N, s, t);
-    if (F->tstop) return trav + (uint64_t)M;   // stopped at F->tend: in[] left as it was
-    for (int i = 0; i < n; i++) in[i] = (side[i] == 1) == (F->lev[i] == 1);
-    return trav + (uint64_t)M;
+    uint64_t trav = wflow_cut(F, N, s, t);
+    if (F->cut) for (int i = 0; i < n; i++) in[i] = (side[i] == 1) == (F->lev[i] == 1);
+    return trav;
+}
+
+// The parents agree outside the symmetric difference. Compact its left-to-right
+// edges in vertex and adjacency order so the residual cut fixes all ties.
+typedef struct {
+    int V, *off, *nbr;
+    char *side, *lside, *in;
+    int *loc, *loff, *ladj;
+    int64_t *weight;
+    WFlow flow;
+    uint64_t work;
+} WComb;
+
+void *pfa_wcombine_open(int V, int E, const int *eu, const int *ev) {
+    WComb *K = calloc(1, sizeof *K);
+    K->V = V;
+    csr_new(V, E, eu, ev, &K->off, &K->nbr, (CsrData){0});
+    K->side = malloc(V + 1L); K->lside = malloc(V + 1L); K->in = malloc(V + 1L);
+    K->loc = malloc((V + 1L) * sizeof(int)); K->weight = malloc((V + 1L) * sizeof(int64_t));
+    K->loff = malloc((V + 1L) * sizeof(int)); K->ladj = malloc((E + 1L) * sizeof(int));
+    K->work = (uint64_t)V * 4 * MEM_LINE + (uint64_t)E * 6 * (MEM_SEQ + MEM_LINE);
+    return K;
+}
+
+int64_t pfa_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, int *child) {
+    WComb *K = h;
+    const int V = K->V, *off = K->off, *nbr = K->nbr;
+    char *side = K->side;
+    uint64_t trav = 0;
+    int64_t wa = 0, wb = 0;
+    int n = 0;
+    for (int v = 0; v < V; v++) {
+        side[v] = (char)((!ca[v]) | (!cb[v]) << 1);
+        wa += ca[v] ? vw[v] : 0; wb += cb[v] ? vw[v] : 0;
+        if (side[v] == 1 || side[v] == 2) {
+            K->loc[v] = n; K->lside[n] = side[v]; K->weight[n++] = vw[v];
+        }
+    }
+    int edges = 0;
+    for (int v = 0; v < V; v++) if (side[v]) {
+        if (side[v] != 3) K->loff[K->loc[v]] = edges;
+        for (int j = off[v]; j < off[v + 1]; j++) {
+            int u = nbr[j]; trav++;
+            if (side[v] & side[u]) abort();   // both parents must be independent
+            if (side[v] == 1 && side[u] == 2) K->ladj[edges++] = K->loc[u];
+        }
+    }
+    K->loff[n] = edges;
+    trav += edges + wflow_mwis(&K->flow, n, K->lside, K->weight, K->loff, K->ladj, K->in);
+    int64_t wchild = 0;
+    for (int v = 0; v < V; v++) {
+        int in = side[v] == 3 || (side[v] && K->in[K->loc[v]]);
+        child[v] = !in; wchild += child[v] ? vw[v] : 0;
+    }
+    if (wchild > wa || wchild > wb) abort();
+    for (int v = 0; v < V; v++)
+        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
+    K->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
+    return wchild;
+}
+
+uint64_t pfa_wcombine_counted(const void *h) { return ((const WComb *)h)->work; }
+
+void pfa_wcombine_close(void *h) {
+    WComb *K = h;
+    free(K->off); free(K->nbr); free(K->side); free(K->lside); free(K->in);
+    free(K->loc); free(K->weight); free(K->loff); free(K->ladj); wflow_free(&K->flow); free(K);
 }
 
 static void wmis_bipartite(Mis *M, int n, const int *ids, int *col) {
@@ -508,7 +440,7 @@ static void wmis_bipartite(Mis *M, int n, const int *ids, int *col) {
         if (M->w[v] >= INT64_MAX / 4) return;   // the kernel range check will reject it
         if (col[v] == 1) edges += M->deg[v];
     }
-    if (edges + n > INT_MAX / 4) return;   // doubled arc storage uses int offsets
+    if (edges + n > INT_MAX / 4) return;   // bound the doubled arc storage
     char *side = malloc(n), *in = malloc(n);
     int64_t *w = malloc(n * sizeof(int64_t));
     int *off = malloc((n + 1) * sizeof(int)), *adj = malloc(edges * sizeof(int));
@@ -780,12 +712,11 @@ static void wregion_solve(WReg *G) {
         if (G->lside[i] == 1) for (int j = G->off[y]; j < G->off[y + 1]; j++) { WREG_TRAV(); int z = G->nbr[j]; if (G->mark[z] == s) G->ladj[p++] = G->loc[z]; }
     }
     G->loff[m] = p;
-    // the flow: wflow_mwis's arc count M (2 m and twice the left vertices' ladj entries, p: a right vertex has none),
-    // checked before its arcs are built, then the cut, which may make the traversals left (F.tend one past them)
+    // Reserve both directions of each arc before construction. The cut can spend the remainder.
     const uint64_t M = 2 * (uint64_t)m + 2 * (uint64_t)p;
     if (tmax - trav < M) { wreg_stop(G, trav, n); return; }
     G->F.tend = tmax - trav - M + 1;
-    trav += wflow_mwis(&G->F, m, G->lside, G->lw, G->loff, G->ladj, G->lin);
+    trav += M + wflow_mwis(&G->F, m, G->lside, G->lw, G->loff, G->ladj, G->lin);
     if (G->F.tstop) { wreg_stop(G, trav, n); return; }   // the cut stopped at the room left; G->lin not written
     // The solve ran to its end: cost (all of trav and n) is within lim. The apply (flip) is priced with it; refused
     // there, the solve is charged cost and nothing applied; else charged cost, and the apply counts its own recounts.
