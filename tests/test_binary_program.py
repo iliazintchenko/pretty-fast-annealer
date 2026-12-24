@@ -452,6 +452,7 @@ print("merged implications tighten the root and leave child choices open in RINS
 # disjoint triangles, 2 x_i + 2 x_j >= 2, unit costs; a fractional LP optimum) num_steps 1-12 return at once, where a
 # search given no unit of work once ran unlimited; and lptree() refuses work below one unit
 code = ("import numpy as np, pfa, time; rows = [([3 * t + i, 3 * t + j], [2, 2], '>=', 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]\n"
+        "rows[0] = ([0, 1, 255], [2, 2, -1], '>=', 2)\n"   # Keep the probe eligible outside pair cover.
         "for s in (1, 6, 12):\n"
         "    b = {}; t0 = time.process_time(); pfa.binary_program(np.ones(257), rows, num_steps=s, seed=1, books=b)\n"
         "    assert 'lproot' not in b and time.process_time() - t0 < 5, (s, b)\n")

@@ -513,10 +513,11 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     "partition", "work" its counted work; no bound).
     A program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
-    solved by setcover() (books "path" "cover"; no bound).
+    solved by setcover() (books "path" "cover"; no bound). Two-column rows where either term suffices
+    go directly to vertex cover when the weights fit.
     An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, nonpositive integer costs or one profit)
     is the complement of a minimum cover of the conflict graph (books "path" "independent", "work" cover()'s
-    counted work; no bound).
+    counted work). Within BINARY_TREE, the original program verifies a bound when graph reductions settle it.
     With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
     of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
     point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
@@ -719,6 +720,21 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
             return None, None, None
         problem.check(x)
         return (problem.integer_cost(x) if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
+    graph = {}
+
+    def pairs(edges, n, weights):
+        steps = max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT))
+        _, y = cover(edges, num_steps=steps, seed=seed, vertices=n, cpu_limit=cpu_limit, books=graph, weights=weights)
+        if books is not None:
+            books.update(work=int(graph.get("spent", 0)))
+        return y
+
+    def lifted(x):
+        problem.check(x)
+        cost = problem.integer_cost(x) if problem.integer_objective else float(problem.cost @ x)
+        proven = problem.n <= BINARY_TREE and graph.get("record", {}).get("status") == "proven_optimal"
+        return cost, x, cost if proven else None
+
     covers = problem.cover()
     if covers is not None:
         x, rows = covers
@@ -732,29 +748,27 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
             parts = [at[r] for r in rows]
             if expired():
                 return late_setup()
-            c, y = setcover(parts, costs=problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed,
-                            columns=len(free), cpu_limit=cpu_limit)
-            if c < 0:
-                return None, None, None
-            x[free] = y
-        problem.check(x)
-        return problem.integer_cost(x), x, None
+            w = problem.cost[free].astype(np.int64)
+            if all(len(r) == 2 for r in parts) and _cover_weight(w) < (2**63 - 1) // 4:
+                x[free] = pairs(np.asarray(parts), len(free), None if np.all(w == w[0]) else w)
+            else:
+                c, y = setcover(parts, costs=w, num_steps=int(num_steps), seed=seed, columns=len(free), cpu_limit=cpu_limit)
+                if c < 0:
+                    return None, None, None
+                x[free] = y
+        return lifted(x)
     ind = problem.independent()
     if ind is not None:   # an independent set: the complement of a least vertex cover of the conflict graph, by cover()
         weights, on, e = ind
         x = np.zeros(problem.n, dtype=np.int64)
         x[on] = 1
-        b = {}
+        if books is not None:
+            books.update(path="independent", work=0)
         if len(e):
             if expired():
                 return late_setup()
-            _, y = cover(e, num_steps=max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT)), seed=seed, vertices=len(on),
-                         cpu_limit=cpu_limit, books=b, weights=weights)
-            x[on] = 1 - np.asarray(y)
-        if books is not None:
-            books.update(path="independent", work=int(b.get("spent", 0)))   # cover()'s counted work; none when its reductions settle it
-        problem.check(x)
-        return (problem.integer_cost(x) if problem.integer_objective else float(problem.cost @ x)), x, None
+            x[on] = 1 - pairs(e, len(on), weights)
+        return lifted(x)
     if expired():
         return late_setup()
     tree = None
@@ -1326,19 +1340,18 @@ class _Binary:
         return 0
 
     def cover(self):
-        """set covering: every variable 0-1 or fixed at 0 or 1, no Q, every row ">=" over coefficients 1 or "<=" over
-        coefficients -1 with |rhs| at most 1, integer costs under 2^53. Returns (x, rows): x the fixed variables' values,
+        """set covering: every variable 0-1 or fixed at 0 or 1, no Q, unit rows or equivalent pairs,
+        integer costs under 2^53. Returns (x, rows): x the fixed variables' values,
         1 on the others of cost at most 0, else 0; rows, the rows of rhs 1 none of them meets, each its variables free
         (x 0, not fixed; ascending); None off that structure."""
         flat = not self.cont.any() and np.all(self.lo >= 0) and np.all(self.up <= 1)
         if not (flat and self.Q is None and self.m and np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**53)):
             return None
         row = np.repeat(np.arange(self.m), np.diff(self.rb))
-        neg = self.sense == 0
-        if not (np.all(self.sense != 2) and np.all(self.rv == np.where(neg[row], -1.0, 1.0))):
-            return None
-        rhs = np.where(neg, -self.rhs, self.rhs)
-        if np.any(rhs > 1):
+        a, sense, rhs, _ = self.kernel
+        # Each positive RHS forces a hit and either endpoint alone meets it.
+        if not np.all(sense == 1) or not (np.all(a == 1) and np.all(rhs <= 1) or
+                np.all(np.diff(self.rb) == 2) and np.all(a > 0) and a.max() < 2**53 and np.all(a >= rhs[row])):
             return None
         fixed = self.lo == self.up
         x = np.where(fixed, self.lo, self.cost <= 0).astype(np.int64)
