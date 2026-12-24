@@ -127,37 +127,36 @@ static int ex_room(EX *S, int e, int p) {
     return best;
 }
 
-// the exams of e's group, all lifted (logged), then all placed in period p, each in its room when it fits, else the
-// best room; 0 (state as after the lifts) when one does not fit
-static int ex_group_to(EX *S, int e, int p) {
+// Keep the preferred room when it fits. Otherwise choose the cheapest feasible room.
+static int ex_home(void *h, int x, int p, int r) {
+    EX *S = h;
+    if (!ex_fits_p(S, x, p)) return -1;
+    return r >= 0 && ex_fits_r(S, x, p, r) ? r : ex_room(S, x, p);
+}
+
+static void ex_lift_group_log(EX *S, int e) {
     int g = S->g_of[e];
     for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) { int x = S->g_mem[k]; if (S->ep[x] >= 0) tc_lift_log(&S->c, x); }
-    int n0 = S->c.nlog;
+}
+
+// Prefer the rooms from the first n0 log entries, except for a swap's designated room.
+// Log each placement so the caller can undo the whole move on failure.
+static int ex_place(EX *S, int x0, int p, int r0, int n0) {
+    int g = S->g_of[x0];
     for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
         int x = S->g_mem[k], r = -1;
-        for (int i = 0; i < n0; i++) if (S->c.ol[i] == x) r = S->c.or_[i];
-        if (!ex_fits_p(S, x, p)) return 0;
-        if (r < 0 || !ex_fits_r(S, x, p, r)) r = ex_room(S, x, p);
+        if (x == x0 && r0 >= 0) r = r0;
+        else for (int i = 0; i < n0; i++) if (S->c.ol[i] == x) r = S->c.or_[i];
+        r = ex_home(S, x, p, r);
         if (r < 0) return 0;
         tc_put_log(&S->c, x, p, r);
     }
     return 1;
 }
 
-// x0's group, lifted and logged (the log's first n0 entries hold their rooms), placed in period p: x0 into room r0,
-// the others into their own rooms, each when it fits, else the room that costs least; 0 when one does not fit
-static int ex_place(EX *S, int x0, int p, int r0, int n0) {
-    int g = S->g_of[x0];
-    for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
-        int x = S->g_mem[k], r = -1;
-        if (x == x0) r = r0;
-        else for (int i = 0; i < n0; i++) if (S->c.ol[i] == x) r = S->c.or_[i];
-        if (!ex_fits_p(S, x, p)) return 0;
-        if (r < 0 || !ex_fits_r(S, x, p, r)) r = ex_room(S, x, p);
-        if (r < 0) return 0;
-        tc_put_log(&S->c, x, p, r);
-    }
-    return 1;
+static int ex_group_to(EX *S, int e, int p) {
+    ex_lift_group_log(S, e);
+    return ex_place(S, e, p, -1, S->c.nlog);
 }
 
 // x's group may enter period p as far as its durations and shared students tell, the exams of group h set aside
@@ -184,10 +183,8 @@ static void ex_swap(EX *S) {
     if (pa != pb && (!ex_open(S, a, pb, S->g_of[b]) || !ex_open(S, b, pa, S->g_of[a]))) return;
     double e0 = ex_search(S);
     S->c.nlog = 0;
-    for (int z = 0; z < 2; z++) {
-        int g = S->g_of[z ? b : a];
-        for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) if (S->ep[S->g_mem[k]] >= 0) tc_lift_log(&S->c, S->g_mem[k]);
-    }
+    ex_lift_group_log(S, a);
+    ex_lift_group_log(S, b);
     int n0 = S->c.nlog;
     if (!ex_place(S, a, pb, rb, n0) || !ex_place(S, b, pa, ra, n0)) { tc_undo(&S->c); return; }
     tc_offer(&S->c, ex_search(S) - e0);
@@ -298,13 +295,6 @@ static void ex_links(void *h, int x, int p, int side) {
     S->c.work += S->adj_off[x + 1] - S->adj_off[x];
     for (int k = S->hc_off[x]; k < S->hc_off[x + 1]; k++) { int f = S->hc_oth[k]; if (S->hc_typ[k] == 2 && S->ep[f] == p && !in[f]) ex_add(S, f, side); }
     S->c.work++;
-}
-
-// x into period p: its old room r when it fits, else the room that costs least
-static int ex_home(void *h, int x, int p, int r) {
-    EX *S = h;
-    if (!ex_fits_p(S, x, p)) return -1;
-    return ex_fits_r(S, x, p, r) ? r : ex_room(S, x, p);
 }
 
 // the Kempe chain of a drawn exam between its period and another
@@ -437,11 +427,10 @@ static void ex_cross(void *h) {
         for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) if (S->ep[S->g_mem[k]] >= 0) ex_lift(S, S->g_mem[k]);
         int ok = 1;
         for (int k = S->g_off[g]; k < S->g_off[g + 1] && ok; k++) {
-            int x = S->g_mem[k], r = S->c.fr[x];
+            int x = S->g_mem[k];
             for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; if (S->ep[f] == p && S->g_of[f] != g) ex_eject_group(S, f, p); }
-            ok = ex_fits_p(S, x, p);
-            if (ok && !ex_fits_r(S, x, p, r)) r = ex_room(S, x, p);
-            ok = ok && r >= 0;
+            int r = ex_home(S, x, p, S->c.fr[x]);
+            ok = r >= 0;
             if (ok) ex_put(S, x, p, r);
         }
         if (!ok) for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) if (S->ep[S->g_mem[k]] >= 0) ex_lift(S, S->g_mem[k]);
