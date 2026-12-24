@@ -72,7 +72,7 @@ static inline int cs_dec(const CS *S) { return S->nhard && S->c.cycles && S->c.b
 #define TW(S, t) ((S)->tw[t])
 static inline int cs_end(const CS *S, int t) { return S->ts[t] + S->tl[t]; }
 static inline int cs_room(const CS *S, int i) { return S->cr[i] < 0 ? -1 : S->rid[S->cr[i]]; }
-static inline int cs_travel(const CS *S, int a, int b) { return a < 0 || b < 0 ? 0 : S->trav[a * S->R + b]; }
+static inline long cs_travel(const CS *S, int a, int b) { return a < 0 || b < 0 ? 0 : S->trav[(long)a * S->R + b]; }
 static inline int cs_meet(const CS *S, int a, int b) { return (S->tw[a] & S->tw[b]) && (S->td[a] & S->td[b]); }
 static inline int cs_ovl(const CS *S, int a, int b) { return cs_meet(S, a, b) && S->ts[b] < cs_end(S, a) && S->ts[a] < cs_end(S, b); }
 static inline int lowbit64(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }

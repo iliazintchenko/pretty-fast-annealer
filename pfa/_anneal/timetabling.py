@@ -396,14 +396,14 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     dist = [d for d in distributions if len(d[3]) > 1 or kinds[d[0]] >= kinds["MaxDays"]]
     p1 = checked([d[4][0] if len(d[4]) else 0 for d in dist], "distribution parameters")
     p2 = checked([d[4][1] if d[0] in ("MaxBreaks", "MaxBlock") else 0 for d in dist], "distribution parameters")
+    trav = checked(travel, "travel times")
     i32 = lambda v: np.ascontiguousarray(np.asarray(v, dtype=np.int64).astype(np.int32).reshape(-1))
     fixed = (n, R, int(nr_weeks), int(nr_days), off(T), cat(T, 0, np.uint64), cat(T, 1), cat(T, 2), cat(T, 3), tpen,
              off(Rm), cat(Rm, 0), rpen, off(U), cat(U, 0, np.uint64), cat(U, 1), cat(U, 2), cat(U, 3),
-             i32(travel), len(dist), i32([kinds[d[0]] for d in dist]), i32([bool(d[1]) for d in dist]),
+             trav.ravel(), len(dist), i32([kinds[d[0]] for d in dist]), i32([bool(d[1]) for d in dist]),
              checked([d[2] or 0 for d in dist], "distribution penalties"), p1, p2, off([d[3] for d in dist]),
              i32(np.concatenate([np.asarray(d[3], dtype=np.int64) for d in dist] + [np.zeros(0, np.int64)])))
     Tall, Rall = np.concatenate(T), np.concatenate(Rm + [np.zeros((0, 2), np.int64)])
-    trav = np.asarray(travel, dtype=np.int64)
 
     tail = (i32(gid), off(grp), i32(np.concatenate(grp + [np.zeros(0, np.int64)])), i32(par), i32(limit), i32(sub))
     none = (0, np.zeros(1, np.int32), np.zeros(1, np.int32))
