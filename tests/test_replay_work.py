@@ -46,3 +46,5 @@ u, v = np.where(np.triu(np.random.default_rng(18).random((n, n)) < .22, 1))
 off, adj, order = A._split_csr(n, u, v, order=True)
 wd = np.where(order < len(u), 1, -1).astype(np.int32)
 offer("fas", lambda s: L.pfa_fas_new(n, off, adj, wd, s, 8, .5, 60, 1, 0), n, 0, 3)
+offer("tw", lambda s: L.pfa_tw_new(n, off, adj, s, 32, 64, .5, .3, .3, 16, 32, 0, 10**9),
+      n, 0, 1, n + len(adj))

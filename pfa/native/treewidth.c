@@ -523,7 +523,12 @@ long pfa_tw_slice(void *h, long left) {
 int pfa_tw_take(void *h, const int *x, long w) {
     Td *W = h;
     if (w >= W->goal.best) return 0;
+    long w0 = W->work;
+    W->end = cap_open(w0);
     td_build(W, x, W->n, 0, 0);
+    cap_close(W->work - w0);
+    W->end = LONG_MAX;
+    if (W->capped || W->late) { W->capped = 0; return 0; }
     td_cur(W);
     td_check(W);
     return 1;

@@ -68,7 +68,7 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     def lane(k):   # a walk of seed + k * 2^32
         h = _lib.pfa_tw_new(n, off, adj, int(seed) + (int(k) << 32), TW_C, TW_BACK, TW_WIN, TW_TP,
                             TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
-        return _lane("tw", hs, owns, h, best, None, _lib.pfa_tw_take if k == 0 else None)
+        return _lane("tw", hs, owns, h, best, take="replay" if k == 0 else None)
 
     log = {}
     first = lane(0)
