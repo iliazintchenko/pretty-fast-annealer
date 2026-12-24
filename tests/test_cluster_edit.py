@@ -10,6 +10,12 @@ import pfa
 from pfa import anneal
 
 
+# Only the path needs search. Restore the isolated clique and singletons as separate clusters.
+with patch.object(anneal, "_run_labels", wraps=anneal._run_labels) as search:
+    edits, labels = pfa.cluster_edit([(1, 3), (3, 5), (0, 2)], 10000, num_steps=10000)
+    assert search.call_args.args[0].shape == (3, 3)
+    assert edits == 1 and labels[0] == labels[2] and len(set(labels)) == 9998
+
 # A zero-edit partition is optimal. Guard the default call against starting a trillion-step search.
 with patch.object(anneal, "_run_labels", side_effect=AssertionError("unnecessary label search")):
     for edges, n, expected in (([(0, 1)], 2, [0, 0]), ([], 3, [0, 1, 2]),

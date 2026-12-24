@@ -5,7 +5,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _CALL
-from .labels import _run_labels
+from .labels import _ranks, _run_labels
 from .loop import _clock, _clocked, _lane, _report
 from .reduction import _twins
 from .run import _planned
@@ -320,21 +320,28 @@ def cluster_edit(edges, n: int, *, num_steps: int | None = None, seed: int = 42,
     v = np.arange(n)
     G = csr_matrix((np.ones(2 * len(E) + n), (np.r_[E[:, 0], E[:, 1], v], np.r_[E[:, 1], E[:, 0], v])), shape=(n, n))
     cls, first, size = _twins(G.indptr, G.indices)
+    # A clique with no outside neighbours is already a whole cluster.
+    live = np.diff(G.indptr)[first] > size
+    if not live.any():
+        _CALL.current.label_log = []
+        _report(0, why="target")
+        return 0, cls
+    if not live.all():
+        first, size = first[live], size[live]
+        num_steps = int(num_steps) * len(first) // len(live)   # same work per active class
     k, size = len(first), size.astype(np.float64)
     A = G[first][:, first]
     A.setdiag(0.0)
     A.eliminate_zeros()
-    if not A.nnz:
-        _CALL.current.label_log = []
-        _report(0, why="target")
-        return 0, cls
     A.data[:] = -2.0 * size[np.repeat(np.arange(k), np.diff(A.indptr))] * size[A.indices]
     A.sort_indices()
     left = cpu_limit and max(1e-3, cpu_limit - (time.process_time() - t0))   # the limit counts the setup above
-    x, _ = _run_labels(A, size[:, None], k, max(num_steps, k), seed, left)
-    used = np.zeros(k, dtype=bool)
-    used[x] = True
-    part = (np.cumsum(used) - 1)[np.asarray(x)[cls]]   # clusters numbered in the order of their values
+    x, _ = _run_labels(A, size[:, None], k, num_steps, seed, left)
+    if k < len(live):
+        full = np.arange(len(live))
+        full[live] = full[live][x]
+        x = full
+    part = _ranks(x)[cls]
     within = int(np.count_nonzero(part[E[:, 0]] == part[E[:, 1]])) if len(E) else 0
     c = np.bincount(part).astype(np.int64)
     return len(E) - within + int((c * (c - 1) // 2).sum()) - within, part
