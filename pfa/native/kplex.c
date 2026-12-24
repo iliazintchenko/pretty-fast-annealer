@@ -33,7 +33,7 @@ typedef struct {
     int V, k, nc, na, ns, nsat;
     RedGraph g;
     uint16_t *non;   // dense form: non-neighbours in vertex order, where the lists fit
-    int *S, *pos, *cnt, *addl, *swl, *swo, *best, *sat, nbest;
+    int *S, *pos, *cnt, *addl, *swl, *swo, *best, *sat, nbest, upper;
     int *freq, *dep, *thr, *lb, nlb, built;   // moves, deposits, thresholds; the cycle's best set
     int64_t *ts, *mom, cyc;   // last banned add step, momentum, cycle's first step
     int dense, maxcd, *miss, *satm, *cls, *p1, *p2;   // the dense form: members missed, saturated members missed, class
@@ -329,8 +329,9 @@ static KPlex *kp_new(int V, int k, const int64_t *off, const int32_t *adj, uint6
 
 // V vertices, CSR adjacency (off, adj; each list sorted), k >= 1: a walk, its memory, and the dense form where the
 // graph is of at least half density and held as bits; its first cycle begins at the first slice
-void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t seed) {
+void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t seed, int upper) {
     KPlex *R = kp_new(V, k, off, adj, seed);
+    R->upper = upper;
     red_live(&R->g);
     R->freq = calloc(V, sizeof(int)); R->thr = calloc(V, sizeof(int));
     R->ts = calloc(V, sizeof(int64_t)); R->mom = calloc(V, sizeof(int64_t));
@@ -375,7 +376,7 @@ int64_t pfa_kp_slice(void *p, uint64_t left) {
     uint64_t end = R->work + left, w0 = R->work;
     R->cend = cap_open((long)R->work); R->capped = 0;
     if (!R->built) { kp_restart(R); R->built = !R->capped; }
-    while (R->work < end && !R->capped) {
+    while (R->work < end && !R->capped && R->nbest < R->upper) {
         R->step++;
         if (R->step - R->cyc > KP_CYCLE) { kp_restart(R); if (R->capped) break; }
         if (!R->dense) kp_sets(R, R->k + 1);
@@ -413,7 +414,8 @@ void pfa_kp_best(void *p, int32_t *x) {
 
 // Reductions: greedy k-plexes from the `starts` vertices of highest core number (each grown by the addable vertex of
 // most neighbours in S). Return the size L of the best greedy k-plex in best and mark the (L + 1 - k)-core in keep.
-int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, double end, int32_t *keep, int32_t *best) {
+int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, double end,
+                  int32_t *keep, int32_t *best, int32_t *upper) {
     int *deg = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
     int maxd = 0;
     for (int v = 0; v < V; v++) { deg[v] = (int)(off[v + 1] - off[v]); if (deg[v] > maxd) maxd = deg[v]; }
@@ -456,6 +458,8 @@ int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
     }
     pfa_kp_close(R);
     // The bucket pass left each vertex's core number in deg.
+    // An s-vertex k-plex has minimum degree at least s-k.
+    *upper = deg[ord[V - 1]] >= V - k ? V : deg[ord[V - 1]] + k;
     for (int v = 0; v < V; v++) keep[v] = deg[v] >= L + 1 - k;
     free(deg); free(ord);
     return L;

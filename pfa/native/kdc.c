@@ -48,7 +48,7 @@
 #define KD_EP 4000
 
 typedef struct {
-    int V, upper, nc, na, ns, nbest, grow, wide;   // grow: the budget grows with the size; wide:
+    int V, upper, edges_bound, nc, na, ns, nbest, grow, wide;   // grow: the budget grows with the size; wide:
                                                   // it grows and allows a miss per eight members one above the best
                                                   // (or, read at a restart, none)
     const int64_t *kb;   // the missing edges allowed at each size 0 .. V + 1 (nondecreasing)
@@ -154,7 +154,7 @@ static void kd_record(KDC *R) {
     if (R->nc > R->nbest) {   // a larger set within its budget
         R->nbest = R->nc; memcpy(R->best, R->S, sizeof(int) * R->nc); R->last = R->step;
         if (R->nbest == R->upper) return;
-        red_peel_live(&R->g, kd_need(R->kb, R->nbest, R->upper), R, kd_fits, NULL, NULL);
+        red_peel_live(&R->g, kd_need(R->kb, R->nbest, R->edges_bound), R, kd_fits, NULL, NULL);
         if (!R->wide && R->grow && 8 * R->kb[R->nbest + 1] >= R->nbest + 1) {   // wide from here on: subscores start
             R->wide = 1;
             for (int v = 0; v < R->V; v++) kd_moved(R, v);
@@ -229,10 +229,11 @@ static void kd_restart(KDC *R) {
 }
 
 // V vertices, CSR adjacency (off, adj; each list sorted), kb the budget by size (V + 2 entries)
-void *pfa_kd_open(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, uint64_t seed) {
+void *pfa_kd_open(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, uint64_t seed, int upper) {
     KDC *R = calloc(1, sizeof(KDC));
     R->V = V; R->kb = kb; R->g = red_graph(V, off, adj, &R->work); R->rng = seed; R->grow = kb[V + 1] > kb[0]; R->cend = LONG_MAX;
-    R->upper = pfa_kd_upper(V, kb, off[V] / 2);
+    R->upper = upper;
+    R->edges_bound = pfa_kd_upper(V, kb, off[V] / 2);
     double dens = V > 1 ? (double)off[V] / ((double)V * (V - 1)) : 1.0;
     R->stall = (uint64_t)(KD_STALL * (dens > 0.1 ? dens : 0.1));
     if (R->g.bits) R->tm = malloc(sizeof(uint64_t) * R->g.words);
@@ -375,7 +376,8 @@ void pfa_kd_best(void *p, int32_t *x) {
 // Reductions: the peeling's last vertices and each vertex's later neighbours peeled (kDC's start), greedy sets from the
 // `starts` vertices peeled last (each grown by the addable vertex of most neighbours in S), then peeling to the
 // core of kd_need(L) (the (L - k)-core at a fixed k). keep out (0/1), the best greedy set in best (its size returned).
-int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
+int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed,
+                  int32_t *keep, int32_t *best, int32_t *limit) {
     int *ord = malloc(sizeof(int) * V), *scratch = red_degree_scratch(V);
     RedSuffix whole = {kb, ord, best};
     int d = red_degeneracy(V, NULL, off, adj, scratch, &whole);
@@ -384,6 +386,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
     // Each vertex has at most d later neighbours. An s-set with s > d misses at least (s-d) choose 2 edges.
     int upper = edge_bound;
     while (upper > d + 1 && (int64_t)(upper - d) * (upper - d - 1) / 2 > kb[upper]) upper--;
+    *limit = upper;
     if (L == upper) goto solved;
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
     {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
@@ -421,7 +424,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
         free(at); free(loc); free(vs); free(lo); free(lb); free(eo); free(ea); free(oo); free(oa);
     }
     if (L == upper) goto solved;
-    KDC *R = pfa_kd_open(V, kb, off, adj, seed);
+    KDC *R = pfa_kd_open(V, kb, off, adj, seed, edge_bound);
     // Beyond the sample, try the peeling incumbent too if even a non-neighbour can enter.
     for (int s = L >= KD_SAMPLE && kb[L+1] >= L ? -1 : 0; L < upper && s < starts && s < V; s++) {
         while (R->nc > 0) kd_drop(R, R->S[R->nc - 1]);

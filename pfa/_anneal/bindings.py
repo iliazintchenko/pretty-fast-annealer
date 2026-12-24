@@ -750,17 +750,17 @@ _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _
 _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double], _V), *_WALK, ("best", [_V, _V], _L),
       ("slice", [_V, _L], _L), ("reset", [_V]))
 # maximum k-plex (kplex.c): Nukplex's walk (an import), the reductions
-_bind("kp", ("open", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+_bind("kp", ("open", [_I, _I, _i64, _i32, ctypes.c_uint64, _I], _V), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
-      ("reduce", [ctypes.c_int, ctypes.c_int, _i64, _i32, ctypes.c_int, ctypes.c_uint64, ctypes.c_double, _i32, _i32], ctypes.c_int))
+      ("reduce", [_I, _I, _i64, _i32, _I, ctypes.c_uint64, _D, _i32, _i32, _i32], _I))
 # maximum k-defective clique, gamma-quasi-clique (kdc.c): the clique walk with the missing edges priced against a budget
 # by size, the reductions
-_bind("kd", ("open", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_uint64], ctypes.c_void_p), ("close", [ctypes.c_void_p]),
+_bind("kd", ("open", [_I, _i64, _i64, _i32, ctypes.c_uint64, _I], _V), ("close", [ctypes.c_void_p]),
       ("upper", [_I, _i64, _L], _I),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
-      ("reduce", [ctypes.c_int, _i64, _i64, _i32, ctypes.c_int, ctypes.c_uint64, _i32, _i32], ctypes.c_int))
+      ("reduce", [_I, _i64, _i64, _i32, _I, ctypes.c_uint64, _i32, _i32, _i32], _I))
 # minimum (weighted) connected dominating set (cds.c): the walk holding D connected, the graph's cut vertices
 _bind("cds", ("open", [_I, _i64, _i32, _f64, _i32, ctypes.c_uint64, _D], _V), ("close", [_V]),
       ("work", [_V], ctypes.c_uint64), ("slice", [_V, ctypes.c_uint64], _D), ("best", [_V, _i32]),

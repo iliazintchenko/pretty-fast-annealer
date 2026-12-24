@@ -371,12 +371,14 @@ class _CliqueSubset(_Subset):
     drawn from the reductions' Generator g, process deadline end; the cost minus the size, the first state the
     reductions' size L (its set kept by the class)."""
 
-    def __init__(self, pre, unit, n, bound, koff, kadj, g, L, end):
+    def __init__(self, pre, unit, n, bound, koff, kadj, g, L, end, upper):
         self.pre, self.unit, self.n, self.bound, self.koff, self.kadj, self.g, self.end = pre, unit, n, bound, koff, kadj, g, end
+        self.upper = upper
         self.first = (-L, None, 0)
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
-        h = getattr(_lib, f"pfa_{self.pre}_open")(self.n, self.bound, self.koff, self.kadj, int(self.g.integers(1, 2**63)))
+        h = getattr(_lib, f"pfa_{self.pre}_open")(self.n, self.bound, self.koff, self.kadj,
+                                                  int(self.g.integers(1, 2**63)), self.upper)
         if self.end:
             getattr(_lib, f"pfa_{self.pre}_deadline")(h, self.end)
         return h
@@ -468,9 +470,10 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     draw = int(g.integers(1, 2**63))
     end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
+    ceiling = np.empty(1, dtype=np.int32)
     if plex:
         bound = int(limit)
-        L = int(_lib.pfa_kp_reduce(V, bound, off, adj, KPLEX_STARTS, draw, end, keep, best))
+        L = int(_lib.pfa_kp_reduce(V, bound, off, adj, KPLEX_STARTS, draw, end, keep, best, ceiling))
         pre, unit = "kp", KPLEX_UNIT
     else:
         if name == "kdc":
@@ -482,20 +485,20 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             need = (float(limit) * pairs).astype(np.int64)
             need[2:] += need[2:] / pairs[2:] < float(limit)
             bound = pairs - need
-        L = int(_lib.pfa_kd_reduce(V, bound, off, adj, KDC_STARTS, draw, keep, best))
+        L = int(_lib.pfa_kd_reduce(V, bound, off, adj, KDC_STARTS, draw, keep, best, ceiling))
         pre, unit = "kd", KDC_UNIT
     members = best[:L]
     K = np.flatnonzero(keep)
     nk = len(K)
     if books is not None:
         books[name] = (V, nk, L)
-    upper = nk
-    if nk > L:
+    upper = min(nk, int(ceiling[0]))
+    if upper > L:
         koff, kadj = (off, adj) if nk == V else _clique_csr(nk, *_induced_edges(V, e, K))
         if not plex:
-            upper = _lib.pfa_kd_upper(nk, bound, len(kadj) // 2)
+            upper = min(upper, _lib.pfa_kd_upper(nk, bound, len(kadj) // 2))
     if upper > L:
-        c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, end)
+        c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, end, upper)
         xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-upper, books=books)
         if xb is not None and -c.result > L:
             members, L = K[xb != 0], -c.result
