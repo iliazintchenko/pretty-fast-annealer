@@ -37,13 +37,7 @@ typedef struct {
     long cend; int capped;   // the slice's end (cap_open); a step refused in this slice
 } Mcs;
 
-// `cost` more work fits under the slice's end; else the walk is capped
-static int mcs_fits(Mcs *R, int64_t cost) {
-    if (R->capped) return 0;
-    if (!work_late(&R->clock, R->work) && cap_fits((long)R->work, (long)cost, R->cend)) return 1;
-    R->capped = 1;
-    return 0;
-}
+static int mcs_fits(Mcs *R, int64_t cost) { return cap_try_clock(&R->clock, R->work, cost, R->cend, &R->capped); }
 
 static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s (+1 add, -1 drop) for the pair (a, b)
     int n1 = R->n1, n2 = R->n2;

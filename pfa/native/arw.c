@@ -33,11 +33,7 @@ typedef struct {
     long end; int capped;                // the call's end (cap_open; LONG_MAX outside a slice or a hand-over); refused
 } Arw;
 
-// Whether `cost` more work fits under the call's end; once it does not, nothing more does in this call.
-static inline int arw_fits(Arw *A, uint64_t cost) {
-    if (!A->capped && !cap_fits((long)A->work, (long)cost, A->end)) A->capped = 1;
-    return !A->capped;
-}
+static inline int arw_fits(Arw *A, uint64_t cost) { return cap_try(A->work, cost, A->end, &A->capped); }
 static inline uint64_t arw_deg(const Arw *A, int v) { return (uint64_t)(A->off[v + 1] - A->off[v]); }
 // the most arw_insert(v) and arw_remove(v) count (every neighbour at its dearest branch)
 static inline uint64_t arw_ins_most(const Arw *A, int v) { return 12 * MEM_LINE + MEM_SEQ + arw_deg(A, v) * (MEM_SEQ + 6 * MEM_LINE); }

@@ -54,13 +54,7 @@ typedef struct {
     int capped;                        // a step refused at cend: the call unwinds, charging nothing more
 } Dp;
 
-// cost more counted work fits under cend; a refusal sets capped, and every check after it in the call fails
-static inline int dp_fits(Dp *D, long cost) {
-    if (D->capped) return 0;
-    if (cap_fits(D->work, cost, D->cend)) return 1;
-    D->capped = 1;
-    return 0;
-}
+static inline int dp_fits(Dp *D, long cost) { return cap_try(D->work, cost, D->cend, &D->capped); }
 
 static long dp_vol(const Dp *D, const int *v, int c) {   // the list entries of v[0 .. c)
     long s = 0;

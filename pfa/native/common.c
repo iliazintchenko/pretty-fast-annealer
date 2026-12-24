@@ -167,6 +167,11 @@ static inline int cap_try(long work, long cost, long end, int *capped) {
     if (!*capped && !cap_fits(work, cost, end)) *capped = 1;
     return !*capped;
 }
+// A deadline also ends the attempt, without counting a work refusal.
+static inline int cap_try_clock(WorkClock *clock, uint64_t work, long cost, long end, int *capped) {
+    if (!*capped && work_late(clock, work)) *capped = 1;
+    return cap_try((long)work, cost, end, capped);
+}
 
 static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
 // the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)

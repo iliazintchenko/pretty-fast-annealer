@@ -52,10 +52,7 @@ static inline int hl_rand(unsigned *seed) {
 }
 
 static inline int hl_deg(const Hils *G, int v) { return G->off[v + 1] - G->off[v]; }
-static inline int hl_fits(Hils *G, uint64_t cost) {
-    if (!G->capped && !cap_fits((long)G->work, (long)cost, G->end)) G->capped = 1;
-    return !G->capped;
-}
+static inline int hl_fits(Hils *G, uint64_t cost) { return cap_try(G->work, cost, G->end, &G->capped); }
 
 static void hl_remove(Hils *G, int u) {
     if (G->logon) *red_record(&G->log, 1) = u;

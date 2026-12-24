@@ -80,13 +80,7 @@ static int kd_adj(KDC *R, int u, int v) {
 
 static inline int64_t kd_deg(KDC *R, int v) { return R->off[v + 1] - R->off[v]; }
 
-// `cost` more work fits under the slice's end; else the walk is capped
-static int kd_fits(KDC *R, int64_t cost) {
-    if (R->capped) return 0;
-    if (cap_fits((long)R->work, (long)cost, R->cend)) return 1;
-    R->capped = 1;
-    return 0;
-}
+static int kd_fits(KDC *R, int64_t cost) { return cap_try(R->work, cost, R->cend, &R->capped); }
 
 // NuQClq's subscore (an import): each step since it last moved, a vertex outside S gains its neighbours in S and a
 // member loses the largest degree less its neighbours outside S; kept lazily while the budget is wide, brought up to

@@ -74,11 +74,7 @@ static _Thread_local double tc_cpu_end;
 void pfa_tc_deadline(double t) { tc_cpu_end = t; }
 static int tc_late(void) { return tc_cpu_end > 0 && cpu_now() >= tc_cpu_end; }
 
-// whether a unit of at most `most` work fits under the slice's end; once one does not, none does until the next slice
-static int tc_fits(Tc *W, long most) {
-    if (!W->capped && !cap_fits(W->work, most, W->end)) W->capped = 1;
-    return !W->capped;
-}
+static int tc_fits(Tc *W, long most) { return cap_try(W->work, most, W->end, &W->capped); }
 
 static void tc_list(Tc *W, int i) { W->unpos[i] = W->nun; W->un[W->nun++] = i; }
 static void tc_unlist(Tc *W, int i) { int k = W->unpos[i], m = W->un[--W->nun]; W->un[k] = m; W->unpos[m] = k; W->unpos[i] = -1; }

@@ -113,14 +113,7 @@ static inline int hp_done(Hyp *H) { return H->late || H->capped; }
 // past the run's end, or past the deadline (read now) with a best or none needed: the walk stops
 static int hp_quit(Hyp *H) { return H->capped || (hp_late_now(H) && (!H->bc.hard || !H->need)); }
 
-// cost more work fits under the call's end (common.c's cap; end LONG_MAX off the loop's slices); a refusal caps the
-// call: its searches stop, nothing more is counted and the cycle under way is dropped
-static inline int hp_fits(Hyp *H, long cost) {
-    if (H->capped) return 0;
-    if (cap_fits(H->work, cost, H->end)) return 1;
-    H->capped = 1;
-    return 0;
-}
+static inline int hp_fits(Hyp *H, long cost) { return cap_try(H->work, cost, H->end, &H->capped); }
 
 // a step of w work taken before it is made: counted when it fits (hp_fits); 0 when refused, and the step is not made
 // (counted first, so that the steps a step holds are checked with its own work counted)

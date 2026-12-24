@@ -61,13 +61,7 @@ static int kp_adj(KPlex *R, int u, int v) {
 
 static inline int64_t kp_deg(KPlex *R, int v) { return R->off[v + 1] - R->off[v]; }
 
-// `cost` more work fits under the slice's end; else the walk is capped
-static int kp_fits(KPlex *R, int64_t cost) {
-    if (R->capped) return 0;
-    if (!work_late(&R->clock, R->work) && cap_fits((long)R->work, (long)cost, R->cend)) return 1;
-    R->capped = 1;
-    return 0;
-}
+static int kp_fits(KPlex *R, int64_t cost) { return cap_try_clock(&R->clock, R->work, cost, R->cend, &R->capped); }
 
 // the dense form (a kernel of at least half density held as bits): every vertex's misses (members it does not meet)
 // and saturated misses are kept, read over the complement, and the addable (class 0) and swappable (class 1)

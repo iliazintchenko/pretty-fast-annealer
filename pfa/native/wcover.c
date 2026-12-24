@@ -576,11 +576,7 @@ typedef struct {
     long end; int capped;            // the call's end (cap_open; LONG_MAX outside a slice); refused
 } WReg;
 
-// Whether `cost` more work fits under the call's end; once it does not, nothing more does in this call.
-static inline int wreg_fits(WReg *G, uint64_t cost) {
-    if (!G->capped && !cap_fits((long)G->work, (long)cost, G->end)) G->capped = 1;
-    return !G->capped;
-}
+static inline int wreg_fits(WReg *G, uint64_t cost) { return cap_try(G->work, cost, G->end, &G->capped); }
 // The room left under the call's end (cap_fits' end - work; 0 when none is).
 static inline uint64_t wreg_room(const WReg *G) { return (long)G->work < G->end ? (uint64_t)(G->end - (long)G->work) : 0; }
 #define WREG_TC (MEM_SEQ + 2 * MEM_LINE)   // a region solve's charge per traversal
