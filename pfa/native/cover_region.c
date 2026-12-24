@@ -158,22 +158,33 @@ uint64_t pfa_cover_opening(int V, int E, int alone) {
     return cov_open_work(V, E) + (alone ? 0 : 2 * arw_adjacency(V, E) + region_stamps(V) + phase_work(V, E));
 }
 
+// Cover needs the BFS sides even on odd cycles. For colouring, mark each such component for search.
+void pfa_two_colour(int V, const int *off, const int *nbr, signed char *gc, int *qu, int mark) {
+    memset(gc, -1, V);
+    for (int r = 0; r < V; r++) {
+        if (gc[r] >= 0) continue;
+        int qh = 0, qt = 0, odd = 0;
+        gc[r] = 0; qu[qt++] = r;
+        while (qh < qt) {
+            int x = qu[qh++];
+            for (int i = off[x]; i < off[x + 1]; i++) {
+                int y = nbr[i];
+                if (gc[y] < 0) { gc[y] = 1 - gc[x]; qu[qt++] = y; }
+                else if (gc[y] == gc[x]) odd = 1;
+            }
+        }
+        if (mark && odd) while (qt) gc[qu[--qt]] = 2;
+    }
+}
+
 static void phase_setup(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
     G->gcol = malloc(V); G->inX = calloc(V, 1); G->pF = malloc(V); G->pcov = malloc(V * sizeof(int));
     signed char *gc = G->gcol;
-    int *qu = G->match.queue, *cnt = G->match.it;
-    for (int v = 0; v < V; v++) { gc[v] = -1; cnt[v] = 0; }
-    for (int r = 0; r < V; r++) {
-        if (gc[r] >= 0) continue;
-        int qh = 0, qt = 0;
-        gc[r] = 0; qu[qt++] = r;
-        while (qh < qt) {
-            int x = qu[qh++];
-            for (int i = off[x]; i < off[x + 1]; i++) { int y = nbr[i]; if (gc[y] < 0) { gc[y] = (signed char)(1 - gc[x]); qu[qt++] = y; } }
-        }
-    }
+    int *cnt = G->match.it;
+    pfa_two_colour(V, off, nbr, gc, G->match.queue, 0);
+    memset(cnt, 0, V * sizeof(int));
     for (int x = 0; x < V; x++)
         for (int i = off[x]; i < off[x + 1]; i++) { int y = nbr[i]; if (x < y && gc[x] == gc[y]) { cnt[x]++; cnt[y]++; } }
     for (int x = 0; x < V; x++)

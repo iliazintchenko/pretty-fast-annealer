@@ -10,14 +10,14 @@ scores = []
 
 
 def observe(*args):
-    assert args[0] == 100   # only the cycle survives
+    assert args[0] == 101   # only the odd cycle survives and its spin scan exceeds the budget
     result = start(*args)
     scores.extend(args[6].tolist())
     return result
 
 
-cycle = [(i, (i + 1) % 100) for i in range(100)]
-edges = cycle + [(99, 100), (100, 101)]
+cycle = [(i, (i + 1) % 101) for i in range(101)]
+edges = cycle + [(100, 101), (101, 102)]
 with patch.object(lib, "pfa_colour_start", observe):
     for seed in range(1, 33):
         scores.clear()
@@ -26,4 +26,4 @@ with patch.object(lib, "pfa_colour_start", observe):
         assert len(scores) == 8 and cost == min(scores) == sum(x[i] == x[j] for i, j in edges), (seed, cost, scores)
         assert books["record"]["spent"] == 0
         c, y = pfa.colour(cycle, 2, num_steps=1000, seed=seed)
-        assert c == cost and (x[:100] == y).all()
+        assert c == cost and (x[:101] == y).all()

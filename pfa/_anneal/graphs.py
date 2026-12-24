@@ -26,7 +26,8 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
     conflicts. A positive count leaves k-colourability undecided, even if the record says feasible.
 
     Search only the k-core. Restore peeled vertices in reverse order, each with fewer than k coloured neighbours.
-    Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
+    With two colours, solve bipartite components directly and use spins where a scan fits.
+    Otherwise use TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
     Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
     from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
     with its smallest colour class emptied, its vertices put where they conflict least, and searched.
@@ -77,6 +78,29 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
 
 
 def _colour_search(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
+    if k == 2:
+        from scipy.sparse import csr_matrix
+        from .labels import _run_labels
+        from .run import K, W
+        side = np.empty(V, np.uint8)
+        _lib.pfa_two_colour(V, off, nbr, side, np.empty(V, np.int32), 1)
+        odd = np.flatnonzero(side == 2)
+        if not len(odd):
+            _report(0, proven=True)
+            return 0, side.astype(np.int32)
+        A = csr_matrix((np.ones(len(nbr)), nbr, off), shape=(V, V))
+        if len(odd) < V:
+            A = A[odd][:, odd]
+        if num_steps >= K * W * len(odd):
+            x, cost = _run_labels(A, np.empty((len(odd), 0)), k, num_steps, seed, cpu_limit, t0)
+        else:
+            cost, x = _tabucol(len(odd), k, A.indptr, A.indices, num_steps, seed, cpu_limit, t0)
+        side[odd] = x
+        return int(cost), side.astype(np.int32)
+    return _tabucol(V, k, off, nbr, num_steps, seed, cpu_limit, t0)
+
+
+def _tabucol(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
     rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
     for crossover in (0, 1):
         d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),
