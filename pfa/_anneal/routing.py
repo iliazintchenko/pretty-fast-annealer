@@ -1852,6 +1852,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
             p.cq = np.ascontiguousarray(np.full(p.m, Q, dtype=np.int32))
             p.cf = np.ascontiguousarray(np.full(p.m, F))
             p.dk = np.ascontiguousarray(W[list(S)].astype(np.int32))
+            p.par = np.append(p.par, O[list(S)])   # opening prices for the independent incumbent
             sets[S] = p
         return sets[S]
 
@@ -1871,7 +1872,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
                 _lib.pfa_route_loop(p.nc, p.m, p.x, p.y, rm, p.demand, p.Q, p.lam, p.K, p.nn, left, int(r.integers(1, 2**63)),
                                     WALK_SHARE, p.P, p.pool, p.plen, p.cnt, None, ROUTE_REPAIR, None, p.par,
                                     p.st, p.ipool, p.ilen, p.iex, None, None, p.cdep.ctypes.data, p.k,
-                                    None if p.full is None else p.full.ctypes.data, None, None)
+                                    None if p.full is None else p.full.ctypes.data, *p._record())
             finally:
                 _lib.pfa_route_types(None, None, None)
                 _lib.pfa_route_depots(None, None, 0, None)
@@ -1884,21 +1885,12 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
 
     def best_of(S):   # (cost, routes as (depot, customers)) of S's least pool member within the depots' capacities
         p, D = sets[S], S
-        N = p.nc + p.m
         best, chosen = np.inf, None
         for b in np.argsort(p.plen):
             # The pool omits opening costs. Its sorted prices are lower bounds on total cost.
             if not np.isfinite(p.plen[b]) or p.plen[b] >= best:
                 break
-            t = p.pool[b * N:(b + 1) * N]
-            first = int(np.flatnonzero(t >= p.nc)[0])
-            routes, cur, dep = [], [], -1
-            for c in list(np.roll(t, -first)) + [p.nc]:
-                if c >= p.nc:
-                    if cur: routes.append((D[dep], cur))
-                    cur, dep = [], int(p.cdep[c - p.nc])
-                else:
-                    cur.append(int(c) + k)
+            routes = [(D[p.cdep[i]], r) for i, r in p._assigned(b, k)]
             load = np.zeros(k, dtype=np.int64)
             for d, r in routes:
                 load[d] += q[r].sum()
@@ -2018,6 +2010,11 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
         c, r = best_of(S)
         if c < bc - 1e-9:
             best, bc, broutes = S, c, r
+    # Parent diversity can hide a better assignment. Keep it out of parent selection.
+    for S, p in sets.items():
+        if p.minimum[0] < bc - 1e-9:
+            bc = p.minimum[0]
+            broutes = [(S[p.cdep[i]], r) for i, r in p._tour_routes(p.incumbent, k)]
     if broutes is None:
         raise RuntimeError("no routes within the capacities were found in num_steps restarts")
     _report(spent[0], loops=False)

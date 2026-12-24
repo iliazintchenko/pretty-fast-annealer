@@ -477,10 +477,10 @@ static void pop_put(Population *p, int i, const void *x, double c) {
     p->held += p->cost[i] == INFINITY; p->cost[i] = c;
     if (p->cnt) p->cnt[2*i] = p->cnt[2*i+1] = 0;
 }
-static void pop_offer(Population *p, const void *x, double c) {
-    if (p->incumbent && c < *p->minimum) {
+static void pop_offer_scored(Population *p, const void *x, double c, double total) {
+    if (p->incumbent && total < *p->minimum) {
         memcpy(p->incumbent, x, p->width);
-        *p->minimum = c;
+        *p->minimum = total;
     }
     int n = p->cap, m = n + 1;
     double *d = p->D ? p->D + n*m : NULL;
@@ -501,6 +501,8 @@ static void pop_offer(Population *p, const void *x, double c) {
         for (int i = 0; i < n; i++) if (i != slot && p->cost[i] < INFINITY) p->D[slot*m+i] = p->D[i*m+slot] = d[i];
     }
 }
+
+static void pop_offer(Population *p, const void *x, double c) { pop_offer_scored(p, x, c, c); }
 
 static double pop_price(const Population *p, int i, double a, double b) {
     double v = p->cost[i] + a * p->ex[i];

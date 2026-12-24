@@ -156,7 +156,7 @@ typedef struct {
     double fixed;
     const int *depot, *capacity, *demand;
     int groups;
-    const double *service;
+    const double *service, *opening;
     double duration;
 } RouteModel;
 
@@ -232,9 +232,23 @@ static double route_gfold(const RouteModel *M, const int *a, PopBlocks *B, PopSl
     return cost;
 }
 
+// LRP ranks parents by travel and vehicle cost, but pays once per used depot for the answer.
+static void route_offer(Population *V, const RouteModel *M, const int *t, double len) {
+    double total = len;
+    if (M->opening && V->incumbent && len < *V->minimum) {
+        int nc = M->blocks.n, n = nc + M->blocks.m;
+        unsigned char *used = calloc(M->groups, 1);
+        for (int i = 0; i < n; i++) if (t[i] >= nc && t[i + 1 == n ? 0 : i + 1] < nc)
+            used[M->depot[t[i] - nc]] = 1;
+        for (int d = 0; d < M->groups; d++) if (used[d]) total += M->opening[d];
+        free(used);
+    }
+    pop_offer_scored(V, t, len, total);
+}
+
 // Each offer can replace members still to be visited.
 static void route_offspring(Population *V, int filled, const int *t, double len, int *child, const RouteModel *M) {
-    pop_offer(V, t, len);
+    route_offer(V, M, t, len);
     if (!filled) return;
     PopBlocks B = route_read(M, t);
     PopSlot *out = malloc(sizeof(*out) * M->blocks.m);
@@ -242,7 +256,7 @@ static void route_offspring(Population *V, int filled, const int *t, double len,
         if (M->blocks.owner && !M->blocks.begin && !(i & 3) && cpu_expired()) break;
         int tk, gr;
         double c = route_gfold(M, pop_member(V, i), &B, out, child, &tk, &gr);
-        if (tk && c < fmin(V->cost[i], len) - 1e-9) { V->used[i] = 1; pop_offer(V, child, c); }
+        if (tk && c < fmin(V->cost[i], len) - 1e-9) { V->used[i] = 1; route_offer(V, M, child, c); }
     }
     free(out); gf_free(&B);
 }
@@ -404,6 +418,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 #endif
     if (S.dd) {
         model.depot = S.dd; model.capacity = S.dk; model.demand = dc_dem; model.groups = S.nd;
+        model.opening = par + 6;
         model.blocks.fits = route_fits;
     } else if (S.vof && !md) {
         model.service = S.vs; model.duration = S.vT; model.groups = S.nv;
