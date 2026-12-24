@@ -7,9 +7,8 @@ import numpy as np
 
 from .bindings import _BranchPair, _lib
 from .certificates import certify as _certify, exact as _exact_number
-from .drive import _Move
 from .graphs import CLIQUE_DENSE, _cover_weight, cover
-from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _report, _tree_move
+from .loop import _Split, _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _report, _resume, _tree_move
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices, _spans, _twins
 from .run import _Subset, _planned, _run
 from .sat import setcover
@@ -288,8 +287,8 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
                 cut[0] = b
                 ban[0] = np.flatnonzero(rc > b - 1 - lb + tol).astype(np.int32)
             return b
-        return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
-                           done=lambda: proven.__setitem__(0, True), end=expired)]
+        return _tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
+                          done=lambda: proven.__setitem__(0, True), end=expired)
 
     if SETPART_DUALS and (dive is None or dive[0] > goal) and not expired():
         # Price the full columns, including those fixed out by the dive.
@@ -328,9 +327,9 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
 class _SetpartSubset(_Subset):
     """setpartition()'s pricer (run()'s subset form): setpart.c's walk (pfa_sp_open, _close) on the kept columns, each
     lane's seed drawn from g, lane 0 taking the run's best; with the LP (hl) its tree beside lane 0's walk (tree: the
-    moves' maker) and an idle move beside the others', the run ending once the tree proves its best (proven); the cost
+    move's maker) and an idle move beside the others', the run ending once the tree proves its best (proven); the cost
     the chosen columns' (inf for none); the LP closed after the walks."""
-    pre, settle, fallback = "sp", True, False
+    pre, settle, fallback, tree_slot = "sp", True, False, 1
 
     def __init__(self, walk, kc, g, tree, hl, proven):
         self.walk, self.kc, self.g, self.tree, self.hl, self.proven = walk, kc, g, tree, hl, proven
@@ -352,11 +351,6 @@ class _SetpartSubset(_Subset):
     def close(self):
         if self.hl is not None:
             _lib.pfa_splp_close(self.hl)
-
-    def moves(self, k, mv):   # the walk; beside lane 0's the tree, an idle move in the others
-        if self.tree is None:
-            return mv
-        return mv + (self.tree() if k == 0 else [_idle(mv[0])])
 
     def check(self, x, e):
         self.result = _cover_weight(self.kc[x != 0])
@@ -1651,6 +1645,7 @@ class _Binary:
         stop, sw = -np.inf if target is None else float(int(target)), _binary_params()
         hs, clocks = [], []   # the lanes' searches and their clocks
         x, out = np.zeros(self.n), np.zeros(7 + 3 * 32)
+        split = None
 
         def lane(k):   # lane k: a fresh search of seed + k 0x9E3779B1 (mod 2^32), from the zero start
             sd = (int(seed) + k * 0x9E3779B1) % 2**32
@@ -1661,35 +1656,18 @@ class _Binary:
             clocks.append(int(_lib.pfa_mip01_first(hs[-1])))
             i, h = len(hs) - 1, hs[-1]
 
-            def go(e, state, rng, left):   # a slice: steps until this lane's clock has run `left` more; the state is the best's lane
-                w = int(_lib.pfa_mip01_slice(h, clocks[i] + left)); work, clocks[i] = w - clocks[i], w
-                b = _lib.pfa_mip01_best(h, None)
-                return (b, i, work) if b < e else (e, state, work)
+            def advance(kernel, left):
+                start = clocks[i]
+                clocks[i] = kernel(h, start + left)
+                return clocks[i] - start
 
-            return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
+            walk = functools.partial(advance, _lib.pfa_mip01_slice)
+            chains = functools.partial(advance, _lib.pfa_mip01_ec)
 
-        def chains():   # one move on lane 0's handle: each call's work 1 - BINARY_EC to the walk, the rest to the chains (all to the walk before its first point and once they retire)
-            h = hs[0]
-            _lib.pfa_mip01_ec_new(h)
-            over = [0]   # the walk's work past its shares (a step outruns a share), taken from its next shares
+            def step(rng, left):
+                return split.run(left, walk, chains, carry=True) if split and _lib.pfa_mip01_ec_on(h) else walk(left)
 
-            def go(e, state, rng, left):
-                w0 = clocks[0]
-                if _lib.pfa_mip01_ec_on(h):   # the walk's share, then the chains' to the slice's end
-                    share = max(1, int((1 - BINARY_EC) * left))
-                    if share - over[0] >= 1:
-                        clocks[0] = int(_lib.pfa_mip01_slice(h, w0 + share - over[0]))
-                        over[0] = max(0, over[0] + clocks[0] - w0 - share)
-                    else:
-                        over[0] -= share
-                    if clocks[0] < w0 + left:
-                        clocks[0] = int(_lib.pfa_mip01_ec(h, w0 + left))
-                if clocks[0] < w0 + left:   # the walk alone (before its dives, or the chains retired), as without them
-                    clocks[0] = int(_lib.pfa_mip01_slice(h, w0 + left))
-                b = _lib.pfa_mip01_best(h, None)
-                return (b, 0, clocks[0] - w0) if b < e else (e, state, clocks[0] - w0)
-
-            return _Move(go, cut=True, own=lambda: _lib.pfa_mip01_best(h, None))
+            return _resume(step, lambda: _lib.pfa_mip01_best(h, None), state=lambda: i, cut=True)
 
         def probed():   # the probation passed with no point below its value
             if probe is None or (probe[1] and sum(clocks) <= probe[1]) or (probe[2] and time.process_time() - t0 <= probe[2]) \
@@ -1706,8 +1684,10 @@ class _Binary:
             if late:
                 books["log"], j = [], 0
             else:
-                moves = [chains()] if self.scope and BINARY_EC > 0 and self.agents > 1 else [first]
-                _, j = _planned((np.inf, 0, clocks[0]), moves, num_steps, None, books=books, **clk,
+                if self.scope and BINARY_EC > 0 and self.agents > 1:
+                    _lib.pfa_mip01_ec_new(hs[0])
+                    split = _Split(BINARY_EC)
+                _, j = _planned((np.inf, 0, clocks[0]), [first], num_steps, None, books=books, **clk,
                               end=lambda: cpu() or any(_lib.pfa_mip01_info(g, None) != 0 for g in hs)
                               or (soft > 0 and time.process_time() - t0 > soft and any(_lib.pfa_mip01_best(g, None) < np.inf for g in hs))
                               or probed(),

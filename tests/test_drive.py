@@ -61,6 +61,23 @@ def reused_books():
     assert "spent" not in books and books["record"]["spent"] is None and books["record"]["why"] == "done", books
 
 
+def phases():
+    assert A._Phase(10, 4, 7).part(0).deadline == 7
+    split = A._Split(.75, opening=1)
+    calls = []
+    def take(left):
+        calls.append(left)
+        return min(left, 6)
+    assert split.run(8, take, take) == 8 and calls == [6, 2]
+    assert split.run(8, lambda n: n + 3, take, carry=True) == 8 and calls[-1] == 3
+    assert split.run(8, take, take, carry=True) == 8 and calls[-2:] == [8, 2] and split.debt == 1
+    # Work after publication counts at once. The new incumbent is visible on the next pull.
+    move = A._resume(lambda rng, left: 1, lambda: calls[-1], after=lambda used, left: take(left))
+    assert move.go(9, None, None, 2) == (2, None, 2)
+    assert move.go(2, None, None, 1) == (1, None, 1)
+
+
+phases()
 callback_errors()
 finished_moves()
 print("finished moves retired once, with and without lanes")

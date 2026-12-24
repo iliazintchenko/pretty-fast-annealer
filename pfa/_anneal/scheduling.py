@@ -9,8 +9,8 @@ from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _LOOP_SLOTS, _Move
-from .loop import (UNBOUNDED, _check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lower, _piece,
-    _report, _within)
+from .loop import (UNBOUNDED, _Phase, _Rate, _Split, _check_budget, _check_cpu, _check_seed, _clock, _clocked,
+    _end, _entry_t0, _lower, _perm_fold, _piece, _report, _resume, _within)
 from .run import _Order, _Plan, _run
 from .tours import ATSP_REGION, ATSP_SCHEDULE, _atsp
 
@@ -76,10 +76,8 @@ class _Relink:
     def _f(self, nm):
         return getattr(_lib, f"pfa_{self.pre}_relink_{nm}")
 
-    def relink_go(self, energy, state, rng, left):
-        """A slice of the relink: restarts until the clock has counted `left` more (a restart stopped midway resumes at
-        the next slice) or the budget's last restart has ended. Restarts come in pulls of `pull`, each seeded from the
-        run's stream; a run makes exactly `budget` restarts. Returns the pool's best makespan, state and the work."""
+    def advance(self, rng, left):
+        """Resume the same restart after a cut. Seed only the start of a fresh pull."""
         work = self._f("work")
         w0 = work(self.R)
         until = w0 + max(1, int(left))
@@ -94,8 +92,11 @@ class _Relink:
             self.restarts += finished
             if finished < k:   # the work or CPU limit cut this pull
                 break
+        return int(work(self.R) - w0)
+
+    def own(self):
         c = int(self.cost.min())
-        return (float(c) if self.restarts or c < 0x7fffffff else np.inf), state, int(work(self.R) - w0)
+        return float(c) if self.restarts or c < 0x7fffffff else np.inf
 
     def relink(self, R, n, rng, num_steps, cpu_limit, t0, books=None):
         """Drive one restart pool up to its restart or CPU limit. Publish a cut search before freeing it."""
@@ -103,7 +104,7 @@ class _Relink:
         try:
             clk = _clock(SHOP_UNIT, cpu_limit, t0)
             cpu = clk.pop("end")
-            plan = dict(moves=[_Move(self.relink_go, cut=True)], budget=2**63,
+            plan = dict(moves=[_resume(self.advance, self.own, cut=True)], budget=2**63,
                         end=lambda: self.restarts >= num_steps or cpu(), **clk)
             _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
             _report(self.restarts)
@@ -297,8 +298,9 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
         initial = np.empty(2 * N, dtype=np.int32)
         first = _lib.pfa_openshop_start(n, m, pp, seed, initial)
         lcg = _lib.pfa_openshop_lcg_new(n, m, pp)
-    proven, found, led, sh, tmp = [False], np.zeros(2 * N, dtype=np.int32), [0], [OSP_LCG_SHARE], np.zeros(2 * N, dtype=np.int32)
-    ad = [0.0, 0.0, 0.0, 0.0]   # decayed gains and work: the tabu's, the decision form's
+    proven, found, tmp = [False], np.zeros(2 * N, dtype=np.int32), np.zeros(2 * N, dtype=np.int32)
+    lead = OSP_LCG_LEAD * SHOP_UNIT
+    split, tabu, decision = _Split(OSP_LCG_SHARE, opening=lead), _Rate(), _Rate()
 
     def best():   # the lowest schedule of all lanes, a search's in flight included: (makespan, orders)
         b, st = 0x7fffffff, None
@@ -307,16 +309,6 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
             if c < b:
                 b, st = c, tmp.copy()
         return (first, initial) if initial is not None and first < b else (b, st)
-
-    def descend(st, T, until, w):   # the decision form from st at T, down while it finds, until the slice's work reaches until
-        w0, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, None   # low: the lowest found (None: none)
-        while mk >= 0 and w < until and not cpu():
-            mk = _lib.pfa_openshop_lcg_run(lcg, T, st, until - w, found)
-            w += int(_lib.pfa_openshop_lcg_work(lcg) - w0); w0 = _lib.pfa_openshop_lcg_work(lcg)
-            if mk >= 0:
-                st, T, low = found, mk - 1, mk
-        proven[0] = mk == -2
-        return w, low, mk
 
     tg = lb if target is None else max(lb, int(target))
 
@@ -327,43 +319,47 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
         rl.R = _lib.pfa_openshop_relink_new(n, m, pp, OSP_CUTOFF, P, rl.pool, rl.cost)
         rls.append(rl)
 
-        def go(e, x, rng, left):
+        def step(rng, left):
             if initial is not None and cpu():
-                return e, x, 0
-            if lcg is not None and led[0] < OSP_LCG_LEAD * SHOP_UNIT:   # the run's lead: the decision form first
-                b, st = best()
-                T = b - 1 if led[0] else b
-                w, low, mk = descend(st, T, int(left * OSP_LCG_SHARE), 0)
-                if low is not None:   # its lowest joins the pool, once a slice
-                    _lib.pfa_openshop_relink_offer(rl.R, found, low)
-                c = float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
-                if not proven[0] and not cpu():
-                    c, _, wr = rl.relink_go(e, x, rng, left - w)
-                    w += wr
-                led[0] += w
-                return (c, None, w) if c < e else (e, x, w)
-            b0 = best()[0] if lcg is not None else 0
-            c, _, w = rl.relink_go(e, x, rng, left if lcg is None else int(left * (1 - sh[0])))
-            wt = w
-            if lcg is not None and w < left and not cpu():
-                b, st = best()
-                if b < 0x7fffffff:
-                    w, low, mk = descend(st, b - 1, left, w)
-                    if low is not None:   # its lowest joins the pool and the search in flight goes on from it
-                        _lib.pfa_openshop_relink_offer(rl.R, found, low)
-                        _lib.pfa_openshop_relink_adopt(rl.R, found, low)
-                        c = float(rl.cost.min())
-                    ad[0] = OSP_LCG_DECAY * ad[0] + (b0 - b if b0 < 0x7fffffff else 0); ad[1] = OSP_LCG_DECAY * ad[1] + wt
-                    ad[2] = OSP_LCG_DECAY * ad[2] + (b - low if low is not None else 0); ad[3] = OSP_LCG_DECAY * ad[3] + (w - wt)
-                    rt, rf = ad[0] / max(ad[1], 1), ad[2] / max(ad[3], 1)
-                    if rt + rf > 0:
-                        sh[0] = min(max(rf / (rt + rf), OSP_LCG_FLOOR), 1 - OSP_LCG_FLOOR)
-                    if N * (n + m - 2) // 2 <= 512:
-                        sh[0] = max(sh[0], 0.75)
-            return (c, None, w) if c < e else (e, x, w)
+                return 0
+            if lcg is None:
+                return rl.advance(rng, left)
+            opening = split.opening > 0
+            if not opening:
+                before = best()[0]
 
-        own = lambda: float(rl.cost.min()) if rl.cost.min() < 0x7fffffff else np.inf
-        return _Move(go, cut=True, own=own)
+            def walk(limit):
+                return 0 if opening and (proven[0] or cpu()) else rl.advance(rng, limit)
+
+            def descend(limit):
+                if not opening and cpu():
+                    return 0
+                b, st = best()
+                if b == 0x7fffffff:
+                    return 0
+                target = b if opening and split.opening == lead else b - 1
+                start, work, mk, low = _lib.pfa_openshop_lcg_work(lcg), 0, 0, None
+                while mk >= 0 and work < limit and not cpu():
+                    mk = _lib.pfa_openshop_lcg_run(lcg, target, st, limit - work, found)
+                    work = _lib.pfa_openshop_lcg_work(lcg) - start
+                    if mk >= 0:
+                        st, target, low = found, mk - 1, mk
+                proven[0] = mk == -2
+                if low is not None:
+                    _lib.pfa_openshop_relink_offer(rl.R, found, low)
+                    if not opening:
+                        _lib.pfa_openshop_relink_adopt(rl.R, found, low)
+                if not opening:   # price both gains against the best across lanes, including searches in flight
+                    rt = tabu.add(before - b if before < 0x7fffffff else 0, left - limit, OSP_LCG_DECAY)
+                    rf = decision.add(b - low if low is not None else 0, work, OSP_LCG_DECAY)
+                    if rt + rf > 0:
+                        split.share = min(max(rf / (rt + rf), OSP_LCG_FLOOR), 1 - OSP_LCG_FLOOR)
+                    if N * (n + m - 2) // 2 <= 512:
+                        split.share = max(split.share, 0.75)
+                return work
+
+            return split.run(left, walk, descend)
+        return _resume(step, rl.own, cut=True)
 
     try:
         clk = _clock(SHOP_UNIT, cpu_limit, t0); cpu = clk.pop("end")
@@ -1539,17 +1535,17 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     if target is not None:
         lb = max(lb, int(target))
     c = _HfsOrder(P, mc)
-    t0, share = _entry_t0(), HFS_TS if s > 1 else 0.0
-    _run(order=n + 1, cost=c, num_steps=max(1, int(num_steps * (1 - share))), seed=seed,
-         cpu_limit=cpu_limit * (1 - share), target=lb, books=books)
+    budget, share = _Phase(num_steps, cpu_limit, _entry_t0()), HFS_TS if s > 1 else 0.0
+    walks = budget.part(1 - share)
+    _run(order=n + 1, cost=c, num_steps=walks.steps(), seed=seed, cpu_limit=walks.seconds, target=lb, books=books)
     mk, st, ma = c.result
     if books is not None and not books["log"]:   # the construction remained the walks' best
         books["log"].append((0, mk))
-    if share > 0 and mk > lb and (cpu_limit <= 0 or time.process_time() < t0 + cpu_limit):
+    if share > 0 and mk > lb and (not budget.deadline or time.process_time() < budget.deadline):
         st32, ma32 = np.ascontiguousarray(st, dtype=np.int32).ravel(), np.ascontiguousarray(ma, dtype=np.int32).ravel()
-        _lib.pfa_perm_deadline(t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        _lib.pfa_perm_deadline(budget.deadline)
         try:
-            m2 = int(_lib.pfa_hfs_tabu(n, s, c.pf, c.mf, st32, ma32, max(1, int(num_steps * share)), seed & (2**63 - 1),
+            m2 = int(_lib.pfa_hfs_tabu(n, s, c.pf, c.mf, st32, ma32, budget.part(share).steps(), seed & (2**63 - 1),
                                        max(1, int(HFS_TS_TENURE * n)), max(1, int(HFS_TS_STALL * n)), int(HFS_TS_KICK), lb))
         finally:
             _lib.pfa_perm_deadline(0.0)
@@ -1574,18 +1570,11 @@ class _HfsOrder(_Order):
         self.pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
         self.mf = np.ascontiguousarray(mc, dtype=np.int32)
         self.take = lambda h, x, e: _lib.pfa_hfs_take(h, x, e) if self.same(h, x) else 0   # an order of its direction
+        fold = _perm_fold(self.pre)
+        self.fold = lambda h, e, x, left: fold(h, e, x if self.same(h, x) else None, left)
 
     def same(self, h, x):
         return x is not None and int(x[self.jobs]) == self.dirs[h]
-
-    def fold(self, h, e, x, left):   # perm.c's fold with the run's best of the walk's own direction, else its slice
-        w0 = _lib.pfa_hfs_work(h)
-        while _lib.pfa_hfs_work(h) - w0 < left:
-            w1 = _lib.pfa_hfs_work(h)
-            if not self.same(h, x) or not _lib.pfa_hfs_fold(h, np.ascontiguousarray(x, dtype=np.int32)):
-                _lib.pfa_hfs_slice(h, left - (_lib.pfa_hfs_work(h) - w0))
-            if _lib.pfa_hfs_work(h) == w1:   # past perm.c's deadline nothing is done
-                break
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk each way (+ 2^31 backwards), sharing the lane's slices by falls
         hs = []

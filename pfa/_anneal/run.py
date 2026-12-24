@@ -7,7 +7,7 @@ import numpy as np
 
 from ..utils import validate
 from .bindings import _lib
-from .drive import _CALL, _opening
+from .drive import _CALL, _Move, _opening
 from .core import K, W
 from .loop import (_check_budget, _check_cpu, _clock, _clocked, _drive, _entry_t0, _exact, _lane, _perm_fold,
     _report, _walk_books)
@@ -369,6 +369,7 @@ class _Walk:
     clock = "perm"
     first = (np.inf, None, 0)
     opening_work = 0   # extra first-state work, or None to account for openings from the native totals
+    tree = None
     settle = False
     fallback = True
     drive_books = False
@@ -383,6 +384,10 @@ class _Walk:
         return _clock(self.unit, cpu_limit, t0)
 
     def moves(self, k, mv):
+        # Only lane zero searches the tree. Keep the same slots and the walk's credit in later lanes.
+        if self.tree is not None:
+            tree = self.tree() if not k else _Move(lambda e, x, rng, left: (e, x, 0), cut=True, stalled=lambda: True, own=mv[0].own)
+            mv.insert(self.tree_slot, tree)
         return mv
 
     def state(self, x):

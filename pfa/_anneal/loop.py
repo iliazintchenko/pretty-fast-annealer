@@ -639,14 +639,9 @@ def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
     return _Move(go, cut=True, stalled=lambda: st.get("end", False), own=lambda: own[0])
 
 
-def _idle(m):
-    """The vacant tree slot in a later lane. Its own best is the walk's."""
-    return _Move(lambda e, x, rng, left: (e, x, 0), cut=True, stalled=lambda: True, own=m.own)
-
-
 def _perm_fold(pre):
-    """flowshop's and lop's fold: folds with the run's best until `left` is spent, the walk's slice once they take nothing;
-    no call after one refused a step at the run's end (pfa_cap)."""
+    """Fold with the best until the slice ends. Let the walk finish the slice when a fold does no work.
+    Stop at a refused step so the walk cannot skip past the budget."""
     work, slice_, fold = (getattr(_lib, f"pfa_{pre}_{nm}") for nm in ("work", "slice", "fold"))
 
     def go(h, e, x, left):
@@ -660,6 +655,69 @@ def _perm_fold(pre):
     return go
 
 
+class _Phase:
+    """Work and CPU available to a phase. Subphases share the start so setup counts against each deadline."""
+
+    def __init__(self, work, seconds=0, start=0, *, share=1):
+        self.work, self.seconds, self.start = share * work, share * seconds, start
+        self.deadline = start + self.seconds if seconds > 0 else 0.0
+
+    def part(self, share):
+        return _Phase(self.work, self.seconds, self.start, share=share)
+
+    def cpu(self):
+        return (time.process_time() - self.start) / self.seconds if self.seconds > 0 else 0.0
+
+    def left(self, spent):
+        """Remaining CPU seconds under a time limit, counted work otherwise."""
+        return self.deadline - time.process_time() if self.deadline else self.work - spent
+
+    def steps(self, least=1):
+        return max(least, int(self.work))
+
+
+class _Rate:
+    """Measured work per unit, or its inverse for credit. Apply decay to both totals before adding a sample."""
+    units = work = 0
+
+    def add(self, units, work, decay=1, *, start=0):
+        self.units = decay * self.units + units
+        self.work = decay * self.work + work - start
+        return self.credit(1)
+
+    def credit(self, work):
+        return work * self.units / max(self.work, 1)
+
+    def cost(self, units, since=(0, 0)):
+        n, w = since
+        return units * (self.work - w) / max(self.units - n, 1)
+
+
+class _Split:
+    """Two searches sharing one move. Resume each for a count and publish one result after both.
+    During the opening the second search goes first. With carry, repay overruns of the first search
+    from its later turns and return unused work to it when the second search retires."""
+
+    def __init__(self, share, *, opening=0):
+        self.share, self.opening, self.debt = share, opening, 0
+
+    def run(self, left, first, second, *, carry=False):
+        if self.opening > 0:
+            used = second(_Phase(left, share=self.share).steps(least=0))
+            used += first(left - used)
+            self.opening -= used
+            return used
+        ask = _Phase(left, share=1 - self.share).steps() - self.debt
+        used = first(ask) if ask > 0 else 0
+        if carry:
+            self.debt = max(0, used - ask)
+        if used < left:
+            used += second(left - used)
+        if carry and used < left:
+            used += first(left - used)
+        return used
+
+
 def _within(size, left):
     """A pull of `size` held to `left`, what is left of the budget (at least one)."""
     return max(1, min(size, int(left)))
@@ -669,6 +727,21 @@ def _lower(energy, state, work, b, y=None):
     """A pool move's report to the loop (_drive) after a pull of `work`: the pool's best cost b (with y, its state)
     where it is below the run's energy, else the run's energy and state."""
     return (b, state if y is None else y, work) if b < energy else (energy, state, work)
+
+
+def _resume(step, best, *, state=None, before=None, after=None, cut=False, **options):
+    """Resume a search on its own state. Prepare it before the pull and publish its best at the end.
+    Charge any work in after() to this pull, leaving its improvements for the next one."""
+    def go(e, x, rng, left):
+        if before:
+            before()
+        work = step(rng, left)
+        b = best()
+        y = state() if state and b < e else None
+        if after:
+            work += after(work, left - work)
+        return _lower(e, x, work, b, y)
+    return _Move(go, own=best, cut=cut, rest=not cut, **options)
 
 
 class _Elite:
@@ -721,12 +794,3 @@ class _Elite:
         n = len(self.members)
         if n == len(self.cost) and self.rng.integers(4) < share:
             return tuple(self.members[i] for i in self.rng.choice(n, 2, replace=False))
-
-
-def _pool_out(problem, routes=False):
-    """_lower on a routing pool (problem.plen, each member's cost): out(energy, state, work), with routes the pool's
-    best routes as the state when lower."""
-    def out(energy, state, work):
-        b = float(problem.plen.min())
-        return _lower(energy, state, work, b, problem.best_routes() if routes and b < energy else None)
-    return out

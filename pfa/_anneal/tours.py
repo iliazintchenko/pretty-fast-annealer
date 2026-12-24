@@ -7,7 +7,8 @@ import numpy as np
 
 from .bindings import _TwVerify, _lib
 from .drive import _Move
-from .loop import _check_budget, _check_cpu, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report, _tsptw_kept, _walk_books, _within
+from .loop import (_Phase, _check_budget, _check_cpu, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report,
+    _resume, _tsptw_kept, _walk_books, _within)
 from .run import _Plan, _run
 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
@@ -684,52 +685,43 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     R = 2 * (n - 1)
     Df = D.ravel()
     p = np.ascontiguousarray(np.asarray(TTP_P, dtype=np.float64) / sum(TTP_P))
-    hs = []
+    budget = _Phase(num_steps, cpu_limit, t0)
+    opening = budget.part(TTP_BEAM)
     first = (np.inf, None, 0)
-    bh = _lib.pfa_ttp_beam_new(n, Df, t0 + TTP_BEAM * cpu_limit if cpu_limit > 0 else 0.0)
+    bh = _lib.pfa_ttp_beam_new(n, Df, opening.deadline)
     if bh:   # the beam construction's best is the walk's start and the run's first best
         def beam(width, k):
             out, wk, c0 = np.empty(n * R, dtype=np.int32), ctypes.c_long(0), time.process_time()
             c = _lib.pfa_ttp_beam(bh, width, TTP_NOISE, int(seed) * 1000003 + k, out, ctypes.byref(wk))
             return c, out, (time.process_time() - c0 if cpu_limit > 0 else wk.value * TTP_BEAM_WORK)
         try:
-            (c, bx), spent = _beam_widen(beam, (lambda u: t0 + TTP_BEAM * cpu_limit - time.process_time()) if cpu_limit > 0
-                                         else (lambda u: TTP_BEAM * num_steps - u))
+            (c, bx), spent = _beam_widen(beam, opening.left)
         finally:
             _lib.pfa_ttp_beam_free(bh)
         if bx is not None:
             first = (float(c), bx, int(spent * TTP_UNIT) if cpu_limit > 0 else int(spent))
 
-    def best(h):
-        bx = np.empty(n * R, dtype=np.int32); return _lib.pfa_ttp_best(h, bx), bx
+    h = _lib.pfa_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p)
+    log, spent, buf = {}, first[2], np.empty(n * R, dtype=np.int32)
 
-    def fitted():   # one walk annealed once over the budget: its share spent read from CPU time, else from work
-        h = _lib.pfa_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p)
-        hs.append(h)
+    def step(rng, left):
+        nonlocal spent
+        f0 = budget.cpu() if cpu_limit > 0 else spent / num_steps
+        f1 = f0 + left / TTP_UNIT / cpu_limit if cpu_limit > 0 else (spent + left) / num_steps
+        w = _lib.pfa_ttp_anneal(h, max(1, int(left)), f0, f1)
+        spent += w
+        return w
+
+    try:
         if first[1] is not None:
             _lib.pfa_ttp_take(h, first[1], first[0])
-        spent = [first[2]]
-
-        def share(w):
-            return (time.process_time() - t0) / cpu_limit if cpu_limit > 0 else w / num_steps
-
-        def go(e, x, rng, left):
-            f0 = share(spent[0])
-            w = _lib.pfa_ttp_anneal(h, max(1, int(left)), f0, share(spent[0] + left) if cpu_limit <= 0 else f0 + left / TTP_UNIT / cpu_limit)
-            spent[0] += w
-            b, bx = best(h)
-            return (float(b), bx, w) if b < e else (e, x, w)
-        return [_Move(go, cut=True)]
-
-    log = {}
-    try:
-        c = _Plan(n, dict(first=first, moves=fitted(), budget=int(num_steps), books=log, **_clock(TTP_UNIT, cpu_limit, t0)))
-        x = _run(plan=n, cost=c, num_steps=num_steps, seed=None)   # the anneal's own streams: none for the loop
-        e = c.energy
-        walks = _walk_books(hs, _lib.pfa_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
+        move = _resume(step, lambda: _lib.pfa_ttp_best(h, buf), state=buf.copy, cut=True)
+        plan = _Plan(n, dict(first=first, moves=[move], budget=int(num_steps), books=log, **_clock(TTP_UNIT, cpu_limit, t0)))
+        x = _run(plan=n, cost=plan, num_steps=num_steps, seed=None)
+        e = plan.energy
+        walks = _walk_books([h], _lib.pfa_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
     finally:
-        for g in hs:
-            _lib.pfa_ttp_free(g)
+        _lib.pfa_ttp_free(h)
     S = np.asarray(x, dtype=np.int64).reshape(n, R)
     travel, viol = _ttp_cost(D, S)
     if viol == 0 and abs(e - travel) > 1e-6 * max(1.0, travel):

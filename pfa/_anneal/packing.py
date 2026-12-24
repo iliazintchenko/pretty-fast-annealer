@@ -10,7 +10,7 @@ from .bindings import _lib
 from .choice import _check_choices
 from .drive import _Move
 from .graphs import _KernelSubset
-from .loop import _check_budget, _clocked, _cpu_end, _end, _entry_t0, _idle, _lp_tree, _report, _tree_move
+from .loop import _Phase, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _lp_tree, _report, _tree_move
 from .run import _Assign, _Order, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
@@ -1284,6 +1284,7 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
             k = _lib.pfa_bin_fill(n, wf, C, order, bin_of, np.empty(n, dtype=np.int32))
         return k, bin_of.astype(np.int64)
 
+    budget = _Phase(num_steps, cpu_limit, t0)
     rf = perfect = None
     settled = bound in (1, n)
     oversized = 1 + len(sz) + bound > _bin_rows(len(sz))
@@ -1295,23 +1296,22 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
         # Bound the recursion, the pair lists and the suffix bitsets. Leave most of the budget for the LP.
         if (count > bound and (can_fix or oversized) and bound <= 512 and n <= 2048
                 and C <= 2**18 and C % 2 == 0 and sz @ d == bound * C):
-            perfect = _bin_triples(wf, C, bound, min(4096, num_steps // 10000),
-                                   t0 + 0.05 * cpu_limit if cpu_limit > 0 else None)
+            perfect = _bin_triples(wf, C, bound, min(4096, num_steps // 10000), budget.part(0.05).deadline or None)
         # Rounding expands the bins into pattern rows, then stacks a copy to undo the merges.
         if perfect is None and can_fix and count > bound and 2 * count * (len(sz) + RF_MERGES) <= BIN_RF_CELLS:
-            rf, _ = _bin_rf(sz, d, C, start, bound, BIN_RF * num_steps * BIN_RF_UNIT / BIN_UNIT,
-                            t0 + BIN_RF * cpu_limit if cpu_limit > 0 else None)
+            opening = budget.part(BIN_RF)
+            rf, _ = _bin_rf(sz, d, C, start, bound, opening.work * BIN_RF_UNIT / BIN_UNIT, opening.deadline or None)
             rf = (sum(c for _, c in rf), pack(rf)[1])
     if perfect is not None or (settled and bound <= goal) or (rf is not None and rf[0] <= bound):
         lp, dive, node, lpwork = float(bound), perfect or rf, None, None
     else:
-        lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed),
-                                         pack, end=t0 + cpu_limit if cpu_limit > 0 else None)
+        lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, budget.part(BIN_LP_CPU).deadline or None, int(seed),
+                                         pack, end=budget.deadline or None)
         if rf is not None and (dive is None or rf[0] < dive[0]): dive = rf
     if dive is not None: dive = dive[1]
     if target is None: goal = float(max(bound, int(np.ceil(lp - 1e-6))))
     if node is not None and np.ceil(lp - 1e-6) <= goal < dive.max() + 1:   # a cover of the goal's patterns
-        until = min(time.process_time() + BIN_COVER * cpu_limit, t0 + cpu_limit) if cpu_limit > 0 else None
+        until = min(time.process_time() + budget.part(BIN_COVER).seconds, budget.deadline) if cpu_limit > 0 else None
         pi = node.prices(until)
         cover = None if pi is None else _bin_cover(sz, d, C, pi, int(goal), until)
         if cover is not None: dive = pack(cover)[1]
@@ -1330,7 +1330,7 @@ class _BinAssign(_Assign):
     run's best then its search; with the LP's tree (tree: the move's maker) the tree ahead of lane 0's moves and an
     idle move ahead of the others', lane 0's walk first given a short slice; the first state the better of lane 0's
     first walk and the LP's dive, one at the goal ending the run; the best's bins renumbered and counted (pfa_bin_check)."""
-    pre, settle = "bin", True
+    pre, settle, tree_slot = "bin", True, 0
     keys = ("iterations", "drops", "folds", "fold_kept", "work", "bins", "overflow")
 
     def __init__(self, n, wf, C, goal, dive, tree):
@@ -1345,9 +1345,6 @@ class _BinAssign(_Assign):
             _lib.pfa_bin_slice(h, int(BIN_UNIT * BIN_WALK_FIRST))
         return h
 
-    def best(self, h):
-        bx = np.empty(self.n, dtype=np.int32); return _lib.pfa_bin_best(h, bx), bx
-
     def fold(self, h, e, x, left):   # the fold with the run's best, then the tabu search for the rest of the slice
         w0, r0 = _lib.pfa_bin_work(h), _lib.pfa_cap_refused()   # (none after a step refused at the run's end)
         if x is not None:
@@ -1355,11 +1352,6 @@ class _BinAssign(_Assign):
         r = left - (_lib.pfa_bin_work(h) - w0)
         if r > 0 and _lib.pfa_cap_refused() == r0:
             _lib.pfa_bin_slice(h, r)
-
-    def moves(self, k, mv):   # the walk; ahead of lane 0's the tree over the dives (_lp_tree), an idle move in the others
-        if self.tree is None:
-            return mv
-        return [_idle(mv[0])] + mv if k else [self.tree()] + mv
 
     def first(self, hs):
         b0, x = self.best(hs[0])
