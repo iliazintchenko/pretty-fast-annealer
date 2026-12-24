@@ -47,6 +47,8 @@ def test_recount_larger():
 
 
 def test_trivial():
+    c, order = pfa.ocm(2**32 + 2, 2, [(2**32, 0), (0, 1)], num_steps=1)
+    assert c == 0 and order.tolist() == [1, 0]
     assert pfa.ocm(3, 0, np.zeros((0, 2), dtype=np.int64), num_steps=10**12)[0] == 0
     c, order = pfa.ocm(3, 2, np.array([[0, 0]]), num_steps=1000)
     assert c == 0 and sorted(order.tolist()) == [0, 1]

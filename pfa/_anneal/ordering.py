@@ -156,6 +156,9 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int | None = None, seed:
     E = np.unique(E, axis=0) if len(E) else E
     o = np.lexsort((E[:, 0], E[:, 1]))
     fx, fr = E[o, 0], E[o, 1]
+    if n_fixed >= 2**30:   # the next Fenwick index must fit int32 too
+        fixed, fx = np.unique(fx, return_inverse=True)
+        n_fixed = len(fixed)
     st = np.zeros(n_free + 1, dtype=np.int64); np.add.at(st, fr + 1, 1); st = np.cumsum(st)
     st32, adj32 = np.ascontiguousarray(st, dtype=np.int32), np.ascontiguousarray(fx, dtype=np.int32)
     deg = np.diff(st)
