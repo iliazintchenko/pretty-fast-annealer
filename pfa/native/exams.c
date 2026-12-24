@@ -534,9 +534,10 @@ void *pfa_ex_new(int E, int P, int R, int ND, int G, const int *size, const int 
             int x = g_mem[j];
             k += (adj_off[x + 1] - adj_off[x]) + 4L * (hc_off[x + 1] - hc_off[x]) + 8L * excl[x] + 64L * size[x] / cmax;
         }
-        key[g] = k * 1024 + rng_below(&S->c.rng, 1024); ord[g] = g;
+        key[g] = k * 1024 + rng_below(&S->c.rng, 1024);
     }
-    for (int i = 1; i < G; i++) { int v = ord[i], j = i; while (j > 0 && key[ord[j - 1]] < key[v]) { ord[j] = ord[j - 1]; j--; } ord[j] = v; }
+    order_init(ord, G, NULL);
+    order_rank(ord, G, (OrderKeys){key});
     for (int i = 0; i < G; i++) {
         int g = ord[i], x0 = g_mem[g_off[g]], bp = -1; double bd = 0;
         for (int p = 0; p < P; p++) {

@@ -200,16 +200,8 @@ void *pfa_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, doub
         sum[x] = 0;
         for (int y = 0; y < n; y++) { sum[x] += D[(long)x * n + y]; mean += labs((long)D[(long)x * n + y]); }
     }
-    for (int j = 0; j < n; j++) P->ord[j] = j;
-    if (shuffle) {
-        rng_shuffle(&P->rng, P->ord, n);
-    } else {
-        for (int a = 1; a < n; a++) {   // insertion sort: decreasing sum, stable
-            int x = P->ord[a], b = a;
-            while (b > 0 && sum[P->ord[b - 1]] < sum[x]) { P->ord[b] = P->ord[b - 1]; b--; }
-            P->ord[b] = x;
-        }
-    }
+    order_init(P->ord, n, shuffle ? &P->rng : NULL);
+    if (!shuffle) order_rank(P->ord, n, (OrderKeys){sum});
     free(sum);
     P->T = Tp * (mean / ((double)n * (n > 1 ? n - 1 : 1)) + 1e-9);
     memcpy(P->rem, P->ord, sizeof(int) * n);

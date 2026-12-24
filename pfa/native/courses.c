@@ -909,14 +909,13 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
     S->gj = malloc(sizeof(int) * n); S->gt = malloc(sizeof(int) * n); S->gr = malloc(sizeof(int) * n);
     tc_items(&S->c, n, S->ct, S->cr, S->maxt);
     cs_most(S, soff, sj);   // the most work of each unit, set before insert-and-eject reads it
-    // the greedy start: classes with the fewest times first, each at its place of least energy
+    // Place classes with the fewest time and room choices first, breaking ties by index.
     int *ord = malloc(sizeof(int) * n);
-    for (int i = 0; i < n; i++) ord[i] = i;
-    for (int i = 1; i < n; i++) {   // insertion by (times x rooms), random ties by the drawn key
-        int x = ord[i], j = i; long kx = (long)(toff[x + 1] - toff[x]) * (roff[x + 1] - roff[x] + 1);
-        while (j > 0 && (long)(toff[ord[j - 1] + 1] - toff[ord[j - 1]]) * (roff[ord[j - 1] + 1] - roff[ord[j - 1]] + 1) > kx) { ord[j] = ord[j - 1]; j--; }
-        ord[j] = x;
-    }
+    long *key = malloc(sizeof(long) * n);
+    for (int i = 0; i < n; i++) key[i] = (long)(toff[i + 1] - toff[i]) * (roff[i + 1] - roff[i] + 1);
+    order_init(ord, n, NULL);
+    order_rank(ord, n, (OrderKeys){key, .ascending = 1});
+    free(key);
     tc_repair(&S->c, n, 0, ord, 0, NULL, CS_FREE, CS_FREE + 1, cs_places, cs_take);
     free(ord);
     S->c.partial = 1; S->c.beste = CS_U * (n + 1);

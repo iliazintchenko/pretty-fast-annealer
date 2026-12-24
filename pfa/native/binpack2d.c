@@ -723,14 +723,12 @@ void *pfa_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int 
         B->done = malloc(n); B->seg2 = malloc(sizeof(Bp2Seg) * (2 * n + 4));
     }
     double mean = 0;
-    for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; P->ord[i] = i; }
+    for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; }
     P->T = Tp * mean / n;
-    if (shuffle) rng_shuffle(&P->rng, P->ord, n);
-    else if (ffr >= 0) bp2_order(B, P->ord, n, 0);
-    else for (int a = 1; a < n; a++) {   // insertion sort: decreasing height, then width, stable
-        int x = P->ord[a], b = a;
-        while (b > 0 && (h[P->ord[b - 1]] < h[x] || (h[P->ord[b - 1]] == h[x] && w[P->ord[b - 1]] < w[x]))) { P->ord[b] = P->ord[b - 1]; b--; }
-        P->ord[b] = x;
+    order_init(P->ord, n, shuffle ? &P->rng : NULL);
+    if (!shuffle) {
+        if (ffr >= 0) bp2_order(B, P->ord, n, 0);
+        else order_rank(P->ord, n, (OrderKeys){.first = h, .second = w});
     }
     B->K = ffr >= 0 ? bp2_sky_first(B, P->ord, lb) : n;
     // In one bin a large first item can fix the rest of the skyline.

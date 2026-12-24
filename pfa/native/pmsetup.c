@@ -448,16 +448,8 @@ void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint
     }
     M->W = W; M->T = 0;
     P->T = Tp * (double)W * (double)sp / nj;
-    for (int j = 0; j < nj; j++) P->ord[j] = j;
-    if (shuffle) {
-        rng_shuffle(&P->rng, P->ord, nj);
-    } else {
-        for (int a = 1; a < nj; a++) {   // insertion sort: decreasing least time, stable
-            int x = P->ord[a], b = a;
-            while (b > 0 && least[P->ord[b - 1]] < least[x]) { P->ord[b] = P->ord[b - 1]; b--; }
-            P->ord[b] = x;
-        }
-    }
+    order_init(P->ord, nj, shuffle ? &P->rng : NULL);
+    if (!shuffle) order_rank(P->ord, nj, (OrderKeys){.first = least});
     free(least);
     for (int i = 0; i < m - 1; i++) P->cur[i] = nj + i;
     long c = pms_cost(P, P->cur, m - 1);

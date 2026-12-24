@@ -157,16 +157,8 @@ void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int
     for (int j = 0; j < nj; j++) { sum[j] = 0; for (int g = 0; g < s; g++) sum[j] += p[(long)j * s + g]; tot += sum[j]; }
     H->W = (long)nj * tot + 1;
     P->T = Tp * (double)H->W * (double)tot / (10.0 * nj * s);
-    for (int j = 0; j < nj; j++) P->ord[j] = j;
-    if (shuffle) {
-        rng_shuffle(&P->rng, P->ord, nj);
-    } else {
-        for (int a = 1; a < nj; a++) {   // insertion sort: decreasing total time, stable
-            int x = P->ord[a], b = a;
-            while (b > 0 && sum[P->ord[b - 1]] < sum[x]) { P->ord[b] = P->ord[b - 1]; b--; }
-            P->ord[b] = x;
-        }
-    }
+    order_init(P->ord, nj, shuffle ? &P->rng : NULL);
+    if (!shuffle) order_rank(P->ord, nj, (OrderKeys){sum});
     free(sum);
     long c = hfs_cost(P, P->cur, 0);
     perm_build(P, P->cur, 0, P->ord, nj, &c);

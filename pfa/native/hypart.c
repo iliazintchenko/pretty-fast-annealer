@@ -1111,14 +1111,8 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         st_free(&s);
     }
     for (int t = 0; !pool && t < H->tries && !(t && (hp_late_now(H) || hp_short(H, t0, t))); t++) {
-        for (int v = 0; v < n; v++) ord[v] = v;
-        rng_shuffle(&H->rng, ord, n);
-        for (int a = 1; a < n; a++) {   // stable by decreasing weight, the shuffled order among equals
-            int x = ord[a], b = a;
-            if (g->vw[ord[b - 1]] >= g->vw[x]) continue;
-            while (b > 0 && g->vw[ord[b - 1]] < g->vw[x]) { ord[b] = ord[b - 1]; b--; }
-            ord[b] = x;
-        }
+        order_init(ord, n, &H->rng);
+        order_rank(ord, n, (OrderKeys){g->vw});
         long *bw = calloc(k, sizeof(long));
         for (int i = 0; i < n; i++) {
             int v = ord[i], lb = 0;

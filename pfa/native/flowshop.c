@@ -410,14 +410,8 @@ void *pfa_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp, 
         P->work += (long)n * n / 2 * m;
         keep = n > 200 ? n - 19 : 1;
     } else {
-        for (int j = 0; j < n; j++) P->rem[j] = j;
-        for (int a = 1; a < n; a++) {   // insertion sort: decreasing total (increasing with sum), stable
-            int x = P->rem[a], b = a;
-            while (b > 0 && (sum ? tj[P->rem[b - 1]] > tj[x] : tj[P->rem[b - 1]] < tj[x])) {
-                P->rem[b] = P->rem[b - 1]; b--;
-            }
-            P->rem[b] = x;
-        }
+        order_init(P->rem, n, NULL);
+        order_rank(P->rem, n, (OrderKeys){tj, .ascending = sum});
     }
     free(tj);
     // The first order must be complete even on a tiny budget. A later lane

@@ -183,18 +183,6 @@ static void fa_all(Fas *F) {   // every item into the queue, in a random order
     free(t);
 }
 
-// a, n items, sorted stably by decreasing sum (t a buffer of n)
-static void fa_msort(int *a, int *t, int n, const long *sum) {
-    if (n < 2) return;
-    int h = n / 2;
-    fa_msort(a, t, h, sum); fa_msort(a + h, t, n - h, sum);
-    int i = 0, j = h, k = 0;
-    while (i < h && j < n) t[k++] = sum[a[j]] > sum[a[i]] ? a[j++] : a[i++];
-    while (i < h) t[k++] = a[i++];
-    while (j < n) t[k++] = a[j++];
-    memcpy(a, t, sizeof(int) * n);
-}
-
 void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t seed, int d, double Tp, int W,
                   int shuffle, double end) {
     Fas *F = calloc(1, sizeof(Fas));
@@ -217,14 +205,8 @@ void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t
     F->sk = malloc(sizeof(long) * 2 * dmax);
     F->T = Tp * (off[n] ? mean / off[n] : 1.0);
     int *o = malloc(sizeof(int) * n);
-    for (int x = 0; x < n; x++) o[x] = x;
-    if (shuffle) {
-        rng_shuffle(&F->rng, o, n);
-    } else {   // decreasing out-weight less in-weight, stable
-        int *t = malloc(sizeof(int) * n);
-        fa_msort(o, t, n, sum);
-        free(t);
-    }
+    order_init(o, n, shuffle ? &F->rng : NULL);
+    if (!shuffle) order_rank(o, n, (OrderKeys){sum});   // decreasing out-weight less in-weight
     free(sum);
     fa_load(F, o);
     free(o);

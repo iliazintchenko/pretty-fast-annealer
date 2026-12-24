@@ -5,6 +5,8 @@
 #include <math.h>
 #include <setjmp.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 // xorshift64*: the state steps and the output is the state times the multiplier
@@ -33,6 +35,45 @@ static inline int rng_interval(const double *w, int n, double *r) {
 }
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
+
+// Set the tie order before ranking, either by index or by a single shuffle.
+static void order_init(int *a, int n, uint64_t *rng) {
+    for (int i = 0; i < n; i++) a[i] = i;
+    if (rng) rng_shuffle(rng, a, n);
+}
+
+// Rank by a long key or by one or two int keys, largest first unless ascending.
+typedef struct { const long *key; const int *first, *second; int ascending; } OrderKeys;
+static inline int order_before(OrderKeys k, int x, int y) {
+    long a = k.key ? k.key[x] : k.first[x], b = k.key ? k.key[y] : k.first[y];
+    if (a == b && k.second) { a = k.second[x]; b = k.second[y]; }
+    return k.ascending ? a < b : a > b;
+}
+
+// Insert short runs in place. Merge larger ones stably by taking the left item on ties.
+enum { ORDER_RUN = 16 };
+static void order_sort(int *a, int n, OrderKeys k, int *tmp) {
+    if (n <= ORDER_RUN) {
+        for (int i = 1; i < n; i++) {
+            int x = a[i], j = i;
+            while (j && order_before(k, x, a[j - 1])) { a[j] = a[j - 1]; j--; }
+            a[j] = x;
+        }
+        return;
+    }
+    int h = n / 2;
+    order_sort(a, h, k, tmp); order_sort(a + h, n - h, k, tmp);
+    if (!order_before(k, a[h], a[h - 1])) return;
+    memcpy(tmp, a, sizeof(int) * h);
+    int i = 0, j = h, p = 0;
+    while (i < h) a[p++] = j < n && order_before(k, a[j], tmp[i]) ? a[j++] : tmp[i++];
+}
+
+static void order_rank(int *a, int n, OrderKeys k) {
+    int *tmp = n > ORDER_RUN ? malloc(sizeof(int) * (n / 2)) : NULL;
+    order_sort(a, n, k, tmp);
+    free(tmp);
+}
 
 // Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].
 // Align the 53-bit signed significand to a bin of 40 exponents. Even 2^32 terms

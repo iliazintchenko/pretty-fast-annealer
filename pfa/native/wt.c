@@ -483,21 +483,10 @@ void *pfa_wt_new(int n, const int *p, const int *w, const int *d, const int *s, 
     }
     W->seg = seg < 1 ? 1 : seg > 16 ? 16 : seg; W->span = span; W->lmax = lmax > 16 ? 16 : lmax;
     double mw = 0, mp = 0;
-    for (int j = 0; j < n; j++) { mw += w[j]; mp += p[j]; P->ord[j] = j; }
+    for (int j = 0; j < n; j++) { mw += w[j]; mp += p[j]; }
     P->T = Tp * (mw / n) * (mp / n) + 1e-9;
-    if (shuffle) {
-        rng_shuffle(&P->rng, P->ord, n);
-    } else {
-        for (int a = 1; a < n; a++) {   // insertion sort: earliest due date, stable
-            int x = P->ord[a], b = a;
-            while (b > 0) {   // then by release date
-                int y = P->ord[b - 1];
-                if (d[y] < d[x] || (d[y] == d[x] && (!release || r[y] <= r[x]))) break;
-                P->ord[b] = y; b--;
-            }
-            P->ord[b] = x;
-        }
-    }
+    order_init(P->ord, n, shuffle ? &P->rng : NULL);
+    if (!shuffle) order_rank(P->ord, n, (OrderKeys){.first = d, .second = W->r, .ascending = 1});
     memcpy(P->rem, P->ord, sizeof(int) * n);
     perm_start(P, P->rem, 0);
     if (release && !shuffle) {
