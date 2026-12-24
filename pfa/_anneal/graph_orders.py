@@ -199,7 +199,7 @@ def twinwidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
                               int(k == 0))
         if k == 0:
             built[0] = time.process_time() - t
-        return _lane("twin", hs, owns, h, best, None, _lib.pfa_twin_take if k == 0 else None)
+        return _lane("twin", hs, owns, h, best, take="replay" if k == 0 else None)
 
     log = {}
     first = lane(0)

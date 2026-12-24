@@ -916,11 +916,17 @@ long pfa_twin_slice(void *h, long left) {
 int pfa_twin_take(void *h, const int *x, long w) {
     Twn *T = h;
     if (w >= T->bw) return 0;
-    twn_pass(T, x, T->n - 1, T->n - 1, 0, 0, LONG_MAX);
-    twn_keep(T);
-    twn_retarget(T);
-    T->ew = T->bw; T->ewf = T->work;
-    return 1;
+    long w0 = T->work;
+    T->end = cap_open(w0);
+    int taken = twn_pass(T, x, T->n - 1, T->n - 1, 0, 0, LONG_MAX);
+    if (taken) {
+        twn_keep(T);
+        twn_retarget(T);
+        T->ew = T->bw; T->ewf = T->work;
+    }
+    cap_close(T->work - w0);
+    T->end = LONG_MAX; T->capped = 0;
+    return taken;
 }
 
 // the width of the sequence x (ns steps, survivor then removed), or -1 when it is not a contraction to one vertex, -2
