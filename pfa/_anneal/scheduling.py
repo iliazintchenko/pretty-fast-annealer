@@ -451,6 +451,9 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     Paired repair releases two groups at different times to exchange activities. When mean
     workload exceeds the target by over a quarter it can shift the intervening activities
     together and skips replays of placements within the current left and right starts.
+    Above 1.5 times the target, paired walks with over 64 activities and fewer than 200
+    slots per activity favour two-window exchanges and prune incomplete branches that
+    can only place jobs within those starts at the same makespan.
     With the full base reserve and at least 500 slots per activity, a final paired walk
     can follow the block search. Below 300,000 schedules this requires mean workload
     above the critical path. The two searches then share 30% of the budget, or 40%

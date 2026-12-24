@@ -570,6 +570,7 @@ typedef struct {
     uint64_t empty, req[256], *use;
     struct { int t, a; } *trail;
     int added, m, jobs[256], weight[256], priority[256], nodes;
+    const int *left, *right;
     PjWindow window;
 } PjRepair;
 
@@ -627,6 +628,15 @@ static int pj_narrow(PjP *p, PjRepair *r, int *lo, int a, int l, int h) {
     return 1;
 }
 
+// If every remaining start is inside the current slack, replay is unlikely
+// to change the packing. Pass the same starts twice for a complete placement.
+static int pj_inside(PjP *p, const int *lo, const int *hi, const int *left, const int *right) {
+    int a = 1;
+    while (a < p->n - 1 && lo[a] >= left[a] && hi[a] <= right[a]) a++;
+    p->work += a;
+    return a == p->n - 1;
+}
+
 // Propagate both ends of the start windows to a fixed point. Even an unplaced
 // activity consumes its requests throughout [latest start, earliest finish).
 // A conflict outside this compulsory part can rule out a whole range of starts.
@@ -681,6 +691,7 @@ static int pj_place(PjP *p, PjRepair *r, int *lo, const int *jobs, int m) {
     // Try an endpoint. If it fails, exclude it and propagate again before
     // choosing the next activity. A different window may now be tighter.
     int l = lo[pick], h = hi[pick], late = pj_below(p, 2), *next = open + n;
+    if (r->left && lo[n - 1] == r->left[n - 1] && pj_inside(p, lo, hi, r->left, r->right)) return 0;
     for (int retry = 0; retry < 2 && r->nodes && !pj_late(p); retry++) {
         memcpy(next, lo, sizeof(int) * 2 * n);
         int t = late ? h : l, mark = r->added;
@@ -786,24 +797,27 @@ static void pj_core(PjGA *g, PjRepair *r, const int *s, int *lo, int size) {
 static void pj_join(PjGA *g, PjRepair *r, const int *s, const int *right, int *lo) {
     PjP *p = &g->p; int n = p->n, *hi = lo + n, end = s[n - 1], first = p->dur[0];
     PjWindow w = r->window;
-    int cut = end > first && !pj_below(p, w.displace ? 4 : 3), t = first + pj_below(p, end - first + 1 - cut);
+    int exchange = r->left != NULL;
+    int cut = end > first && !pj_below(p, exchange ? 8 : w.displace ? 4 : 3);
+    int t = first + pj_below(p, end - first + 1 - cut);
     int width = pj_below(p, 1 + (w.span < n ? w.span : n) * (p->H / n)), out = pj_below(p, w.release);
     // Let two short windows exchange whole groups of activities. Keep fewer
     // mobile jobs elsewhere so that these joins can still close quickly.
-    int pair = w.pair && pj_below(p, w.shift ? 4 : 3), center = pair ? first + pj_below(p, end - first + 1) : 0;
+    int pair = w.pair && pj_below(p, exchange ? 6 : w.shift ? 4 : 3);
+    int center = pair ? first + pj_below(p, end - first + 1) : 0;
     // Trade time between the windows by translating the packing between them.
     // Widen the window we move towards so fixed sections cannot overlap.
     int delta = 0;
     if (w.shift && pair) {
         if (t > center) { int swap = center; center = t; t = swap; }
-        if (pj_below(p, 3)) delta = 1 + pj_below(p, 1 + p->H / n);
+        if (exchange ? !pj_below(p, 2) : pj_below(p, 3)) delta = 1 + pj_below(p, 1 + p->H / n);
         if (pj_below(p, 2)) delta = -delta;
     }
     int second = pair ? 1 + pj_below(p, 1 + 2 * (p->H / n)) : 0;
     if (delta > 0 && second < delta + cut) second = delta + cut;
     if (width < -delta) width = -delta;
-    if (w.shift) out /= 2;
-    int limit = w.shift ? 24 : w.pair ? 40 : PJ_MOBILE;
+    if (w.shift) out /= exchange ? 3 : 2;
+    int limit = exchange ? 18 : w.shift ? 24 : w.pair ? 40 : PJ_MOBILE;
     int radius = 1 + pj_below(p, w.radius), mobile = pj_below(p, limit + 15) - 15, top = end - cut;
     r->m = r->added = 0; r->nodes = w.nodes + (mobile > 0 ? mobile : 0);
     for (int i = 0; i < top; i++) r->use[i] = r->empty;
@@ -910,6 +924,11 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         int small = n <= 64 && count >= 100L * n && target > 0 && load > K * (double)target;
         int heavy = target > 0 && load > 1.25 * K * target;
         shift = pair && heavy;
+        // In short walks on tight packings, spend more attempts exchanging
+        // two groups before falling back to changes around a single activity.
+        if (shift && n > 64 && count < 200L * n && load > 1.5 * K * target) {
+            r.left = cur; r.right = right;
+        }
         staged |= small;
         if (!small && count < 200L * n) r.window = (PjWindow){3, 18, 8, 96, 0};
         else if (n <= 64) r.window = (PjWindow){6, 28, 18, 1024, heavy};
@@ -962,24 +981,17 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
                 r.window = (PjWindow){3, 18, 9, shift ? 40 : 88, 1, pair, shift};
             }
             // In a tight packing, try the smaller core only after a run of failed joins.
-            int core = ns && (shift ? misses >= 12 : !pj_below(p, pair ? 5 : 3));
+            int core = ns && (shift ? misses >= (r.left ? 45 : 12) : !pj_below(p, pair ? 5 : 3));
             int width = !ns ? 0 : pair ? 4 + pj_below(p, 10) : 5 + pj_below(p, 14);
             if (core) pj_core(g, &r, pj_below(p, 2) ? cur : right, bounds, width);
             else pj_join(g, &r, cur, right, bounds);
             if (pj_close(g, &r, bounds, ch)) {
                 if (++p->count == cap) break;
-                if (shift) {
-                    // Moves within the current slack often replay to the same
-                    // packing. Keep the placement charge but skip that replay.
-                    int a = 1;
-                    while (a < n - 1 && bounds[a] >= cur[a] && bounds[a] <= right[a]) a++;
-                    p->work += a;
-                    if (a == n - 1) { misses = 0; continue; }
-                }
+                if (shift && pj_inside(p, bounds, bounds, cur, right)) { misses = 0; continue; }
             } else {
                 if (!staged) { p->count++; continue; }
                 if (!ns) { wide--; continue; }
-                if (++misses < (shift ? 30 : 18)) continue;
+                if (++misses < (r.left ? 60 : shift ? 30 : 18)) continue;
                 // Guarantee progress even if every attempted block is infeasible.
                 pj_start_order(g, cur, ch);
                 pj_shift(p, ch, g->pos);
