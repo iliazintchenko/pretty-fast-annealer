@@ -82,6 +82,13 @@ void pfa_wcover_greedy(int V, int E, const int *eu, const int *ev, const int64_t
 // The cover opening plus one pass to sum vertex weights, also the budget charge when the exchange has no slice.
 uint64_t pfa_wcover_opening(int V, int E) { return cov_open_work(V, E) + MEM_SEQ * V; }
 
+// Reserve the region and its optional queue, plus HILS when the cover runs without a clique walk.
+uint64_t pfa_wcover_setup(int V, int E, int hils, int queue) {
+    uint64_t csr = E * 6ULL * (MEM_SEQ + MEM_LINE);
+    return csr + V * 4ULL * MEM_LINE + (queue ? V * (MEM_SEQ + 2 * MEM_LINE) : 0)
+           + (hils ? csr + V * 4ULL * MEM_SEQ + E * 2ULL * MEM_LINE : 0);
+}
+
 // The search, resumable, as pfa_cover_open/slice: opened on the cover (or any set) inc, the edge weights w and the
 // vertex weights vw; best_out gets the lightest cover found (inc itself until one is complete). Ends at a cover of
 // weight target or less (target > 0) or at max_steps steps. stats (10): steps, best weight, step of the best, work,
@@ -119,16 +126,23 @@ int64_t pfa_wcover_slice(WCovRun *R, long max_steps, uint64_t work, double *stat
     Cov *S = &R->S;
     const uint64_t w0 = R->work;
     const int V = S->V;
+    const long end = cap_open(w0);
+    // One removal scan, one drop, at most V draws and additions, then pruning and a possible rescale.
+    // Add and prune each visit at most 2E neighbours. With the initial drop this costs under
+    // 40 lines per vertex and 60 per edge, including the cover snapshot.
+    const uint64_t most = (40ULL * (V + 1ULL) + 60ULL * S->E) * MEM_LINE;
     while (!R->done) {
         if (S->nu == 0) {
             if (R->wc < R->best) { R->best = R->wc; R->best_step = S->step; memcpy(R->best_out, S->inc, V * sizeof(int)); R->work += (uint64_t)V * MEM_SEQ; }
             if (R->target > 0 && R->wc <= R->target) { R->done = 1; break; }
             if (S->nc == 0) { R->done = 1; break; }   // the empty cover: no edge
+            if (R->work == w0 && !work) break;
+            if (!cap_fits(R->work, most, end)) break;
             wcov_remove(R, wcov_pick_remove(R, 0));               // a vertex shed: the search goes on below the best
             continue;
         }
         if (S->step >= max_steps) { R->done = 1; break; }
-        if (R->work - w0 >= work && R->work > w0) break;
+        if (R->work - w0 >= work || !cap_fits(R->work, most, end)) break;
         if (S->nc > 0) { int rv = wcov_pick_remove(R, 1); wcov_remove(R, rv); S->ts[rv] = S->step; }
         while (S->nu > 0) {   // additions while the cover stays lighter than the best
             int e = S->ulist[rng_below(&S->rng, S->nu)], a = S->eu[e], b = S->ev[e], av;
@@ -153,6 +167,7 @@ int64_t pfa_wcover_slice(WCovRun *R, long max_steps, uint64_t work, double *stat
         wcov_prune(R);
         S->step++;
     }
+    cap_close(R->work - w0);
     if (stats) {
         stats[0] = (double)S->step; stats[1] = (double)R->best; stats[2] = (double)R->best_step; stats[3] = (double)R->work;
         stats[4] = (double)S->nu; stats[5] = (double)S->nc; stats[6] = (double)S->fw.forgets; stats[7] = (double)R->wc;

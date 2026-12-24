@@ -789,7 +789,9 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     budget = min(int(num_steps) * sw, 2**62) if budget is None else int(budget)
     g = np.random.default_rng(seed)
     exchange_seed = int(g.integers(1, 2**63))
-    if target > 0 and int(vw[first != 0].sum()) <= target:
+    queue = start is None and not extra
+    left = budget - _lib.pfa_wcover_opening(V, E) - _lib.pfa_wcover_setup(V, E, not extra, queue)
+    if left < 0 or target > 0 and int(vw[first != 0].sum()) <= target:
         best, spent = first, 0
     elif not lead:   # keep the opening charge and the region's seed without building the exchange
         best, spent = first, _lib.pfa_wcover_opening(V, E)
@@ -799,26 +801,32 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         try:
             if until:   # in sixteenths of a nominal second, to its share of the time left
                 cut = _deadline(until, lambda: _lib.pfa_wcover_counted(run), sw)[2]
-                stop, w0 = time.process_time() + (cut - time.process_time()) / WCOVER_LEAD, _lib.pfa_wcover_counted(run)
-                while _lib.pfa_wcover_counted(run) - w0 < budget // WCOVER_LEAD and time.process_time() < stop and not st[8]:
-                    rest = budget // WCOVER_LEAD - (_lib.pfa_wcover_counted(run) - w0)
-                    _lib.pfa_wcover_slice(run, 1 << 62, int(min(_piece(COVER_UNIT, cut - time.process_time()), rest)), st)
-            else:
-                _lib.pfa_wcover_slice(run, 1 << 62, budget // WCOVER_LEAD, st)
+                stop = time.process_time() + (cut - time.process_time()) / WCOVER_LEAD
+            # The exchange's share is a slice boundary. Only the run's remaining budget is a hard limit.
+            with _opening(left) as refused:
+                rest = budget // WCOVER_LEAD
+                while rest > 0 and (not until or time.process_time() < stop):
+                    amount = min(_piece(COVER_UNIT, cut - time.process_time()), rest) if until else rest
+                    w0 = _lib.pfa_wcover_counted(run)
+                    _lib.pfa_wcover_slice(run, 1 << 62, int(amount), st)
+                    if refused() or st[8] or not until:
+                        break
+                    rest -= _lib.pfa_wcover_counted(run) - w0
             spent = int(_lib.pfa_wcover_counted(run))
         finally:
             _lib.pfa_wcover_close(run)
 
     size = int(vw[best != 0].sum())
-    if target > 0 and size <= target:
+    reached = target > 0 and size <= target
+    if left < 0 or reached:
         if books is not None:
             books.update(first=(spent, size), spent=spent, log=[], moves=[])
-        _report(spent, why="target")
+        _report(spent, why="target" if reached else "num_steps")
         return size, best
 
     with contextlib.closing(_KernelSubset(V)) as c:
         c.open("wregion", V, E, eu, ev, vw, best, int(g.integers(1, 2**63)), WCOVER_RKMIN, WCOVER_RKMAX,
-               2 if start is None and not extra else 1)
+               2 if queue else 1)
         if not extra:
             c.open("hils", V, E, eu, ev, vw, best, int(g.integers(1, 2**63)))
         c.kernels.extend(extra)
