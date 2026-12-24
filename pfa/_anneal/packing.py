@@ -1409,12 +1409,12 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
     s, q = s.astype(np.int64), q.astype(np.int64)
     _check_budget(num_steps, seed, cpu_limit)
     m, n = s.size, int(q.sum())
-    # Recover the piece solver when only the length limit excludes it.
-    # Every pattern uses a multiple of the common unit, so the tail is unusable.
-    unit = int(np.gcd.reduce(s)) if n <= CUT_ITEMS and total >= 2**31 else 1
-    if n <= CUT_ITEMS and total // unit < 2**31:
+    # Recover the piece solver or type pricing. No pattern can use the tail below one common unit.
+    if total >= 2**31 and (n <= CUT_ITEMS or m > 1):
+        unit = int(np.gcd.reduce(s))
         if unit > 1:
-            s, C = s // unit, C // unit
+            s, C, total = s // unit, C // unit, total // unit
+    if n <= CUT_ITEMS and total < 2**31:
         k, x = binpack(np.repeat(s, q), C, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
         P = np.zeros((k, m), dtype=np.int64)
         np.add.at(P, (x, np.repeat(np.arange(m), q)), 1)
