@@ -245,47 +245,6 @@ static int pj_rssgs(PjP *p, const int *list, const int *bs, const int *bl, int *
     return mk;
 }
 
-// the sort keys of qsort's comparators, one set per thread
-static _Thread_local const int *pj_k1, *pj_k2, *pj_k3;
-static int pj_desc(const void *x, const void *y) {   // finish desc, start desc, position desc
-    int a = *(const int *)x, b = *(const int *)y;
-    if (pj_k1[a] != pj_k1[b]) return pj_k1[b] - pj_k1[a];
-    if (pj_k2[a] != pj_k2[b]) return pj_k2[b] - pj_k2[a];
-    return pj_k3[b] - pj_k3[a];
-}
-static int pj_asc(const void *x, const void *y) {    // start asc, finish asc, position asc
-    int a = *(const int *)x, b = *(const int *)y;
-    if (pj_k1[a] != pj_k1[b]) return pj_k1[a] - pj_k1[b];
-    if (pj_k2[a] != pj_k2[b]) return pj_k2[a] - pj_k2[b];
-    return pj_k3[a] - pj_k3[b];
-}
-static int pj_back_key(const void *x, const void *y) {   // start asc, finish asc, position asc
-    int a = *(const int *)x, b = *(const int *)y;
-    if (pj_k1[a] != pj_k1[b]) return pj_k1[a] - pj_k1[b];
-    if (pj_k2[a] != pj_k2[b]) return pj_k2[a] - pj_k2[b];
-    return pj_k3[a] - pj_k3[b];
-}
-
-// FBI on `list` (rewritten in place with the forward pass's order): a backward SSGS on the reversed project, the
-// activities in order of decreasing finish, then a forward SSGS in order of increasing backward start; two schedules,
-// the forward makespan returned (never longer than the schedule it started from).
-static int pj_fbi(PjP *p, int *list, int *start, int *finish, int v0) {
-    int n = p->n; int *pos = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *s2 = malloc(sizeof(int) * n), *f2 = malloc(sizeof(int) * n);
-    for (int i = 0; i < n; i++) pos[list[i]] = i, order[i] = list[i];
-    pj_k1 = finish; pj_k2 = start; pj_k3 = pos; qsort(order, n, sizeof(int), pj_desc);
-    int mkb = pj_ssgs(p, order, p->ss, p->sl, s2, f2);   // backward: the reversed project, successors come first
-    for (int i = 0; i < n; i++) { int b = s2[i]; s2[i] = mkb - f2[i]; f2[i] = mkb - b; }   // its real-time starts and finishes
-    for (int i = 0; i < n; i++) pos[order[i]] = n - 1 - i;
-    pj_k1 = s2; pj_k2 = f2; pj_k3 = pos; qsort(order, n, sizeof(int), pj_asc);
-    if (p->lag) memcpy(s2, start, sizeof(int) * n), memcpy(f2, finish, sizeof(int) * n);
-    int mk = pj_ssgs(p, order, p->ps, p->pl, start, finish);
-    if (p->lag && mk > v0) {   // with lags no pass is sure to keep the schedule: the one it started from (v0) kept
-        memcpy(start, s2, sizeof(int) * n); memcpy(finish, f2, sizeof(int) * n); mk = v0;
-    } else memcpy(list, order, sizeof(int) * n);
-    free(pos); free(order); free(s2); free(f2);
-    return mk;
-}
-
 // A random precedence-feasible list: each next activity drawn among the eligible ones.
 static void pj_random_list(PjP *p, int *list) {
     int n = p->n; int *np = malloc(sizeof(int) * n), *el = malloc(sizeof(int) * n), ne = 0;
@@ -358,6 +317,37 @@ typedef struct {
     double cut; int *hd, *tl, *cheap, *m2, *fh, *fn, *ft, *fq, *seen; long *fc, *u2; unsigned char *fx;   // pj_cut's
     int cbest, cbound, walked, cfail; long copp, cnext;   // pj_bound's cache; pj_cut_due's and pj_cut_kept's count
 } PjGA;
+
+// Ascending mirrored starts and finishes are descending finishes and starts.
+// Reverse the list first so the stable sort also reverses exact ties.
+static void pj_reverse_order(PjGA *g, const int *list, int *out, const int *start) {
+    int n = g->p.n;
+    for (int i = 0; i < n; i++) g->pos[i] = list[n - 1 - i];
+    memcpy(out, g->pos, sizeof(int) * n);
+    order_sort(out, n, (OrderKeys){.first = g->fi, .second = start}, g->pos);
+}
+
+// Decode backward, optionally allowing overload, then justify forward in the resulting order.
+static int pj_justify(PjGA *g, const int *rev, int *out, double *over) {
+    PjP *p = &g->p;
+    if (over) pj_rssgs(p, rev, p->ss, p->sl, g->st, g->fi, g->lam, g->cw, over);
+    else pj_ssgs(p, rev, p->ss, p->sl, g->st, g->fi);
+    pj_reverse_order(g, rev, out, g->st);
+    return pj_ssgs(p, out, p->ps, p->pl, g->st, g->fi);
+}
+
+static int pj_fbi(PjGA *g, int *list, int old) {
+    int *order = g->tmp;
+    pj_reverse_order(g, list, order, g->st);
+    if (!g->p.lag) return pj_justify(g, order, list, NULL);
+    // With lags either pass can worsen the schedule. Keep the original until both finish.
+    int n = g->p.n, *s = order + n, *f = s + n;
+    memcpy(s, g->st, sizeof(int) * n); memcpy(f, g->fi, sizeof(int) * n);
+    int mk = pj_justify(g, order, order, NULL);
+    if (mk <= old) memcpy(list, order, sizeof(int) * n);
+    else { memcpy(g->st, s, sizeof(int) * n); memcpy(g->fi, f, sizeof(int) * n); mk = old; }
+    return mk;
+}
 
 // The two block moves of Goncharov's GANS. Sort by start with topological ties, including
 // zero-duration activities. The last serial pass both left-justifies and prices the list.
@@ -938,8 +928,8 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
     int limit = n - 2 < 24 ? n - 2 : 24, slack = -1;
     while (p->count < cap && best > target && !pj_late(p)) {
         if (fresh) {
-            for (int a = 0; a < n; a++) { ch[a] = g->pos[a] = a; g->fi[a] = cur[a] + p->dur[a]; }
-            pj_k1 = g->fi; pj_k2 = cur; pj_k3 = g->pos; qsort(ch, n, sizeof(int), pj_desc);
+            for (int a = 0; a < n; a++) { ch[a] = a; g->fi[a] = cur[a] + p->dur[a]; }
+            pj_reverse_order(g, ch, ch, cur);
             if (bounds && staged) pj_packed(p, &r, ch, 1, g->st, right);
             else pj_ssgs(p, ch, p->ss, p->sl, g->st, right);
             for (int a = 0; a < n; a++) right[a] = best - right[a];
@@ -1013,13 +1003,13 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         }
         if (!ok) { p->count++; continue; }
         int v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
-        if (p->count + 2 <= cap && v > best && v <= best * 1.03) v = pj_fbi(p, ch, g->st, g->fi, v);
+        if (p->count + 2 <= cap && v > best && v <= best * 1.03) v = pj_fbi(g, ch, v);
         if (p->count + 3 <= cap && !pj_below(p, 5)) {   // cancel a worsening mutation, including its start times
             memcpy(saved, g->st, n * sizeof(int)); memcpy(mut, ch, n * sizeof(int));
             for (int i = 0; i < n; i++) g->pos[mut[i]] = i;
             pj_shift(p, mut, g->pos);
             int u = pj_ssgs(p, mut, p->ps, p->pl, g->st, g->fi);
-            u = pj_fbi(p, mut, g->st, g->fi, u);
+            u = pj_fbi(g, mut, u);
             if (u <= v) { memcpy(ch, mut, n * sizeof(int)); v = u; }
             else memcpy(g->st, saved, n * sizeof(int));
         }
@@ -1320,7 +1310,7 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
     g->p.use = calloc((size_t)K * (g->p.H + 1), sizeof(int));
     g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
     g->L = malloc(sizeof(int) * n * pop * 2); g->mk = malloc(sizeof(int) * pop * 2); g->st = malloc(sizeof(int) * n); g->fi = malloc(sizeof(int) * n);
-    g->pos = malloc(sizeof(int) * n); g->tmp = malloc(sizeof(int) * n); g->bestL = malloc(sizeof(int) * n);
+    g->pos = malloc(sizeof(int) * n); g->tmp = malloc(sizeof(int) * n * (lag ? 3 : 1)); g->bestL = malloc(sizeof(int) * n);
     g->used = malloc(n);
     g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n); g->ru = malloc(sizeof(double) * (g->p.H + 1));
     g->alpha = alpha; g->lf = malloc(sizeof(int) * n);
@@ -1389,22 +1379,6 @@ int pfa_project_take(void *h, const int *list) {
     return 1;
 }
 
-// a child of the reversed project: decoded backward (one schedule), justified forward (one schedule: the forward SGS
-// in order of its starts, ties in the order the reversed list gives them, so the sort is the same with any qsort); its
-// forward list into out; the forward makespan returned (g->st, g->fi its schedule)
-static int pj_back_child(PjGA *g, const int *rev, int *out, int relax) {
-    PjP *p = &g->p; int n = p->n; double ov = 0;
-    int *s2 = malloc(sizeof(int) * n), *f2 = malloc(sizeof(int) * n), *sr = malloc(sizeof(int) * n), *fr = malloc(sizeof(int) * n);
-    int mkb = relax ? pj_rssgs(p, rev, p->ss, p->sl, s2, f2, g->lam, g->cw, &ov) : pj_ssgs(p, rev, p->ss, p->sl, s2, f2);
-    if (relax) { g->nrel++; g->nfeas += ov == 0; }
-    for (int a = 0; a < n; a++) { sr[a] = mkb - f2[a]; fr[a] = mkb - s2[a]; }
-    for (int i = 0; i < n; i++) { out[i] = rev[n - 1 - i]; s2[out[i]] = i; }   // s2 (spent) now each activity's position
-    pj_k1 = sr; pj_k2 = fr; pj_k3 = s2; qsort(out, n, sizeof(int), pj_back_key);
-    int mk = pj_ssgs(p, out, p->ps, p->pl, g->st, g->fi);
-    free(s2); free(f2); free(sr); free(fr);
-    return mk;
-}
-
 // A slice: children until the counted work has grown by `left` or the schedules generated reach `cap` (the initial
 // population first, in the first slice), then survival; the best makespan, its list into best_list. Past the
 // deadline no further list is begun.
@@ -1431,7 +1405,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
             }
             if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
             g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
-            if (p->count < back_cap) g->mk[i] = pj_fbi(p, l, g->st, g->fi, g->mk[i]);
+            if (p->count < back_cap) g->mk[i] = pj_fbi(g, l, g->mk[i]);
             if (g->M && g->walked) pj_cut_kept(g, g->mk[i]);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
             if (g->mk[i] < g->best) { g->best = g->mk[i]; memcpy(g->bestL, l, sizeof(int) * n); if (g->M) memcpy(g->bestM, g->M + (long)i * n, sizeof(int) * n); }
@@ -1464,14 +1438,16 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 if (rng_unit(p->rs) < g->pmut && !pj_related(dir, list[q], list[q + 1])) {
                     int x = list[q]; list[q] = list[q + 1]; list[q + 1] = x;
                 }
-            if (back) v = pj_back_child(g, list, ch, g->slack > 0);
-            else if (g->slack > 0) {   // an overloaded schedule the budget cannot repair is no child
-                double ov; v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, &ov);
+            double ov, *over = g->slack > 0 ? &ov : NULL;
+            if (back) v = pj_justify(g, list, ch, over);
+            else if (over) v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, over);
+            else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+            if (over) {
                 g->nrel++; g->nfeas += ov == 0;
-                if (ov > 0 && p->count >= back_cap) continue;
-            } else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+                if (!back && ov > 0 && p->count >= back_cap) continue;   // no budget to repair a forward overload
+            }
             if (g->drop > 0 && g->np == g->pop && v > g->worst * (1 + g->drop)) continue;
-            if (p->count < back_cap) v = pj_fbi(p, ch, g->st, g->fi, v);
+            if (p->count < back_cap) v = pj_fbi(g, ch, v);
             memcpy(g->S + (long)(g->np + nc) * n, g->st, sizeof(int) * n);
             g->mk[g->np + nc] = v; nc++;
             if (g->M && g->walked) pj_cut_kept(g, v);
@@ -1491,7 +1467,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
         // Restore the original graph for handoff and the final search.
         p->ps = pr.ps; p->pl = pr.pl; p->ss = pr.ss; p->sl = pr.sl;
         if (g->best < last && cap - p->count >= 2 && !pj_late(p)) {
-            int v = pj_back_child(g, g->bestL, best_list, 0);
+            int v = pj_justify(g, g->bestL, best_list, NULL);
             if (v < g->exported) { g->exported = v; memcpy(g->S2, best_list, sizeof(int) * n); }
         }
         if (g->exported < (1 << 30)) memcpy(best_list, g->S2, sizeof(int) * n);
