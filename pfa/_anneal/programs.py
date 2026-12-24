@@ -1750,7 +1750,7 @@ class _Binary:
         return (price if price is not None else best), x, bound, info
 
     def recheck(self, x, rows, bounds):
-        """Check the integer incumbent independently of the proof and its deadline."""
+        """Check the incumbent on the original rows independently of the proof and its deadline."""
         from .certificates import exact
         integer = self.cont == 0
         if bounds is not None and np.any(integer & ((x < bounds[0]) | (x > bounds[1]))):
@@ -1762,10 +1762,9 @@ class _Binary:
         # Retain the mixed solver's activity tolerance only where a real variable contributes.
         mixed = self.cont.any()
         for ids, coeff, sense, rhs in rows:
-            if mixed and any(self.cont[j] and a for j, a in zip(ids, coeff)):
-                continue
-            gap = sum(number(a) * int(x[j]) for j, a in zip(ids, coeff) if x[j] and a) - number(rhs)
-            if gap > 0 and sense != ">=" or gap < 0 and sense != "<=":
+            tol = 1e-6 if mixed and any(self.cont[j] and a for j, a in zip(ids, coeff)) else 0
+            gap = sum(number(a) * number(x[j]) for j, a in zip(ids, coeff) if x[j] and a) - number(rhs)
+            if gap > tol and sense != ">=" or gap < -tol and sense != "<=":
                 return False
         return True
 
