@@ -2655,7 +2655,7 @@ def _pair_greedy(D, windows, pairs):
     delivery and return keep their windows; a pair no route serves alone is counted one route. A route set of that many
     routes keeps every window and the capacity."""
     e, l = windows[:, 0], windows[:, 1]
-    s = windows[:, 2].copy(); s[0] = 0.0
+    s = windows[:, 2]
     p, d = pairs[:, 0], pairs[:, 1]
     left = np.ones(len(pairs), dtype=bool)
     count = 0
