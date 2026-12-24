@@ -138,11 +138,6 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
     # Keep each scaled column representable on entry. The walk sums in wider arithmetic.
     S = min(SETPART_GRAIN, (2**63 - 1) // max(1, int(kc.max())))
     inc = max(int(round(SETPART_INC * unit * S)), 1)
-    if SETPART_DUALS:
-        iters = max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow))))
-        u = _sp_duals(coff, crow, roff, rcol, kc, iters, end)
-    else:
-        w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
     goal, dive, lpv, hl, rc = None, None, None, None, None
     K0, kc0, coff0, crow0, roff0, rcol0 = K, kc, coff, crow, roff, rcol   # the LP reads its arrays in place
     priced = {}
@@ -296,8 +291,13 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
         return [_tree_move(node, ub, lambda: _lib.pfa_splp_work(hl), SETPART_UNIT / SETPART_LP_UNIT, tree_own,
                            done=lambda: proven.__setitem__(0, True), end=expired)]
 
-    if SETPART_DUALS:   # no need to cast unbounded duals when the root proved infeasibility
+    if SETPART_DUALS and (dive is None or dive[0] > goal) and not expired():
+        # Price the full columns, including those fixed out by the dive.
+        iters = max(1, min(int(SETPART_DUALS), int(SETPART_DUAL_WORK // len(crow0))))
+        u = _sp_duals(coff0, crow0, roff0, rcol0, kc0, iters, end)
         w0 = np.clip(np.round(u * S), 1, np.nextafter(float(2**63), 0)).astype(np.int64)
+    else:
+        w0 = np.full(m, max(int(round(SETPART_W0 * unit * S)), 1), dtype=np.int64)
     walk = (m, kn, roff, rcol, coff, crow, kc * S, w0, inc, int(SETPART_SMOOTH * m), int(SETPART_RHO * 1024),
             int(SETPART_TARGET * 1024), int(SETPART_STALL * m), int(SETPART_TABU[0]), int(SETPART_TABU[1]), end)
     eb, xb = dive if dive is not None else (np.inf, None)
