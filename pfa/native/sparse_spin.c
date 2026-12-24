@@ -15,18 +15,20 @@ void pfa_sparse_room(double room, double cb, double cr) { sparse_room = room; sp
 long pfa_sparse_done(void) { return sparse_done; }
 int pfa_sparse_out(void) { return sparse_out; }
 
-// pen, last, recent: as in the spin kernel.
+static inline void spin_refresh(void *ctx, int j, double x) {
+    Sums *sums = ctx;
+    sums->x[j] = x;
+    sums_refresh(sums, j, j + 1);
+}
+
 PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
                         double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
-                        int tenure,
-                        double *pen, long *last, int *recent, long *rat, int *rcnt, int *moved, Sums *sums) {
+                        SoftTabu tabu, int *moved, Sums *sums) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t rng = seed | 1;
-    uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // the drawn tenures' generator, as spin.c's
-    const int c = tenure < 0 ? -tenure : 0, R = c + 11;
+    double *pen = tabu.pen;
     Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, moved);
-#define NEW_X(J) { sums->x[J] = 4.0 * (double)s[J] * phi[J]; sums_refresh(sums, J, (J) + 1); }
     for (int j = 0; j < n; j++) sums->x[j] = 4.0 * (double)s[j] * phi[j];
     long t = 0;
     for (; t < nflips; t++) {
@@ -40,37 +42,15 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
         E = half_move(&lows, E, dE);
         phi[i] = phii; pen[i] = 0.0; s[i] = -s[i];
         half_changed(&lows, i);
-        if (tenure > 0) {
-            if (t >= tenure) {   // the spin flipped tenure steps ago leaves the tabu list, unless it flipped again since
-                const int j = recent[t % tenure];
-                if (last[j] == t - tenure) {
-                    phi[j] += (double)s[j] * pen[j]; pen[j] = 0.0;
-                    NEW_X(j)
-                }
-            }
-            pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
-            recent[t % tenure] = i; last[i] = t;
-        } else if (tenure < 0) {   // drawn at each flip, c + 1 + rand(10), as spin.c (see there)
-            const int at = (int)(t % R);
-            for (int k = 0; k < rcnt[at]; k++) {   // the spins whose tenure ends at this step, unless they flipped again since
-                const int j = recent[at * 10 + k];
-                if (last[j] == rat[at * 10 + k]) { phi[j] += (double)s[j] * pen[j]; pen[j] = 0.0; NEW_X(j) }
-            }
-            rcnt[at] = 0;
-            y ^= y >> 12; y ^= y << 25; y ^= y >> 27;
-            const int to = (int)((t + c + 1 + (long)((((y * 2685821657736338717ULL) >> 32) * 10ULL) >> 32)) % R);
-            pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
-            recent[to * 10 + rcnt[to]] = i; rat[to * 10 + rcnt[to]++] = t; last[i] = t;
-        }
+        if (tabu.size) spin_tabu(&tabu, t, i, lambda * 0.25 / beta, phi, s, spin_refresh, sums);
         for (int64_t e = ptr[i]; e < ptr[i + 1]; e++) {
             const int j = idx[e];
             phi[j] -= val[e] * si;
             sums->x[j] = 4.0 * (double)s[j] * phi[j];
         }
         sums_refresh_at(sums, idx + ptr[i], (int)(ptr[i + 1] - ptr[i]));
-        NEW_X(i)
+        spin_refresh(sums, i, 4.0 * s[i] * phi[i]);
     }
-#undef NEW_X
     for (int j = 0; j < n; j++) phi[j] += (double)s[j] * pen[j];   // leave the true local fields
     *E_io = E; *late_io = half_finish(&lows, t, HALF_ABSENT);
     sparse_done = t;
@@ -84,19 +64,15 @@ PINNED void pfa_anneal_sparse_spin(const int64_t *ptr, const int *idx, const dou
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,
                             float *sbest, double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
                             int tenure) {
-    double *pen = calloc(n, sizeof(double));
-    long *last = malloc(sizeof(long) * n);
-    const int R = tenure < 0 ? -tenure + 11 : 1;
-    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 10 * R)), *moved = malloc(sizeof(int) * n);
-    int *rcnt = tenure < 0 ? calloc(R, sizeof(int)) : NULL; long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
+    SoftTabu tabu = soft_tabu(n, tenure, seed);
+    int *moved = malloc(sizeof(int) * n);
     Sums sums;
     sums_new(&sums, n, NULL);
     sums.room = sparse_room; sums.cb = sparse_cb; sums.cr = sparse_cr; sparse_room = -1;
-    for (int j = 0; j < n; j++) last[j] = -1;
     sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,
-                seed, lambda, tenure, pen, last, recent, rat, rcnt, moved, &sums);
+                seed, lambda, tabu, moved, &sums);
     marks[2] = sums_computed(&sums); marks[3] = (double)sums.rejections;   // for the caller's clock
     sparse_out = sums.out;
     sums_free(&sums);
-    free(pen); free(last); free(recent); free(moved); free(rat); free(rcnt);
+    soft_free(&tabu); free(moved);
 }

@@ -68,18 +68,18 @@ static inline int cat_pass(double *F, const float *S, const double *ra, const do
 ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, const int *grp, int *cur,
                                  const float *noise, long nmoves, double beta_start, double beta_max, double *E_io,
                                  double *best_io, int *best_cur, double *late_io, int *late_cur, double *marks,
-                                 uint64_t seed, double lambda, int tenure, double *pen, long *last, int *recent,
+                                 uint64_t seed, double lambda, SoftTabu tabu,
                                  float *o, float *S, const int *multi, const int *mfirst, int nmulti, const int *one,
                                  const int *blk, const double *zero) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
     uint64_t x = seed | 1;
+    double *pen = tabu.pen;
     const double *ra = 0, *rb = zero;   // rows of the last move, applied in the next pass (none yet: add zeros)
     Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, NULL);
     for (long t = 0; t < nmoves; t++) {
         half_mark(&lows, t, E);
         beta += dbeta;
-        x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-        const float *g = noise + (int)(((x * 2685821657736338717ULL) >> 32) * (uint64_t)m >> 32);
+        const float *g = noise + rng_below(&x, m);
         const int k = cat_pass(F, S, ra, rb, grp, blk, o, g, (float)(1.0 / beta), m, cur, pen, multi, mfirst, nmulti);
         const int r = grp[k], c = cur[r], b = k == c ? -1 : k, spin = one[r] >= 0;
         if (spin) { F[k] += (double)S[k] * pen[r]; pen[r] = 0.0; }   // true field of k
@@ -88,15 +88,10 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
         if (c >= 0) S[c] = -1.0f;
         if (b >= 0) S[b] = spin ? 1.0f : 0.0f;
         ra = c >= 0 ? Jt + (long)c * m : 0; rb = b >= 0 ? Jt + (long)b * m : 0;
-        if (tenure > 0) {
-            if (t >= tenure) {   // the variable moved tenure steps ago leaves the tabu list, unless it moved again since
-                const int q = recent[t % tenure];
-                if (last[q] == t - tenure) {
-                    if (one[q] >= 0) F[one[q]] += (double)S[one[q]] * pen[q];
-                    pen[q] = 0.0;
-                }
-            }
-            pen[r] = lambda / beta; recent[t % tenure] = r; last[r] = t;
+        if (tabu.size) {
+            int q = soft_fifo(&tabu, t, r);
+            if (q >= 0) soft_release(&tabu, q, one[q], F, S);
+            pen[r] = lambda / beta;
             if (spin) F[k] -= (double)S[k] * pen[r];
         }
     }
@@ -113,10 +108,10 @@ void pfa_anneal_categorical(const double *Jt, double *F, int m, int V, const int
                             long nmoves, double beta_start, double beta_max, double *E_io, double *best_io,
                             int *best_cur, double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
                             int tenure) {
-    double *pen = calloc(V, sizeof(double)), *zero = calloc(m, sizeof(double));
+    SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
+    double *zero = calloc(m, sizeof(double));
     float *o = calloc(V + 64, sizeof(float)), *S = malloc(sizeof(float) * m);
-    long *last = malloc(sizeof(long) * V);
-    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 1)), *multi = malloc(sizeof(int) * V), nmulti = 0;
+    int *multi = malloc(sizeof(int) * V), nmulti = 0;
     int *mfirst = malloc(sizeof(int) * V), *one = malloc(sizeof(int) * V), *blk = malloc(sizeof(int) * (m / 8 + 1));
     for (int k = 0; k < m; k++) {
         const int r = grp[k];
@@ -125,18 +120,15 @@ void pfa_anneal_categorical(const double *Jt, double *F, int m, int V, const int
     }
     for (int k = 0; k < m; k++)
         if (one[grp[k]] < 0 && (k == 0 || grp[k - 1] != grp[k])) { mfirst[nmulti] = k; multi[nmulti++] = grp[k]; }
-    for (int r = 0; r < V; r++) {
-        last[r] = -1;
-        if (cur[r] >= 0) S[cur[r]] = one[r] >= 0 ? 1.0f : 0.0f;
-    }
+    for (int r = 0; r < V; r++) if (cur[r] >= 0) S[cur[r]] = one[r] >= 0 ? 1.0f : 0.0f;
     for (int j = 0; j < m / 8; j++) {
         const int *gj = grp + 8 * j; int spins = 1;
         for (int i = 0; i < 8; i++) spins &= one[gj[i]] >= 0;
         blk[j] = gj[0] == gj[7] ? gj[0] : spins ? V : -1;
     }
     cat_loop(Jt, F, m, V, grp, cur, noise, nmoves, beta_start, beta_max, E_io, best_io, best_cur, late_io, late_cur,
-             marks, seed, lambda, tenure, pen, last, recent, o, S, multi, mfirst, nmulti, one, blk, zero);
-    free(pen); free(o); free(S); free(zero); free(last); free(recent); free(multi); free(mfirst); free(one); free(blk);
+             marks, seed, lambda, tabu, o, S, multi, mfirst, nmulti, one, blk, zero);
+    soft_free(&tabu); free(o); free(S); free(zero); free(multi); free(mfirst); free(one); free(blk);
 }
 
 // Sum the residuals of the additions separately (Neumaier compensation).

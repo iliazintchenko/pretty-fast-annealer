@@ -26,11 +26,12 @@ static inline void sparse_cat_values(Sums *sums, const double *F, const float *S
 static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, const int64_t *rows,
                             const double *vals, double *F, int m, int V, int *cur, long nmoves, double beta_start,
                             double beta_max, double *E_io, double *best_io, int *best_cur, double *late_io,
-                            int *late_cur, double *marks, uint64_t seed, double lambda, int tenure, double *pen,
-                            long *last, int *recent, int *moved, float *S, const int *grp, const long *len,
+                            int *late_cur, double *marks, uint64_t seed, double lambda, SoftTabu tabu,
+                            int *moved, float *S, const int *grp, const long *len,
                             Sums *sums, const int *col) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
     uint64_t rng = seed | 1;
+    double *pen = tabu.pen;
     Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, moved);
     for (int k = 0; k < m; k++) {
         const int r = grp[k], c = cur[r];
@@ -47,16 +48,13 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
         half_changed(&lows, r);
         if (c >= 0) S[c] = -1.0f;
         if (b >= 0) S[b] = spin ? 1.0f : 0.0f;
-        if (tenure > 0) {
-            if (t >= tenure) {   // the variable moved tenure steps ago leaves the tabu list, unless it moved again since
-                const int q = recent[t % tenure];
-                if (last[q] == t - tenure) {
-                    if (first[q + 1] - first[q] == 1) F[first[q]] += (double)S[first[q]] * pen[q];
-                    pen[q] = 0.0;
-                    sparse_cat_values(sums, F, S, first, cur, pen, q);
-                }
+        if (tabu.size) {
+            int q = soft_fifo(&tabu, t, r);
+            if (q >= 0) {
+                soft_release(&tabu, q, first[q + 1] - first[q] == 1 ? first[q] : -1, F, S);
+                sparse_cat_values(sums, F, S, first, cur, pen, q);
             }
-            pen[r] = lambda / beta; recent[t % tenure] = r; last[r] = t;
+            pen[r] = lambda / beta;
             if (spin) F[k] -= (double)S[k] * pen[r];
         }
         const double *ra = NULL, *rb = NULL;
@@ -89,22 +87,19 @@ void pfa_anneal_sparse_categorical(const int *first, const int *vptr, const int 
                                    double beta_start, double beta_max, double *E_io, double *best_io, int *best_cur,
                                    double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
                                    int tenure) {
-    double *pen = calloc(V, sizeof(double));
+    SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
     float *S = malloc(sizeof(float) * m);
-    long *last = malloc(sizeof(long) * V), *len = malloc(sizeof(long) * V);
-    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 1)), *moved = malloc(sizeof(int) * V);
-    int *grp = malloc(sizeof(int) * m);
+    long *len = calloc(V, sizeof(long));
+    int *moved = malloc(sizeof(int) * V), *grp = malloc(sizeof(int) * m);
     Sums sums;
     sums_new(&sums, m, NULL);
     for (int r = 0; r < V; r++) {
-        last[r] = -1; len[r] = 0;
         for (int e = vptr[r]; e < vptr[r + 1]; e++) len[r] += first[adj[e] + 1] - first[adj[e]];
         for (int k = first[r]; k < first[r + 1]; k++) { grp[k] = r; S[k] = -1.0f; }
         if (cur[r] >= 0) S[cur[r]] = first[r + 1] - first[r] == 1 ? 1.0f : 0.0f;
     }
     sparse_cat_loop(first, vptr, adj, rows, vals, F, m, V, cur, nmoves, beta_start, beta_max, E_io, best_io, best_cur,
-                    late_io, late_cur, marks, seed, lambda, tenure, pen, last, recent, moved, S, grp, len,
-                    &sums, col);
+                    late_io, late_cur, marks, seed, lambda, tabu, moved, S, grp, len, &sums, col);
     sums_free(&sums);
-    free(pen); free(S); free(last); free(len); free(recent); free(moved); free(grp);
+    soft_free(&tabu); free(S); free(len); free(moved); free(grp);
 }

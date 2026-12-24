@@ -119,23 +119,40 @@ PINNED double pfa_spin_cold(const int8_t *J, const double *h, int n, int *work, 
     return lowest;
 }
 
-// pen[j]: the shift c_j currently applied to phi[j] (0 when j is not tabu); last[j]: step of j's last flip;
-// recent[t % tenure]: the spin flipped at step t.
-// A negative tenure -c: each flip's tenure is drawn, c + 1 + rand(10) flips (as in Glover, Lu and Hao 2010). The
-// spins to release are kept by the step they are released at, modulo c + 11, at most 10 to a step:
-// rel[slot * 10 + k] the spin, rat[...] the step it flipped at (it is released only if it has not flipped since).
+// Restore expired fields in insertion order, refreshing each sparse weight before
+// applying the new penalty. The wheel wraps one step beyond the longest tenure.
+static inline void spin_tabu(SoftTabu *a, long t, int i, double shift, double *phi, const float *s,
+                            void (*refresh)(void *, int, double), void *ctx) {
+    int expired[10], n = 0;
+    if (a->wheel) {
+        Releases *due = &a->wheel[t % a->size];
+        for (int k = 0; k < due->n; k++)
+            if (a->last[due->var[k]] == due->step[k]) expired[n++] = due->var[k];
+        due->n = 0;
+        int tenure = a->size - 10 + rng_below(&a->rng, 10);
+        Releases *to = &a->wheel[(t + tenure) % a->size];
+        to->var[to->n] = i; to->step[to->n++] = a->last[i] = t;
+    } else {
+        int j = soft_fifo(a, t, i);
+        if (j >= 0) expired[n++] = j;
+    }
+    for (int k = 0; k < n; k++) {
+        int j = expired[k];
+        soft_release(a, j, j, phi, s);
+        if (refresh) refresh(ctx, j, 4.0 * s[j] * phi[j]);
+    }
+    a->pen[i] = shift; phi[i] -= s[i] * shift;
+}
+
 // The lowest state is kept for each half of the flips: sbest for the first, slate for the second.
 PINNED
 ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                                     double beta_start, double beta_max, int bi, double *E_io, double *best_io,
                                     float *sbest, double *late_io, float *slate, double *marks,
-                                    uint64_t seed,
-                                    double lambda, int tenure, double *pen, long *last, int *recent, long *rat, int *rcnt,
-                                    double asp) {
+                                    uint64_t seed, double lambda, SoftTabu tabu, double asp) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t x = seed | 1;   // xorshift64* generator for the offsets
-    uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // and for the drawn tenures
-    const int c = tenure < 0 ? -tenure : 0, R = c + 11;
+    double *pen = tabu.pen;
     Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, NULL);
     double low = E < asp ? E : asp;   // aspiration (drawn tenure only): the lowest energy a tabu flip must go below
     long t = 0;
@@ -148,35 +165,16 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
         E = half_move(&lows, E, dE);
         phi[i] = phii; pen[i] = 0.0; s[i] = -s[i];
         beta += dbeta;
-        if (tenure > 0) {
-            if (t >= tenure) {   // the spin flipped tenure steps ago leaves the tabu list, unless it flipped again since
-                int j = recent[t % tenure];
-                if (last[j] == t - tenure) { phi[j] += (double)s[j] * pen[j]; pen[j] = 0.0; }
-            }
-            pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
-            recent[t % tenure] = i; last[i] = t;
-        } else if (tenure < 0) {
-            const int at = (int)(t % R);
-            for (int k = 0; k < rcnt[at]; k++) {   // the spins whose tenure ends at this step, unless they flipped again since
-                const int j = recent[at * 10 + k];
-                if (last[j] == rat[at * 10 + k]) { phi[j] += (double)s[j] * pen[j]; pen[j] = 0.0; }
-            }
-            rcnt[at] = 0;
-            y ^= y >> 12; y ^= y << 25; y ^= y >> 27;
-            const int to = (int)((t + c + 1 + (long)((((y * 2685821657736338717ULL) >> 32) * 10ULL) >> 32)) % R);
-            pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
-            recent[to * 10 + rcnt[to]] = i; rat[to * 10 + rcnt[to]++] = t; last[i] = t;
-        }
-        x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-        int offset = (int)(((x * 2685821657736338717ULL) >> 32) * (uint64_t)n >> 32);   // uniform in [0, n)
+        if (tabu.size) spin_tabu(&tabu, t, i, lambda * 0.25 / beta, phi, s, NULL, NULL);
+        int offset = rng_below(&x, n);
         bi = flip_pass(J + (long)i * n, phi, s, noise + offset, n, si, (float)(0.25 / beta));
-        if (asp < __builtin_inf() && tenure < 0) {   // aspiration: a tabu spin below the lowest, lower than the pass's
+        if (asp < __builtin_inf() && tabu.wheel) {   // aspiration: a tabu spin below the lowest, lower than the pass's
             if (E < low) low = E;
             double dbest = -4.0 * (double)s[bi] * (phi[bi] + (double)s[bi] * pen[bi]);
-            for (int a = 0; a < R; a++)
-                for (int k = 0; k < rcnt[a]; k++) {
-                    const int j = recent[a * 10 + k];
-                    if (last[j] != rat[a * 10 + k]) continue;   // flipped again since: listed at a later slot
+            for (int a = 0; a < tabu.size; a++)
+                for (int k = 0; k < tabu.wheel[a].n; k++) {
+                    const int j = tabu.wheel[a].var[k];
+                    if (tabu.last[j] != tabu.wheel[a].step[k]) continue;
                     const double d = -4.0 * (double)s[j] * (phi[j] + (double)s[j] * pen[j]);
                     if (E + d < low && d < dbest) { dbest = d; bi = j; }
                 }
@@ -192,7 +190,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // state it starts from included: slate and *late_io (out). marks (out): the energy at the half of the flips and the
 // second half's lowest at three quarters of them.
 // beta rises linearly from beta_start to beta_max; seed: for the random noise offsets; tabu: penalty lambda in
-// temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see above).
+// temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see soft_tabu).
 // asp: aspiration for a drawn tenure (Lü, Glover and Hao 2010, an import): after each pass, a tabu spin whose flip
 // takes the energy below the lowest of asp and the states met in this call is flipped next when its flip lowers the
 // energy more than the pass's choice (O(tenure) a flip); +inf: none.
@@ -200,15 +198,10 @@ PINNED void pfa_anneal_spin_asp(const double *J, double *phi, float *s, const fl
                      double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
                      double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure,
                      double asp) {
-    double *pen = calloc(n, sizeof(double));
-    long *last = malloc(sizeof(long) * n);
-    const int R = tenure < 0 ? -tenure + 11 : 1;
-    int *recent = malloc(sizeof(int) * (tenure > 0 ? tenure : 10 * R)), *rcnt = tenure < 0 ? calloc(R, sizeof(int)) : NULL;
-    long *rat = tenure < 0 ? malloc(sizeof(long) * 10 * R) : NULL;
-    for (int j = 0; j < n; j++) last[j] = -1;
+    SoftTabu tabu = soft_tabu(n, tenure, seed);
     anneal_loop(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate, marks,
-                seed, lambda, tenure, pen, last, recent, rat, rcnt, asp);
-    free(pen); free(last); free(recent); free(rat); free(rcnt);
+                seed, lambda, tabu, asp);
+    soft_free(&tabu);
 }
 
 // pfa_anneal_spin_asp without aspiration.

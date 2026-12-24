@@ -148,6 +148,45 @@ static inline int work_late(WorkClock *clock, uint64_t work) {
     return 0;
 }
 
+// Soft tabu penalties expire in FIFO order for a fixed tenure. With tenure -c, draw
+// c + 1 .. c + 10 independently of move selection. At most ten moves can expire together.
+typedef struct { int n, var[10]; long step[10]; } Releases;
+typedef struct {
+    double *pen;
+    long *last;
+    int *fifo, size;
+    Releases *wheel;
+    uint64_t rng;
+} SoftTabu;
+
+static SoftTabu soft_tabu(int n, int tenure, uint64_t seed) {
+    SoftTabu a = {.pen = calloc(n, sizeof(double)), .size = tenure < 0 ? 11 - tenure : tenure,
+                  .rng = (seed ^ 0x9E3779B97F4A7C15ULL) | 1};
+    if (tenure) a.last = malloc(sizeof(long) * n);
+    if (tenure > 0) a.fifo = malloc(sizeof(int) * tenure);
+    if (tenure < 0) a.wheel = calloc(a.size, sizeof(Releases));
+    return a;
+}
+
+static void soft_free(SoftTabu *a) {
+    free(a->pen); free(a->last); free(a->fifo); free(a->wheel);
+}
+
+// A move expires only if its variable has not moved again. Check before recording
+// this step so a variable moved on its expiry step is refreshed in the same order.
+static inline int soft_fifo(SoftTabu *a, long t, int i) {
+    int at = t % a->size, j = t < a->size ? -1 : a->fifo[at];
+    if (j >= 0 && a->last[j] != t - a->size) j = -1;
+    a->fifo[at] = i; a->last[i] = t;
+    return j;
+}
+
+// Only a binary variable stores its penalty in a field. Other values read it separately.
+static inline void soft_release(SoftTabu *a, int j, int field, double *F, const float *s) {
+    if (field >= 0) F[field] += s[field] * a->pen[j];
+    a->pen[j] = 0.0;
+}
+
 // Keep the minimum of each half of an anneal. Delay saving a state during a descent.
 // Sparse edits supply a list of changed positions so a save costs at most one copy per edit.
 typedef struct {
