@@ -443,7 +443,7 @@ void pfa_kd_best(void *p, int32_t *x) {
 // Exact min-degree peeling of n vertices (CSR o, a) by a bucket queue: the removal order in order (whole when floor
 // is 0), and the vertices left at the first point they miss at most kb[their number] edges in suf (their number returned; 0 when
 // fewer than floor would be left).
-static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb, int *order, int *suf, int floor) {
+static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb, int *order, int *suf, int floor, int *core) {
     int *d = malloc(sizeof(int) * n), *nx = malloc(sizeof(int) * n), *pv = malloc(sizeof(int) * n), maxd = 0, r = 0;
     char *gone = calloc(n, 1);
     int64_t m = 0;
@@ -462,6 +462,7 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb,
             if (floor) break;
         }
         while (head[cur] < 0) cur++;
+        if (core && cur > *core) *core = cur;
         int v = head[cur];
         head[cur] = nx[v]; if (nx[v] >= 0) pv[nx[v]] = -1;
         gone[v] = 1; order[i] = v; m -= d[v];
@@ -480,8 +481,11 @@ static int kd_peel(int n, const int64_t *o, const int32_t *a, const int64_t *kb,
 // core of kd_need(L) (the (L - k)-core at a fixed k). keep out (0/1), the best greedy set in best (its size returned).
 int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, int32_t *keep, int32_t *best) {
     int *ord = malloc(sizeof(int) * V);
-    int upper = pfa_kd_upper(V, kb, off[V] / 2);
-    int L = kd_peel(V, off, adj, kb, ord, best, 0);   // ord: the peeling order, best: the suffix
+    int edge_bound = pfa_kd_upper(V, kb, off[V] / 2), d = 0;
+    int L = kd_peel(V, off, adj, kb, ord, best, 0, &d);   // ord: the peeling order, best: the suffix
+    // Each vertex has at most d later neighbours. An s-set with s > d misses at least (s-d) choose 2 edges.
+    int upper = edge_bound;
+    while (upper > d + 1 && (int64_t)(upper - d) * (upper - d - 1) / 2 > kb[upper]) upper--;
     if (L == upper) goto solved;
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
     {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
@@ -510,7 +514,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
                 for (int j = 0; j < s; j++) lo[j] = (int)eo[j];   // fill pointers
                 for (int j = 0; j < s; j++) { int w = vs[j];
                     for (int64_t q = oo[w]; q < oo[w + 1]; q++) if (loc[oa[q]] >= 0) { int x = loc[oa[q]]; ea[lo[j]++] = x; ea[lo[x]++] = j; } }
-                int r = kd_peel(s, eo, ea, kb + 1, lo, lb, L);   // the vertex joins: the budget at r + 1
+                int r = kd_peel(s, eo, ea, kb + 1, lo, lb, L, NULL);   // the vertex joins: the budget at r + 1
                 if (r + 1 > L) { L = r + 1; best[0] = u; for (int j = 0; j < r; j++) best[j + 1] = vs[lb[j]]; }
             }
             for (int j = 0; j < s; j++) loc[vs[j]] = -1;
@@ -533,7 +537,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
     }
     pfa_kd_close(R);
     if (L == upper) goto solved;
-    int64_t need = kd_need(kb, L, upper);
+    int64_t need = kd_need(kb, L, edge_bound);
     int64_t *deg = malloc(sizeof(int64_t) * V);
     for (int v = 0; v < V; v++) { keep[v] = 1; deg[v] = off[v + 1] - off[v]; }
     red_core(V, off, adj, NULL, deg, need - 1, keep);
