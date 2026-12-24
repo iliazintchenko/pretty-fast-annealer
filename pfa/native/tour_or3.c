@@ -61,16 +61,15 @@ static _Thread_local int seg_over;              // set when it stopped there
 // from a. First improvement, a queue of active cities. F: NULL on a tour; on a path (its first and last city fixed), the
 // precedences a move must keep. Returns the change of length.
 static double seg_descend(int n, const double *C, int K, const int *out, const int *in, const SopFeas *F, int *t, int *pos,
-                          int *queue, unsigned char *active, int *buf, long *work) {
+                          RedQueue *queue, int *buf, long *work) {
     double total = 0.0;
-    int head = 0, count = n;
+    red_seed(queue, t);
     int rcs[K], c1s[K];   // a''s in-candidates c: offset from a (-1 when c cannot close a move) and successor
     double ca[K], cc[K];  // their lengths C[c, a'] and C[c, c'], read when first needed (cc NAN until then)
-    for (int i = 0; i < n; i++) { queue[i] = t[i]; active[t[i]] = 1; }
     int tick = 0;
-    while (count > 0) {
+    while (queue->items.len) {
         if (!(tick++ & 255) && tour_late()) break;
-        const int a = queue[head]; head = head + 1 == n ? 0 : head + 1; count--; active[a] = 0;
+        const int a = red_pop(queue);
         const int pa = pos[a];
         if (F && pa > n - 4) continue;
         const int a1 = t[pa + 1 == n ? 0 : pa + 1];
@@ -111,7 +110,7 @@ static double seg_descend(int n, const double *C, int K, const int *out, const i
                     *work += rc;
                     total += d;
                     const int touch[6] = {a, a1, b, b1, c, c1};
-                    for (int q = 0; q < 6; q++) if (!active[touch[q]]) { int z = head + count; active[touch[q]] = 1; queue[z < n ? z : z - n] = touch[q]; count++; }
+                    for (int q = 0; q < 6; q++) red_push(queue, touch[q]);
                     done = 1;
                     break;
                 }
@@ -155,14 +154,14 @@ static inline int seg_oropt(int m, const double *C, int nc, int *t, int *pos, in
 // the work of one of the run's counts: no pair is tried nor city moved past the run's end (common.c's cap, in units).
 double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in, int *t_io, double L, int kicks,
                     uint64_t seed, long *work, long unit) {
-    int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
-    unsigned char *active = malloc(n);
+    int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
+    RedQueue queue = red_queue(n, RED_FIFO);
     uint64_t rng = seed | 1;
     long cap = cap_open(0);
     seg_end = cap < LONG_MAX / unit ? *work + cap * unit + unit - 1 : LONG_MAX; seg_over = 0;   // work // unit <= cap
     if (kicks == 0) {   // a descent of the given tour
         for (int i = 0; i < n; i++) pos[t_io[i]] = i;
-        L += seg_descend(n, C, K, out, in, NULL, t_io, pos, queue, active, buf, work);
+        L += seg_descend(n, C, K, out, in, NULL, t_io, pos, &queue, buf, work);
     }
     for (int it = 0; it < kicks && !tour_late(); it++) {
         int p[3];
@@ -178,11 +177,11 @@ double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in
         for (int i = p[2]; i < n; i++) t[m++] = t_io[i];
         double Lt = 0.0;
         for (int i = 0; i < n; i++) { pos[t[i]] = i; Lt += C[(long)t[i] * n + t[i + 1 == n ? 0 : i + 1]]; }
-        Lt += seg_descend(n, C, K, out, in, NULL, t, pos, queue, active, buf, work);
+        Lt += seg_descend(n, C, K, out, in, NULL, t, pos, &queue, buf, work);
         if (Lt <= L + 1e-9) { L = Lt; memcpy(t_io, t, sizeof(int) * n); }
         if (seg_over) break;
     }
     seg_end = LONG_MAX;
-    free(t); free(pos); free(queue); free(buf); free(active);
+    free(t); free(pos); red_free(&queue); free(buf);
     return L;
 }

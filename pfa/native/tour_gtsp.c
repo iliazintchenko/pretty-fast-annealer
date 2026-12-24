@@ -249,9 +249,9 @@ typedef struct {
     int *cn;          // n x K: each city's nearest other clusters, nearest first
     double *cd;       // n x K: the distance to each, to its closest city (a lower bound on the distance to its chosen one)
     int *rn;          // m x R: each cluster's nearest clusters
-    int *t, *pos, *sv, *bt, *q, *rem;
-    unsigned char *inq, *out;
-    int qh, qn;
+    int *t, *pos, *sv, *bt, *rem;
+    unsigned char *out;
+    RedQueue q;
     double cur, best, *hist;
     long it, work;
     uint64_t rng;
@@ -262,10 +262,6 @@ typedef struct {
 // Positions in the descent are at most one turn outside the tour.
 static inline int gi_wrap(int p, int m) { return p < 0 ? p + m : p >= m ? p - m : p; }
 static inline int gi_at(const Gils *G, int p) { return G->t[gi_wrap(p, G->m)]; }
-static void gi_push(Gils *G, int c) {
-    if (G->inq[c]) return;
-    G->inq[c] = 1; G->q[gi_wrap(G->qh + G->qn++, G->m)] = c;
-}
 static void gi_pos(Gils *G) { for (int p = 0; p < G->m; p++) G->pos[G->cl[G->t[p]]] = p; }
 
 // cn, cd: each city's K nearest other clusters and their distances (pfa_near_groups); R <= K.
@@ -293,8 +289,7 @@ void *pfa_gtsp_ils_open(int m, int n, const double *x, const double *y, int rm, 
     free(at); free(ld);
     G->t = malloc(sizeof(int) * m); memcpy(G->t, t0, sizeof(int) * m);
     G->pos = malloc(sizeof(int) * m); G->sv = malloc(sizeof(int) * m); G->bt = malloc(sizeof(int) * m);
-    G->q = malloc(sizeof(int) * m); G->rem = malloc(sizeof(int) * m);
-    G->inq = calloc(m, 1); G->out = calloc(m, 1);
+    G->q = red_queue(m, RED_FIFO); G->rem = malloc(sizeof(int) * m); G->out = calloc(m, 1);
     G->hist = malloc(sizeof(double) * H);
     gi_pos(G);
     G->cur = G->best = gtsp_len(m, G->x, G->y, rm, G->t);
@@ -306,7 +301,7 @@ void *pfa_gtsp_ils_open(int m, int n, const double *x, const double *y, int rm, 
 void pfa_gtsp_ils_close(void *h) {
     Gils *G = h;
     free(G->x); free(G->y); free(G->cs); free(G->cv); free(G->cl); free(G->rn); free(G->cn); free(G->cd);
-    free(G->t); free(G->pos); free(G->sv); free(G->bt); free(G->q); free(G->rem); free(G->inq); free(G->out); free(G->hist);
+    free(G->t); free(G->pos); free(G->sv); free(G->bt); red_free(&G->q); free(G->rem); free(G->out); free(G->hist);
     free(G);
 }
 
@@ -346,9 +341,9 @@ static double gi_window(Gils *G, int p) {
     int *w = (int[]){b0, b1, b2};
     for (int r = 0; r < 3; r++) {
         int pp = gi_wrap(p + r, m);
-        if (G->t[pp] != w[r]) { G->t[pp] = w[r]; gi_push(G, G->cl[w[r]]); }
+        if (G->t[pp] != w[r]) { G->t[pp] = w[r]; red_push(&G->q, G->cl[w[r]]); }
     }
-    gi_push(G, G->cl[s]); gi_push(G, G->cl[e]);
+    red_push(&G->q, G->cl[s]); red_push(&G->q, G->cl[e]);
     return bv - old;
 }
 
@@ -393,8 +388,8 @@ static double gi_reinsert(Gils *G, int c) {
         G->t[at] = bw;
     }
     G->pos[c] = at;
-    gi_push(G, c); gi_push(G, G->cl[a]); gi_push(G, G->cl[b]);
-    gi_push(G, G->cl[gi_at(G, at - 1)]); gi_push(G, G->cl[gi_at(G, at + 1)]);
+    red_push(&G->q, c); red_push(&G->q, G->cl[a]); red_push(&G->q, G->cl[b]);
+    red_push(&G->q, G->cl[gi_at(G, at - 1)]); red_push(&G->q, G->cl[gi_at(G, at + 1)]);
     return best - gain;
 }
 
@@ -415,7 +410,7 @@ static double gi_two_opt(Gils *G, int c) {
             if (delta < -1e-9) {
                 if (dir == 0) gi_reverse(G, gi_wrap(p + 1, m), qc);      // a b ... c d -> a c ... b d
                 else gi_reverse(G, qc, gi_wrap(p - 1, m));               // d c ... b a -> d b ... c a
-                gi_push(G, c); gi_push(G, G->cl[b]); gi_push(G, G->cl[cc]); gi_push(G, G->cl[dd]);
+                red_push(&G->q, c); red_push(&G->q, G->cl[b]); red_push(&G->q, G->cl[cc]); red_push(&G->q, G->cl[dd]);
                 return delta;
             }
         }
@@ -426,12 +421,12 @@ static double gi_two_opt(Gils *G, int c) {
 static double gi_descend(Gils *G) {
     double change = 0.0;
     long tick = G->work + (1L << 16);
-    while (G->qn > 0) {
+    while (G->q.items.len) {
         if (tour_cpu_end && G->work >= tick) {
             if (tour_late()) break;
             tick = G->work + (1L << 16);
         }
-        const int c = G->q[G->qh]; G->qh = gi_wrap(G->qh + 1, G->m); G->qn--; G->inq[c] = 0;
+        const int c = red_pop(&G->q);
         double d;
         if (G->m >= 5 && (d = gi_window(G, gi_wrap(G->pos[c] - 1, G->m))) < 0) { change += d; continue; }
         if ((d = gi_reinsert(G, c)) < 0) { change += d; continue; }
@@ -472,7 +467,7 @@ static void gi_perturb(Gils *G, int k, int near) {
     gi_pos(G);
     for (int r = 0; r < nk; r++) {
         const int c = G->rem[r], p = G->pos[c];
-        gi_push(G, c); gi_push(G, G->cl[gi_at(G, p - 1)]); gi_push(G, G->cl[gi_at(G, p + 1)]);
+        red_push(&G->q, c); red_push(&G->q, G->cl[gi_at(G, p - 1)]); red_push(&G->q, G->cl[gi_at(G, p + 1)]);
     }
     gi_descend(G);
 }

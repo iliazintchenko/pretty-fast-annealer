@@ -20,7 +20,7 @@ typedef struct {
     int *nx, *pv, head, tail;
     long cc, bc;                   // the costs of the order and of the best
     int *best;
-    int *q; unsigned char *inq, *held; int qh, qn;
+    RedQueue q; unsigned char *held;
     int *ux, *up; long *uk; int nu, ucap, logging, spread;   // the undo log of a kick
     long *sk; int *sy, *sd, *si;   // the sort buffer of a pricing
     int d; double T;
@@ -107,29 +107,24 @@ static long fa_price(Fas *F, int x, int *after) {
     return bc;
 }
 
-static void fa_push(Fas *F, int x) {
-    if (F->inq[x]) return;
-    F->inq[x] = 1; F->q[(F->qh + F->qn++) % F->n] = x;
-}
-
 static int fa_late(Fas *F, int every) {   // past the deadline, read on every `every`-th call (a power of two)
     return F->end > 0 && !(++F->tick & (every - 1)) && cpu_now() >= F->end;
 }
 
 // the queue's items moved to their best positions until none gains, the deadline, or a step refused at the call's end
 static void fa_descend(Fas *F) {
-    while (F->qn) {
+    while (F->q.items.len) {
         if (fa_late(F, 1024)) return;
-        int x = F->q[F->qh];
+        int x = red_peek(&F->q, 0);
         if (!F->held[x] && !fa_fits(F, F->off[x + 1] - F->off[x] + 1)) return;
-        F->qh = (F->qh + 1) % F->n; F->qn--; F->inq[x] = 0;
+        red_pop(&F->q);
         if (F->held[x]) continue;
         int p;
         long g = fa_price(F, x, &p);
         if (g < 0) {
             if (fa_spreads(F, x, p) && !fa_fits(F, F->n)) return;
             fa_move(F, x, p); F->cc += g;
-            for (int e = F->off[x]; e < F->off[x + 1]; e++) fa_push(F, F->adj[e]);
+            for (int e = F->off[x]; e < F->off[x + 1]; e++) red_push(&F->q, F->adj[e]);
         }
     }
 }
@@ -175,14 +170,6 @@ static void fa_load(Fas *F, const int *order) {
     F->cc = fa_cost(F);
 }
 
-static void fa_all(Fas *F) {   // every item into the queue, in a random order
-    int *t = malloc(sizeof(int) * F->n);
-    for (int x = 0; x < F->n; x++) t[x] = x;
-    rng_shuffle(&F->rng, t, F->n);
-    for (int x = 0; x < F->n; x++) fa_push(F, t[x]);
-    free(t);
-}
-
 void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t seed, int d, double Tp, int W,
                   int shuffle, double end) {
     Fas *F = calloc(1, sizeof(Fas));
@@ -191,7 +178,7 @@ void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t
     for (int i = 0; i < 4; i++) rng_next(&F->rng);
     F->gap = (1L << 61) / (n + 2);
     F->key = malloc(sizeof(long) * n); F->nx = malloc(sizeof(int) * n); F->pv = malloc(sizeof(int) * n);
-    F->best = malloc(sizeof(int) * n); F->q = malloc(sizeof(int) * n); F->inq = calloc(n, 1); F->held = calloc(n, 1);
+    F->best = malloc(sizeof(int) * n); F->q = red_queue(n, RED_FIFO); F->held = calloc(n, 1);
     F->ucap = 64;
     F->ux = malloc(sizeof(int) * F->ucap); F->up = malloc(sizeof(int) * F->ucap);
     F->uk = malloc(sizeof(long) * F->ucap);
@@ -210,7 +197,8 @@ void *pfa_fas_new(int n, const int *off, const int *adj, const int *wd, uint64_t
     free(sum);
     fa_load(F, o);
     free(o);
-    fa_all(F);
+    red_seed(&F->q, NULL);
+    rng_shuffle(&F->rng, F->q.items.a, n);
     fa_descend(F);
     fa_save(F);
     if (F->W >= 3) {   // the region move's dense window
@@ -232,7 +220,7 @@ void pfa_fas_free(void *h) {
         perm_release(&F->L.P);
         free(F->Dm); free(F->ATm); free(F->win); free(F->loc); free(F->mark); free(F->wkey);
     }
-    free(F->key); free(F->nx); free(F->pv); free(F->best); free(F->q); free(F->inq); free(F->held);
+    free(F->key); free(F->nx); free(F->pv); free(F->best); red_free(&F->q); free(F->held);
     free(F->ux); free(F->up); free(F->uk); free(F->sk);
     free(F);
 }
@@ -263,12 +251,12 @@ static int fa_hold(void *model, int x, int slot) {
     if (p == x || p == F->pv[x] || F->held[x]) return RUIN_SKIP;
     if (!fa_fits(F, F->off[x + 1] - F->off[x] + (fa_spreads(F, x, p) ? F->n : 0))) return RUIN_STOP;
     F->cc += fa_delta(F, x, p); fa_move(F, x, p); F->held[x] = 1;
-    for (int e = F->off[x]; e < F->off[x + 1]; e++) fa_push(F, F->adj[e]);
+    for (int e = F->off[x]; e < F->off[x + 1]; e++) red_push(&F->q, F->adj[e]);
     return x;
 }
 static int fa_release(void *model, int x, int site) {
     Fas *F = model;
-    F->held[x] = 0; fa_push(F, x);
+    F->held[x] = 0; red_push(&F->q, x);
     return 1;
 }
 
@@ -366,7 +354,7 @@ static long fa_region(Fas *F, long left, double reps) {
             }
             F->cc += P->bc - c0;
             F->region_falls++;
-            for (int i = 0; i < w; i++) fa_push(F, F->win[i]);
+            for (int i = 0; i < w; i++) red_push(&F->q, F->win[i]);
             fa_descend(F);
             if (F->cc < F->bc && fa_fits(F, F->n)) fa_save(F);
         }

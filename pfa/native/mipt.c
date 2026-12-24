@@ -1082,7 +1082,7 @@ typedef struct {
     uint8_t *boxed;           // artificial sides of structurals and logicals (1 lower, 2 upper), NULL without any
     int *vb, *vr; double *va;  // each structural's rows (scaled coefficients), the cutoff row m among them
     int *prb, *prc; double *prv, *plo, *pup;   // the rows for propagation: m rows and the cutoff row
-    int *q, *inq, qh, qn;   // the rows queued: a ring of m + 1
+    RedQueue q;   // propagation rows including the objective
     // clique groups: pid[j] the first exactly-one (pkd 2) or at-most-one (pkd 1) row of binaries holding j, plen[p] its
     // members when every one has pid p (else -1); per row scanned: gq[a] entry a's group, the groups' least and greatest
     // free term, free and all entries, a member at 1
@@ -1138,7 +1138,7 @@ static void mh_best(Mtree *T) {   // a point is known: the heap by bound
 }
 
 static void mt_enq(Mtree *T, int j) {   // the rows of structural j to the queue
-    for (int k = T->vb[j]; k < T->vb[j + 1]; k++) { int r = T->vr[k]; if (!T->inq[r]) { T->inq[r] = 1; T->q[(T->qh + T->qn++) % (T->m + 1)] = r; } }
+    for (int k = T->vb[j]; k < T->vb[j + 1]; k++) red_push(&T->q, T->vr[k]);
 }
 
 // a bound of j to v (side 0 lower); 0 when the bounds cross
@@ -1156,10 +1156,8 @@ static int mt_tighten(Mtree *T, int j, int side, double v) {
 static int mt_prop(Mtree *T, int64_t cap) {
     Mt *L = T->L;
     int ok = 1;
-    while (T->qn) {
-        int r = T->q[T->qh]; T->inq[r] = 0; T->qh = (T->qh + 1) % (T->m + 1); T->qn--;
-        if (!ok) continue;
-        if (cap-- <= 0) continue;
+    while (T->q.items.len && ok && cap-- > 0) {
+        int r = red_pop(&T->q);
         double mn = 0, mx = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, ng = 0;
         T->gs++;
         for (int a = T->prb[r]; a < T->prb[r + 1]; a++) {
@@ -1211,6 +1209,7 @@ static int mt_prop(Mtree *T, int64_t cap) {
             }
         }
     }
+    red_reset(&T->q);
     return ok;
 }
 
@@ -1220,12 +1219,11 @@ static void mt_cut(Mtree *T) { T->pup[T->m] = isinf(T->best) ? INFINITY : T->bes
 static int mt_load(Mtree *T, const int *p, int np) {
     Mt *L = T->L;
     memcpy(L->blo, T->olo, sizeof(double) * T->n); memcpy(L->bup, T->oup, sizeof(double) * T->n);
-    for (int r = 0; r <= T->m; r++) { T->inq[r] = 1; T->q[r] = r; }
-    T->qh = 0; T->qn = T->m + 1;
+    red_seed(&T->q, NULL);
     for (int t = 0; t < np; t++) {
         int j = p[3 * t], side = p[3 * t + 1], v = p[3 * t + 2];
         if (side) { if (v < L->bup[j]) L->bup[j] = v; } else if (v > L->blo[j]) L->blo[j] = v;
-        if (L->blo[j] > L->bup[j]) { for (int r = 0; r <= T->m; r++) T->inq[r] = 0; T->qn = 0; return 0; }
+        if (L->blo[j] > L->bup[j]) { red_reset(&T->q); return 0; }
     }
     L->work += 2 * (int64_t)T->n;
     return mt_prop(T, 64 * (int64_t)(T->m + 1));
@@ -1436,7 +1434,7 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
         for (int a = T->prb[r]; a < T->prb[r + 1]; a++) own &= T->pid[T->prc[a]] == r;
         if (own) T->plen[r] = T->prb[r + 1] - T->prb[r];
     }
-    T->q = malloc(sizeof(int) * (m + 1)); T->inq = calloc(m + 1, sizeof(int));
+    T->q = red_queue(m + 1, RED_FIFO);
     T->pcs = calloc(2 * n, sizeof(double)); T->pcn = calloc(2 * n, sizeof(double));
     T->inc = malloc(sizeof(double) * n); T->best = best;
     if (x0 && !isinf(best)) memcpy(T->inc, x0, sizeof(double) * n);
@@ -1451,7 +1449,7 @@ static void mt_del(Mtree *T) {
     mh_clear(T);
     free(T->bh); free(T->bw); free(T->bid); free(T->boxed);
     free(T->vb); free(T->vr); free(T->va); free(T->prb); free(T->prc); free(T->prv); free(T->plo); free(T->pup);
-    free(T->q); free(T->inq); free(T->pcs); free(T->pcn); free(T->inc);
+    red_free(&T->q); free(T->pcs); free(T->pcn); free(T->inc);
     free(T->pid); free(T->plen); free(T->pkd); free(T->g1); free(T->gq); free(T->gst); free(T->gct); free(T->gall); free(T->gl); free(T->gmn); free(T->gmx); free(T);
     free(L->rb); free(L->rc); free(L->rv); free(L->cb); free(L->ci); free(L->ca); free(L->cv); free(L->cost); free(L->c); free(L->sc); free(L->rint);
     free(L->lb); free(L->ub); free(L->blo); free(L->bup); free(L->st); free(L->head); free(L->pos);

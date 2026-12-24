@@ -9,7 +9,8 @@
 #include "common.c"
 
 typedef struct {
-    int m, *rb, *rc, *vb, *vr, *nfree, *queue, *inq, qh, nq, *trail, nt;
+    int m, *rb, *rc, *vb, *vr, *nfree, *trail, nt;
+    RedQueue queue;
     const double *rv, *lo; double *va, *hi, *mn, *mx;
     signed char *x, *wide;
     const double *incumbent;
@@ -51,7 +52,7 @@ static void tz_fix(Tz *t, int j, int v) {
     for (int k = t->vb[j]; k < t->vb[j + 1]; k++) {
         int r = t->vr[k]; double a = t->va[k];
         t->mn[r] += a * v - (a < 0 ? a : 0); t->mx[r] += a * v - (a > 0 ? a : 0); t->nfree[r]--;
-        if (!t->inq[r]) { t->inq[r] = 1; t->queue[(t->qh + t->nq++) % (t->m + 1)] = r; }
+        red_push(&t->queue, r);
     }
     t->work += (uint64_t)(t->vb[j + 1] - t->vb[j]);
 }
@@ -67,12 +68,10 @@ static void tz_undo(Tz *t, int to) {
     }
 }
 
-static void tz_push(Tz *t, int r) { if (!t->inq[r]) { t->inq[r] = 1; t->queue[(t->qh + t->nq++) % (t->m + 1)] = r; } }
-
 // The queued rows' implications to a fixed point. Return 0 for a contradiction, -1 for an interrupted scan.
 static int tz_propagate(Tz *t) {
-    while (t->nq) {
-        int r = t->queue[t->qh]; t->qh = (t->qh + 1) % (t->m + 1); t->nq--; t->inq[r] = 0;
+    while (t->queue.items.len) {
+        int r = red_pop(&t->queue);
         int bad = tz_crosses(t, r, 0, 1, 0) || tz_crosses(t, r, 1, 0, 0);
         if (tz_limit(t, r)) return -1;
         if (!bad && t->wide[r] && !t->nfree[r]) continue;
@@ -89,10 +88,7 @@ static int tz_propagate(Tz *t) {
             bad = tz_crosses(t, r, 0, 1, 0) || tz_crosses(t, r, 1, 0, 0);
             if (tz_limit(t, r)) return -1;
         }
-        if (bad) {
-            while (t->nq) { t->inq[t->queue[t->qh]] = 0; t->qh = (t->qh + 1) % (t->m + 1); t->nq--; }
-            return 0;
-        }
+        if (bad) { red_reset(&t->queue); return 0; }
     }
     return 1;
 }
@@ -106,7 +102,7 @@ int pfa_tree01(int n, int m, const int *rb, const int *rc, const double *rv, con
     int R = m + 1;
     t.m = m; t.rb = (int *)rb; t.rc = (int *)rc; t.rv = rv; t.lo = lo;
     t.vb = calloc((size_t)n + 1, sizeof(int)); t.vr = malloc(sizeof(int) * (size_t)(rb[R] + 1)); t.va = malloc(sizeof(double) * (size_t)(rb[R] + 1));
-    t.nfree = malloc(sizeof(int) * (size_t)R); t.queue = malloc(sizeof(int) * (size_t)R); t.inq = calloc((size_t)R, sizeof(int));
+    t.nfree = malloc(sizeof(int) * (size_t)R); t.queue = red_queue(R, RED_FIFO);
     t.trail = malloc(sizeof(int) * (size_t)n); t.hi = malloc(sizeof(double) * (size_t)R);
     t.mn = calloc((size_t)R, sizeof(double)); t.mx = calloc((size_t)R, sizeof(double)); t.x = malloc((size_t)n);
     t.wide = calloc((size_t)R, 1); t.delta = delta;
@@ -125,8 +121,8 @@ int pfa_tree01(int n, int m, const int *rb, const int *rc, const double *rv, con
             t.vr[fill[rc[k]]] = r; t.va[fill[rc[k]]++] = rv[k];
             t.mn[r] += rv[k] < 0 ? rv[k] : 0; t.mx[r] += rv[k] > 0 ? rv[k] : 0;
         }
-        tz_push(&t, r);
     }
+    red_seed(&t.queue, NULL);
     memset(t.x, -1, (size_t)n);
     *best = INFINITY;
     int nd = 0, status = 2, nodes = 0, ok = tz_propagate(&t);
@@ -145,7 +141,7 @@ int pfa_tree01(int n, int m, const int *rb, const int *rc, const double *rv, con
                 while (t.x[rc[k]] >= 0) k++;
                 int v = tz_crosses(&t, br, 0, 0, 0) ? rv[k] > 0 : rv[k] < 0;
                 dvar[nd] = rc[k]; dpos[nd] = t.nt; dval[nd] = (signed char)v; dalt[nd++] = 1;
-                tz_fix(&t, rc[k], v); tz_push(&t, m);
+                tz_fix(&t, rc[k], v); red_push(&t.queue, m);
                 ok = tz_propagate(&t);
                 continue;
             }
@@ -157,11 +153,11 @@ int pfa_tree01(int n, int m, const int *rb, const int *rc, const double *rv, con
         while (nd && !dalt[nd - 1]) tz_undo(&t, dpos[--nd]);
         if (!nd) break;
         tz_undo(&t, dpos[nd - 1]); dalt[nd - 1] = 0;
-        tz_fix(&t, dvar[nd - 1], 1 - dval[nd - 1]); tz_push(&t, m);
+        tz_fix(&t, dvar[nd - 1], 1 - dval[nd - 1]); red_push(&t.queue, m);
         ok = tz_propagate(&t);
     }
     *work = t.work;
-    free(t.vb); free(t.vr); free(t.va); free(t.nfree); free(t.queue); free(t.inq); free(t.trail); free(t.hi); free(t.mn); free(t.mx);
+    free(t.vb); free(t.vr); free(t.va); free(t.nfree); red_free(&t.queue); free(t.trail); free(t.hi); free(t.mn); free(t.mx);
     free(t.x); free(t.wide); free(dvar); free(dpos); free(fill); free(dval); free(dalt);
     return status;
 }

@@ -105,11 +105,11 @@ static double sop_chain(int n, const double *C, int K, const int *out, const int
 // The two descents in turn (the candidates' swaps, then the or-opt pass) until neither shortens the path, or until the
 // process CPU passes cpu_end (> 0), read after a round once SOP_TICK_WORK work has passed since the last read.
 static double sop_local(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, SopFeas *F,
-                        int *queue, unsigned char *active, int *buf, long *work, double cpu_end) {
+                        RedQueue *queue, int *buf, long *work, double cpu_end) {
     double total = 0.0;
     long wread = *work;
     for (;;) {
-        double d = seg_descend(n, C, K, out, in, F, t, pos, queue, active, buf, work);
+        double d = seg_descend(n, C, K, out, in, F, t, pos, queue, buf, work);
         d += sop_oropt(n, C, t, pos, F, buf, work);
         total += d;
         if (d > -1e-9) return total;
@@ -122,13 +122,13 @@ static double sop_local(int n, const double *C, int K, const int *out, const int
 
 // sop_local, then the chain, until neither shortens the path, or until the process CPU passes cpu_end (> 0).
 static double sop_deep(int n, const double *C, int K, const int *out, const int *in, int *t, int *pos, SopFeas *F,
-                       int *queue, unsigned char *active, int *buf, long *work, double cpu_end) {
-    double total = sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work, cpu_end);
+                       RedQueue *queue, int *buf, long *work, double cpu_end) {
+    double total = sop_local(n, C, K, out, in, t, pos, F, queue, buf, work, cpu_end);
     for (;;) {
         if (cpu_end > 0 && cpu_now() >= cpu_end) return total;
         const double d = sop_chain(n, C, K, out, in, F, t, pos, buf, work);
         if (d > -1e-9) return total;
-        total += d + sop_local(n, C, K, out, in, t, pos, F, queue, active, buf, work, cpu_end);
+        total += d + sop_local(n, C, K, out, in, t, pos, F, queue, buf, work, cpu_end);
     }
 }
 
@@ -189,12 +189,12 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
                    const int *ss, const int *sv, int *t_io, double L, int kicks, double temp, uint64_t seed, long *work,
                    long *worse, double cpu_end) {
     SopFeas F = {ps, pv, ss, sv};
-    int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *queue = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
+    int *t = malloc(sizeof(int) * n), *pos = malloc(sizeof(int) * n), *buf = malloc(sizeof(int) * n);
     int *pos0 = malloc(sizeof(int) * n), *bt = malloc(sizeof(int) * n);
-    unsigned char *active = malloc(n);
+    RedQueue queue = red_queue(n, RED_FIFO);
     uint64_t rng = seed | 1;
     for (int i = 0; i < n; i++) pos[t_io[i]] = i;
-    if (kicks == 0) L += sop_deep(n, C, K, out, in, t_io, pos, &F, queue, active, buf, work, cpu_end);
+    if (kicks == 0) L += sop_deep(n, C, K, out, in, t_io, pos, &F, &queue, buf, work, cpu_end);
     for (int i = 0; i < n; i++) pos0[t_io[i]] = i;
     double Lb = L;
     memcpy(bt, t_io, sizeof(int) * n);
@@ -218,14 +218,14 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
         if (!ok) continue;
         double Lt = 0.0;
         for (int i = 0; i + 1 < n; i++) Lt += C[(long)t[i] * n + t[i + 1]];
-        Lt += sop_local(n, C, K, out, in, t, pos, &F, queue, active, buf, work, cpu_end);
+        Lt += sop_local(n, C, K, out, in, t, pos, &F, &queue, buf, work, cpu_end);
         const int up = Lt > L + 1e-9;
         worse[0] += up;
         if (!up || (double)(rng_next(&rng) >> 11) * 0x1.0p-53 < exp((L - Lt) / temp)) {
             worse[1] += up;
             L = Lt; memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
             if (L < Lb - 1e-9) {   // a new best of the walk: deepened by the chain
-                L += sop_deep(n, C, K, out, in, t, pos, &F, queue, active, buf, work, cpu_end);
+                L += sop_deep(n, C, K, out, in, t, pos, &F, &queue, buf, work, cpu_end);
                 memcpy(t_io, t, sizeof(int) * n); memcpy(pos0, pos, sizeof(int) * n);
                 Lb = L; memcpy(bt, t, sizeof(int) * n);
             }
@@ -233,7 +233,7 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
     }
     memcpy(t_io, bt, sizeof(int) * n);   // the best path of the walk
     L = Lb;
-    free(t); free(pos); free(queue); free(buf); free(pos0); free(active); free(bt);
+    free(t); free(pos); red_free(&queue); free(buf); free(pos0); free(bt);
     return L;
 }
 

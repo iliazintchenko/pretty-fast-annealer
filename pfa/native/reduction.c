@@ -18,21 +18,36 @@ static RedQueue red_queue(int n, int mode) {
     return (RedQueue){{malloc(n * sizeof(int)), 0, n}, 0, mode, mode == RED_STACK ? NULL : calloc(n, 1)};
 }
 
+// Start a FIFO with every item, in the given permutation or in index order.
+static void red_seed(RedQueue *q, const int *order) {
+    int n = q->items.cap;
+    q->head = 0; q->items.len = n; memset(q->queued, 1, n);
+    if (order) memcpy(q->items.a, order, n * sizeof(int));
+    else order_init(q->items.a, n, NULL);
+}
+
+static inline int red_slot(const RedQueue *q, int offset) {
+    if (q->mode != RED_FIFO) return q->items.len - 1 - offset;
+    size_t i = (size_t)q->head + offset, n = q->items.cap;
+    return i < n ? i : i - n;
+}
+static inline int red_peek(const RedQueue *q, int offset) { return q->items.a[red_slot(q, offset)]; }
+
 static inline void red_push(RedQueue *q, int v) {
     if (q->queued && q->queued[v]) return;
     if (q->queued) q->queued[v] = 1;
     RedList *l = &q->items;
-    if (q->mode == RED_FIFO && q->head) l->a[((size_t)q->head + l->len++) % l->cap] = v;
+    if (q->mode == RED_FIFO && q->head) l->a[red_slot(q, l->len++)] = v;
     else red_append(l, v);
 }
 
 static inline int red_pop(RedQueue *q) {
-    int i = --q->items.len;
+    int v = red_peek(q, 0);
+    q->items.len--;
     if (q->mode == RED_FIFO) {
-        i = q->head++;
+        q->head++;
         if (!q->items.len || q->head == q->items.cap) q->head = 0;
     }
-    int v = q->items.a[i];
     if (q->queued) q->queued[v] = 0;
     return v;
 }
@@ -42,6 +57,7 @@ static inline void red_drain(void *state, RedQueue *q, RedRule rule, int (*ready
     while (q->items.len && (!ready || ready(state))) rule(state, red_pop(q));
 }
 
+static void red_reset(RedQueue *q) { while (q->items.len) red_pop(q); }
 static void red_free(RedQueue *q) { free(q->items.a); free(q->queued); }
 
 static void red_fixpoint(void *state, RedQueue *q, RedRule rule, RedPass pass, int limit) {

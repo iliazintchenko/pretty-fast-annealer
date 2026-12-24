@@ -148,10 +148,10 @@ static void ocm_descend(Ocm *O, int *seq, long *c, long until) {
     int n = O->P.n, *where = O->where;
     RedQueue *q = &O->queue;
     while (q->items.len && O->P.work < until) {
-        int x = q->items.a[q->head], at = where[x], to;
+        int x = red_peek(q, 0), at = where[x], to;
         long dl = ocm_move(&O->P, seq, at, &to);
         if (O->P.capped) break;
-        q->head = (q->head + 1) % n; q->items.len--; q->queued[x] = 0;
+        red_pop(q);
         if (to == at) continue;
         int lo = at < to ? at : to, hi = at < to ? to : at;
         perm_block(seq, lo, hi, at < to ? 1 : 2);
@@ -204,7 +204,7 @@ void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w,
     long s = ocm_cost(P, P->cur, n);
     for (int j = 0; j < n; j++) { O->where[P->cur[j]] = j; P->ord[j] = P->cur[j]; }
     rng_shuffle(&P->rng, P->ord, n);
-    for (int j = 0; j < n; j++) red_push(&O->queue, P->ord[j]);
+    red_seed(&O->queue, P->ord);
     P->cc = P->bc = s;   // the descent over every item runs in the first slices
     memcpy(P->best, P->cur, sizeof(int) * n);
     return O;
@@ -213,7 +213,7 @@ void *pfa_ocm_new(int n, int nfix, const int *st, const int *adj, const long *w,
 void pfa_ocm_free(void *h) {
     Ocm *O = h;
     perm_release(&O->P);
-    free(O->fen); free(O->where); free(O->queue.items.a); free(O->queue.queued);
+    free(O->fen); free(O->where); red_free(&O->queue);
     free(h);
 }
 
@@ -295,7 +295,7 @@ static long ocm_slice(Ocm *O, long left) {
         P->work += n / 8 + 1;
         ruin_rebuild(b, O, ocm_wake, NULL);
         ocm_descend(O, t, &s, LONG_MAX);
-        if (P->capped) { memset(O->queue.queued, 0, n); O->queue.items.len = 0; }
+        if (P->capped) red_reset(&O->queue);
         P->kicks++;
         perm_accept(P, s);
     }

@@ -73,8 +73,8 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     if (lone) all = 0;
     lab_acc *va = aligned_alloc(64, (sizeof(lab_acc) * q + 63) & ~(size_t)63);
     int *list = malloc(sizeof(int) * (all ? q : n + 1));
-    int *empty = malloc(sizeof(int) * q), *order = malloc(sizeof(int) * n);
-    char *queued = calloc(n, 1);
+    RedQueue todo = red_queue(n, RED_FIFO);
+    int *empty = malloc(sizeof(int) * q), *order = todo.items.a;
     double *uu = malloc(sizeof(double) * n);
     int top = 0;
     for (int v = q - 1; v >= 0; v--) { va[v].seen = -1; va[v].acc = 0.0; if (cnt[v] == 0) empty[top++] = v; }
@@ -82,15 +82,14 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
     double *S = Sig;
     long ss = f;
     if (f == 1) { for (int v = 0; v < q; v++) va[v].sig = Sig[v]; S = &va[0].sig; ss = sizeof(lab_acc) / sizeof(double); }
-    for (int r = 0; r < n; r++) { uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f); order[r] = r; }
+    for (int r = 0; r < n; r++) uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f);
     double E = *E_io, best_E = *best_io;
     long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap, stop = sweeps > 0 && cap < total ? cap : total;
     const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
-    // the queue (sweeps == 0) is a ring over order: head, tail, length
-    long head = 0, tail = 0, qlen = 0, work = 0;
+    long work = 0;
     int run = 0;   // the run holding sweep position i (runs)
+    if (sweeps) order_init(order, n, NULL); else red_seed(&todo, NULL);
     if (!ties) lab_shuffle(order, n, runs, &rng);
-    if (sweeps == 0) { qlen = n; tail = 0; for (int r = 0; r < n; r++) queued[r] = 1; }
     for (long t = 0; t < stop; t++) {
         int r;
         long i = 0;
@@ -111,13 +110,13 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
                 beta = b0 + (b1 - b0) * (double)at / (double)(end > 1 ? end : 1);
             }
         } else {
-            if (qlen == 0) break;
-            r = order[head]; head = head + 1 == n ? 0 : head + 1; qlen--; queued[r] = 0;
+            if (!todo.items.len) break;
+            r = red_pop(&todo);
         }
         // the variables 16, 8, 4 and 2 steps ahead (the rest of this sweep, or of the queue as it stands): their rows,
         // their neighbours' values, then those values' sums, each fetched a stage before it is read
 #define LAB_UP(k) (sweeps > 0 ? (i + (k) < n ? order[i + (k)] : -1) \
-                   : ((k) <= qlen ? order[head + (k) - 1 < n ? head + (k) - 1 : head + (k) - 1 - n] : -1))
+                   : ((k) <= todo.items.len ? red_peek(&todo, (k) - 1) : -1))
         {
             int u = LAB_UP(16);
             if (u >= 0) { __builtin_prefetch(ptr + u); __builtin_prefetch(x + u); __builtin_prefetch(uu + u); __builtin_prefetch(U + (long)u * f); }
@@ -206,15 +205,12 @@ long pfa_labels(int n, const int *ptr, const int *idx, const double *w, int f, c
         for (int i = 0; i < f; i++) { Sa[i] -= Ur[i]; Sb[i] += Ur[i]; }
         E += pick.cost;
         if (sweeps == 0)
-            for (int e = ptr[r]; e < ptr[r + 1]; e++) {
-                const int s = idx[e];
-                if (!queued[s] && x[s] != b) { queued[s] = 1; order[tail] = s; tail = tail + 1 == n ? 0 : tail + 1; qlen++; }
-            }
+            for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[idx[e]] != b) red_push(&todo, idx[e]);
     }
     if (sweeps > 0 && E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
     if (f == 1) for (int v = 0; v < q; v++) Sig[v] = va[v].sig;
     *E_io = E; *best_io = best_E;
-    free(va); free(list); free(empty); free(order); free(queued); free(uu);
+    free(va); free(list); free(empty); red_free(&todo); free(uu);
     return steps;
 }
 
