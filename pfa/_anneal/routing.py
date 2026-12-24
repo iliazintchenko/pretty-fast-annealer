@@ -104,9 +104,9 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
     many seconds of process CPU, read at slice ends and before each restart and each iteration of the local search.
     """
     _check_budget(num_steps, seed, cpu_limit)
+    original_points, original_windows = points, windows
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
-    original_windows = windows
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
         raise ValueError("points must be n x 2 coordinates with a demand each, the depot first "
                          "(n >= 4 including the depot)")
@@ -133,16 +133,23 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
     first.plan, first.answer = _lanes(first, make, plain), lambda x, rng: x   # the loop's state: the lanes' best routes
     routes = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is not None and original_windows is not None:
-        routes = _split_late_routes(routes, original_windows, first._dist)
+        routes = _split_late_routes(routes, original_windows, original_points, rounding=rounding)
     if routes is None:
         raise RuntimeError("no routes within the capacity (and the windows, if given) were found in num_steps restarts")
     return routes
 
 
-def _split_late_routes(routes, windows, dist, pairs=None):
+def _split_late_routes(routes, windows, points, pairs=None, rounding=None):
     """Replay the original times exactly. A large clock offset can hide lateness in the segment sums.
     A free fleet allows splits, but a pickup and its delivery must stay on the same route."""
-    from .certificates import exact
+    import math
+
+    def leg(a, b):
+        d = _top_leg(points[a], points[b])
+        if rounding == "nint":
+            return (2 * d + 1) // 2
+        return math.ceil(d) if rounding == "ceil" else math.floor(d) if rounding == "floor" else d
+
     times = [list(map(_exact_time, row)) for row in np.asarray(windows, dtype=object)]
     pickups = None if pairs is None else set(pairs[:, 0])
     ready, due, service = times[0]
@@ -154,14 +161,14 @@ def _split_late_routes(routes, windows, dist, pairs=None):
             for j in range(start, len(route)):
                 c = route[j]
                 early, late, duration = times[c]
-                t = max(early, t + exact(dist(prev - 1, c - 1)))
+                t = max(early, t + leg(prev, c))
                 if t > late:
                     break
                 t += duration
                 if pickups is not None:
                     pending += 1 if c in pickups else -1
                 # Keep the longest feasible prefix. With rounded distances a later return can be shorter.
-                if not pending and t + exact(dist(c - 1, -1)) <= due:
+                if not pending and t + leg(c, 0) <= due:
                     end = j + 1
                 prev = c
             if end == start:
@@ -2542,6 +2549,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = _entry_t0()   # run()'s clock's origin too
+    original_points, original_windows = points, windows
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     pairs = np.asarray(pairs, dtype=np.int64)
@@ -2552,7 +2560,6 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
         raise ValueError("pairs must be P x 2 (pickup, delivery), every customer 1 .. n - 1 in exactly one")
     if (demands[pairs[:, 0]] != -demands[pairs[:, 1]]).any() or (demands[pairs[:, 0]] < 0).any() or (demands[pairs[:, 0]] > capacity).any():
         raise ValueError("a pickup's demand must be between zero and the capacity, its delivery's the negative of it")
-    original_windows = windows
     if windows is None:
         # At most n legs, each bounded by the bounding box diagonal. Leave slack for roundoff.
         span = np.hypot(*np.ptp(points, axis=0))
@@ -2629,7 +2636,7 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     problem.plan, problem.answer = plan, answer
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is not None and original_windows is not None:
-        routes = _split_late_routes(routes, original_windows, problem._dist, pairs)
+        routes = _split_late_routes(routes, original_windows, original_points, pairs)
     if routes is None:
         raise RuntimeError("no routes within the capacity and the windows were found in num_steps restarts")
     return routes
