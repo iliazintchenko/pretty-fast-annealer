@@ -1,6 +1,7 @@
 """Categorical walks, elimination and coarsening."""
 import ctypes
 import functools
+import math
 import time
 
 import numpy as np
@@ -176,7 +177,9 @@ def _reduced(form, fields, alive):
             cols = to_row[ends[r] : ends[r + 1]]
         else:
             table, cols = form.couplings[lo:hi], to_row
-        G = fields[lo:hi] + table[:, is_k[cols]].sum(axis=1)
+        fixed = table[:, is_k[cols]]
+        base = () if k[r] < 0 else (-fields[k[r]], *-fixed[k[r] - lo])
+        out_fields[new[lo + a]] = [math.fsum((fields[lo + i], *fixed[i], *base)) for i in a]
         c = np.flatnonzero(keep[cols])
         h = np.flatnonzero(k_of[cols[c]] >= 0)                       # the columns whose variable has a k_s,
         at_k = c[h] - (cols[c[h]] - k_of[cols[c[h]]])                # and the column of k_s
@@ -186,10 +189,8 @@ def _reduced(form, fields, alive):
             rest = np.flatnonzero(k_of[cols[c]] < 0)
             T[:, h] = T[:, h] - (table[np.ix_(a, at_k)] + own[c[h]]) + own[at_k]
             T[:, rest] -= own[c[rest]]
-            out_fields[new[lo + a]] = G[a] - G[k[r] - lo]
         else:
             T[:, h] -= table[np.ix_(a, at_k)]
-            out_fields[new[lo + a]] = G[a]
         if form.sparse:
             i, j = np.nonzero(T)
             out[0].append(new[lo + a][i])
