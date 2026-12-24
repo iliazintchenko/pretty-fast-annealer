@@ -604,7 +604,8 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, *, num_steps: int | None = No
     lane = _kick_lanes(energy, first, kick, walked)
     plan = dict(first=(energy, first, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
     order = _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)
-    return verified if verified is not None and not _tsptw_kept(matrix, windows, order) else order
+    # The callback sees every shorter candidate, including those the rounded clock accepts.
+    return verified if verified is not None else order
 
 
 TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next
