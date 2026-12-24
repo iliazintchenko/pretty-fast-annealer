@@ -74,8 +74,28 @@ static inline int pj_late(const PjP *p) { return p->end > 0 && cpu_now() >= p->e
 
 static inline int pj_below(PjP *p, int m) { return rng_mod(p->rs, m); }
 
-// The serial SGS over `list` on the graph whose "before" sets are (bs, bl); start[] and finish[] out; the makespan.
-static int pj_alt(PjP *p, int a, int es, int d);
+// A conflict rules out every start through that slot. Stop before scanning past
+// the horizon so the lag decoder can price the overrun or retry the schedule.
+static int pj_earliest(PjP *p, int a, int t, int last) {
+    int d = p->dur[a];
+    for (int tau = t; t <= last && tau < t + d; tau++)
+        for (int k = 0; k < p->K; k++) {
+            p->work++;
+            int r = p->req[a * p->K + k];
+            if (r && p->use[k * (p->H + 1) + tau] + r > p->cap[k]) { t = tau + 1; break; }
+        }
+    return t;
+}
+
+static void pj_reserve(PjP *p, int a, int t) {
+    int d = p->dur[a];
+    for (int k = 0; k < p->K; k++) {
+        int r = p->req[a * p->K + k];
+        if (!r) continue;
+        for (int tau = t; tau < t + d; tau++) p->use[k * (p->H + 1) + tau] += r;
+        p->work += d;
+    }
+}
 
 // the lag from a to b as the decode reads it (backward: through finish times)
 static inline int pj_lag(const PjP *p, int a, int b, int back) {
@@ -101,19 +121,7 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
                 if (l != PJ_NOLAG && start[b] - l < ls) ls = start[b] - l;
             }
             p->work += 1 + 2 * i;
-            int t = es;
-            for (;;) {
-                if (t + d > H) break;
-                int bad = -1;
-                for (int tau = t; tau < t + d && bad < 0; tau++)
-                    for (int k = 0; k < K; k++) {
-                        p->work++;
-                        int r = p->req[a * K + k];
-                        if (r && p->use[k * (H + 1) + tau] + r > p->cap[k]) { bad = tau; break; }
-                    }
-                if (bad < 0) break;
-                t = bad + 1;
-            }
+            int t = pj_earliest(p, a, es, H - d);
             if (t > ls && r < tries) {   // the binding scheduled ones later by what a lacks, then a fresh decode
                 for (int j = 0; j < i; j++) {
                     int b = list[j], l = pj_lag(p, a, b, back);
@@ -129,10 +137,7 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
             }
             if (t > ls) viol += t - ls;
             if (t + d > H) { viol += t + d - H; t = H - d; }
-            for (int k = 0; k < K; k++) {
-                int q = p->req[a * K + k];
-                if (q) { for (int tau = t; tau < t + d; tau++) p->use[k * (H + 1) + tau] += q; p->work += d; }
-            }
+            pj_reserve(p, a, t);
             start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
         }
         // The profile starts empty. Even a pass cut for a retry only wrote time slots below mk.
@@ -143,6 +148,9 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
     return viol ? 2 * H + (int)(viol < PJ_CUT ? viol : PJ_CUT) : mk;
 }
 
+static int pj_alt(PjP *p, int a, int es, int d);
+
+// Decode list against predecessor sets (bs, bl) and return the makespan.
 static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish) {
     int n = p->n, K = p->K, H = p->H, mk = 0;
     if (p->lag) return pj_lag_ssgs(p, list, bs != p->ps, start, finish);
@@ -155,17 +163,8 @@ static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *s
         if (p->as && p->as[a + 1] > p->as[a]) {
             t = pj_alt(p, a, es, d);
         } else if (d > 0) {
-            for (;;) {
-                int bad = -1;
-                for (int tau = t; tau < t + d && bad < 0; tau++)
-                    for (int k = 0; k < K; k++) {
-                        p->work++;
-                        if (p->req[a * K + k] && p->use[k * (H + 1) + tau] + p->req[a * K + k] > p->cap[k]) { bad = tau; break; }
-                    }
-                if (bad < 0) break;
-                t = bad + 1;
-            }
-            for (int k = 0; k < K; k++) if (p->req[a * K + k]) { for (int tau = t; tau < t + d; tau++) p->use[k * (H + 1) + tau] += p->req[a * K + k]; p->work += d; }
+            t = pj_earliest(p, a, es, INT_MAX);
+            pj_reserve(p, a, t);
         }
         start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
     }
@@ -216,16 +215,7 @@ static int pj_rssgs(PjP *p, const int *list, const int *bs, const int *bl, int *
         p->work += 1 + (bs[a + 1] - bs[a]);
         int t = es;
         if (d > 0) {
-            for (;;) {
-                int bad = -1;
-                for (int tau = t; tau < t + d && bad < 0; tau++)
-                    for (int k = 0; k < K; k++) {
-                        p->work++;
-                        if (p->req[a * K + k] && p->use[k * (H + 1) + tau] + p->req[a * K + k] > p->cap[k]) { bad = tau; break; }
-                    }
-                if (bad < 0) break;
-                t = bad + 1;
-            }
+            t = pj_earliest(p, a, es, INT_MAX);
             if (t > es) {   // cw[tau - es]: the overload one unit of the run at tau adds; the window sums slid over [es, t)
                 int ts = t, span = ts - es + d - 1; double w = 0, bs_ = ts, bw = 0;
                 for (int q = 0; q < span; q++) {
@@ -246,7 +236,7 @@ static int pj_rssgs(PjP *p, const int *list, const int *bs, const int *bl, int *
                 if (t == ts) bw = 0;
                 ov += bw;
             }
-            for (int k = 0; k < K; k++) if (p->req[a * K + k]) { for (int tau = t; tau < t + d; tau++) p->use[k * (H + 1) + tau] += p->req[a * K + k]; p->work += d; }
+            pj_reserve(p, a, t);
         }
         start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
     }
