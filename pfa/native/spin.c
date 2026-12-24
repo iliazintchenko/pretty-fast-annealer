@@ -132,26 +132,20 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
                                     uint64_t seed,
                                     double lambda, int tenure, double *pen, long *last, int *recent, long *rat, int *rcnt,
                                     double asp) {
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t x = seed | 1;   // xorshift64* generator for the offsets
     uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // and for the drawn tenures
     const int c = tenure < 0 ? -tenure : 0, R = c + 11;
-    int at_best = 0;         // the current state is the best one of this half and sbest does not hold it yet
+    Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, NULL);
     double low = E < asp ? E : asp;   // aspiration (drawn tenure only): the lowest energy a tabu flip must go below
     long t = 0;
     for (; t < nflips; t++) {
         if (cpu_deadline && !(t & 31) && cpu_expired()) break;
-        if (t == 3 * nflips / 4) marks[1] = best;   // the half's lowest at three quarters
-        if (t == nflips / 2) {   // the second half starts: its lowest state so far is the current one
-            marks[0] = E;   // the energy at the half
-            if (at_best) __builtin_memcpy(sbest, s, sizeof(float) * n);
-            *best_io = best; best = E; sbest = slate; at_best = 1;
-        }
+        half_mark(&lows, t, E);
         int i = bi; double si = (double)s[i];
         double phii = phi[i] + si * pen[i];   // true local field of i
         double dE = -4.0 * si * phii;
-        if (at_best && dE >= 0.0) { __builtin_memcpy(sbest, s, sizeof(float) * n); at_best = 0; }   // leaving it
-        E += dE;
+        E = half_move(&lows, E, dE);
         phi[i] = phii; pen[i] = 0.0; s[i] = -s[i];
         beta += dbeta;
         if (tenure > 0) {
@@ -173,7 +167,6 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
             pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
             recent[to * 10 + rcnt[to]] = i; rat[to * 10 + rcnt[to]++] = t; last[i] = t;
         }
-        if (E < best) { best = E; at_best = 1; }
         x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
         int offset = (int)(((x * 2685821657736338717ULL) >> 32) * (uint64_t)n >> 32);   // uniform in [0, n)
         bi = flip_pass(J + (long)i * n, phi, s, noise + offset, n, si, (float)(0.25 / beta));
@@ -189,10 +182,8 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
                 }
         }
     }
-    if (at_best) __builtin_memcpy(sbest, s, sizeof(float) * n);
-    if (t <= nflips / 2) { *best_io = best; __builtin_memcpy(slate, sbest, sizeof(float) * n); }
     for (int j = 0; j < n; j++) phi[j] += (double)s[j] * pen[j];   // leave the true local fields
-    *E_io = E; *late_io = best;
+    *E_io = E; *late_io = half_finish(&lows, t, HALF_REPEAT);
 }
 
 // J: the n x n couplings, row-major; phi: n local fields / 2 (updated in place); s: n spins as float32 +-1

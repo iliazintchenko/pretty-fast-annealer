@@ -7,7 +7,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .core import W, _Slicer, _solve
+from .core import W, _Halves, _Slicer, _solve
 from .levels import LEVEL_SHARE, _descend, _kept, _ladder, _random_scale, _refine
 from .run import _array, _ends, _entries, _memory, _spin_form, _use_sparse, _walk_over
 from .spins import _run_spins, _sparse_region
@@ -414,17 +414,15 @@ class _Cats:
         def step(b0, b1):
             if _walk_over():   # past the walks' end (_walks_until): no slice, the state as it stands
                 return energy_c.value, cur.copy()
-            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
-            c_first, c_late = cur.copy(), np.empty(V, dtype=np.int32)
-            args = (ctypes.byref(energy_c), ctypes.byref(first_c), c_first, ctypes.byref(late_c), c_late, marks,
-                    int(rng.integers(1, 2**63)), self.lam, self.tenure)
+            lows = _Halves(energy_c, cur)
+            args = (*lows.args, int(rng.integers(1, 2**63)), self.lam, self.tenure)
             if self.form.sparse:
                 _lib.pfa_anneal_sparse_categorical(*self.stored, F, m, V, cur, w, b0, b1, *args)
             else:
                 noise_vec = -np.log(-np.log(rng.random(m)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
                 _lib.pfa_anneal_categorical(self.form.couplings, F, m, V, self.grp, cur, noise, w, b0, b1, *args)
-            return (first_c.value, c_first) if first_c.value <= late_c.value else (late_c.value, c_late)
+            return lows.best()
 
         return _Slicer(step, lambda: energy_c.value, w)
 
@@ -477,25 +475,20 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
         F = fields + couplings[:, on].sum(axis=1)
         energy = fields[on].sum() + 0.5 * couplings[np.ix_(on, on)].sum()
     offset = energy0 - energy                                   # the energy of the fixed variables
-    cur_first, cur_late = cur.copy(), np.empty(V, dtype=np.int32)
-    energy_c = ctypes.c_double(energy)
-    first_c, late_c = ctypes.c_double(energy), ctypes.c_double()
-    lowest = ctypes.byref(first_c), cur_first, ctypes.byref(late_c), cur_late
-    marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
+    lows = _Halves(ctypes.c_double(energy), cur)
     if sparse:
         _lib.pfa_anneal_sparse_categorical(
-            *form.stored, F, m, V, cur, num_steps, 0.0, beta_max, ctypes.byref(energy_c), *lowest,
-            marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
+            *form.stored, F, m, V, cur, num_steps, 0.0, beta_max, *lows.args, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     else:
         noise_vec = -np.log(-np.log(rng.random(m)))
         noise_buffer = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
         _lib.pfa_anneal_categorical(
-            couplings, F, m, V, grp, cur, noise_buffer, num_steps, 0.0, beta_max, ctypes.byref(energy_c),
-            *lowest, marks, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
+            couplings, F, m, V, grp, cur, noise_buffer, num_steps, 0.0, beta_max, *lows.args,
+            int(rng.integers(1, 2**63)), tabu_lambda, tenure,
         )
     states = []
-    for value, found in ((first_c.value, cur_first), (late_c.value, cur_late)):
+    for value, found in lows.both():
         whole = cur0.copy()
         whole[S] = np.where(found >= 0, found - starts[:-1] + whole_starts[S], -1)
         states.append((value + offset, whole))

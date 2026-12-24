@@ -1,9 +1,27 @@
 """Annealing schedules, restarts and folds shared by the three walk kernels."""
 
+import ctypes
+
 import numpy as np
 
 from .drive import _Move, _fits
 from .loop import _drive
+
+
+class _Halves:
+    """Buffers for a native slice. The starting state seeds the first minimum and wins ties."""
+
+    def __init__(self, energy, state):
+        self.first, self.late = ctypes.c_double(energy.value), ctypes.c_double()
+        self.x, self.y, self.marks = state.copy(), np.empty_like(state), np.zeros(4)
+        self.args = (ctypes.byref(energy), ctypes.byref(self.first), self.x, ctypes.byref(self.late), self.y, self.marks)
+
+    def both(self):
+        return (self.first.value, self.x), (self.late.value, self.y)
+
+    def best(self):
+        first, late = self.both()
+        return first if first[0] <= late[0] else late
 
 
 class _Slicer:

@@ -11,7 +11,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count, _cap_fits
-from .core import PARTIAL, SCAN_THIN, W, _Slicer, _folded, _solve
+from .core import PARTIAL, SCAN_THIN, W, _Halves, _Slicer, _folded, _solve
 from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
 from .loop import CLOCK_PIECES, _drive, _report
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices
@@ -122,17 +122,14 @@ class _Spins:
             return sliced(b0, b1, flips)
 
         def sliced(b0, b1, flips):
-            # the kernels' contract: the first half's lowest starts as the state and energy the slice starts from
-            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.zeros(4)
-            s_first, s_late = s.copy(), np.empty(n, dtype=np.float32)
-            args = (ctypes.byref(energy_c), ctypes.byref(first_c), s_first, ctypes.byref(late_c), s_late, marks,
-                    int(rng.integers(1, 2**63)), self.lam, self.tenure)
+            lows = _Halves(energy_c, s)
+            args = (*lows.args, int(rng.integers(1, 2**63)), self.lam, self.tenure)
             if self.sparse:
                 if counted:   # no flip, computation or rejection past what is left of the run (common.c's cap)
                     left = _lib.pfa_cap_get()
                     _lib.pfa_sparse_room(max(0.0, left - 1.0) if left >= 0 else -1.0, rebuild, reject)
                 _lib.pfa_anneal_sparse_spin(*self.stored, phi, s, n, flips, b0, b1, *args)
-                charged[0] += marks[2] * rebuild + marks[3] * reject
+                charged[0] += lows.marks[2] * rebuild + lows.marks[3] * reject
                 if counted and _lib.pfa_sparse_out():   # the flips not made are not charged; a refusal
                     charged[0] -= flips - _lib.pfa_sparse_done()
                     _lib.pfa_cap_refuse()
@@ -145,7 +142,7 @@ class _Spins:
                 else:
                     _lib.pfa_anneal_spin_asp(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args,
                                              min(aspire(), 1e300))
-            return (first_c.value, s_first) if first_c.value <= late_c.value else (late_c.value, s_late)
+            return lows.best()
 
         return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))
 

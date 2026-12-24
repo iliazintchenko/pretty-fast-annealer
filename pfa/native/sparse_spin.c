@@ -15,44 +15,31 @@ void pfa_sparse_room(double room, double cb, double cr) { sparse_room = room; sp
 long pfa_sparse_done(void) { return sparse_done; }
 int pfa_sparse_out(void) { return sparse_out; }
 
-// pen, last, recent: as in the spin kernel. moved: spins flipped since sbest last held the state.
+// pen, last, recent: as in the spin kernel.
 PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
                         double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
                         int tenure,
                         double *pen, long *last, int *recent, long *rat, int *rcnt, int *moved, Sums *sums) {
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t rng = seed | 1;
     uint64_t y = (seed ^ 0x9E3779B97F4A7C15ULL) | 1;   // the drawn tenures' generator, as spin.c's
     const int c = tenure < 0 ? -tenure : 0, R = c + 11;
-    int at_best = 0;     // the current state is the best one of this half and sbest does not hold it yet
-    long nmoved = 0;     // more than n: too many to list, copy the state
-#define KEEP_BEST { \
-        if (nmoved > n) __builtin_memcpy(sbest, s, sizeof(float) * n); \
-        else for (long q = 0; q < nmoved; q++) sbest[moved[q]] = s[moved[q]]; \
-        nmoved = 0; at_best = 0; }
+    Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, moved);
 #define NEW_X(J) { sums->x[J] = 4.0 * (double)s[J] * phi[J]; sums_refresh(sums, J, (J) + 1); }
     for (int j = 0; j < n; j++) sums->x[j] = 4.0 * (double)s[j] * phi[j];
     long t = 0;
     for (; t < nflips; t++) {
-        if (t == 3 * nflips / 4) marks[1] = best;   // the half's lowest at three quarters
-        if (t == nflips / 2) {   // the second half starts: its lowest state so far is the current one
-            marks[0] = E;   // the energy at the half
-            if (at_best) KEEP_BEST
-            *best_io = best; best = E; sbest = slate;
-            __builtin_memcpy(sbest, s, sizeof(float) * n); nmoved = 0;
-        }
+        half_mark(&lows, t, E);
         beta += dbeta;
         const int i = sums_draw(sums, beta, &rng);
         if (i < 0) break;   // the call's end (a room): no flip past it
         const double si = (double)s[i];
         const double phii = phi[i] + si * pen[i];   // true local field of i
         const double dE = -4.0 * si * phii;
-        if (at_best && dE >= 0.0) KEEP_BEST   // leaving it
-        E += dE;
+        E = half_move(&lows, E, dE);
         phi[i] = phii; pen[i] = 0.0; s[i] = -s[i];
-        if (nmoved < n) moved[nmoved] = i;
-        nmoved++;
+        half_changed(&lows, i);
         if (tenure > 0) {
             if (t >= tenure) {   // the spin flipped tenure steps ago leaves the tabu list, unless it flipped again since
                 const int j = recent[t % tenure];
@@ -75,7 +62,6 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
             pen[i] = lambda * 0.25 / beta; phi[i] -= (double)s[i] * pen[i];
             recent[to * 10 + rcnt[to]] = i; rat[to * 10 + rcnt[to]++] = t; last[i] = t;
         }
-        if (E < best) { best = E; at_best = 1; }
         for (int64_t e = ptr[i]; e < ptr[i + 1]; e++) {
             const int j = idx[e];
             phi[j] -= val[e] * si;
@@ -84,12 +70,9 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
         sums_refresh_at(sums, idx + ptr[i], (int)(ptr[i + 1] - ptr[i]));
         NEW_X(i)
     }
-    if (at_best) KEEP_BEST
-#undef KEEP_BEST
 #undef NEW_X
     for (int j = 0; j < n; j++) phi[j] += (double)s[j] * pen[j];   // leave the true local fields
-    *E_io = E; *late_io = best;
-    if (t < nflips / 2) { *best_io = best; *late_io = HUGE_VAL; }   // ended in the first half: its lowest, no second
+    *E_io = E; *late_io = half_finish(&lows, t, HALF_ABSENT);
     sparse_done = t;
 }
 

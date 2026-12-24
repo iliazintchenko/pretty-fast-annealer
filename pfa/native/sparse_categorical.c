@@ -29,35 +29,22 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
                             int *late_cur, double *marks, uint64_t seed, double lambda, int tenure, double *pen,
                             long *last, int *recent, int *moved, float *S, const int *grp, const long *len,
                             Sums *sums, const int *col) {
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
     uint64_t rng = seed | 1;
-    int at_best = 0;     // the current state is the best one of this half and best_cur does not hold it yet
-    long nmoved = 0;     // more than V: too many to list, copy the state
-#define KEEP_BEST { \
-        if (nmoved > V) __builtin_memcpy(best_cur, cur, sizeof(int) * V); \
-        else for (long q = 0; q < nmoved; q++) best_cur[moved[q]] = cur[moved[q]]; \
-        nmoved = 0; at_best = 0; }
+    Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, moved);
     for (int k = 0; k < m; k++) {
         const int r = grp[k], c = cur[r];
         sums->x[k] = (first[r + 1] - first[r] == 1 ? 0.0 : c >= 0 ? F[c] : 0.0) + (double)S[k] * F[k];
     }
     for (long t = 0; t < nmoves; t++) {
-        if (t == 3 * nmoves / 4) marks[1] = best;   // the half's lowest at three quarters
-        if (t == nmoves / 2) {   // the second half starts: its lowest state so far is the current one
-            marks[0] = E;   // the energy at the half
-            if (at_best) KEEP_BEST
-            *best_io = best; best = E; best_cur = late_cur;
-            __builtin_memcpy(best_cur, cur, sizeof(int) * V); nmoved = 0;
-        }
+        half_mark(&lows, t, E);
         beta += dbeta;
         const int k = sums_draw(sums, beta, &rng);
         const int r = grp[k], c = cur[r], b = k == c ? -1 : k, spin = first[r + 1] - first[r] == 1;
         if (spin) { F[k] += (double)S[k] * pen[r]; pen[r] = 0.0; }   // true field of k
         const double dE = b < 0 ? -F[k] : F[k] - (c >= 0 ? F[c] : 0.0);
-        if (at_best && dE >= 0.0) KEEP_BEST   // leaving it
-        E += dE; cur[r] = b;
-        if (nmoved < V) moved[nmoved] = r;
-        nmoved++;
+        E = half_move(&lows, E, dE); cur[r] = b;
+        half_changed(&lows, r);
         if (c >= 0) S[c] = -1.0f;
         if (b >= 0) S[b] = spin ? 1.0f : 0.0f;
         if (tenure > 0) {
@@ -72,7 +59,6 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
             pen[r] = lambda / beta; recent[t % tenure] = r; last[r] = t;
             if (spin) F[k] -= (double)S[k] * pen[r];
         }
-        if (E < best) { best = E; at_best = 1; }
         const double *ra = NULL, *rb = NULL;
         if (col) {
             if (c >= 0) for (int64_t i = rows[c]; i < rows[c + 1]; i++) F[col[i]] -= vals[i];
@@ -91,11 +77,9 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
         }
         sparse_cat_values(sums, F, S, first, cur, pen, r);
     }
-    if (at_best) KEEP_BEST
-#undef KEEP_BEST
     for (int r = 0; r < V; r++)   // leave the true fields
         if (first[r + 1] - first[r] == 1) F[first[r]] += (double)S[first[r]] * pen[r];
-    *E_io = E; *late_io = best;
+    *E_io = E; *late_io = half_finish(&lows, nmoves, HALF_ABSENT);
 }
 
 // first: V + 1 slot offsets; vptr, adj, rows, vals: the couplings, see above; F: m fields (updated in place); cur: V

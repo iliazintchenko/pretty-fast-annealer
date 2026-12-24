@@ -71,17 +71,12 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
                                  uint64_t seed, double lambda, int tenure, double *pen, long *last, int *recent,
                                  float *o, float *S, const int *multi, const int *mfirst, int nmulti, const int *one,
                                  const int *blk, const double *zero) {
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
     uint64_t x = seed | 1;
     const double *ra = 0, *rb = zero;   // rows of the last move, applied in the next pass (none yet: add zeros)
-    int at_best = 0;                    // the current state is the best one of this half, not yet in best_cur
+    Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, NULL);
     for (long t = 0; t < nmoves; t++) {
-        if (t == 3 * nmoves / 4) marks[1] = best;   // the half's lowest at three quarters
-        if (t == nmoves / 2) {   // the second half starts: its lowest state so far is the current one
-            marks[0] = E;   // the energy at the half
-            if (at_best) __builtin_memcpy(best_cur, cur, sizeof(int) * V);
-            *best_io = best; best = E; best_cur = late_cur; at_best = 1;
-        }
+        half_mark(&lows, t, E);
         beta += dbeta;
         x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
         const float *g = noise + (int)(((x * 2685821657736338717ULL) >> 32) * (uint64_t)m >> 32);
@@ -89,8 +84,7 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
         const int r = grp[k], c = cur[r], b = k == c ? -1 : k, spin = one[r] >= 0;
         if (spin) { F[k] += (double)S[k] * pen[r]; pen[r] = 0.0; }   // true field of k
         const double dE = b < 0 ? -F[k] : F[k] - (c >= 0 ? F[c] : 0.0);
-        if (at_best && dE >= 0.0) { __builtin_memcpy(best_cur, cur, sizeof(int) * V); at_best = 0; }   // leaving it
-        E += dE; cur[r] = b;
+        E = half_move(&lows, E, dE); cur[r] = b;
         if (c >= 0) S[c] = -1.0f;
         if (b >= 0) S[b] = spin ? 1.0f : 0.0f;
         ra = c >= 0 ? Jt + (long)c * m : 0; rb = b >= 0 ? Jt + (long)b * m : 0;
@@ -105,12 +99,10 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
             pen[r] = lambda / beta; recent[t % tenure] = r; last[r] = t;
             if (spin) F[k] -= (double)S[k] * pen[r];
         }
-        if (E < best) { best = E; at_best = 1; }
     }
-    if (at_best) __builtin_memcpy(best_cur, cur, sizeof(int) * V);
     for (int r = 0; r < V; r++) if (one[r] >= 0) F[one[r]] += (double)S[one[r]] * pen[r];   // leave the true fields
     for (int k = 0; k < m; k++) F[k] = cat_update(F[k], ra, rb, k);                         // of the final state
-    *E_io = E; *late_io = best;
+    *E_io = E; *late_io = half_finish(&lows, nmoves, HALF_ABSENT);
 }
 
 // Jt: m x m couplings between slots; F: m fields (updated in place); grp: variable of each slot, 0..V-1, grouped;

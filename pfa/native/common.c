@@ -148,6 +148,68 @@ static inline int work_late(WorkClock *clock, uint64_t work) {
     return 0;
 }
 
+// Keep the minimum of each half of an anneal. Delay saving a state during a descent.
+// Sparse edits supply a list of changed positions so a save costs at most one copy per edit.
+typedef struct {
+    double low, *first, *marks;
+    long steps, count;
+    int n, width, *moved, pending;
+    const unsigned char *state;
+    unsigned char *saved, *late;
+} Halves;
+
+static inline Halves halves(long steps, int n, int width, const void *state, void *saved, void *late,
+                            double *first, double *marks, int *moved) {
+    return (Halves){.low = *first, .first = first, .marks = marks, .steps = steps, .n = n, .width = width,
+                    .moved = moved, .state = state, .saved = saved, .late = late};
+}
+
+static inline void half_save(Halves *h) {
+    if (!h->moved || h->count > h->n) memcpy(h->saved, h->state, (size_t)h->n * h->width);
+    else for (long k = 0; k < h->count; k++) {
+        size_t at = (size_t)h->moved[k] * h->width;
+        memcpy(h->saved + at, h->state + at, h->width);
+    }
+    h->pending = h->count = 0;
+}
+
+static inline void half_mark(Halves *h, long step, double energy) {
+    if (step == 3 * h->steps / 4) h->marks[1] = h->low;
+    if (step != h->steps / 2) return;
+    h->marks[0] = energy;
+    if (h->pending) half_save(h);
+    *h->first = h->low;
+    h->low = energy;
+    h->saved = h->late;
+    h->pending = 1;
+    if (h->moved) { h->count = h->n + 1L; half_save(h); }   // base for incremental copies
+}
+
+static inline double half_move(Halves *h, double energy, double delta) {
+    if (h->pending && delta >= 0) half_save(h);
+    energy += delta;
+    if (energy < h->low) { h->low = energy; h->pending = 1; }
+    return energy;
+}
+
+static inline void half_changed(Halves *h, int i) {
+    if (h->count < h->n) h->moved[h->count] = i;
+    h->count++;
+}
+
+// Repeat the first minimum only for walks that can stop before marking the midpoint.
+// A draw refused after that mark has already seeded the second half.
+typedef enum { HALF_REPEAT, HALF_ABSENT } HalfEnd;
+static inline double half_finish(Halves *h, long done, HalfEnd end) {
+    if (h->pending) half_save(h);
+    if (done < h->steps / 2 || (end == HALF_REPEAT && done == h->steps / 2)) {
+        *h->first = h->low;
+        if (end == HALF_ABSENT) return HUGE_VAL;
+        if (h->late != h->saved) memcpy(h->late, h->saved, (size_t)h->n * h->width);
+    }
+    return h->low;
+}
+
 // The run's end in a loop's slice: what is left of the budget in counted work, set by pfa_cap before the slice (-1:
 // none) and lowered by what each kernel call of the slice counts (cap_close). A kernel makes no step whose most work
 // would pass it: cap_fits() is false then, the refusal is counted (pfa_cap_refused) and the call returns at once. While

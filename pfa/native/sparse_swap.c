@@ -650,35 +650,22 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
                              double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
                              double *marks, uint64_t seed, double lambda) {
     const int n = S->n, q = S->q;
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t rng = seed | 1;
-    int at_best = 0;     // the current state is the best one of this half and best_pos does not hold it yet
-    long nmoved = 0;     // positions moved since best_pos was written; more than n: copy the state
-#define KEEP_BEST { \
-        if (nmoved > n) __builtin_memcpy(best_pos, S->pos, sizeof(int) * n); \
-        else for (long i = 0; i < nmoved; i++) best_pos[moved[i]] = S->pos[moved[i]]; \
-        nmoved = 0; at_best = 0; }
+    Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, moved);
     long step = 0;
     for (; step < nsteps; step++) {
         if ((q >= 128 || !(step & 15)) && ss_late()) break;
         beta += dbeta;
         int r, s;
         if (!ss_draw(S, beta, &rng, &r, &s)) break;
-        if (step == 3 * nsteps / 4) marks[1] = best;   // the half's lowest at three quarters
-        if (step == nsteps / 2) {   // the second half starts: its lowest state so far is the current one
-            marks[0] = E;   // the energy at the half
-            if (at_best) KEEP_BEST
-            *best_io = best; best = E; best_pos = late_pos;
-            __builtin_memcpy(best_pos, S->pos, sizeof(int) * n); nmoved = 0;
-        }
+        half_mark(&lows, step, E);
         const int a = S->x[r], b = S->x[s], t = S->at[r], u = S->at[s];
         const double dE = ss_dE(S, r, s, ss_Ars(S, r, s));
-        if (at_best && dE >= 0.0) KEEP_BEST   // leaving it
-        E += dE;
+        E = half_move(&lows, E, dE);
         S->pos[t] = s; S->pos[u] = r; S->at[r] = u; S->at[s] = t; S->x[r] = b; S->x[s] = a;
         ss_cut(S, r); ss_cut(S, s);
-        if (nmoved < n) { moved[nmoved] = t; moved[nmoved + 1] = u; }
-        nmoved += 2;
+        half_changed(&lows, t); half_changed(&lows, u);
         // F of the neighbours: F_w(k) += A_wr (B(k, b) - B(k, a)) + A_ws (B(k, a) - B(k, b))
         S->tick++; S->nlist = 0; S->nblist = 0;
         ss_touch(S, r); ss_touch(S, s);
@@ -704,12 +691,8 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
         tree_flush(&S->C);
         for (int i = 0; i < S->nblist; i++) ss_block(S, S->blist[i]);
         tree_flush(&S->K);
-        if (E < best) { best = E; at_best = 1; }
     }
-    if (at_best) KEEP_BEST
-#undef KEEP_BEST
-    if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }   // stopped in the first half: its lowest stands for both
-    *E_io = E; *late_io = best;
+    *E_io = E; *late_io = half_finish(&lows, step, HALF_REPEAT);
 }
 
 // The entry of the same pair in the other's row, for each entry of A (ptr, idx: n rows, columns ascending, symmetric

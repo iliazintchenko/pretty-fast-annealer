@@ -281,35 +281,26 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
                                   int *late_pos, double *marks, uint64_t seed, double lambda) {
     const int n = S->n;
     const uint64_t P = (uint64_t)S->rs[n];
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t x = seed | 1;
-    int at_best = 0;   // the current state is the best one of this half, not yet in best_pos
+    Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, NULL);
     long step = 0;
     uint64_t read = 0;   // pairs scored since the deadline was last read
     for (; step < nsteps; step++) {
         if (ss_cpu_end > 0 && (!(step & 63) || read >= 1ULL << 17)) { read = 0; if (cpu_now() >= ss_cpu_end) break; }
         read += P;
-        if (step == 3 * nsteps / 4) marks[1] = best;   // the half's lowest at three quarters
-        if (step == nsteps / 2) {   // the second half starts: its lowest state so far is the current one
-            marks[0] = E;   // the energy at the half
-            if (at_best) __builtin_memcpy(best_pos, S->pos, sizeof(int) * n);
-            *best_io = best; best = E; best_pos = late_pos; at_best = 1;
-        }
+        half_mark(&lows, step, E);
         beta += dbeta;
         x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
         const float *g = noise + (int64_t)(((x * 2685821657736338717ULL) >> 32) * P >> 32);
         int t, u;
         swap_pass(S, g, (float)(1.0 / beta), &t, &u);
         const double dE = S->D[S->rs[t] + (u - S->e[t])];
-        if (at_best && dE >= 0.0) { __builtin_memcpy(best_pos, S->pos, sizeof(int) * n); at_best = 0; }   // leaving it
-        E += dE;
+        E = half_move(&lows, E, dE);
         swap_step(S, t, u);
         swap_tabu(S, tb, out, t, u, step, beta, lambda);
-        if (E < best) { best = E; at_best = 1; }
     }
-    if (at_best) __builtin_memcpy(best_pos, S->pos, sizeof(int) * n);
-    if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }   // stopped in the first half: its lowest stands for both
-    *E_io = E; *late_io = best;
+    *E_io = E; *late_io = half_finish(&lows, step, HALF_REPEAT);
 }
 
 // A: n x n couplings between the variables; B: q x q table between the values; val, e: per position its value and
@@ -449,20 +440,15 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
             if (j > i) kix[i * h + j] = kix[j * h + i] = k++;
             if (j != i) { coff[i * h + j] = o; o += hi[i] - lo[i]; }
         }
-    double E = *E_io, best = *best_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t rng = seed | 1;
-    int at_best = 0;
+    Halves lows = halves(nsteps, n, sizeof(*pos), pos, best_pos, late_pos, best_io, marks, NULL);
     TabuWalk walk = {.stamp = until, .step = *clock};
     long step = 0;
     long read = 0, since = 0;      // zero temperature: the entries read in the call; work of any step since the deadline was read
     for (; step < nsteps && nb > 0; step++) {
         if (ss_cpu_end > 0 && (!(step & 63) || since >= 1L << 17)) { since = 0; if (cpu_now() >= ss_cpu_end) break; }
-        if (step == 3 * nsteps / 4) marks[1] = best;
-        if (step == nsteps / 2) {
-            marks[0] = E;
-            if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
-            *best_io = best; best = E; best_pos = late_pos; at_best = 1;
-        }
+        half_mark(&lows, step, E);
         sep_stat[2]++;
         const long tp = period > 0 ? walk.step % period : 0, osc = tp > 0 ? ruler[(tp - 1) * 15 / period] : 1;
         int t = -1, u = -1, k = 0;
@@ -628,8 +614,7 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
         const int r = pos[t], s = pos[u], a = val[t], b = val[u];
         const double dE = (F[(long)r * q + b] - F[(long)r * q + a]) + (F[(long)s * q + a] - F[(long)s * q + b])
                           + A[(long)r * n + s] * kap[k];
-        if (at_best && dE >= 0.0) { __builtin_memcpy(best_pos, pos, sizeof(int) * n); at_best = 0; }
-        E += dE;
+        E = half_move(&lows, E, dE);
         pos[t] = s; pos[u] = r; at[s] = t; at[r] = u;
         const double *Ar = A + (long)r * n, *As = A + (long)s * n, *Ba = B + (long)a * q, *Bb = B + (long)b * q;
         for (int c = 0; c < q; c++) dB[c] = Bb[c] - Ba[c];
@@ -646,12 +631,9 @@ void pfa_anneal_swap_sep(const double *A, const double *B, int n, int q, const i
                 for (int c = 0; c < q; c++) Fw[c] += aw * dB[c];
             }
         walk = tabu_commit(walk, (long)r * q + a, (long)s * q + b, tenure[a] * osc, tenure[b] * osc);
-        if (E < best) { best = E; at_best = 1; }
         if (E < *low_io) *low_io = E;
     }
-    if (at_best) __builtin_memcpy(best_pos, pos, sizeof(int) * n);
-    if (step <= nsteps / 2) { *best_io = best; __builtin_memcpy(late_pos, best_pos, sizeof(int) * n); }
-    *E_io = E; *late_io = best; *clock = walk.step;
+    *E_io = E; *late_io = half_finish(&lows, step, HALF_REPEAT); *clock = walk.step;
     free(mk); free(fr); free(ca); free(kix); free(coff); free(dB); free(at); free(vs); free(lo); free(hi); free(bi); free(bj); free(kap); free(mab); free(cb); free(L);
     free(C); free(lz); free(mx); free(sv); free(pv); free(pt); free(pu); free(pk);
 }

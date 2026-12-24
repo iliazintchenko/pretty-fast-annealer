@@ -9,7 +9,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count
-from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Slicer, _solve
+from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Halves, _Slicer, _solve
 from .loop import UNBOUNDED, _drive
 from .run import _array, _count, _entries, _memory
 
@@ -226,15 +226,13 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             k = max(1, min(SWAP_WALK * n - int(w["it"][0]), int((max(left, 1) - done) * per_step / rate[0])))
             if end is not None:   # end() read after at most 2^25 entries
                 k = max(1, min(k, int(2**25 / rate[0])))
-            first_c, late_c, marks = ctypes.c_double(w["e"].value), ctypes.c_double(), np.empty(2)
-            p_first, p_late = w["pos"].copy(), np.empty(n, dtype=np.int32)
+            lows = _Halves(w["e"], w["pos"])
             i0 = int(w["it"][0])
             # the entries that keep the charged work within the run's end: (carry + read) // per_step <= cap
             most = -1 if cap < 0 else max(0, (cap + 1) * per_step - carry[0] - 1)
             refused = _lib.pfa_cap_refused()
             _lib.pfa_swap_sep_stats(stats)
-            _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, ctypes.byref(w["e"]),
-                                     ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late, marks,
+            _lib.pfa_anneal_swap_sep(A, T, n, q, val, w["pos"], w["F"], k, np.inf, np.inf, *lows.args,
                                      int(rng.integers(1, 2**63)), 0.0, tenure, SWAP_PERIOD, span, w["until"], w["it"],
                                      ctypes.byref(w["low"]), most)
             _lib.pfa_swap_sep_stats(stats)
@@ -243,7 +241,7 @@ def _swap_cold_move(problem, rng, end=None, start=None):
             c, carry[0] = divmod(got, per_step)
             done += c
             _cap_count(c)   # the run's end lowered by it: a later call of the slice (a CPU-limited piece) starts there
-            value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
+            value, p = lows.best()
             if value < energy:
                 energy = value
                 state = np.empty(n, dtype=np.int32)
@@ -354,13 +352,11 @@ class _Swap:
         energy_c = ctypes.c_double(energy)
 
         def step(b0, b1):
-            first_c, late_c, marks = ctypes.c_double(energy_c.value), ctypes.c_double(), np.empty(2)
-            p_first, p_late = pos.copy(), np.empty(n, dtype=np.int32)
+            lows = _Halves(energy_c, pos)
             seed = int(rng.integers(1, 2**63))   # drawn before the array kernel's noise
-            _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, energy_c,
-                         (ctypes.byref(first_c), p_first, ctypes.byref(late_c), p_late), marks, seed, self.lam,
+            _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, lows, seed, self.lam,
                          _swap_noise(lay, rng), self.ws)
-            value, p = (first_c.value, p_first) if first_c.value <= late_c.value else (late_c.value, p_late)
+            value, p = lows.best()
             y = np.empty(n, dtype=np.int32)
             y[p] = val
             return value, y
@@ -476,19 +472,18 @@ def _swap_noise(lay, rng):
     return lay.noise
 
 
-def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy_c, lowest, marks, seed, lam, noise, ws):
+def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, lows, seed, lam, noise, ws):
     """One call of the exchange kernel the layout chose (_swap_layout: sparse, separable draw or array): `steps` steps
-    from beta b0 to b1 on the positions pos and fields F, energy_c the energy (updated), lowest the first half's and
-    the second half's lowest (energy, positions) as the kernels take them, noise the array kernel's (_swap_noise), ws
-    the problem's workspace (_Swap.ws)."""
+    from beta b0 to b1 on the positions pos and fields F, lows the buffers for the two minima,
+    noise the array kernel's (_swap_noise), ws the problem's workspace (_Swap.ws)."""
     n = len(pos)
-    args = (ctypes.byref(energy_c), *lowest, marks, seed, lam, lay.tenure)
+    args = (*lows.args, seed, lam, lay.tenure)
     if lay.sparse:
         _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args, ws)
     elif lay.sep:
         _lib.pfa_anneal_swap_sep(lay.A, table, n, q, lay.val, pos, F, steps, b0, b1, *args, 0, lay.span,
                                  np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
-                                 ctypes.byref(ctypes.c_double(energy_c.value)), -1)
+                                 ctypes.byref(ctypes.c_double(lows.first.value)), -1)
     else:
         _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args, ws)
 
@@ -534,16 +529,12 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
     F = np.ascontiguousarray(f + A_S @ table[x])                 # F[r, k] = f_r(k) + sum_s A_rs table(k, x_s)
     energy = float(f[rows, x].sum() + 0.5 * (F[rows, x] - f[rows, x]).sum())
     offset = energy0 - energy                                   # the energy of the fixed variables
-    pos_first, pos_late = pos.copy(), np.empty(m, dtype=np.int32)
-    energy_c = ctypes.c_double(energy)
-    first_c, late_c = ctypes.c_double(energy), ctypes.c_double()
-    lowest = ctypes.byref(first_c), pos_first, ctypes.byref(late_c), pos_late
-    marks = np.empty(2)   # the energy at the half and the second half's lowest at three quarters
+    lows = _Halves(ctypes.c_double(energy), pos)
     noise = _swap_noise(lay, rng)   # drawn before the kernel's seed
-    _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, energy_c, lowest, marks, int(rng.integers(1, 2**63)),
+    _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, lows, int(rng.integers(1, 2**63)),
                  tabu_lambda, noise, ws)
     states = []
-    for value, p in ((first_c.value, pos_first), (late_c.value, pos_late)):
+    for value, p in lows.both():
         x = x0.copy()
         x[S[p]] = val
         states.append((value + offset, x))
