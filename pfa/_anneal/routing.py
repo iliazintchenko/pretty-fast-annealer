@@ -421,8 +421,8 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     (_charge_routes) sets each station's copies (at least its visits there plus one, and EVRP_COPIES' share) and is
     the pool's first member when it fits. After each pull of restarts the infeasible members are repaired into the
     pool (_charge_repair). The best construction or repair needing more slots stays in reserve if the pool finds
-    no answer. When no answer is constructed without two stations in a row (a battery that reaches some
-    customers only over a path of stations), stations in a row: the copies of different stations at their distance
+    no answer. When station paths give a shorter construction that fits or the first construction fails,
+    consecutive stations are allowed. Copies of different stations are at their distance
     (a hop between two a trip of its own), the depot's copies one per station and one more, each at zero distance from
     every station's copy (the unused copies of a station parked after one of them), only a hop between a depot's copy
     and a station's priced a battery over; the construction charges by the least path over the stations, each
@@ -456,13 +456,23 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     back = np.concatenate([[0.0], np.sqrt(((points[1:, None, :] - hubs[None, :, :]) ** 2).sum(-1)).min(1)])
     if not reach > 0 or (2 * back > reach * (1 + 1e-9)).any():   # back: the travel to the nearest charge
         raise ValueError("every customer must lie within half the battery's travel of the depot or a station")
-    made = _charge_routes(points, demands, capacity, stations, reach, back)   # station j as -1 - j; or None
-    chain = made is None   # none without two stations in a row: stations in a row
-    if chain:
-        made = _charge_routes(points, demands, capacity, stations, reach, back, chain)
-    k = np.full(ns, int(np.ceil(EVRP_COPIES * demands.sum() / capacity / ns)) + 1)   # copies per station
-    if made is not None:
-        k = np.maximum(k, (EVRP_VISITS if chain else 1) * np.bincount([-1 - c for r in made for c in r if c < 0], minlength=ns) + 1)
+    floor = np.full(ns, int(np.ceil(EVRP_COPIES * demands.sum() / capacity / ns)) + 1)
+    xy = np.concatenate([points, stations[::-1]])   # station j as -1 - j
+
+    def length(routes):
+        return sum(np.hypot(*np.diff(xy[[0, *r, 0]], axis=0).T).sum() for r in routes)
+
+    def construct(paths):
+        routes = _charge_routes(points, demands, capacity, stations, reach, back, paths)
+        visits = np.bincount([-1 - c for r in routes or [] for c in r if c < 0], minlength=ns)
+        return routes, np.maximum(floor, (EVRP_VISITS if paths else 1) * visits + 1)
+
+    made, k = construct(False)
+    chain = made is None
+    if chain or (ns > 1 and n + floor.sum() + ns + 1 <= 3001):
+        other, copies = construct(True)
+        if chain or (other and n + copies.sum() + ns + 1 <= 3001 and length(other) < length(made)):
+            made, k, chain = other, copies, True
     nd = ns + 1 if chain else 2   # the depot's copies
     if n + k.sum() + nd > 3001:   # _Routes' distance array: at most 3000 points besides the depot
         raise ValueError("at most 3000 customers, station copies and depot copies")
