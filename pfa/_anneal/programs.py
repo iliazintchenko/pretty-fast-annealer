@@ -585,7 +585,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     Supply canonical sparse format when their absolute sum exceeds 2^53.
     Every move then reads its change of objective from a field kept per
     variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
-    coupling touched is counted work); the assignment moves are off. On packing structure the greedy by gain per unit of
+    coupling touched is counted work); the assignment moves are off. Unconstrained objectives use spins
+    when the transformed fields are exact and a scan fits. On packing structure the greedy by gain per unit of
     weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
     coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
     answer while the walk's best is above it, and with BINARY_TABU the steered descent is a tabu walk over flips and
@@ -679,6 +680,10 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
                     books.update(path="linear", work=0)
                 cost = problem.integer_cost(x) if problem.integer_objective else float(lin @ x)
                 return cost, x, cost
+    if problem.Q is not None and not problem.m:
+        result = problem.anneal(num_steps, seed, cpu_limit, books)
+        if result is not None:
+            return result
     prices = problem.cost
     agg = _aggregate(prices, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
     if agg is not None:   # the search on the program without its defined integers, its point carried back
@@ -1321,6 +1326,36 @@ class _Binary:
         stats = np.empty(3)
         _lib.pfa_mip01_stats(self.n, self.lin, p.nnz, p.data, stats)
         return 1, np.ascontiguousarray(p.indptr, np.int32), np.ascontiguousarray(p.indices, np.int32), p.data, stats
+
+    def anneal(self, num_steps, seed, cpu_limit, books):
+        """Charge each move for the mean number of incident couplings plus its field."""
+        from scipy.sparse import csr_matrix
+        from .run import K, W, run
+        _, ptr, col, data, _ = self.quad
+        n = self.n
+        unit = 1 + (len(data) + n - 1) // n
+        steps = int(num_steps) // unit
+        if not len(data) or steps < K * W * n:
+            return None
+        # Leave five significand bits for changes of basis. Fractional terms must
+        # share the same binary grid through every partial sum.
+        mass = abs(self.cost).sum() + abs(self.Q.data).sum()
+        if mass >= 2**48 or not self.integer_objective and any(
+                np.any(a % (32 * np.spacing(mass))) for a in (self.cost, self.Q.data)):
+            return None
+        A = csr_matrix((data, col, ptr), shape=(n, n))
+        b = {}
+        # x = (s+1)/2. Multiplying the objective by four keeps every coupling integral.
+        h = 2 * self.lin + A.sum(axis=1).A1
+        s = run(A, fields=h, num_steps=steps, seed=seed, cpu_limit=cpu_limit, books=b)
+        x = (s > 0).astype(np.int64)
+        self.check(x)
+        if books is not None:
+            used = b["record"]["spent"] or 0
+            books.update(path="spins", steps=used, work=unit * used)
+            _report(unit * used)
+        cost = self.integer_cost(x) if self.integer_objective else float(self.cost @ x + x @ (self.Q @ x))
+        return cost, x, None
 
     def parity(self):
         """parity rows: no Q, no continuous variable, every row "=" over integer coefficients and right-hand side, one term of
