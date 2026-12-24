@@ -140,6 +140,11 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
     if len(single):
         T = table.copy()
         T[single, single] = 0
+    # On a permutation every edge joins distinct values. Constant interactions and field rows
+    # cannot change a ranking but can round a small exchange gain away.
+    if len(counts) == n and np.all((T == T[0, 1]) | np.eye(n, dtype=bool)):
+        T = np.zeros_like(T)
+        fields = np.where((fields == fields[:, :1]).all(1, keepdims=True), 0., fields)
     problem = _Swap(A, T, fields, counts, tabu_lambda, tabu_tenure)
     # The two-value cold move only needs the dense couplings. Its scan is priced at the array rate.
     cold = False
