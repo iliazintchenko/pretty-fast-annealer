@@ -168,22 +168,8 @@ static inline void ms_kr(MS *S, uint32_t v, uint32_t c, int on, int lz) {   // v
 static inline void ms_ka(MS *S, uint32_t v, uint32_t c, int on, int lz) {   // soft clause c, which holds v, false from now (on) or no longer
     if (lz && c >= S->nh) { if (on) S->lz[v].ka += S->tuned[c]; else S->lz[v].ka -= S->tuned[c]; }
 }
-static void ms_hp_up(MS *S, uint32_t i) {
-    uint32_t v = S->hpq[i]; uint64_t k = S->lz[v].key;
-    while (i > 0) { uint32_t p = (i - 1) / 2, u = S->hpq[p]; if (S->lz[u].key <= k) break; S->hpq[i] = u; S->lz[u].hp = i; i = p; }
-    S->hpq[i] = v; S->lz[v].hp = i;
-}
-static void ms_hp_down(MS *S, uint32_t i) {
-    uint32_t v = S->hpq[i]; uint64_t k = S->lz[v].key;
-    for (;;) {
-        uint32_t l = 2 * i + 1, r = l + 1, c;
-        if (l >= S->nhp) break;
-        c = r < S->nhp && S->lz[S->hpq[r]].key < S->lz[S->hpq[l]].key ? r : l;
-        if (S->lz[S->hpq[c]].key >= k) break;
-        S->hpq[i] = S->hpq[c]; S->lz[S->hpq[i]].hp = i; i = c;
-    }
-    S->hpq[i] = v; S->lz[v].hp = i;
-}
+HEAP_INDEXED(ms_hp_, uint32_t, uint32_t, MS *, ctx->hpq, ctx->nhp,
+             ctx->lz[a].key < ctx->lz[b].key, ctx->lz[x].hp = i, HEAP_FREE)
 static void ms_hp_del(MS *S, uint32_t v) {
     uint32_t i = S->lz[v].hp, last = S->hpq[--S->nhp]; S->lz[v].hp = MS_NONE;
     if (i < S->nhp) { S->hpq[i] = last; S->lz[last].hp = i; ms_hp_up(S, i); ms_hp_down(S, S->lz[last].hp); }

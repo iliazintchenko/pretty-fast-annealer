@@ -173,25 +173,7 @@ static void mt_duals(Mt *L) {
     L->fresh = 1;
 }
 
-static void mt_hpush(int32_t *h, int *hn, int32_t v) {   // a min-heap of ints
-    int i = (*hn)++;
-    while (i > 0 && h[(i - 1) / 2] > v) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
-    h[i] = v;
-}
-
-static int32_t mt_hpop(int32_t *h, int *hn) {
-    int32_t top = h[0], v = h[--*hn];
-    int i = 0, n = *hn;
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= n) break;
-        if (c + 1 < n && h[c + 1] < h[c]) c++;
-        if (h[c] >= v) break;
-        h[i] = h[c]; i = c;
-    }
-    if (n) h[i] = v;
-    return top;
-}
+HEAP_FIXED(mt_h, int32_t, int, a < b)
 
 // Structural column pattern in scatter order, including appended rows.
 static int mt_pattern(const Mt *L, int k, int *pat) {
@@ -1122,29 +1104,12 @@ static int mh_less(const Mtree *T, const MtNode *a, const MtNode *b) {
     return a->bound < b->bound;
 }
 
-static void mh_down(Mtree *T, int i, MtNode v) {
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= T->hn) break;
-        if (c + 1 < T->hn && mh_less(T, &T->heap[c + 1], &T->heap[c])) c++;
-        if (!mh_less(T, &T->heap[c], &v)) break;
-        T->heap[i] = T->heap[c]; i = c;
-    }
-    T->heap[i] = v;
-}
-
+HEAP_SIFTS(mh_, MtNode, int, Mtree *, mh_less(ctx, &a, &b), (void)0, HEAP_FREE, 0)
 static void mh_push(Mtree *T, MtNode v) {
     if (T->hn == T->hcap) { T->hcap = 2 * T->hcap + 16; T->heap = realloc(T->heap, sizeof(MtNode) * T->hcap); }
-    int i = T->hn++;
-    while (i > 0 && mh_less(T, &v, &T->heap[(i - 1) / 2])) { T->heap[i] = T->heap[(i - 1) / 2]; i = (i - 1) / 2; }
-    T->heap[i] = v;
+    mh_rise(T, T->heap, T->hn++, v);
 }
-
-static MtNode mh_pop(Mtree *T) {
-    MtNode top = T->heap[0];
-    if (--T->hn) mh_down(T, 0, T->heap[T->hn]);
-    return top;
-}
+static MtNode mh_pop(Mtree *T) { return mh_remove(T, T->heap, &T->hn); }
 
 static void mh_release(const Mtree *T, MtNode v) {
     if (T->release) T->release(v.state); else free(v.path);
@@ -1169,7 +1134,7 @@ static double mh_bound(const Mtree *T, double bound) {
 static void mh_best(Mtree *T) {   // a point is known: the heap by bound
     if (!T->dfs) return;
     T->dfs = 0;
-    for (int i = T->hn / 2 - 1; i >= 0; i--) mh_down(T, i, T->heap[i]);
+    for (int i = T->hn / 2 - 1; i >= 0; i--) mh_sift_down(T, T->heap, T->hn, i, T->heap[i]);
 }
 
 static void mt_enq(Mtree *T, int j) {   // the rows of structural j to the queue

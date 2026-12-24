@@ -403,24 +403,7 @@ static void alpha_candidates(int n, const double *x, const double *y, int round_
 #define ALPHA_NEAR 8
 #define ALPHA_QUAD 2
 typedef struct { float k; int v; } AlphaHeap;
-static void alpha_push(AlphaHeap *h, int *hn, float k, int v) {
-    int i = (*hn)++;
-    while (i > 0 && h[(i - 1) / 2].k > k) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
-    h[i] = (AlphaHeap){k, v};
-}
-static AlphaHeap alpha_pop(AlphaHeap *h, int *hn) {
-    AlphaHeap top = h[0], last = h[--(*hn)];
-    int i = 0;
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= *hn) break;
-        if (c + 1 < *hn && h[c + 1].k < h[c].k) c++;
-        if (h[c].k >= last.k) break;
-        h[i] = h[c]; i = c;
-    }
-    if (*hn > 0) h[i] = last;
-    return top;
-}
+HEAP_FIXED(alpha_, AlphaHeap, int, a.k < b.k)
 
 static inline int alpha_quadrant(double dx, double dy) {
     return dx >= 0 && dy > 0 ? 0 : dx < 0 && dy >= 0 ? 1 : dx <= 0 && dy < 0 ? 2 : 3;
@@ -623,7 +606,7 @@ static double alpha_tree_sparse(int n, const int *bs, const int *aj, const float
     key[r] = 0.0;
     int hn = 0, reached = 0;
     double L = 0.0;
-    alpha_push(h, &hn, 0.0f, r);
+    alpha_push(h, &hn, (AlphaHeap){0.0f, r});
     while (hn > 0) {
         if (!(reached % 1024) && tour_late()) return NAN;
         AlphaHeap top = alpha_pop(h, &hn);
@@ -635,7 +618,7 @@ static double alpha_tree_sparse(int n, const int *bs, const int *aj, const float
             int j = aj[q];
             if (j == s || in[j]) continue;
             double w = aw[q] + pi[u] + pi[j];
-            if (w < key[j]) { key[j] = w; parent[j] = u; alpha_push(h, &hn, (float)w, j); }
+            if (w < key[j]) { key[j] = w; parent[j] = u; alpha_push(h, &hn, (AlphaHeap){(float)w, j}); }
         }
     }
     if (reached < n - 1) return -1.0;

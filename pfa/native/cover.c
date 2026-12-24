@@ -69,29 +69,13 @@ static inline int hp_above(CoverHeap h, int a, int b) {
     if (x != y) return x > y;
     return h.stamp[a] != h.stamp[b] ? h.stamp[a] < h.stamp[b] : a < b;
 }
-static inline void hp_put(CoverHeap h, int i, int v) { h.heap[i] = v; h.pos[v] = i; }
-static inline void hp_up(CoverHeap h, int i) {
-    int v = h.heap[i];
-    while (i > 0) {
-        int p = (i - 1) / 2, u = h.heap[p];
-        int lift = hp_above(h, v, u);
-        if (lift || h.limit) hp_charge(h, 3 * MEM_LINE);
-        if (!lift) break;
-        hp_put(h, i, u); i = p;
-    }
-    hp_put(h, i, v);
+static inline void hp_test(CoverHeap h, int event) {
+    if (event == HEAP_DESCEND) hp_charge(h, 4 * MEM_LINE);
+    if (event == HEAP_LIFT || (event == HEAP_STOP && h.limit)) hp_charge(h, 3 * MEM_LINE);
 }
-static inline void hp_down(CoverHeap h, int i) {
-    int v = h.heap[i], n = *h.size;
-    while (i < n / 2) {
-        int c = 2 * i + 1;
-        hp_charge(h, 4 * MEM_LINE);
-        if (c + 1 < n && hp_above(h, h.heap[c + 1], h.heap[c])) c++;
-        if (!hp_above(h, h.heap[c], v)) break;
-        hp_put(h, i, h.heap[c]); i = c;
-    }
-    hp_put(h, i, v);
-}
+HEAP_INDEXED(hp_, int, int, CoverHeap, ctx.heap, *ctx.size,
+             hp_above(ctx, a, b), ctx.pos[x] = i, hp_test)
+static inline void hp_put(CoverHeap h, int i, int v) { hp_store(h, h.heap, i, v); }
 static inline void hp_insert(CoverHeap h, int v) {
     int i = (*h.size)++;
     hp_put(h, i, v);
@@ -270,36 +254,27 @@ static int cov_argmax_c(Cov *S) {
 
 // During greedy completion scores only fall. Reinsert stale maxima until a current
 // key wins. The low word breaks ties by smallest index. Initial sifts are prepaid.
-static inline void greedy_push(CoverHeap h, uint64_t *keys, long i, int v, int initial) {
-    uint64_t k = (uint64_t)hp_score(h, v) << 32 | ~(uint32_t)v;
-    while (i > 0 && keys[(i - 1) / 2] < k) {
-        keys[i] = keys[(i - 1) / 2]; i = (i - 1) / 2;
-        if (!initial && h.limit) hp_charge(h, MEM_LINE);
-    }
-    keys[i] = k;
+static inline void greedy_charge(CoverHeap h, int event) {
+    if (event == HEAP_SHIFT && h.limit) hp_charge(h, MEM_LINE);
+}
+HEAP_SIFTS(greedy_, uint64_t, long, CoverHeap, a > b, (void)0, greedy_charge, 0)
+static inline void greedy_push(CoverHeap h, uint64_t *keys, long i, int v) {
+    greedy_rise(h, keys, i, (uint64_t)hp_score(h, v) << 32 | ~(uint32_t)v);
 }
 static inline void greedy_build(CoverHeap h, uint64_t *keys, int n) {
     if (h.limit) hp_charge(h, (uint64_t)n * (MEM_SEQ8 + MEM_LINE));
-    for (int v = 0; v < n; v++) greedy_push(h, keys, v, v, 1);
+    h.limit = NULL;
+    for (int v = 0; v < n; v++) greedy_push(h, keys, v, v);
 }
 // One pop per call so the caller can poll its clock even on stale keys.
 static inline int greedy_pop(CoverHeap h, uint64_t *keys, long *size, const int *inc) {
-    uint64_t top = keys[0], k = keys[--*size];
-    long i = 0, n = *size;
-    while (i < n / 2) {
-        long c = 2 * i + 1;
-        if (c + 1 < n && keys[c + 1] > keys[c]) c++;
-        if (keys[c] <= k) break;
-        keys[i] = keys[c]; i = c;
-        if (h.limit) hp_charge(h, MEM_LINE);
-    }
-    if (n) keys[i] = k;
+    uint64_t top = greedy_remove(h, keys, size);
     if (h.limit) hp_charge(h, 3 * MEM_LINE);
     int v = (int)~(uint32_t)top;
     if (inc[v]) return -1;
     int64_t score = h.wide ? (int64_t)(top >> 32) : (int)(top >> 32);
     if (score == hp_score(h, v)) return v;
-    greedy_push(h, keys, (*size)++, v, 0);
+    greedy_push(h, keys, (*size)++, v);
     return -1;
 }
 

@@ -88,22 +88,8 @@ static inline uint32_t el_sig(const int32_t *l, uint32_t n) {
 static inline void el_touch(EL *E, int v) { red_push(&E->touched, v); }
 
 // ---- the heap ---------------------------------------------------------------------------------------------------
-static inline void el_up(EL *E, int i) {
-    int32_t *h = E->heap, v = h[i]; uint64_t s = E->score[v];
-    while (i > 0) { int p = (i - 1) >> 1; if (E->score[h[p]] <= s) break; h[i] = h[p]; E->hpos[h[i]] = i; i = p; }
-    h[i] = v; E->hpos[v] = i;
-}
-static inline void el_down(EL *E, int i) {
-    int32_t *h = E->heap, v = h[i]; uint64_t s = E->score[v];
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= E->nheap) break;
-        if (c + 1 < E->nheap && E->score[h[c + 1]] < E->score[h[c]]) c++;
-        if (E->score[h[c]] >= s) break;
-        h[i] = h[c]; E->hpos[h[i]] = i; i = c;
-    }
-    h[i] = v; E->hpos[v] = i;
-}
+HEAP_INDEXED(el_, int32_t, int, EL *, ctx->heap, ctx->nheap,
+             ctx->score[a] < ctx->score[b], ctx->hpos[x] = i, HEAP_FREE)
 static inline int el_can(const EL *E, int v) { return !E->frozen[v] && !E->gone[v] && E->val[2 * v] == 2; }
 // The touched variables' scores renewed, each put in the heap or moved in it.
 static int el_flush(EL *E) {
@@ -120,9 +106,8 @@ static int el_flush(EL *E) {
     return 1;
 }
 static inline int el_pop(EL *E) {
-    int v = E->heap[0];
+    int v = el_remove(E, E->heap, &E->nheap);
     E->hpos[v] = -1;
-    if (--E->nheap) { E->heap[0] = E->heap[E->nheap]; E->hpos[E->heap[0]] = 0; el_down(E, 0); }
     return v;
 }
 

@@ -36,6 +36,61 @@ static inline int rng_interval(const double *w, int n, double *r) {
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
 
+// Binary heaps. The ordering expression compares a with b. Track records the slot
+// of each placed entry x. Charging a test separately from a shift lets a caller
+// count failed comparisons or prepaid moves. The heapq policy prefers the right
+// child on ties and always descends to a leaf before sifting back up.
+enum { HEAP_LIFT, HEAP_STOP, HEAP_DESCEND, HEAP_SHIFT };
+#define HEAP_FREE(ctx, event) ((void)0)
+#define HEAP_SIFTS(P, T, I, C, Before, Track, Charge, Heapq) \
+static inline int P##before(C ctx, T a, T b) { return (Before); } \
+static inline void P##store(C ctx, T *h, I i, T x) { h[i] = x; Track; } \
+static inline void P##rise(C ctx, T *h, I i, T x) { \
+    while (i > 0) { \
+        I p = (i - 1) / 2; \
+        int lift = P##before(ctx, x, h[p]); \
+        Charge(ctx, lift ? HEAP_LIFT : HEAP_STOP); \
+        if (!lift) break; \
+        P##store(ctx, h, i, h[p]); i = p; \
+        Charge(ctx, HEAP_SHIFT); \
+    } \
+    P##store(ctx, h, i, x); \
+} \
+static inline void P##sift_down(C ctx, T *h, I n, I i, T x) { \
+    while (i < n / 2) { \
+        I c = 2 * i + 1; \
+        Charge(ctx, HEAP_DESCEND); \
+        if (c + 1 < n && (Heapq ? !P##before(ctx, h[c], h[c+1]) : P##before(ctx, h[c+1], h[c]))) c++; \
+        if (!Heapq && !P##before(ctx, h[c], x)) break; \
+        P##store(ctx, h, i, h[c]); i = c; \
+        Charge(ctx, HEAP_SHIFT); \
+    } \
+    if (Heapq) P##rise(ctx, h, i, x); else P##store(ctx, h, i, x); \
+} \
+static inline T P##remove(C ctx, T *h, I *n) { \
+    T top = h[0]; \
+    if (--*n) P##sift_down(ctx, h, *n, 0, h[*n]); \
+    return top; \
+}
+
+#define HEAP_FIXED(P, T, I, Before) \
+HEAP_SIFTS(P, T, I, void *, Before, (void)0, HEAP_FREE, 0) \
+static inline void P##push(T *h, I *n, T x) { P##rise(NULL, h, (*n)++, x); } \
+static inline T P##pop(T *h, I *n) { return P##remove(NULL, h, n); }
+
+#define HEAP_GROW(P, T, I, Before, Capacity, Heapq) \
+HEAP_SIFTS(P, T, I, void *, Before, (void)0, HEAP_FREE, Heapq) \
+static inline void P##push(T **h, I *n, I *cap, T x) { \
+    if (*n == *cap) { *cap = (Capacity); *h = realloc(*h, sizeof(T) * *cap); if (!*h) abort(); } \
+    P##rise(NULL, *h, (*n)++, x); \
+} \
+static inline T P##pop(T *h, I *n) { return P##remove(NULL, h, n); }
+
+#define HEAP_INDEXED(P, T, I, C, Data, Size, Before, Track, Charge) \
+HEAP_SIFTS(P, T, I, C, Before, Track, Charge, 0) \
+static inline void P##up(C ctx, I i) { P##rise(ctx, Data, i, (Data)[i]); } \
+static inline void P##down(C ctx, I i) { P##sift_down(ctx, Data, Size, i, (Data)[i]); }
+
 // Set the tie order before ranking, either by index or by a single shuffle.
 static void order_init(int *a, int n, uint64_t *rng) {
     for (int i = 0; i < n; i++) a[i] = i;

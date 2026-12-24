@@ -167,10 +167,7 @@ int pfa_shop_makespan(int n, int m, const int *mach, const int *dur, const int *
 // A heap over the jobs keyed by their next operation's earliest completion, re-keyed (lazily, by version) only for
 // the jobs waiting on the machine just used. Writes the machine orders.
 typedef struct { long key; int job, ver; } GtItem;
-static void gt_push(GtItem *h, int *hn, GtItem it) {
-    int i = (*hn)++; h[i] = it;
-    while (i > 0) { int par = (i - 1) / 2; if (h[par].key <= h[i].key) break; GtItem t = h[par]; h[par] = h[i]; h[i] = t; i = par; }
-}
+HEAP_FIXED(gt_, GtItem, int, a.key < b.key)
 // A long wait can leave many stale keys above the minimum. On a full heap keep only the live key of each job.
 static void gt_rekey(GtItem *h, int *hn, int cap, int *ver, int j, long key) {
     ver[j]++;
@@ -179,12 +176,6 @@ static void gt_rekey(GtItem *h, int *hn, int cap, int *ver, int j, long key) {
         for (int i = 0; i < cap; i++) if (h[i].ver == ver[h[i].job]) gt_push(h, hn, h[i]);
     }
     gt_push(h, hn, (GtItem){key, j, ver[j]});
-}
-static GtItem gt_pop(GtItem *h, int *hn) {
-    GtItem top = h[0]; h[0] = h[--(*hn)];
-    int i = 0;
-    for (;;) { int l = 2 * i + 1, r = l + 1, sm = i; if (l < *hn && h[l].key < h[sm].key) sm = l; if (r < *hn && h[r].key < h[sm].key) sm = r; if (sm == i) break; GtItem t = h[sm]; h[sm] = h[i]; h[i] = t; i = sm; }
-    return top;
 }
 void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, int rule, int *seq_out) {
     int *next = calloc(n, sizeof(int)), *jfree = calloc(n, sizeof(int)), *mfree = calloc(m, sizeof(int)), *fill = calloc(m, sizeof(int));

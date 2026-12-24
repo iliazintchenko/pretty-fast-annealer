@@ -335,26 +335,7 @@ static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
 
 // a max-heap of (gain, vertex, block)
 typedef struct { long g; int v, b; } HE;
-static void heap_push(HE **h, long *n, long *cap, HE x) {
-    if (*n == *cap) { *cap = *cap ? 2 * *cap : 1024; *h = realloc(*h, sizeof(HE) * *cap); }
-    long i = (*n)++;
-    while (i > 0) { long p = (i - 1) / 2; if ((*h)[p].g >= x.g) break; (*h)[i] = (*h)[p]; i = p; }
-    (*h)[i] = x;
-}
-static HE heap_pop(HE *h, long *n) {
-    HE top = h[0], x = h[--(*n)];
-    long i = 0;
-    for (;;) {
-        long c = 2 * i + 1;
-        if (c >= *n) break;
-        if (c + 1 < *n && h[c + 1].g > h[c].g) c++;
-        if (h[c].g <= x.g) break;
-        h[i] = h[c]; i = c;
-    }
-    if (*n > 0) h[i] = x;
-    return top;
-}
-
+HEAP_GROW(heap_, HE, long, a.g > b.g, *cap ? 2 * *cap : 1024, 0)
 
 static int hp_coin(void *ctx, int a, int b, const TabuMove *m) {
     (void)a; (void)b; (void)m;

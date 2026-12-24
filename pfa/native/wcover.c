@@ -54,28 +54,8 @@ static int wcov_pick_remove(WCovRun *R, int skip_tabu) {
 typedef struct { double k; int v; } WHeap;
 static int wh_above(WHeap a, WHeap b) { return a.k > b.k || (a.k == b.k && a.v < b.v); }
 
-static void wh_raise(WHeap *h, int *at, int i, double k, int v) {
-    WHeap x = {k, v};
-    while (i > 0 && wh_above(x, h[(i - 1) / 2])) {
-        h[i] = h[(i - 1) / 2]; at[h[i].v] = i;
-        i = (i - 1) / 2;
-    }
-    h[i] = x; at[v] = i;
-}
-
-static int wh_pop(WHeap *h, int *at, int n) {   // n entries left after the pop
-    int v = h[0].v, i = 0;
-    WHeap x = h[n];
-    while (i < n / 2) {
-        int c = 2 * i + 1;
-        if (c + 1 < n && wh_above(h[c + 1], h[c])) c++;
-        if (!wh_above(h[c], x)) break;
-        h[i] = h[c]; at[h[i].v] = i;
-        i = c;
-    }
-    h[i] = x; at[x.v] = i;
-    return v;
-}
+HEAP_SIFTS(wh_, WHeap, int, int *, wh_above(a, b), ctx[x.v] = i, HEAP_FREE, 0)
+static void wh_raise(WHeap *h, int *at, int i, double k, int v) { wh_rise(at, h, i, (WHeap){k, v}); }
 
 void pfa_wcover_greedy(int V, int E, const int *eu, const int *ev, const int64_t *vw, int *inc) {
     int *off, *nbr, *at = malloc((V + 1) * sizeof(int)), *deg = malloc((V + 1) * sizeof(int));
@@ -83,7 +63,7 @@ void pfa_wcover_greedy(int V, int E, const int *eu, const int *ev, const int64_t
     WHeap *h = malloc(V * sizeof(WHeap));
     for (int v = 0; v < V; v++) { deg[v] = off[v + 1] - off[v]; wh_raise(h, at, v, (double)vw[v] / (deg[v] + 1), v); }
     for (int n = V; n > 0; ) {
-        int v = wh_pop(h, at, --n);
+        int v = wh_remove(at, h, &n).v;
         if (deg[v] < 0) continue;
         inc[v] = 0; deg[v] = -1;
         for (int i = off[v]; i < off[v + 1]; i++) {

@@ -316,26 +316,7 @@ long pfa_labels_coarse(int n, const int *ptr, const int *idx, const double *w, c
 // A heap of moves by dE (lazy: an entry whose version is not its variable's is stale).
 typedef struct { double d; int r, ver; } lab_item;
 
-static void lab_push(lab_item **h, long *len, long *cap, lab_item it) {
-    if (*len == *cap) { *cap = *cap * 2 + 16; *h = realloc(*h, sizeof(lab_item) * *cap); }
-    long i = (*len)++;
-    while (i > 0) { long p = (i - 1) / 2; if ((*h)[p].d <= it.d) break; (*h)[i] = (*h)[p]; i = p; }
-    (*h)[i] = it;
-}
-
-static lab_item lab_pop(lab_item *h, long *len) {
-    lab_item top = h[0], last = h[--*len];
-    long i = 0;
-    for (;;) {
-        long c = 2 * i + 1;
-        if (c >= *len) break;
-        if (c + 1 < *len && h[c + 1].d < h[c].d) c++;
-        if (h[c].d >= last.d) break;
-        h[i] = h[c]; i = c;
-    }
-    if (*len > 0) h[i] = last;
-    return top;
-}
+HEAP_GROW(lab_, lab_item, long, a.d < b.d, 2 * *cap + 16, 0)
 
 // Chains on pairs of values (f = 0, or f = 1 with U and Sig given, else NULL): for every two values with a coupling between them, a best-prefix chain over the
 // variables at the smaller one and those at the larger coupled to them: each step moves the free one with the lowest
@@ -486,26 +467,7 @@ static void lab_tadd(lab_tab *t, int c, double s) {   // the sum at c plus s (in
     t->key[i] = c; t->s[i] = s; t->len++;
 }
 
-static void lab_jpush(lab_join **h, long *len, long *cap, lab_join it) {
-    if (*len == *cap) { *cap = *cap * 2 + 16; *h = realloc(*h, sizeof(lab_join) * *cap); }
-    long i = (*len)++;
-    while (i > 0) { long p = (i - 1) / 2; if ((*h)[p].d <= it.d) break; (*h)[i] = (*h)[p]; i = p; }
-    (*h)[i] = it;
-}
-
-static lab_join lab_jpop(lab_join *h, long *len) {
-    lab_join top = h[0], last = h[--*len];
-    long i = 0;
-    for (;;) {
-        long c = 2 * i + 1;
-        if (c >= *len) break;
-        if (c + 1 < *len && h[c + 1].d < h[c].d) c++;
-        if (h[c].d >= last.d) break;
-        h[i] = h[c]; i = c;
-    }
-    if (*len > 0) h[i] = last;
-    return top;
-}
+HEAP_GROW(lab_j, lab_join, long, a.d < b.d, 2 * *cap + 16, 0)
 
 long pfa_labels_joins(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x,
                       double noise, unsigned long long seed, double *E_io) {

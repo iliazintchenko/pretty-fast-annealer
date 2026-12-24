@@ -117,29 +117,14 @@ typedef struct CD {
     (p) = realloc((p), (size_t)(cap) * sizeof *(p)); assert(p); } } while (0)
 
 // ---- the activity heap ------------------------------------------------------------------------------------------
-static inline void cd_up(CD *S, int i) {
-    int32_t *h = S->heap, v = h[i]; double a = S->act[v];
-    while (i > 0) { int p = (i - 1) >> 1; if (S->act[h[p]] >= a) break; h[i] = h[p]; S->hpos[h[i]] = i; i = p; }
-    h[i] = v; S->hpos[v] = i;
-}
-static inline void cd_down(CD *S, int i) {
-    int32_t *h = S->heap, v = h[i]; double a = S->act[v];
-    for (;;) {
-        int c = 2 * i + 1;
-        if (c >= S->nheap) break;
-        if (c + 1 < S->nheap && S->act[h[c + 1]] > S->act[h[c]]) c++;
-        if (S->act[h[c]] <= a) break;
-        h[i] = h[c]; S->hpos[h[i]] = i; i = c;
-    }
-    h[i] = v; S->hpos[v] = i;
-}
+HEAP_INDEXED(cd_, int32_t, int, CD *, ctx->heap, ctx->nheap,
+             ctx->act[a] > ctx->act[b], ctx->hpos[x] = i, HEAP_FREE)
 static inline void cd_hpush(CD *S, int v) {
-    if (S->hpos[v] < 0) { S->heap[S->nheap] = v; S->hpos[v] = S->nheap++; cd_up(S, S->hpos[v]); }
+    if (S->hpos[v] < 0) cd_rise(S, S->heap, S->nheap++, v);
 }
 static inline int cd_hpop(CD *S) {
-    int v = S->heap[0];
+    int v = cd_remove(S, S->heap, &S->nheap);
     S->hpos[v] = -1;
-    if (--S->nheap) { S->heap[0] = S->heap[S->nheap]; S->hpos[S->heap[0]] = 0; cd_down(S, 0); }
     return v;
 }
 static inline void cd_bumpvar(CD *S, int v, double by) {

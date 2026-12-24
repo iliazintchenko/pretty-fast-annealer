@@ -130,26 +130,7 @@ typedef struct { double k; int64_t v; } MendItem;   // a candidate: minus its ga
 
 static inline int mend_less(MendItem p, MendItem q) { return p.k < q.k || (p.k == q.k && p.v < q.v); }
 
-static void mend_push(MendItem **h, int64_t *nh, int64_t *cap, MendItem it) {
-    if (*nh == *cap) { *cap = 2 * *cap + 16; *h = realloc(*h, *cap * sizeof(MendItem)); }
-    int64_t i = (*nh)++;
-    while (i > 0 && mend_less(it, (*h)[(i - 1) / 2])) { (*h)[i] = (*h)[(i - 1) / 2]; i = (i - 1) / 2; }
-    (*h)[i] = it;
-}
-
-static MendItem mend_pop(MendItem *h, int64_t *nh) {
-    MendItem top = h[0], last = h[--*nh];
-    int64_t i = 0;
-    for (;;) {
-        int64_t c = 2 * i + 1;
-        if (c >= *nh) break;
-        if (c + 1 < *nh && mend_less(h[c + 1], h[c])) c++;
-        if (!mend_less(h[c], last)) break;
-        h[i] = h[c]; i = c;
-    }
-    if (*nh) h[i] = last;
-    return top;
-}
+HEAP_GROW(mend_, MendItem, int64_t, mend_less(a, b), 2 * *cap + 16, 0)
 
 // y: the state with a fragment moved from value a to b. Variables at b in x and y go to a, the most gain first (their
 // coupling to a less their coupling to b, in y; equal gains, the least index), until size are taken or none is left:
@@ -290,35 +271,7 @@ int pfa_ring_walk(int q, const double *W, int longest, double *rows, int *walk) 
 typedef struct { double g; int64_t v; } RingItem;
 static inline int ring_less(RingItem p, RingItem q) { return p.g == q.g ? p.v < q.v : p.g < q.g; }
 
-static void ring_down(RingItem *h, int64_t start, int64_t pos) {   // heapq's _siftdown
-    RingItem it = h[pos];
-    while (pos > start) {
-        int64_t par = (pos - 1) >> 1;
-        if (!ring_less(it, h[par])) break;
-        h[pos] = h[par]; pos = par;
-    }
-    h[pos] = it;
-}
-
-static void ring_push(RingItem **h, int64_t *nh, int64_t *cap, RingItem it) {
-    if (*nh == *cap) { *cap = 2 * *cap + 16; *h = realloc(*h, *cap * sizeof(RingItem)); }
-    (*h)[(*nh)++] = it;
-    ring_down(*h, 0, *nh - 1);
-}
-
-static RingItem ring_pop(RingItem *h, int64_t *nh) {   // heapq's heappop and _siftup
-    RingItem last = h[--*nh];
-    if (*nh == 0) return last;
-    RingItem top = h[0];
-    int64_t pos = 0, child = 1, end = *nh;
-    while (child < end) {
-        if (child + 1 < end && !ring_less(h[child], h[child + 1])) child++;
-        h[pos] = h[child]; pos = child; child = 2 * pos + 1;
-    }
-    h[pos] = last;
-    ring_down(h, 0, pos);
-    return top;
-}
+HEAP_GROW(ring_, RingItem, int64_t, ring_less(a, b), 2 * *cap + 16, 1)
 
 // _Ring.move: v to value t; F (n x q) of its neighbours by its couplings times the table's change, the energy by the
 // move's dE read before. Returns the dE.

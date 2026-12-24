@@ -115,25 +115,14 @@ static inline double st_margin(const StW *W, double c) {
 // the rounding a rebuilt cost may carry (with prizes, ecost + ptot less the prizes taken cancels to ~k ulps of ptot)
 static inline double st_slack(StW *W) { return W->pz ? 1e-15 * W->ptot * (W->k + 2) : 0; }
 
+HEAP_GROW(sth_real_, StH, int, a.d < b.d, 2 * *cap, 0)
 static void st_push(StW *W, double d, int v) {
     WORK_ADD(W, 1);
-    if (W->hn == W->hcap) { W->hcap *= 2; W->heap = realloc(W->heap, sizeof(StH) * W->hcap); if (!W->heap) abort(); }
-    int i = W->hn++;
-    while (i > 0) { int p = (i - 1) >> 1; if (W->heap[p].d <= d) break; W->heap[i] = W->heap[p]; i = p; }
-    W->heap[i].d = d; W->heap[i].v = v;
+    sth_real_push(&W->heap, &W->hn, &W->hcap, (StH){d, v});
 }
 static StH st_pop(StW *W) {
     WORK_ADD(W, 1);
-    StH *H = W->heap, top = H[0], x = H[--W->hn]; int i = 0, n = W->hn;
-    while (i < n / 2) {
-        int c = 2 * i + 1;
-        // A missing right child is the vacated slot holding x. Selecting it ends the sift.
-        c += H[c + 1].d < H[c].d;
-        if (H[c].d >= x.d) break;
-        H[i] = H[c]; i = c;
-    }
-    if (n) H[i] = x;
-    return top;
+    return sth_real_pop(W->heap, &W->hn);
 }
 
 static void st_shape(StW *W, int r);
@@ -1302,18 +1291,11 @@ int pfa_steiner_tree(StW *W, const uint8_t *mask, int *out) {
 
 typedef struct { int64_t d; int v; } StHI;   // a binary heap of integer keys, the least first
 typedef struct { StHI *h; int n, cap; } StHeapI;
+HEAP_GROW(sth_int_, StHI, int, a.d < b.d, *cap ? 2 * *cap : 1024, 0)
 static void sth_push(StHeapI *H, int64_t d, int v) {
-    if (H->n == H->cap) { H->cap = H->cap ? 2 * H->cap : 1024; H->h = realloc(H->h, sizeof(StHI) * H->cap); if (!H->h) abort(); }
-    int i = H->n++;
-    while (i > 0) { int p = (i - 1) >> 1; if (H->h[p].d <= d) break; H->h[i] = H->h[p]; i = p; }
-    H->h[i].d = d; H->h[i].v = v;
+    sth_int_push(&H->h, &H->n, &H->cap, (StHI){d, v});
 }
-static StHI sth_pop(StHeapI *H) {
-    StHI *h = H->h, top = h[0], x = h[--H->n]; int i = 0, n = H->n;
-    while (1) { int c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && h[c + 1].d < h[c].d) c++; if (h[c].d >= x.d) break; h[i] = h[c]; i = c; }
-    if (n) h[i] = x;
-    return top;
-}
+static StHI sth_pop(StHeapI *H) { return sth_int_pop(H->h, &H->n); }
 
 // ---- the presolve ----
 // Simple graph, live edges in insertion order. A dead edge has u = -1, a deleted vertex degree -1.
