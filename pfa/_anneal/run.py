@@ -131,7 +131,7 @@ def run(
 
     With subset, the state is subset entries, 0/1 (a pricer may read them otherwise: mcs()'s map), and cost is a
     class's pricer (_Subset: kplex(), kdc(), qclique(), cds(), fvs(), dfvs(), mcs() and setpartition() build theirs;
-    cover() and clique() a portfolio of resumable kernels, cutstock() its LP tree as one, _KernelSubset): its native
+    cover() and clique() a portfolio of resumable kernels, _KernelSubset): its native
     walk and moves (kplex.c, kdc.c, cds.c, fvs.c, dfvs.c, mcs.c, setpart.c; cover.c, arw.c, cover_region.c,
     wcover.c, clique.c's walk; imports named in its class's docstring), its first state and its check; lanes of its
     walks under the loop as with order; num_steps counts the pricer's work, target (a cost) ends the run once

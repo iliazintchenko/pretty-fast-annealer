@@ -597,29 +597,36 @@ def _lp_dives(node, ub, found, rng):
                 path, rest = path + (kids[int(rng.choice(len(kids), p=w / w.sum()))],), []
 
 
-def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
-    """_lp_tree as a loop move (cut): each slice resumes the search until its LP work times scale reaches the slice, or
-    end() (read after each node) is true. A node may set node.refused when its next operation would pass node.limit,
-    the run's end in LP work. ub(best) gives the pruning bound from the run's best; draw: _lp_tree's rng
-    (its random dives). done() is called when the tree is searched whole. An exhausted tree is stalled."""
-    st = {"be": np.inf, "bx": None, "gen": None}
+def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None, *, budget=None):
+    """Resume _lp_tree up to the slice's scaled LP work or end() after a node. Count yields in node.visits.
+    Prune at ub(best), taking the better of the run's cost and the tree's own[0]. Only a proof calls done().
+    A standalone tree spends its budget on whole nodes and retires on exhaustion. A tree sharing the run
+    with walks stalls on exhaustion and can refuse an operation that would pass node.limit in LP work."""
+    best, run, exhausted = None, np.inf, False
+    solo = budget is not None
+    start = work() if solo else None
+    node.visits = 0
 
     def found(e, x):
-        if e < st["be"]:
-            st["be"], st["bx"] = e, x
-            own[0] = min(own[0], e)
+        nonlocal best
+        if e < own[0]:
+            own[0], best = e, x
+
+    tree = _lp_tree(node, lambda: ub(min(run, own[0])), found, draw)
 
     def go(e, x, rng, left):
-        st["run"] = e
-        if st["gen"] is None:
-            st["gen"] = _lp_tree(node, lambda: ub(min(st["run"], st["be"])), found, draw)
-        w0, cap = work(), _lib.pfa_cap_get()
+        nonlocal run, exhausted
+        run = e
+        w0, cap = work(), -1 if solo else _lib.pfa_cap_get()
         node.limit, node.refused = (w0 + int(cap / scale) if cap >= 0 else None), False
-        while not st.get("end") and (work() - w0) * scale < left:
+        while not exhausted and (work() - w0) * scale < left:
+            if solo and (work() - start) * scale >= budget:
+                break
             try:
-                next(st["gen"])
+                next(tree)
+                node.visits += 1
             except StopIteration as whole:
-                st["end"] = True
+                exhausted = True
                 if done is not None and whole.value:
                     done()
             if node.refused:
@@ -627,10 +634,12 @@ def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None):
                 break
             if end is not None and end():
                 break
-        w = int((work() - w0) * scale)
+        w = max(1 if solo else 0, int((work() - w0) * scale))
         _lib.pfa_cap_count(w)
-        return (st["be"], st["bx"], w) if st["be"] < e else (e, x, w)
-    return _Move(go, cut=True, stalled=lambda: st.get("end", False), own=lambda: own[0])
+        return (own[0], best, w) if own[0] < e else (e, x, w)
+    if solo:
+        return _Move(go, cut=True, done=lambda: exhausted)
+    return _Move(go, cut=True, stalled=lambda: exhausted, own=lambda: own[0])
 
 
 def _perm_fold(pre):

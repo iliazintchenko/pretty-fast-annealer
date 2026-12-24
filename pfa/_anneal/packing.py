@@ -8,10 +8,8 @@ import numpy as np
 
 from .bindings import _lib
 from .choice import _check_choices
-from .drive import _Move
-from .graphs import _KernelSubset
-from .loop import _Phase, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _lp_tree, _report, _tree_move
-from .run import _Assign, _Order, _run
+from .loop import _Phase, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _report, _tree_move
+from .run import _Assign, _Order, _planned, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_UNIT = 3e7          # counted work (free rectangles read, items decoded) in the loop's nominal second
@@ -1431,15 +1429,12 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
 
     lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), out,
                                      once=True, end=t0 + cpu_limit if cpu_limit > 0 else None)
-    best = [dive if dive is not None else out([])]
+    k, g = dive if dive is not None else out([])
     goal = max(bound, int(np.ceil(lp - 1e-6))) if target is None else int(target)
     nodes = 0
 
-    def found(e, x):
-        if e < best[0][0]: best[0] = (e, x)
-
-    def repack():   # the bins of most waste released, their pieces packed by binpack() aiming at goal's count
-        k, g = best[0]
+    def repack():   # release the bins of most waste and repack their pieces toward the goal
+        nonlocal k, g
         rel, kept, R, W = np.zeros(m, dtype=np.int64), [], 0, 0
         for i in np.argsort([int(a @ sz) for a, _ in g], kind="stable"):   # fullest last
             a, c = g[i]
@@ -1458,33 +1453,17 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
             P = np.zeros((kb, m), dtype=np.int64)
             np.add.at(P, (x, np.repeat(np.arange(m), rel)), 1)
             u, cnt = np.unique(P, axis=0, return_counts=True)
-            best[0] = (k - R + kb, kept + [(a, int(c)) for a, c in zip(u, cnt)])
+            k, g = k - R + kb, kept + [(a, int(c)) for a, c in zip(u, cnt)]
 
-    if best[0][0] > goal:
+    if k > goal:
         repack()
-    if node is not None and best[0][0] > goal:   # the tree over the dives (_lp_tree), the one move of run()'s loop
-        tree = _lp_tree(node, lambda: best[0][0], found, np.random.default_rng(int(seed)))
-        w0, scale, over, whole, count = lpwork(), BIN_UNIT / BIN_LP_UNIT, [False], [False], [0]
+    if node is not None and k > goal:
         late = lambda: cpu_limit > 0 and time.process_time() - t0 >= cpu_limit
-
-        def go(e, x, rng, left):   # LP solves until the slice's work, the goal, the budget or the CPU limit
-            w1 = lpwork()
-            while not over[0] and (lpwork() - w1) * scale < left:
-                try:
-                    next(tree)   # one LP solve a step
-                except StopIteration:
-                    over[0] = whole[0] = True
-                    break
-                count[0] += 1
-                over[0] = best[0][0] <= goal or (lpwork() - w0) * scale >= num_steps or late()
-            return best[0][0], (best[0],), max(1, int((lpwork() - w1) * scale))
-        # the tree searched whole, the move is done; the loop ends at the goal (target), its count of the LP's work
-        # (num_steps) or the CPU limit (end)
-        c = _KernelSubset(1, (best[0][0], (best[0],), 0), [_Move(go, cut=True, done=lambda: whole[0])],
-                          dict(unit=BIN_UNIT, end=late, piece=0))
-        _run(subset=1, cost=c, num_steps=num_steps, seed=0, target=goal)
-        nodes = count[0]
-    k, g = best[0]
+        own = [np.inf]
+        tree = _tree_move(node, lambda b: b, lpwork, BIN_UNIT / BIN_LP_UNIT, own, budget=num_steps,
+                          draw=np.random.default_rng(int(seed)), end=lambda: own[0] <= goal or late())
+        k, g = _planned((k, g, 0), [tree], int(num_steps), unit=BIN_UNIT, target=goal, end=late)
+        nodes = node.visits
     merged = {}
     for a, c in g:
         key = a.tobytes()
