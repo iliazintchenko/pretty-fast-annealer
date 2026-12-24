@@ -727,26 +727,12 @@ def _presolve(couplings, fields):
             m = min(abs(h[v]), abs(a))   # (|h_v - a| - |h_v + a|) / 2 exactly: no cancellation of a far larger a
             if m:
                 add_field(u, -m if (h[v] > 0) == (a > 0) else m)
-        elif (len(nb) == 2 and abs(h[v]) > sum(abs(a) for _, a in nb)
-              and min(abs(a) for _, a in nb) <= math.ulp(h[v])):
-            # A coupling at or below the field's spacing can disappear entirely in the four energies.
-            # The spin is fixed. Pass its interactions directly, keeping ordinary reductions unchanged.
-            for u, a in nb:
-                add_field(u, -a if h[v] > 0 else a)
         elif len(nb) == 2:
             (u, a), (w, b) = nb
             if h[v] == 0.0:
                 # No fields. (|a - b| - |a + b|) / 2 can lose the entire smaller coupling.
                 m = min(abs(a), abs(b))
                 induced = -m if (a > 0) == (b > 0) else m
-            elif abs(a) > abs(h[v]) + abs(b) and min(abs(h[v]), abs(b)) <= math.ulp(a):
-                # A dominant bond fixes s_v = -sign(a) s_u. Substitute it before the four
-                # energies can round away the smaller field or coupling.
-                add_field(u, -h[v] if a > 0 else h[v])
-                induced = -b if a > 0 else b
-            elif abs(b) > abs(h[v]) + abs(a) and min(abs(h[v]), abs(a)) <= math.ulp(b):
-                add_field(w, -h[v] if b > 0 else h[v])
-                induced = -a if b > 0 else a
             else:
                 # g's four values (x, y = +-1) and its coefficients on x, y and xy, summed in a fixed order: sum() of
                 # floats is compensated from Python 3.12, and the result must not depend on the version
@@ -761,23 +747,14 @@ def _presolve(couplings, fields):
             add_bond(u, w, induced)
         elif len(nb) == 3:
             (u, a), (w, b), (t, c) = nb
-            # A dominant bond fixes the centre relative to its neighbour. Substitute that relation
-            # when a weaker coupling could disappear in the four energies.
-            if abs(a) > abs(b) + abs(c) and min(abs(b), abs(c)) <= math.ulp(a):
-                pairs = ((u, w, -b if a > 0 else b), (u, t, -c if a > 0 else c))
-            elif abs(b) > abs(a) + abs(c) and min(abs(a), abs(c)) <= math.ulp(b):
-                pairs = ((u, w, -a if b > 0 else a), (w, t, -c if b > 0 else c))
-            elif abs(c) > abs(a) + abs(b) and min(abs(a), abs(b)) <= math.ulp(c):
-                pairs = ((u, t, -a if c > 0 else a), (w, t, -b if c > 0 else b))
-            else:
-                # At a tie the weak bond can disappear in both sums of the two stronger bonds.
-                if min(abs(a), abs(b), abs(c)) <= math.ulp(max(abs(a), abs(b), abs(c))):
-                    a, b, c = map(_Fraction, (a, b, c))
-                # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
-                # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
-                p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
-                pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
-                         (w, t, ((p1 + p4) - (p2 + p3)) / 4))
+            # At a tie the weak bond can disappear in both sums of the two stronger bonds.
+            if min(abs(a), abs(b), abs(c)) <= math.ulp(max(abs(a), abs(b), abs(c))):
+                a, b, c = map(_Fraction, (a, b, c))
+            # g's four values (it is even: the other four are the same), for (x, y, z) = (+,+,+), (+,+,-), (+,-,+),
+            # (-,+,+), and its coefficients on xy, xz and yz, summed in a fixed order
+            p1, p2, p3, p4 = -abs(a + b + c), -abs(a + b - c), -abs(a - b + c), -abs(-a + b + c)
+            pairs = ((u, w, ((p1 + p2) - (p3 + p4)) / 4), (u, t, ((p1 + p3) - (p2 + p4)) / 4),
+                     (w, t, ((p1 + p4) - (p2 + p3)) / 4))
             for x, y, k in pairs:
                 add_bond(x, y, k)
         queue.extend(u for u, _ in nb)

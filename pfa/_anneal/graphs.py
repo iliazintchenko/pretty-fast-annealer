@@ -220,8 +220,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     independent set), by the weighted presolve (minimum cut on bipartite components), then the same loop and tree
     with weighted exchange, weighted region move (re-solved by a minimum cut) and HILS's local search (CHILS's,
     an import: (w, 1) and (1, 2) swaps, alternating paths, perturbation, undo) and a minimum cut crossover. Returns (weight,
-    cover). If necessary the solver divides out a common factor to fit native signed 64-bit sums
-    and the search's flow capacities. It raises ValueError if the scaled weights still exceed them.
+    cover). Raises ValueError if the total exceeds signed 64-bit range or a kernel weight exceeds flow capacity.
     """
     _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
@@ -240,12 +239,10 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
             raise ValueError("weights must give one positive int per vertex")
         # The total bounds every neighbourhood, fold and independent set in the reductions.
         total = _cover_weight(vw)
-        unit = int(np.gcd.reduce(vw)) if total >= 2**63 else 1
-        if total // unit >= 2**63:
-            raise ValueError("total weight after scaling must fit a signed 64-bit integer")
-        native = vw if unit == 1 else vw // unit
+        if total >= 2**63:
+            raise ValueError("total weight must fit a signed 64-bit integer")
     counts = np.zeros(11, dtype=np.int64)
-    run = (_lib.pfa_wmis_reduce(V, len(eu), eu, ev, native, counts) if weighted else
+    run = (_lib.pfa_wmis_reduce(V, len(eu), eu, ev, vw, counts) if weighted else
            _lib.pfa_mis_reduce(V, len(eu), eu, ev, counts))
     try:
         k, ke = int(counts[0]), int(counts[1])
@@ -253,14 +250,10 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
         if weighted:
             kw = np.empty(k, dtype=np.int64)
             _lib.pfa_wmis_kernel(run, ku, kv, kw)
-            settled = total - unit * (int(counts[5]) + int(kw.sum()))
+            settled = total - int(counts[5]) - int(kw.sum())
             # Each weight must be below the unbounded arc of wcover.c's minimum cuts.
             if ke and int(kw.max()) >= (2**63 - 1) // 4:
-                g = int(np.gcd.reduce(kw))
-                kw //= g
-                unit *= g
-                if int(kw.max()) >= (2**63 - 1) // 4:
-                    raise ValueError("kernel weight after scaling exceeds the flow capacity")
+                raise ValueError("kernel weight exceeds the flow capacity")
             if books is not None:
                 books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
         else:
@@ -272,7 +265,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
         if ke:
             kt = max(int(target) - settled, 0) if target > 0 else 0
             if weighted:
-                kt = min(kt // unit, 2**63 - 1)
+                kt = min(kt, 2**63 - 1)
             _, kx = _search(k, ke, num_steps, weighted, until)(k, ku, kv, num_steps, seed, kt, books, vw=kw)
         else:
             kx = np.zeros(k, dtype=np.int32)

@@ -505,7 +505,7 @@ static void wmis_bipartite(Mis *M, int n, const int *ids, int *col) {
     int64_t edges = 0;
     for (int i = 0; i < n; i++) {
         int v = ids[i];
-        if (M->w[v] >= INT64_MAX / 4) return;   // leave scaling to the kernel
+        if (M->w[v] >= INT64_MAX / 4) return;   // the kernel range check will reject it
         if (col[v] == 1) edges += M->deg[v];
     }
     if (edges + n > INT_MAX / 4) return;   // doubled arc storage uses int offsets
