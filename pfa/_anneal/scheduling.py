@@ -283,13 +283,13 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     p = np.asarray(p)
     if p.ndim != 2 or p.shape[0] < 2 or p.shape[1] < 2:
         raise ValueError("p must be n x m with at least two jobs and two machines")
-    if (p < 0).any() or (p != np.round(p)).any() or p.max() >= 2**30 or p.size >= 2**31 or p.astype(np.int64).sum() >= 2**30:
+    if (p < 0).any() or (p != np.round(p)).any() or p.max() >= np.int64(2**30) or p.size >= 2**31 or p.astype(np.int64).sum() >= 2**30:
         raise ValueError("times must be non-negative integers, their sum below 2^30")
     _check_budget(num_steps, seed, cpu_limit)
     n, m = p.shape
     N = n * m
     pp = np.ascontiguousarray(p.reshape(-1), dtype=np.int32)
-    lb = int(max(p.sum(1).max(), p.sum(0).max()))
+    lb = int(max(p.sum(1, dtype=np.int64).max(), p.sum(0, dtype=np.int64).max()))
     P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
     rls = []
     initial, lcg = None, None
