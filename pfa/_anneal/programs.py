@@ -7,7 +7,7 @@ import numpy as np
 
 from .bindings import _BranchPair, _lib
 from .certificates import certify as _certify, exact as _exact_number
-from .graphs import CLIQUE_DENSE, _cover_weight, cover
+from .graphs import _cover_weight, cover
 from .loop import _Split, _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _report, _resume, _tree_move
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices, _spans, _twins
 from .run import _Subset, _planned, _run
@@ -514,8 +514,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
     solved by setcover() (books "path" "cover"; no bound).
     An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, every cost one negative value or 0)
-    whose conflict graph's complement has at most CLIQUE_DENSE edges is solved by cover() on the conflict graph, the set
-    the complement of its cover (books "path" "independent", "work" cover()'s counted work; no bound).
+    is the complement of a minimum cover of the conflict graph (books "path" "independent", "work" cover()'s
+    counted work; no bound).
     With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
     of cost 0 in no other row; the rest on 0-1 variables) is solved exactly: its rows mod 2 by Gauss-Jordan elimination, every
     point of a solution space of dimension at most BINARY_PARITY tried, the cheapest whose slacks are in their bounds kept
@@ -1421,8 +1421,7 @@ class _Binary:
     def independent(self):
         """independent set: every variable 0-1, no Q, every row x_u + x_v <= 1 (or its negation), every cost one negative
         value or 0. Returns (cost, on, edges): that value, the variables of that cost, and the edges of the rows' graph on
-        them (on's positions; the complement of a least vertex cover of it is the optimum), when that graph's complement
-        has at most CLIQUE_DENSE edges; else None."""
+        them (on's positions); else None."""
         if not (self.binary and self.Q is None and self.m and np.all(np.diff(self.rb) == 2) and np.all(self.cost <= 0)):
             return None
         neg = self.sense == 1
@@ -1430,7 +1429,7 @@ class _Binary:
                 and np.all(self.rv == np.repeat(np.where(neg, -1.0, 1.0), 2))):
             return None
         on = np.flatnonzero(self.cost < 0)
-        if len(on) < 2 or np.any(self.cost[on] != self.cost[on[0]]) or len(on) * (len(on) - 1) // 2 - self.m > CLIQUE_DENSE:
+        if len(on) < 2 or np.any(self.cost[on] != self.cost[on[0]]):
             return None
         at = np.full(self.n, -1); at[on] = np.arange(len(on))
         u, v = at[self.rc[0::2]], at[self.rc[1::2]]
