@@ -18,7 +18,7 @@ typedef struct {
     double *M, *th, *rc, *ru, *rx, *rw, *rh, *dx, *dz, *dw, *dv, *ax, *az, *aw, *av, *rb, *dy;
     double mu, pobj, smu, *sx, *sz, *sw, *sv, *sy;   // the stored iterate (sn columns then)
     int sn;
-    int64_t work;
+    int64_t work, normal;                // work forming the normal matrix once
 } Ip;
 
 static Ip *ip_new(int m, const double *b) {
@@ -56,6 +56,7 @@ static void ip_col(Ip *P, double c, double u, int nz, const int *rows, const dou
     while (q0 + nz > P->nzcap) { P->nzcap *= 2; P->ci = realloc(P->ci, sizeof(int) * P->nzcap); P->cv = realloc(P->cv, sizeof(double) * P->nzcap); }
     memcpy(P->ci + q0, rows, sizeof(int) * nz); memcpy(P->cv + q0, vals, sizeof(double) * nz);
     P->cb[j + 1] = q0 + nz;
+    P->normal += (int64_t)nz * nz;
     P->c[j] = c; P->u[j] = u;
     if (P->mu > 0) {   // into the last iterate: z its reduced cost at least sqrt(mu), x = mu / z
         double d = c, s = sqrt(P->mu);
@@ -143,11 +144,15 @@ static void ip_steps(const Ip *P, double *ap, double *ad) {
     *ap = a; *ad = b;
 }
 
-// Iterations taken before convergence, the iteration limit or the enclosing solve's deadline.
-static int ip_solve(Ip *P, double eps, int itmax) {
+#define IP_WORK 3   // interior point operations per simplex work unit
+
+// Reserve a complete iteration, including a dense Cholesky and both directions.
+static int ip_solve(Ip *P, double eps, int itmax, int64_t left) {
     int m = P->m, n = P->n, it = 0;
+    int64_t start = P->work, most = P->normal + 10L * (P->cb[n] + n) + 4L*m*m + (int64_t)m*(m-1)*(m+1)/6;
     P->sn = -1;
     for (;; it++) {
+        if ((P->work - start + most) / IP_WORK > left) return -1;
         if (cpu_expired()) return it;
         double nb = 0, nc = 0, pb = 0, pc = 0, pobj = 0, dobj = 0, xz = 0;
         int cnt = 0;
@@ -179,8 +184,8 @@ static int ip_solve(Ip *P, double eps, int itmax) {
                 int r = P->ci[q], c = P->ci[s];
                 if (r >= c) M[(size_t)c * m + r] += t * P->cv[q] * P->cv[s];
             }
-            P->work += (int64_t)(P->cb[j + 1] - P->cb[j]) * (P->cb[j + 1] - P->cb[j]);
         }
+        P->work += P->normal;
         if (!ip_chol(P)) return it;
         for (int j = 0; j < n; j++) { P->rx[j] = -P->x[j] * P->z[j]; P->rw[j] = -P->w[j] * P->v[j]; }   // the predictor
         ip_dir(P);
@@ -304,12 +309,12 @@ typedef struct {
     void *ctx;
     Mtree **tree;
     MtColumns (*pool)(void *);
+    int64_t (*left)(void *);
     void (*resolve)(void *, int64_t);
     double (*price)(void *, const double *, const double *, int);
     double *y, *centre, mix;
 } MtPricing;
 
-#define IP_WORK 3   // interior point operations per simplex work unit
 #define IP_MIN 1e-6
 
 // Price an implicit master. Only a complete oracle pass can improve the
@@ -318,21 +323,21 @@ typedef struct {
 static double mt_generate(MtPricing *g, Ip *ip, int root, int rounds, double cut, int64_t limit) {
     double eps = 0.1, bound = -INFINITY;
     MtColumns p = g->pool(g->ctx);
-    for (int round = 0; *p.work + (*g->tree)->L->work < limit && !cpu_expired(); round++) {
+    for (int round = 0; *p.work + (*g->tree)->L->work < limit && g->left(g->ctx) > 0 && !cpu_expired(); round++) {
         Mt *L = (*g->tree)->L;
         int first = p.n;
         if (ip) {
             int64_t w = ip->work;
-            ip_solve(ip, eps, 300);
+            int it = ip_solve(ip, eps, 300, g->left(g->ctx));
             *p.work += (ip->work - w) / IP_WORK;
-            if (cpu_expired()) break;
+            if (it < 0 || cpu_expired()) break;
         }
         double z = ip ? ip->pobj : mt_objective(L);
         const double *dual = ip ? ip->y : L->y;
         for (double a = root && bound > -INFINITY ? g->mix : 0;; a = 0) {
             for (int i = 0; i < L->m; i++) g->y[i] = a ? a * g->centre[i] + (1 - a) * dual[i] : dual[i];
             double v = g->price(g->ctx, g->y, dual, first);
-            if (cpu_expired()) return bound;
+            if (g->left(g->ctx) <= 0 || cpu_expired()) return bound;
             if (v > bound) {
                 bound = v;
                 if (root) memcpy(g->centre, g->y, sizeof(double) * L->m);

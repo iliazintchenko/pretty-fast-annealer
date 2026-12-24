@@ -1583,8 +1583,9 @@ static void mt_append(const MtColumns *p, Mt *L, const int *add, int k, const ui
 // Reconcile the active columns with the pool. Keep closed basics until the
 // dual simplex repairs their bounds. After a primal solve check every omitted
 // open column against the new duals, even ones screened out at the old prices.
-static void mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
-                    int64_t plim, int64_t wlim, clock_t end) {
+static int mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
+                   int64_t plim, int64_t wlim, clock_t end, int64_t hard, int scale) {
+    int64_t start = *p->work + scale * *p->probes;
     int a = p->offset, k = 0, nd = 0, changed = b != NULL;
     uint8_t *open = malloc(p->n + 1), *drop = calloc(L->n, 1);
     int *add = malloc(sizeof(int) * (p->n + 1));
@@ -1611,9 +1612,15 @@ static void mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
     }
     *p->work += L->n - a;
     L->wlim = wlim > 1 ? wlim : 1;
+    if (hard < L->wlim) L->wlim = hard;
     if (changed) { if (L->stale || b) mt_dsefresh(L); L->fresh = 0; mt_solve(L, end); }
     else mt_resolve(L, plim, end);
     while (!cpu_expired()) {
+        // Each additional pass also spends work outside the simplex.
+        int64_t now = *p->work + scale * *p->probes;
+        hard -= now - start; start = now;
+        if (L->work >= hard) break;
+        if (hard < L->wlim) L->wlim = hard;
         k = 0;
         for (int j = 0; j < p->n; j++)
             if (p->lj[j] < 0 && (open[j] & 1) && mt_pool_price(p, L, j) < -1e-6) add[k++] = j;
@@ -1622,6 +1629,7 @@ static void mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
         mt_resolve(L, plim, end);
     }
     free(add); free(open);
+    return L->work < hard;
 }
 
 // Purge expensive nonbasics in a suffix of the pool, retaining the columns
