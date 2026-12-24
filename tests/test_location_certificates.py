@@ -4,14 +4,13 @@ from unittest.mock import patch
 import pfa
 
 
-for offset in (0, 1):
-    # Mixing floats and integers hides a unit from the ranks in the second case.
-    h = 2**53
-    b = {}
-    pfa.pcenter([[h + offset], [float(h + 2)]], 1, num_steps=1000, books=b)
-    assert b["optimal"] == (offset == 0)
-    pfa.maxmin([[0, h + offset], [h + offset, 0.0]], 2, num_steps=1000, books=b)
-    assert b["optimal"] == (offset == 0)
+h = 2**53
+b = {}
+for solver, matrix, count in [(pfa.pcenter, [[h], [float(h + 2)]], 1), (pfa.maxmin, [[0, h], [h, 0.0]], 2)]:
+    assert solver(matrix, count, num_steps=1000, books=b)[0] == h and b["optimal"]
+    with patch("pfa._anneal.location._exact_distances", side_effect=[True, False]):
+        solver(matrix, count, num_steps=1000, books=b)
+        assert not b["optimal"]
 
 args = ([2], [1], [1], [[1]])
 assert pfa.cflp(*args, num_steps=1000, books=b)[0] == b["lp"][0] == 3

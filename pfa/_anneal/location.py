@@ -444,19 +444,6 @@ def _exact_distances(original, a):
                                 for x, y in zip(np.asarray(original, object).flat, a.flat, strict=True))
 
 
-def _distance_ranks(original, a, target, side):
-    """If mixed inputs lose units on promotion, rank the original numbers and keep the inverse map."""
-    if a is original or a.dtype.kind != "f" or np.max(np.abs(a)) < 2**53 or _exact_distances(original, a):
-        return a, None, target
-    values = np.asarray(original, object).ravel()
-    keys = np.fromiter(map(_exact_number, values), object, count=a.size)
-    order, first, ranks = np.unique(keys, return_index=True, return_inverse=True)
-    if target is not None:
-        # Largest rank at most the target for a radius, smallest rank at least it for separation.
-        target = int(np.searchsorted(order, _exact_number(target), side=side)) - (side == "right")
-    return ranks.reshape(a.shape), values[first], target
-
-
 @_clocked
 def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: float | None = None, books: dict | None = None):
@@ -484,7 +471,8 @@ def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
         raise ValueError("costs must be an n x m array, n > 0 and m > 0")
     if c.dtype.kind not in "iuf" or not np.isfinite(c).all() or (c < 0).any():
         raise ValueError("costs must be finite non-negative numbers")
-    c, original, target = _distance_ranks(costs, c, target, "right")
+    if c is not costs and c.dtype.kind == "f" and c.max() >= 2**53 and not _exact_distances(costs, c):
+        raise ValueError("mixed costs lose precision on conversion")
     n, m = c.shape
     if not isinstance(p, (int, np.integer)) or isinstance(p, bool) or not 1 <= p <= n:
         raise ValueError(f"p must be an integer in 1 .. n = {n}")
@@ -537,9 +525,9 @@ def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     if radius != found:
         raise RuntimeError(f"the best set's radius is {radius}, the search's {found}")
     if books is not None:
-        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=original is None and int(e) == lb and
+        books.update(spent=out["spent"], log=out["log"], walk=walk, optimal=int(e) == lb and
                      np.count_nonzero(x) == p and radius == c.min(axis=0).max() and _checked(_exact_distances, costs, c))
-    return radius.item() if original is None else original[radius], x
+    return radius.item(), x
 
 
 @_clocked
@@ -569,7 +557,8 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
         raise ValueError("dist must be an n x n array, n >= 2")
     if d.dtype.kind not in "iuf" or not np.isfinite(d).all():
         raise ValueError("dist must hold finite numbers")
-    d, original, target = _distance_ranks(dist, d, target, "left")
+    if d is not dist and d.dtype.kind == "f" and np.abs(d).max() >= 2**53 and not _exact_distances(dist, d):
+        raise ValueError("mixed distances lose precision on conversion")
     if not np.array_equal(d, d.T):
         raise ValueError("dist must be symmetric")
     n = d.shape[0]
@@ -577,17 +566,9 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
         raise ValueError(f"m must be an integer in 2 .. n = {n}")
     _check_budget(num_steps, seed, cpu_limit)
     ints = d.dtype.kind in "iu" and int(d.min()) > -2**31 and int(d.max()) < 2**31
-    wide = d.dtype.kind in "iu" and d.itemsize == 8 and not ints
-    if wide:   # Rank before reserving INT64_MIN for the diagonal.
-        from bisect import bisect_left
-        values, inv = np.unique(d, return_inverse=True)
-        W = inv.reshape(d.shape)
-        if target is not None:
-            target = bisect_left(values, _exact_number(target), key=int)
-        ints = True
-    else:
-        W = d.copy() if d.dtype.kind == "f" else d.astype(np.int64)
-    np.fill_diagonal(W, -np.inf if d.dtype.kind == "f" else np.iinfo(np.int64).min)   # the diagonal below every rank
+    W = d.copy()
+    floor = -np.inf if d.dtype.kind == "f" else np.iinfo(d.dtype).min
+    np.fill_diagonal(W, floor)
     kth = np.partition(W, n - m + 1, axis=1)[:, n - m + 1]   # each item's (m-1)-th largest key
     top = np.partition(kth, n - m)[n - m]                    # the m-th largest: no m items all reach above it
     del kth
@@ -613,6 +594,9 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
     ub = rank(top)
     if target is None:
         stop = ub
+    elif vals is not None and vals.dtype.kind in "iu":
+        from bisect import bisect_left
+        stop = min(ub, bisect_left(vals, _exact_number(target), key=int))
     else:
         stop = min(ub, int(np.ceil(target)) if vals is None else int(np.searchsorted(vals, float(target), side="left")))
     least = lambda S: rank(W[np.ix_(S, S)][np.triu_indices(len(S), 1)].min())
@@ -623,7 +607,11 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
         S = [int(g.integers(n))]
         near = W[S[0]].copy()
         for _ in range(m - 1):   # farthest-first: the item whose least rank to the set is greatest
-            v = int(np.argmax(near)); S.append(v)
+            v = int(np.argmax(near))
+            if near[v] == floor:   # all remaining items tie with the diagonal, including at UINT64 zero or INT64_MIN
+                S.extend(np.setdiff1d(np.arange(n), S, assume_unique=True)[:m - len(S)])
+                break
+            S.append(v)
             near = np.minimum(near, W[v])   # the chosen stay at the diagonal's low
         S = np.array(S)
         inc = np.ones(n, dtype=np.int32); inc[S] = 0
@@ -686,15 +674,13 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
         raise RuntimeError(f"the best set has {len(S)} items, not m = {m}")
     found = d[np.ix_(S, S)][np.triu_indices(m, 1)].min()
     r = -int(e)
-    if wide:
-        vals, top = values, values[top]
     if found != (r if vals is None else vals[r]):
         raise RuntimeError(f"the best set's least distance is {found}, the search's rank {r}")
     if books is not None:
         books.update(spent=out["spent"], log=out["log"], lanes=out.get("lanes"),
-                     walks=walks, optimal=original is None and r >= ub and found == top and _checked(_exact_distances, dist, d))
+                     walks=walks, optimal=r >= ub and found == top and _checked(_exact_distances, dist, d))
     x = np.zeros(n, dtype=np.int64); x[S] = 1
-    return found.item() if original is None else original[found], x
+    return found.item(), x
 
 
 MAXMIN_UNIT = 2e9   # the loop's nominal second in the cover kernel's counted work (COVER_UNIT)

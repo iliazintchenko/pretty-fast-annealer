@@ -16,14 +16,15 @@ assert pfa.irp(*args, 1, 1, 1, 2, num_steps=1) == [[[(1, q)]], [[(1, 1.)]]]
 assert pfa.irp(*args[:3], [0, 2], [0, 0], 1, 1, 1, 1, num_steps=1) == plan
 with np.testing.assert_raises(RuntimeError):
     pfa.irp(*args, 0, 1, 1, 1, num_steps=1)
-# A positive LP quantity can improve on filling to the maximum.
+# Holding at the supplier costs more. The LP can ship its whole stock q, between need and maximum.
+partial = args[0], [0, q / 2], [0, 0], [0, 2*q], [1, 0], q, q, 1, 1
 with patch.object(pfa.anneal, "_linprog") as lp:
     lp.return_value.configure_mock(status=0, success=True, x=np.array([q]))
-    assert pfa.irp(*args[:3], [0, 2], [0, 1], 2, 2, 1, 1, num_steps=1) == plan
+    assert pfa.irp(*partial, num_steps=1) == plan
     lp.assert_called_once()
     lp.return_value.x[0] = 0
-    fallback = pfa.irp(*args[:3], [0, 2], [0, 1], 2, 2, 1, 1, num_steps=1)
-    assert fallback == [[[(1, 1 + q)]]], fallback
+    fallback = pfa.irp(*partial, num_steps=1)
+    assert fallback == [[[(1, q / 2)]]], fallback
 print("IRP met both daily needs and kept the vehicle within capacity")
 
 # Ordinary decimal loads keep the LP's rounding tolerance.

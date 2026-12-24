@@ -12,7 +12,7 @@ from .choice import _check_choices
 from .drive import _Move
 from .location import _NoAssignment, _exact_distances, cflp
 from .loop import (_Phase, _Rate, _check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _exact_time,
-    _report, _resume, _stop_of, _top_leg, _whole, _within)
+    _report, _resume, _stop_of, _whole, _within)
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _planned, _run
@@ -146,7 +146,11 @@ def _split_late_routes(routes, windows, points, pairs=None, rounding=None):
     import math
 
     def leg(a, b):
-        d = _top_leg(points[a], points[b])
+        dx, dy = (_exact_time(x) - _exact_time(y) for x, y in zip(points[a], points[b]))
+        d2 = dx * dx + dy * dy
+        d = math.isqrt(d2) if isinstance(d2, int) else None
+        if d is None or d * d != d2:
+            d = _exact_time(np.hypot(float(dx), float(dy)))
         if rounding == "nint":
             return (2 * d + 1) // 2
         return math.ceil(d) if rounding == "ceil" else math.floor(d) if rounding == "floor" else d
@@ -2090,7 +2094,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     flips = [0] + [1 << a for a in range(H)] + [1 << a | 1 << b for a in range(H) for b in range(a + 1, H)]
     shared = {}   # a table's day sets (in order) -> their neighbourhoods, shared by customers with equal sets
     for i in range(1, n):
-        tab, seen, bm, small = {}, set(), {}, {}
+        tab, seen, bm = {}, set(), {}
         ri, ui = r[i], U[i]
         for m in range(1, 1 << H):
             if late():
@@ -2099,9 +2103,11 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             dflt = (1 << v) - 1 if h[i] < h[0] else 0
             flags = range(1 << v) if v <= 3 else {0, (1 << v) - 1, dflt} | {dflt ^ (1 << j) for j in range(v)}
             days = [t for t in range(H) if m >> t & 1]
+            if ri * days[0] > I0[i]:   # even a tiny shortfall needs an earlier visit
+                continue
             gap = dict(zip(days, [s - t for t, s in zip(days, days[1:] + [H])]))   # a visit day: days to the next
             for f in flags:
-                inv, q, ok, j, tiny = I0[i], [0.0] * H, True, 0, False
+                inv, q, ok, j = I0[i], [0.0] * H, True, 0
                 for t in range(H):
                     if t in gap:
                         need, room = ri * gap[t] - inv, ui - inv
@@ -2110,35 +2116,17 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                         if need > room + 1e-9 or q[t] <= 0:
                             ok = False
                             break
-                        tiny |= q[t] <= 1e-9
                     inv += q[t] - ri
                     if inv < -1e-9:
                         ok = False
                         break
                 if ok and tuple(q) not in seen:
                     seen.add(tuple(q))
-                    options = small if tiny else tab
-                    options[m | f << H] = (q, sum(q[t] * wt[t] for t in range(H)) * (h[i] - h[0]))
+                    tab[m | f << H] = (q, sum(q[t] * wt[t] for t in range(H)) * (h[i] - h[0]))
+                    bm.setdefault(m, []).append(m | f << H)
         if all(r[i] * (t + 1) <= I0[i] for t in range(H)):   # no visit needed
             tab[0] = ([0.0] * H, 0.0)
-        # Keep the usual neighbourhood when possible. A small visit can be indispensable
-        # if every other option runs short or exceeds the stock, vehicle or storage limit.
-        if small:
-            def fits(q):
-                delivered, stock = 0., I0[i]
-                for t, amount in enumerate(q):
-                    delivered += amount
-                    stock += amount
-                    if amount > Q or delivered > supply[t] or not ri <= stock <= ui:
-                        return False
-                    stock -= ri
-                return True
-            if not any(fits(q) for q, _ in tab.values()):
-                tab = {o: v for o, v in small.items() if fits(v[0])}
-                if not tab:
-                    raise RuntimeError(none)
-        for o in tab:
-            bm.setdefault(o & full, []).append(o)
+            bm[0] = [0]
         if not tab:
             raise ValueError(f"customer {i} runs short whatever its visit days (its maximum below its need)")
         sets.append(tab)
@@ -3133,7 +3121,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, 
         end: int = 0, cpu_limit: float = 0.0, windows: np.ndarray | None = None,
         service: np.ndarray | None = None) -> tuple[float, list[list[int]]]:
     """
-    Team orienteering: points (n x 2 coordinates, the start first), a score per point and `vehicles` routes, each from
+    Team orienteering: points (n x 2 coordinates of magnitude < 2**52, start first), scores and `vehicles` routes from
     the start to the end point (index `end`, 0: the start) of Euclidean length at most `limit`; the routes visiting
     customers (each at most once) of greatest total score. With time windows (windows: n x 2 ready and due times,
     service: n service times; travel times the distances): a route leaves the start no earlier than its ready time and
@@ -3163,11 +3151,12 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, 
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
     t0 = _entry_t0()   # run()'s clock's origin too
-    original = points
     points = np.ascontiguousarray(points, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(scores) != len(points) or not 0 <= end < len(points) or vehicles < 1:
         raise ValueError("points must be n x 2 coordinates with a score each, end an index into them, vehicles >= 1")
+    if not np.all(np.abs(points) < 2**52):
+        raise ValueError("coordinate magnitudes must be below 2**52")
     if (scores < 0).any() or limit < 0:
         raise ValueError("scores and the limit must be nonnegative")
     n = len(points)
@@ -3186,8 +3175,6 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, 
     problem = _Top(points, scores, int(vehicles), float(limit), end, restarts=num_steps, tw=tw)
     if problem.nc == 0:
         return 0.0, [[] for _ in range(vehicles)]
-    if np.max(np.abs(points)) >= 2**52:
-        problem.positions = np.asarray(original, dtype=object)[np.r_[0, problem.cust, end]]
     stop = _end(cpu_limit, t0)
     if cpu_limit > 0:   # the limit, read after every restart, bounds the restarts: the pool grows as they are made
         problem.made = 0
@@ -3245,7 +3232,7 @@ class _Top:
         fit = (a <= tw[:, 1]) & (a + tw[:, 2] + de <= limit) & (scores > 0)
         fit[[0, end]] = False
         self.cust = cust = np.flatnonzero(fit)
-        self.scores, self.m, self.positions = scores, m, None
+        self.scores, self.m = scores, m
         self.nc = nc = len(cust)
         if nc == 0:
             return
@@ -3352,8 +3339,7 @@ class _Top:
         a, now = 0, self.clock[0][0]
         for b in path[1:]:
             ready, due, _ = self.clock[b]
-            leg = _exact_time(D[a, b]) if self.positions is None else _top_leg(self.positions[a], self.positions[b or -1])
-            arrival = max(ready, now + self.clock[a][2] + leg)
+            arrival = max(ready, now + self.clock[a][2] + _exact_time(D[a, b]))
             if arrival > due:
                 if route is not None and b:
                     continue
