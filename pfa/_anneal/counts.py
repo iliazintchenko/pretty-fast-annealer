@@ -132,6 +132,17 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
     end = (lambda: time.process_time() >= until) if until else None
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
+    # Every permutation has the same pair cost. Only the assignment of fields matters.
+    if len(counts) == n and np.all((table == table[0, 1]) | np.eye(n, dtype=bool)):
+        x = fields.argmin(axis=1)
+        if np.array_equal(np.bincount(x), counts):
+            return x
+        # A constant row can swamp the difference between two assignments.
+        fields = np.where((fields == fields[:, :1]).all(1, keepdims=True), 0., fields)
+        if not until:
+            from scipy.optimize import linear_sum_assignment
+            return linear_sum_assignment(fields)[1]
+        table = np.zeros_like(table)   # the interruptible walk honours a CPU limit
     # Coarsening sums submatrices before the native kernels see them. Match the sparse path's precision.
     A = couplings.astype(np.float64, copy=False) if isinstance(couplings, np.ndarray) else couplings.tocsr()
     # A singleton cannot pair with itself. Its diagonal can swamp the gain before the exchange correction.
@@ -140,11 +151,6 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
     if len(single):
         T = table.copy()
         T[single, single] = 0
-    # On a permutation every edge joins distinct values. Constant interactions and field rows
-    # cannot change a ranking but can round a small exchange gain away.
-    if len(counts) == n and np.all((T == T[0, 1]) | np.eye(n, dtype=bool)):
-        T = np.zeros_like(T)
-        fields = np.where((fields == fields[:, :1]).all(1, keepdims=True), 0., fields)
     problem = _Swap(A, T, fields, counts, tabu_lambda, tabu_tenure)
     # The two-value cold move only needs the dense couplings. Its scan is priced at the array rate.
     cold = False
