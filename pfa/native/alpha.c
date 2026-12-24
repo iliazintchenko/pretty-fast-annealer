@@ -25,15 +25,37 @@
 #define ALPHA_STEPS 100   // the ascent's iterations at most
 #endif
 
-// The cities not yet in alpha_tree's tree, in index order, each with its key, parent and penalty beside it, so that a
-// step reads them in order and without branches
-typedef struct { int *city, *parent; double *key, *pi; } AlphaRest;
+typedef struct { float k; int v; } AlphaHeap;
+typedef struct {
+    int n, round_mode;
+    const double *x, *y;
+    int *parent, *deg;
+    double *key, *pi, *prev;
+    unsigned char *in;
+    // Dense Prim keeps the remaining cities in index order, with keys, parents and penalties for branch-free scans.
+    int *order, *rc, *rp;
+    double *rk, *rq;
+    const int *bs, *aj;   // sparse Prim uses a heap over graph edges
+    const float *aw;
+    AlphaHeap *heap;
+} Alpha;
 
-static AlphaRest alpha_rest_new(int n) {
-    return (AlphaRest){malloc(sizeof(int) * n), malloc(sizeof(int) * n), malloc(sizeof(double) * n), malloc(sizeof(double) * n)};
+static Alpha alpha_new(int n, const double *x, const double *y, int round_mode, const int *bs, const int *aj, const float *aw) {
+    const size_t b = sizeof(int) * n, d = sizeof(double) * n;
+    Alpha T = {n, round_mode, x, y, .bs = bs, .aj = aj, .aw = aw};
+    T.parent = malloc(b); T.deg = malloc(b); T.key = malloc(d); T.in = malloc(n);
+    T.pi = calloc(n, sizeof(double)); T.prev = calloc(n, sizeof(double));
+    if (bs) T.heap = malloc(sizeof(AlphaHeap) * (bs[n] + n + 1));
+    else { T.order = malloc(b); T.rc = malloc(b); T.rp = malloc(b); T.rk = malloc(d); T.rq = malloc(d); }
+    return T;
 }
 
-static void alpha_rest_free(AlphaRest *R) { free(R->city); free(R->parent); free(R->key); free(R->pi); }
+static void alpha_free(Alpha *T) {
+    free(T->parent); free(T->deg); free(T->key); free(T->pi); free(T->prev); free(T->in);
+    free(T->order); free(T->rc); free(T->rp); free(T->rk); free(T->rq); free(T->heap);
+}
+
+static double alpha_tree_sparse(Alpha *T, const double *pi);
 
 // the keys of the nr cities rc lowered by u's row of the matrix (pu its penalty); returns the least key. Branch-free and
 // out of line (its pointers restrict), so that it vectorises.
@@ -52,14 +74,16 @@ static __attribute__((noinline)) double alpha_lower(int nr, const double *restri
 }
 
 // Prim over the cities but s from (s + 1) % n, then s's two cheapest edges. order: the insertion order of the n - 1
-// cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees; R: scratch
-// of n (each step reads only the cities not yet in the tree; the next city the least key, the lower index on a tie).
+// cities; parent[u] and key[u], its tree edge and that edge's penalised length; deg: the 1-tree degrees.
 // Returns the 1-tree's penalised length.
-static double alpha_tree(int n, const double *x, const double *y, int round_mode, const double *pi, int s, int *parent,
-                         int *order, double *key, int *deg, AlphaRest *R) {
+static double alpha_tree(Alpha *T, const double *pi) {
+    if (T->bs) return alpha_tree_sparse(T, pi);
+    const int n = T->n, round_mode = T->round_mode, s = 0;
+    const double *x = T->x, *y = T->y;
+    int *parent = T->parent, *order = T->order, *deg = T->deg;
     const int r = (s + 1) % n;
-    int nr = 0, *rc = R->city, *rp = R->parent;
-    double *rk = R->key, *rq = R->pi;
+    int nr = 0, *rc = T->rc, *rp = T->rp;
+    double *key = T->key, *rk = T->rk, *rq = T->rq;
     for (int j = 0; j < n; j++) {
         deg[j] = 0;
         if (j != s && j != r) { rc[nr] = j; rp[nr] = -1; rk[nr] = INFINITY; rq[nr] = pi[j]; nr++; }
@@ -183,52 +207,95 @@ static double alpha_tree_pairs(int n, const double *x, const double *pi, int *pa
     return L + (float)x[j1] + pi[s] + pi[j1] + (float)x[j2] + pi[s] + pi[j2];
 }
 
-static void alpha_candidates(int n, const double *x, const double *y, int round_mode, int K, int *nn_out,
-                             const double *pi_best, const int *parent, const double *key, float *B);
+static void alpha_candidates(const Alpha *T, int K, int *nn_out, const double *pi_best);
+
+// Nearest-neighbour tour from 0 for the step sizes. Prefer the sparse row when it has an unvisited city.
+static int alpha_upper(Alpha *T, double *bound, int timed) {
+    const int n = T->n, round_mode = T->round_mode;
+    const double *x = T->x, *y = T->y;
+    unsigned char *in = T->in;
+    memset(in, 0, n); in[0] = 1;
+    int u = 0, first = 1;
+    double UB = 0.0;
+    for (int it = 1; it < n; it++) {
+        if (timed && !(it % 64) && tour_late()) return 0;
+        int v = -1;
+        if (T->bs) for (int q = T->bs[u]; q < T->bs[u + 1]; q++)
+            if (!in[T->aj[q]] && (v < 0 || T->aw[q] < ALPHA_D(u, v))) v = T->aj[q];
+        if (v < 0) {
+            // The visited prefix only grows. Only matrix distances can be negative.
+            while (in[first]) first++;
+            v = first;
+            float best = ALPHA_D(u, v);
+            for (int j = first + 1; j < n && (best > 0 || round_mode == 4); j++) if (!in[j]) {
+                float d = ALPHA_D(u, j);
+                if (d < best) { v = j; best = d; }
+            }
+        }
+        UB += ALPHA_D(u, v); in[v] = 1; u = v;
+    }
+    *bound = UB + ALPHA_D(u, 0);
+    return 1;
+}
+
+// Polyak steps on degree minus two with Helsgaun's momentum. Given penalties get one pass with no step floor.
+typedef struct { int steps; double lambda; } AlphaWarm;
+static double alpha_ascent(Alpha *T, double *best, double UB, double end, int *proved, const AlphaWarm *given) {
+    const int n = T->n, *deg = T->deg;
+    const int steps = given ? given->steps : ALPHA_STEPS;
+    const size_t b = sizeof(double) * n;
+    double *pi = T->pi, *prev = T->prev;
+    if (given) memcpy(pi, best, b);
+    for (int retry = 0; ; retry++) {
+        double Wbest = -INFINITY, lambda = given ? given->lambda : 2.0;
+        int noimp = 0, later = 0;
+        for (int it = 0; it < steps; it++) {
+            if (given ? tour_late() : end > 0 && cpu_now() >= end) break;
+            double L = alpha_tree(T, pi), sum = 0.0, norm = 0.0;
+            for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
+            double W = L - 2.0 * sum;
+            // At zero penalties every selected nonnegative integer cost below 2^24
+            // survives the float keys exactly, and no cheaper edge can round past it.
+            if (proved && !retry && !it && !norm && W < 0x1p24) { *proved = 1; return W; }
+            int halved = 0;
+            if (W > Wbest) { Wbest = W; memcpy(best, pi, b); noimp = 0; if (it) later = 1; }
+            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; halved = 1; }
+            if (!norm || (!given && lambda < 1e-3) || UB <= W) break;
+            if (retry && halved) { memcpy(pi, best, b); memset(prev, 0, b); continue; }
+            double t = lambda * (UB - W) / norm;
+            for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * prev[i]); prev[i] = v; }
+        }
+        if (given || retry || later || (end > 0 && cpu_now() >= end)) return Wbest;
+        // No improvement after the first tree. Restart and return to the best penalties on each halving.
+        memset(pi, 0, b); memset(best, 0, b); memset(prev, 0, b);
+    }
+}
 
 double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
                       int schedule, double end) {
     // With schedule -1 a proved cycle starting at 0 can replace the candidate lists.
     int cycle = schedule < 0 && (round_mode == 1 || round_mode == 2);
     if (schedule < 0) schedule = 0;
-    double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
-    double *key = malloc(sizeof(double) * n);
-    int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
-    unsigned char *in = malloc(n);
-    float *B = malloc(sizeof(float) * n);   // tree path maxima
-    AlphaRest rest = alpha_rest_new(n);
-    double Wbest = -INFINITY, lambda = 2.0;
     // Every tree reads each pair once. Reuse the matrix kernel for coordinates up to 8 MiB of distances.
     double *dist = NULL;
     if (round_mode != 4 && n <= 1024) {
         dist = malloc(sizeof(double) * n * n);
         if (!dist) abort();
         for (int i = 0; i < n; i++) {
-            if (!(i % 16) && tour_late()) goto done;
+            if (!(i % 16) && tour_late()) { free(dist); return -INFINITY; }
             for (int j = 0; j < i; j++)
                 dist[i * n + j] = dist[j * n + i] = tour_dist(x, y, round_mode, i, j);
             dist[i * n + i] = 0;
         }
         x = dist; y = dist + n; round_mode = 4;
     }
-    // an upper bound for the step sizes: the nearest-neighbour tour from city 0
-    double UB = 0.0;
-    {
-        memset(in, 0, n);
-        int u = 0; in[0] = 1;
-        for (int it = 1; it < n; it++) {
-            if (!(it % 64) && tour_late()) goto done;
-            int v = -1;
-            for (int j = 0; j < n; j++) if (!in[j] && (v < 0 || ALPHA_D(u, j) < ALPHA_D(u, v))) v = j;
-            UB += ALPHA_D(u, v); in[v] = 1; u = v;
-        }
-        UB += ALPHA_D(u, 0);
-    }
-    const int s = 0;
-    int noimp = 0, later = 0;   // later: a step after the first raised the bound
+    Alpha T = alpha_new(n, x, y, round_mode, NULL, NULL, NULL);
+    double *pi = T.pi, *vprev = T.prev, *pi_best = calloc(n, sizeof(double));
+    int *deg = T.deg;
+    double Wbest = -INFINITY, UB;
+    if (!alpha_upper(&T, &UB, 1)) goto done;
     AlphaPairs A = schedule == 2 ? alpha_pairs_new(n, x) : (AlphaPairs){0};   // schedule 2: the trees by alpha_tree_pairs
-#define ALPHA_TREE(p) (schedule == 2 ? alpha_tree_pairs(n, x, p, parent, order, key, deg, &A) \
-                                     : alpha_tree(n, x, y, round_mode, p, s, parent, order, key, deg, &rest))
+#define ALPHA_TREE(p) (schedule == 2 ? alpha_tree_pairs(n, x, p, T.parent, T.order, T.key, deg, &A) : alpha_tree(&T, p))
     if (schedule) {   // steps by a schedule, not by the bound's gap (Volgenant and Jonker's, as in Helsgaun's LKH: an
         // import): the step doubles while the bound rises in the first period, then step and period halve together
         // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
@@ -236,7 +303,8 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
         double W = ALPHA_TREE(pi), sum = 0.0;
         int norm = 0;
         for (int i = 0; i < n; i++) { norm += (deg[i] - 2) * (deg[i] - 2); vprev[i] = deg[i] - 2; }
-        Wbest = W; later = 1; lambda = 1.0;
+        Wbest = W;
+        double lambda = 1.0;
         const int P0 = n / 2 > 100 ? n / 2 : 100;
         const double T0 = UB > W ? 0.002 * (UB - W) / n : 1.0;   // the first step: a 500th of the gap a city
         int initial = 1;
@@ -255,54 +323,26 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
             }
             lambda *= 0.5;
         }
-    }
-    for (int it = 0; !schedule && it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {   // Polyak steps on the subgradient deg - 2, with Helsgaun's 0.7 / 0.3 momentum
-        double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
-        for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
-        double W = L - 2.0 * sum;
-        // At zero penalties every selected nonnegative integer cost below 2^24
-        // survives the float keys exactly, and no cheaper edge can round past it.
-        if (cycle && !it && !norm && W < 0x1p24) {
+    } else {
+        int proved = 0;
+        Wbest = alpha_ascent(&T, pi_best, UB, end, cycle ? &proved : NULL, NULL);
+        if (proved) {
             // Removing 0 leaves a path. The last Prim vertex is an endpoint.
             memset(deg, 0, sizeof(int) * n);
-            for (int u = 2; u < n; u++) { deg[u] ^= parent[u]; deg[parent[u]] ^= u; }
-            nn_out[0] = 0; nn_out[1] = order[n-2];
+            for (int u = 2; u < n; u++) { deg[u] ^= T.parent[u]; deg[T.parent[u]] ^= u; }
+            nn_out[0] = 0; nn_out[1] = T.order[n-2];
             for (int i = 2; i < n; i++) nn_out[i] = deg[nn_out[i-1]] ^ nn_out[i-2];
-            Wbest = W;
             goto done;
-        }
-        if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
-        else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
-        if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
-        double t = lambda * (UB - W) / norm;
-        for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
-    }
-    if (!later && !(end > 0 && cpu_now() >= end)) {   // no step after the first raised the bound: the ascent again from pi = 0, and whenever lambda
-        // halves the penalties go back to the best and the momentum to 0
-        memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
-        Wbest = -INFINITY; lambda = 2.0; noimp = 0;
-        for (int it = 0; it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {
-            double L = alpha_tree(n, x, y, round_mode, pi, s, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
-            for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
-            double W = L - 2.0 * sum;
-            int halved = 0;
-            if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; }
-            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; halved = 1; }
-            if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
-            if (halved) { memcpy(pi, pi_best, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n); continue; }
-            double t = lambda * (UB - W) / norm;
-            for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
         }
     }
     ALPHA_TREE(pi_best);
 #undef ALPHA_TREE
     alpha_pairs_free(&A);
     if (tour_late()) goto done;
-    alpha_candidates(n, x, y, round_mode, K, nn_out, pi_best, parent, key, B);
+    alpha_candidates(&T, K, nn_out, pi_best);
     memcpy(pi_out, pi_best, sizeof(double) * n);
 done:
-    free(dist); free(pi); free(pi_best);
-    free(vprev); free(key); free(parent); free(order); free(deg); free(in); free(B); alpha_rest_free(&rest);
+    free(dist); free(pi_best); alpha_free(&T);
     return Wbest;
 }
 
@@ -311,47 +351,25 @@ done:
 // its K alpha-nearest a city, as pfa_tour_alpha's; pi gets the best penalties; returns their bound
 double pfa_tour_alpha_given(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi,
                             int steps, double lambda0) {
-    double *key = malloc(sizeof(double) * n), *cur = malloc(sizeof(double) * n), *vprev = calloc(n, sizeof(double));
-    int *parent = malloc(sizeof(int) * n), *order = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
-    float *B = malloc(sizeof(float) * n);
-    AlphaRest rest = alpha_rest_new(n);
-    double Wbest = -INFINITY;
+    Alpha T = alpha_new(n, x, y, round_mode, NULL, NULL, NULL);
+    double sum = 0.0, UB;
     if (steps > 0) {
-        unsigned char *in = calloc(n, 1);
-        double UB = 0.0, lambda = lambda0;
-        int u = 0, noimp = 0; in[0] = 1;
-        for (int it = 1; it < n; it++) {
-            int v = -1;
-            for (int j = 0; j < n; j++) if (!in[j] && (v < 0 || ALPHA_D(u, j) < ALPHA_D(u, v))) v = j;
-            UB += ALPHA_D(u, v); in[v] = 1; u = v;
-        }
-        UB += ALPHA_D(u, 0);
-        free(in);
-        memcpy(cur, pi, sizeof(double) * n);
-        for (int it = 0; it < steps && !tour_late(); it++) {
-            double L = alpha_tree(n, x, y, round_mode, cur, 0, parent, order, key, deg, &rest), sum = 0.0, norm = 0.0;
-            for (int i = 0; i < n; i++) { sum += cur[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
-            const double W = L - 2.0 * sum;
-            if (W > Wbest) { Wbest = W; memcpy(pi, cur, sizeof(double) * n); noimp = 0; }
-            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
-            if (norm == 0.0 || UB <= W) break;
-            const double t = lambda * (UB - W) / norm;
-            for (int i = 0; i < n; i++) { double v = deg[i] - 2; cur[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
-        }
+        alpha_upper(&T, &UB, 0);
+        alpha_ascent(&T, pi, UB, 0, NULL, &(AlphaWarm){steps, lambda0});
     }
-    double sum = 0.0;
-    const double L = alpha_tree(n, x, y, round_mode, pi, 0, parent, order, key, deg, &rest);
+    const double L = alpha_tree(&T, pi);
     for (int i = 0; i < n; i++) sum += pi[i];
-    if (!tour_late()) alpha_candidates(n, x, y, round_mode, K, nn_out, pi, parent, key, B);
-    free(key); free(cur); free(vprev); free(parent); free(order); free(deg); free(B); alpha_rest_free(&rest);
+    if (!tour_late()) alpha_candidates(&T, K, nn_out, pi);
+    alpha_free(&T);
     return L - 2.0 * sum;
 }
 
 // the K candidates a city of least alpha (ties by length) under the 1-tree (parent, key) of penalties pi_best, rooted
 // as alpha_tree's with s = 0; B: scratch of n
-static void alpha_candidates(int n, const double *x, const double *y, int round_mode, int K, int *nn_out,
-                             const double *pi_best, const int *parent, const double *key, float *B) {
-    const int s = 0;
+static void alpha_candidates(const Alpha *T, int K, int *nn_out, const double *pi_best) {
+    const int s = 0, n = T->n, round_mode = T->round_mode, *parent = T->parent;
+    const double *x = T->x, *y = T->y, *key = T->key;
+    float *B = malloc(sizeof(float) * n);
     // the tree's children (cs, ct), for the walks below; a tree edge's length is its child's key, as a float
     int *cs = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n), *stk = malloc(sizeof(int) * n);
     int *from = malloc(sizeof(int) * n);
@@ -388,7 +406,7 @@ static void alpha_candidates(int n, const double *x, const double *y, int round_
             ba[q] = a; bd[q] = d; bj[q] = j;
         }
     }
-    free(cs); free(ct); free(stk); free(from); free(ba); free(bd);
+    free(cs); free(ct); free(stk); free(from); free(ba); free(bd); free(B);
 }
 
 // The same ascent on a sparse graph, for many cities: each city's ALPHA_NEAR nearest and ALPHA_QUAD nearest in each
@@ -402,7 +420,6 @@ static void alpha_candidates(int n, const double *x, const double *y, int round_
 // a cluster stay candidates.
 #define ALPHA_NEAR 8
 #define ALPHA_QUAD 2
-typedef struct { float k; int v; } AlphaHeap;
 HEAP_FIXED(alpha_, AlphaHeap, int, a.k < b.k)
 
 static inline int alpha_quadrant(double dx, double dy) {
@@ -599,8 +616,13 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
 
 // Prim over the graph but s, from (s + 1) % n, then s's two cheapest graph edges; as alpha_tree. Returns -1 when the
 // graph leaves a city out.
-static double alpha_tree_sparse(int n, const int *bs, const int *aj, const float *aw, const double *pi, int s, int *parent,
-                                double *key, int *deg, unsigned char *in, AlphaHeap *h) {
+static double alpha_tree_sparse(Alpha *T, const double *pi) {
+    const int n = T->n, s = 0, *bs = T->bs, *aj = T->aj;
+    const float *aw = T->aw;
+    int *parent = T->parent, *deg = T->deg;
+    double *key = T->key;
+    unsigned char *in = T->in;
+    AlphaHeap *h = T->heap;
     const int r = (s + 1) % n;
     for (int j = 0; j < n; j++) { key[j] = INFINITY; in[j] = 0; deg[j] = 0; parent[j] = -1; }
     key[r] = 0.0;
@@ -639,68 +661,17 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     int *aj; float *aw;
     int *bs = alpha_graph(n, x, y, round_mode, &aj, &aw);
     if (!bs) return NAN;
-    const int m = bs[n];
-    double *pi = calloc(n, sizeof(double)), *pi_best = calloc(n, sizeof(double)), *vprev = calloc(n, sizeof(double));
-    double *key = malloc(sizeof(double) * n);
-    int *parent = malloc(sizeof(int) * n), *deg = malloc(sizeof(int) * n);
-    unsigned char *in = malloc(n);
-    AlphaHeap *h = malloc(sizeof(AlphaHeap) * (m + n + 1));
-    const int s = 0;
-    if (alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h) < 0.0) {   // not connected: the dense ascent
-        free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
+    Alpha T = alpha_new(n, x, y, round_mode, bs, aj, aw);
+    const int s = 0, *parent = T.parent;
+    double *key = T.key;
+    if (alpha_tree(&T, T.pi) < 0.0) {   // not connected: the dense ascent
+        free(bs); free(aj); free(aw); alpha_free(&T);
         return pfa_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0, end);
     }
-    double Wbest = -INFINITY, lambda = 2.0;
-    double UB = 0.0;   // the nearest-neighbour tour from city 0 over the graph, else to the nearest of all
-    {
-        memset(in, 0, n);
-        int u = 0, first = 1; in[0] = 1;
-        for (int it = 1; it < n; it++) {
-            if (!(it % 64) && tour_late()) goto done;
-            int v = -1;
-            for (int q = bs[u]; q < bs[u + 1]; q++) if (!in[aj[q]] && (v < 0 || aw[q] < ALPHA_D(u, v))) v = aj[q];
-            if (v < 0) {
-                // The visited prefix only grows. The first zero wins even when rounding creates the tie.
-                while (in[first]) first++;
-                v = first;
-                float best = ALPHA_D(u, v);
-                for (int j = first + 1; j < n && (best > 0 || round_mode == 4); j++) if (!in[j]) {
-                    float d = ALPHA_D(u, j);
-                    if (d < best) { v = j; best = d; }
-                }
-            }
-            UB += ALPHA_D(u, v); in[v] = 1; u = v;
-        }
-        UB += ALPHA_D(u, 0);
-    }
-    int noimp = 0, later = 0;
-    for (int it = 0; it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {   // as pfa_tour_alpha's
-        double L = alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h), sum = 0.0, norm = 0.0;
-        for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
-        double W = L - 2.0 * sum;
-        if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; if (it > 0) later = 1; }
-        else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; }
-        if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
-        double t = lambda * (UB - W) / norm;
-        for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
-    }
-    if (!later && !(end > 0 && cpu_now() >= end)) {
-        memset(pi, 0, sizeof(double) * n); memset(pi_best, 0, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n);
-        Wbest = -INFINITY; lambda = 2.0; noimp = 0;
-        for (int it = 0; it < ALPHA_STEPS && !(end > 0 && cpu_now() >= end); it++) {
-            double L = alpha_tree_sparse(n, bs, aj, aw, pi, s, parent, key, deg, in, h), sum = 0.0, norm = 0.0;
-            for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
-            double W = L - 2.0 * sum;
-            int halved = 0;
-            if (W > Wbest) { Wbest = W; memcpy(pi_best, pi, sizeof(double) * n); noimp = 0; }
-            else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; halved = 1; }
-            if (norm == 0.0 || lambda < 1e-3 || UB <= W) break;
-            if (halved) { memcpy(pi, pi_best, sizeof(double) * n); memset(vprev, 0, sizeof(double) * n); continue; }
-            double t = lambda * (UB - W) / norm;
-            for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
-        }
-    }
-    if (isnan(alpha_tree_sparse(n, bs, aj, aw, pi_best, s, parent, key, deg, in, h))) goto done;
+    double *pi_best = calloc(n, sizeof(double)), Wbest = -INFINITY, UB;
+    if (!alpha_upper(&T, &UB, 1)) goto done;
+    Wbest = alpha_ascent(&T, pi_best, UB, end, NULL, NULL);
+    if (isnan(alpha_tree(&T, pi_best))) goto done;
     // binary lifting over the tree rooted at (s + 1) % n: up[l][v] the 2^l-th ancestor, mx[l][v] the longest edge on
     // the way; depth by the parents in Prim's order (a parent is reached before its child)
     int LOG = 1;
@@ -784,6 +755,6 @@ double pfa_tour_alpha_sparse(int n, const double *x, const double *y, int round_
     memcpy(pi_out, pi_best, sizeof(double) * n);
     free(up); free(depth); free(ord); free(mx); free(ba); free(bd);
 done:
-    free(bs); free(aj); free(aw); free(pi); free(pi_best); free(vprev); free(key); free(parent); free(deg); free(in); free(h);
+    free(bs); free(aj); free(aw); free(pi_best); alpha_free(&T);
     return Wbest;
 }
