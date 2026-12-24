@@ -119,7 +119,9 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
                 or (demands[1:] + pickups[1:] <= 0).any() or (np.maximum(demands, pickups) > capacity).any() \
                 or max(demands.sum(), pickups.sum()) + capacity >= 2 ** 28:
             raise ValueError("with pickups: zero at the depot, each customer's delivery and pickup at least zero, one positive, each at most the capacity, the totals below 2^28")
-        if windows is None:   # open windows: the time warp is the load over the capacity alone
+        if windows is None and not demands.any():   # pickup-only loads peak at the end of each route
+            demands, pickups = pickups, None
+        elif windows is None:   # open windows: the time warp is the load over the capacity alone
             span = float(np.sqrt(((points.max(0) - points.min(0)) ** 2).sum()))
             windows = np.zeros((len(points), 3)); windows[:, 1] = 2.0 * len(points) * (span + 1.0)
     elif demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any():
