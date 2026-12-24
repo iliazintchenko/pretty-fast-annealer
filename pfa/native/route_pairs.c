@@ -788,8 +788,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         free(S.cf); free(S.cc);
     }
     int improved = 0;
-    double fmax = 10, len, ex, wp;
-    for (int q = 0; q < repair; q++) fmax *= 10;
+    double len, ex, wp;
     for (int r = 0; r < restarts && !route_late(); r++) {
         int j, j2, filled = pop_start(&V, &I, lam, mu, &rng, &j, &j2);
         double ins = INFINITY;
@@ -855,8 +854,10 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         // the infeasible pool takes no result of fewer routes than one below the best's
         if ((ex > 0 || wp > 0) && PI > 0 && (!filled || nr + 1 >= (int)(V.best / fixed)))
             pop_infeasible(&I, &V, t, len + fixed * nr, ex, wp, S.lam, S.mu);
-        if ((ex > 0 || wp > 0) && (rshare >= 1 || rng_unit(&rng) < rshare))
-            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) { pr_prices(&S, f * S.lam, f * S.mu); pr_descend(&S); nr = pr_write(&S, t, &len, &ex, &wp); }
+        PENALTY_REPAIRS(f, repair, ex > 0 || wp > 0, rshare >= 1 || rng_unit(&rng) < rshare) {
+            pr_prices(&S, f * S.lam, f * S.mu);   // Compound on the prices of the last pair descent.
+            pr_descend(&S); nr = pr_write(&S, t, &len, &ex, &wp);
+        }
         if (ex == 0 && wp == 0)
             route_offspring(&V, filled, t, len + fixed * nr, child, &(RouteModel){{nc, m}, x, y, dist, .stride=nc + 1, .fixed=fixed});
         else if (ins < INFINITY) pop_offer(&V, child, ins);   // an empty pool takes the insertion the descent left infeasible

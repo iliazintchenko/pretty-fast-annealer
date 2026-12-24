@@ -176,11 +176,9 @@ static double pz_split(int nc, int m, const int *order, const double *D, const d
 // `restarts` restarts of the loop for prizes, route()'s loop: a pool of P solutions (pool, plen, cnt persist; route
 // cycles of nc + 1 customers with the marker and m + 1 copies) by cost and diversity; a restart is a child
 // of two members (each the better of two drawn) by order crossover and the split above, or every fourth (counted from
-// par[2], the restarts made before the call) a walk biased
-// to a member's route edges, then descended; a result over the limit is descended again at ten, a hundred, ... times
-// mu (par[1] more), and a result within it offered to the pool and group-folded with every member (the unvisited as
-// one route costed by its prizes). mu is the loop's, st[0], raised by a fifth every 20 descents when fewer than par[0]
-// - 0.05 of them ended within the limit and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]).
+// par[2], the restarts made before the call) a walk biased to a member's route edges. Steer st[0] towards
+// feasible share par[0] before repair (par[1] extra descents). Offer feasible results to the pool and group-fold
+// with every member, charging the prizes of unvisited customers as one route.
 // x, y: nc + 1 (the customers, then the depot); nn: nc x K candidates, nnw: the same with a row for the marker (the
 // walk's); D: (nc + 1)^2, the depot first (its row from the start, its column to the end); Dg: D with the marker last;
 // tw: (nc + 1) x 3, ready, due and service times, the depot first (its due time the limit); pzc: nc + 1 weighted
@@ -190,7 +188,7 @@ static double pz_split(int nc, int m, const int *order, const double *D, const d
 int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const int *nn, const int *nnw, int restarts, uint64_t seed,
                  double share, int P, int *pool, double *plen, int *cnt, const double *D, const double *Dg,
                  const double *tw, const double *pzc, const double *par, double *st, const double *scores, int *split) {
-    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1];
+    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1;
     const double target = par[0];
     double *pzl = malloc(sizeof(double) * (nc + 1));
     pzl[0] = 0.0;
@@ -212,7 +210,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         else if (prize > st[3]) { st[3] = prize; memcpy(split, t, sizeof(int) * n); }
         double wp, len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
         if (target > 0) route_steer(st, target, TW_UPDATE, ROUTE_PRIZES, 0, wp);
-        for (int q = 0, fm = 10; wp > 0 && q <= repair && !route_late(); q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
+        PENALTY_REPAIRS(fm, par[1], wp > 0 && !route_late(), 1) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
         if (wp == 0)
             route_offspring(&V, filled, t, len, child, &(RouteModel){{nc1, m1}, x, y, Dg, .stride=nc1 + 1, .prize=pzc});
         improved += pop_finish(&V, j, j2);
@@ -224,13 +222,11 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
 
 // A child of the cycles a and b (m >= 2) by whole routes (Nagata and Braysy's SREX, its idea): 1 .. m - 1 of a's
 // routes at random, then while a vehicle is free b's route of greatest prize among the customers not yet taken (those
-// left out, b's order kept: no longer by the triangle inequality), descended at the loop's mu (st[0]) and again at ten,
-// a hundred, ... times it (par[1] more) while over the limit; a result within it offered to the pool. t: the child as
-// pz_store writes it. Returns its cost (infinite when over the limit).
+// left out, keeping b's order so the route cannot lengthen). Descend and repair at the loop's price st[0].
+// Write the child to t and offer it if feasible. Return its cost or infinity if over the limit.
 double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D, const double *tw,
                      const double *pzc, const double *par, const double *st, const int *a, const int *b, uint64_t seed,
                      int P, int *pool, double *plen, int *cnt, int *t) {
-    const int repair = (int)par[1];
     int *sa = malloc(sizeof(int) * 2 * nc), *sb = sa + nc, *dem = calloc(nc, sizeof(int));
     int *oa = malloc(sizeof(int) * 2 * (m + 1)), *ob = oa + m + 1, *pick = malloc(sizeof(int) * m);
     unsigned char *in = calloc(nc + m, 1), *done = in + nc;
@@ -265,7 +261,7 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
     z.order[z.size] = nc + 1 + m; z.order[z.size + 1] = nc; z.order += 2;
     pop_complete(&z, NULL);
     double wp, cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, st[0], t, &wp);
-    for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
+    PENALTY_REPAIRS(f, par[1], wp > 0, 1) cost = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, f * st[0], t, &wp);
     if (wp > 0) cost = INFINITY;
     else {
         Population V = route_pool(P, nc + 1, m + 1, pool, plen, cnt);
@@ -330,15 +326,14 @@ out:
 // probability par[6] takes strings out in place of the k customers: SISR's string removal, an import; or, with
 // probability par[7], 0 unless the routes' distances are symmetric, kicks a random route's order (pz_retour), then
 // descends (only the customers the changes touched retested; the prize moves taken by prize, largest first: SISR's
-// recreate order, an import) at its own mu (ist: from a thousand times the loop's, steered
-// towards par[3] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
-// the limit; a result within the limit is offered to the pool and kept when its cost is below the current one's plus
+// recreate order, an import) and repairs at its own mu (initially 1000 times the loop's, target share par[3]).
+// Offer feasible results to the pool and keep those whose cost is below the current one's plus
 // T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[5]), others undone. cur persists across calls, ist[3] the
 // least cost it has held. Returns the iterations after which the pool's best fell.
 int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
                 int *cur, int P, int *pool, double *plen, int *cnt, const double *D,
                 const double *tw, const double *pzc, const double *par, const double *st, double *ist) {
-    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1, repair = (int)par[1];
+    const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1;
     if (ist[0] == 0) ist[0] = 1000 * st[0];
     double mu = ist[0];
     if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
@@ -435,8 +430,8 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
         double cost = pz_store(&S, t, &wp);
         route_steer(ist, par[3], TW_UPDATE, ROUTE_PRIZES, 0, wp);
-        for (int q = 0, fm = 10; wp > 0 && q <= repair; q++, fm *= 10) {
-            S.mu = fm * mu;
+        PENALTY_REPAIRS(f, par[1], wp > 0, 1) {
+            S.mu = f * mu;
             do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
             cost = pz_store(&S, t, &wp);
         }

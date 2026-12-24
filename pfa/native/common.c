@@ -127,6 +127,10 @@ static inline double inc_steer(double price, double share, double target, double
     return price;
 }
 
+// Draw once for the whole repair. Recheck violations and any deadline before each higher price.
+#define PENALTY_REPAIRS(f, extra, needed, admit) \
+    for (double f = 10, f##_left = (extra); f##_left >= 0 && (needed) && (f > 10 || (admit)); --f##_left, f *= 10)
+
 // The work clocks' unit: memory traffic in sixteenths of a 64-byte line. A value read or written in the order of an
 // array is its part of a line (MEM_SEQ for 4 bytes, MEM_SEQ8 for 8), a value at a computed index is a whole line
 // (MEM_LINE).

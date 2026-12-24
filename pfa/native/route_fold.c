@@ -364,7 +364,7 @@ static void route_steer(double *st, double target, int period, int mode, double 
 // `restarts` restarts of the loop. nn: nc x K candidate customers (0-based); dist: the (nc + 1)^2 distance matrix with
 // the depot first, or NULL. The pool's P members: pool (P x n), plen (INFINITY where empty) and cnt (2 P) persist across
 // calls. Returns the restarts after which the best changed.
-// repair: the repairs of an infeasible result after the one at ten times the penalty, each at ten times the last.
+// repair counts extra descents after the first tenfold repair.
 // d16: dist in 16 bits for the descent, or NULL (see LS).
 // The infeasible pool (PI members, PI = par[2] > 0): a result still over the capacity after its descent is offered to it
 // (a clone, the same length and excess, is not; when full it replaces the member of the highest penalised cost if lower);
@@ -402,8 +402,6 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     unsigned char *taken = malloc(nc);
     uint64_t rng = seed | 1;
     int improved = 0;
-    double fmax = 10;
-    for (int q = 0; q < repair; q++) fmax *= 10;
     double len, ex;
     long mv;
     LS S;   // one kernel for every descent of the call (ls_solve resets it)
@@ -451,8 +449,8 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         ls_solve(&S, t, &len, &ex, &mv, bn, lam, mu, &wp, arcs);
         if (target > 0) route_steer(st, target, tw ? TW_UPDATE : 100, W ? ROUTE_TIMED : ROUTE_LOAD, ex, wp);
         if ((ex > 0 || wp > 0) && PI > 0) pop_infeasible(&I, &V, t, len, ex, wp, lam, mu);
-        if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
-            for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) ls_solve(&S, t, &len, &ex, &mv, NULL, f * lam, f * mu, &wp, arcs);
+        PENALTY_REPAIRS(f, repair, ex > 0 || wp > 0, rshare >= 1 || rng_unit(&rng) < rshare)
+            ls_solve(&S, t, &len, &ex, &mv, NULL, f * lam, f * mu, &wp, arcs);
         if (full && (!filled || (ex == 0 && wp == 0 && len < V.best))) {
             const int *owner = model.blocks.owner;
             for (int i = 0; i < m;) {   // copies are contiguous by type, depot or vehicle

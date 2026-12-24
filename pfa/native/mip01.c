@@ -1007,15 +1007,14 @@ static int mp_pkick(MpS *s) {
     long ex = pk_excess(s, load);
     s->lam *= exp(s->par[4] * (s->par[0] - (ex == 0)));   // steered: at rest when a share par[0] of the descents ends feasible
     if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
-    if (ex) {
-        if (s->infeasible.cap) {
-            s->work += s->infeasible.held + nj;
-            pop_offer(&s->infeasible, asg, (double)pk_cost(s, asg));
-        }
-        if ((double)mp_next(&s->rng) / 4294967296.0 >= s->par[2]) return 1;
-        for (int r = 0; r < 2 && ex; r++) { pk_descent(s, asg, load, s->lam * (r ? 100.0 : 10.0)); ex = pk_excess(s, load); }
-        if (ex) return 1;
+    if (ex && s->infeasible.cap) {
+        s->work += s->infeasible.held + nj;
+        pop_offer(&s->infeasible, asg, (double)pk_cost(s, asg));
     }
+    PENALTY_REPAIRS(f, 1, ex, (double)mp_next(&s->rng) / 4294967296.0 < s->par[2]) {
+        pk_descent(s, asg, load, s->lam * f); ex = pk_excess(s, load);
+    }
+    if (ex) return 1;
     for (size_t v = 0; v < s->nv; v++) s->x[v] = 0;
     for (size_t j = 0; j < nj; j++) s->x[s->jag[j * na + asg[j]]] = 1;
     mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
@@ -1143,16 +1142,16 @@ static int mp_gkick(MpS *s) {
     long ex = pg_excess_n(s, act);
     s->lam *= exp(s->par[4] * (s->par[0] - (tabu ? !over : ex == 0)));
     if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
-    if (ex) {
-        if (s->infeasible.cap) {
-            double c = 0; for (size_t v = 0; v < n; v++) c += (s->quad ? (s->c0[v] + s->gg[v]) / 2 : s->cost[v]) * xb[v];
-            s->work += s->infeasible.held + n;
-            pop_offer(&s->infeasible, xb, c);
-        }
-        if ((double)mp_next(&s->rng) / 4294967296.0 >= s->par[2]) return 1;
-        for (int r = 0; r < 2 && ex; r++) { if (tabu) pg_tabu(s, xb, act, s->lam * (r ? 100.0 : 10.0)); else pg_descent(s, xb, act, s->lam * (r ? 100.0 : 10.0)); ex = pg_excess_n(s, act); }
-        if (ex) return 1;
+    if (ex && s->infeasible.cap) {
+        double c = 0; for (size_t v = 0; v < n; v++) c += (s->quad ? (s->c0[v] + s->gg[v]) / 2 : s->cost[v]) * xb[v];
+        s->work += s->infeasible.held + n;
+        pop_offer(&s->infeasible, xb, c);
     }
+    PENALTY_REPAIRS(f, 1, ex, (double)mp_next(&s->rng) / 4294967296.0 < s->par[2]) {
+        if (tabu) pg_tabu(s, xb, act, s->lam * f); else pg_descent(s, xb, act, s->lam * f);
+        ex = pg_excess_n(s, act);
+    }
+    if (ex) return 1;
     for (size_t v = 0; v < n; v++) s->x[v] = xb[v];
     mp_refresh(s); s->work += s->cb[s->nc] + n;
     return 1;

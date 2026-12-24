@@ -28,7 +28,7 @@ ROUTE_FIT = 150         # without time windows the pool fitted to the budget: nu
 ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
 ROUTE_FLEET = 1.3       # initial depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3;
                         # a free fleet at least _fleet_floor's
-ROUTE_REPAIR = 2        # an infeasible result's repairs after the one at ten times the penalty, each at ten times the last
+ROUTE_REPAIR = 2        # extra attempts after the tenfold repair. Pairs apply each multiplier to the last descent's prices.
 ROUTE_COMPACT = 1       # read integer distances below 2^15 from a 16-bit copy during descent (0 uses the 64-bit matrix)
 ROUTE_TARGET = 0.2      # > 0: the penalty adapted by the loop towards this share of descents ending within the capacity
 ROUTE_REPAIRED = 0.5    # the share of the results over the capacity that are repaired
