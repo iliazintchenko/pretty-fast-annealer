@@ -48,3 +48,4 @@ wd = np.where(order < len(u), 1, -1).astype(np.int32)
 offer("fas", lambda s: L.pfa_fas_new(n, off, adj, wd, s, 8, .5, 60, 1, 0), n, 0, 3)
 offer("tw", lambda s: L.pfa_tw_new(n, off, adj, s, 32, 64, .5, .3, .3, 16, 32, 0, 10**9),
       n, 0, 1, n + len(adj))
+offer("tdp", lambda s: L.pfa_tdp_new(n, off, adj, s, 16, 1, 12, .1, .5, 4, 0, 10**9, None), n, 0, 1)

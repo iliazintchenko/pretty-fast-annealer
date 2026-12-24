@@ -805,6 +805,8 @@ long pfa_tdp_slice(void *h, long left) {
 int pfa_tdp_take(void *h, const int *x, long w) {
     Dp *D = h;
     if (w >= D->bh) return 0;
+    if (!pfa_cap_fits(2L * D->n)) return 0;
+    cap_close(2L * D->n);
     dp_from(D, x);
     dp_check(D);
     return 1;

@@ -353,7 +353,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         h = _lib.pfa_tdp_new(n, off, adj, int(seed) + (int(k) << 32), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA,
                              TD_BANDS, t0 + limit if cpu_limit > 0 else 0.0, int(num_steps),
                              lift.ctypes.data if k == 0 and out.any() else None)
-        return _lane("tdp", hs, owns, h, best, None, _lib.pfa_tdp_take if k == 0 else None)
+        return _lane("tdp", hs, owns, h, best, take="replay" if k == 0 else None)
 
     log = {}
     first = lane(0)
