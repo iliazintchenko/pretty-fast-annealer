@@ -288,10 +288,8 @@ static int pr_twoopt(PS *S, int u) {
     const double before = pr_used(S, U) + pr_used(S, V);
     const int st1 = U->stamp, st2 = V->stamp;
     pr_save(S, ru, brv);
-    const int lu = U->len - ba, lv = V->len - bb;
-    pr_reserve(U, ba + lv); pr_reserve(V, bb + lu);
-    memcpy(U->seq + ba, S->sv2 + bb, sizeof(int) * lv); U->len = ba + lv;
-    memcpy(V->seq + bb, S->sv1 + ba, sizeof(int) * lu); V->len = bb + lu;
+    pr_reserve(U, ba + (V->len - bb)); pr_reserve(V, bb + (U->len - ba));
+    route_swap_tails(U->seq, &U->len, ba, V->seq, &V->len, bb, sizeof(int), S->buf);
     pr_update(S, U, ru); pr_update(S, V, brv);
     return pr_keep(S, ru, brv, before, st1, st2);
 }

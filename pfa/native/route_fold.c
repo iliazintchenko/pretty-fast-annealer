@@ -537,7 +537,7 @@ static Ruin ils_ruin(RIls *I, int type, double om, uint64_t *rng, int *out, int 
         for (int z = 0; z < 2; z++) {
             const int a = S->rof[1 + rng_mod(rng, nc)], b = rng_mod(rng, S->m);
             if (S->ecl[a] == S->ecl[b]) continue;
-            ls_exchange(S, a, b);
+            ls_exchange(S, a, 0, b, 0);
             for (int i = 0; i < S->R[a].len; i++) S->prom[S->R[a].seq[i]] = 1;
             for (int i = 0; i < S->R[b].len; i++) S->prom[S->R[b].seq[i]] = 1;
         }

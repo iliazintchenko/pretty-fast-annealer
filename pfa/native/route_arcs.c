@@ -24,8 +24,6 @@ static double arc_orient(const double *DA, int nc, const int *seq, int len, int 
     return choice_path(DA, 2L * (nc + 1), 2, seq, len, ori, back);
 }
 
-static inline void arc_flip(LS *S, const Route *R, int lo, int hi) { for (int q = lo; q <= hi; q++) S->ori[R->seq[q]] ^= 1; }
-
 // u (route ru, index i) against the place after index j of route rv, as ls_try_. Returns 1 when a move was applied.
 static int arc_try_(LS *S, int u, int rv, int j) {
     const int ru = S->rof[u], i = S->pof[u];
@@ -66,23 +64,12 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         g = arc_e(S, u, Nv) + arc_e(S, 0, N) - EU[i + 1] - EV[0]
             + ls_pen(S, RU->cum[i + 1] + RV->load) + ls_pen(S, tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
-            int *b = S->buf, lenT = RU->len - i - 1;
-            ls_room(RU, i + 1 + RV->len); ls_room(RV, lenT);
-            memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
-            memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
-            memcpy(RV->seq, b, sizeof(int) * lenT); RV->len = lenT;
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_exchange(S, ru, i + 1, rv, 0); S->moves++; return 1;
         }
         g = arc_e(S, u, 0) + (N ? arc_f(S, N, !S->ori[N], Nv, arc_o(S, Nv)) : arc_e(S, 0, Nv)) - EU[i + 1] - EV[0]
             + ls_pen(S, RU->cum[i + 1]) + ls_pen(S, tailU + RV->load) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
-            int *b = S->buf, lenT = RU->len - i - 1;
-            ls_room(RV, RV->len + lenT);
-            arc_flip(S, RU, i + 1, RU->len - 1);
-            for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
-            memmove(RV->seq + lenT, RV->seq, sizeof(int) * RV->len); memcpy(RV->seq, b, sizeof(int) * lenT); RV->len += lenT;
-            RU->len = i + 1;
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_join(S, ru, i + 1, rv, 0); S->moves++; return 1;
         }
         return 0;
     }
@@ -109,25 +96,13 @@ static int arc_try_(LS *S, int u, int rv, int j) {
         const int headU = RU->cum[i + 1], headV = RV->cum[j + 1], tailU = RU->load - headU, tailV = RV->load - headV;
         g = arc_e(S, u, Nv) + arc_e(S, v, N) - EU[i + 1] - EV[j + 1] + ls_pen(S, headU + tailV) + ls_pen(S, headV + tailU) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
-            int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
-            ls_room(RU, i + 1 + lenTV); ls_room(RV, j + 1 + lenTU);
-            memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
-            memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;
-            memcpy(RV->seq + j + 1, b, sizeof(int) * lenTU); RV->len = j + 1 + lenTU;
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_exchange(S, ru, i + 1, rv, j + 1); S->moves++; return 1;
         }
         // u's head then v's head reversed; u's tail reversed then v's tail (the reversed parts flipped)
         g = arc_f(S, u, ou, v, !S->ori[v]) + (N ? arc_f(S, N, !S->ori[N], Nv, arc_o(S, Nv)) : arc_e(S, 0, Nv)) - EU[i + 1] - EV[j + 1]
             + ls_pen(S, headU + headV) + ls_pen(S, tailU + tailV) - ls_pen(S, RU->load) - ls_pen(S, RV->load);
         if (g < -S->eps) {
-            arc_flip(S, RU, i + 1, RU->len - 1); arc_flip(S, RV, 0, j);
-            int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;
-            ls_room(RU, i + 1 + lenHV); ls_room(RV, lenTU + RV->len - j - 1);
-            for (int q = 0; q < lenTU; q++) b[q] = RU->seq[RU->len - 1 - q];
-            for (int q = 0; q < lenHV; q++) b2[q] = RV->seq[j - q];
-            memcpy(RU->seq + i + 1, b2, sizeof(int) * lenHV); RU->len = i + 1 + lenHV;
-            memmove(RV->seq + lenTU, RV->seq + j + 1, sizeof(int) * (RV->len - j - 1)); memcpy(RV->seq, b, sizeof(int) * lenTU); RV->len = lenTU + (RV->len - j - 1);
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_join(S, ru, i + 1, rv, j + 1); S->moves++; return 1;
         }
     }
     return 0;

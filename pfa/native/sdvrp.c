@@ -342,10 +342,7 @@ static int sd_inter(Sd *s, const int *rs, int n, uint64_t *tried) {
                     c = sd_room(s, &s->row[r], i + 1 + tq);
                     e = sd_room(s, &s->row[q], j + 1 + tr);
                     if (!c || !e) return 0;
-                    s->len[r] = i + 1 + tq; s->len[q] = j + 1 + tr;
-                    memcpy(s->tail, c + (i + 1), tr * sizeof(SdVisit));
-                    memcpy(c + (i + 1), e + (j + 1), tq * sizeof(SdVisit));
-                    memcpy(e + (j + 1), s->tail, tr * sizeof(SdVisit));
+                    route_swap_tails(c, &s->len[r], i + 1, e, &s->len[q], j + 1, sizeof(SdVisit), s->tail);
                     for (int k = 0; k < s->len[r]; k++) pos[c[k].v] = -1;
                     goto moved;
                 }

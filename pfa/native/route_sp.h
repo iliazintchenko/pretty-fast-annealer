@@ -42,6 +42,7 @@
 #define ls_ins3 RS_(ls_ins3)
 #define ls_ins3c RS_(ls_ins3c)
 #define ls_insert RS_(ls_insert)
+#define ls_join RS_(ls_join)
 #define ls_open RS_(ls_open)
 #define ls_pen RS_(ls_pen)
 #define ls_penr RS_(ls_penr)

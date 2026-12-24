@@ -77,6 +77,16 @@ static void *ls_grow(void *p, size_t bytes) {
     if (!q) { fprintf(stderr, "pfa route kernel: out of memory (a route's arrays at %zu bytes)\n", bytes); abort(); }
     return q;
 }
+
+// Exchange tails after prefixes a and b. Reserve both results first and supply scratch for the first tail.
+static inline void route_swap_tails(void *u, int *nu, int a, void *v, int *nv, int b, size_t width, void *buf) {
+    const int tu = *nu - a, tv = *nv - b;
+    char *x = (char *)u + a * width, *y = (char *)v + b * width;
+    memcpy(buf, x, tu * width);
+    memcpy(x, y, tv * width);
+    memcpy(y, buf, tu * width);
+    *nu = a + tv; *nv = b + tu;
+}
 #endif
 
 // Room in route R's arrays for `need` customers (seq; cum, e, dc, fw and bw by as many entries more as ls_update writes):
@@ -383,6 +393,30 @@ static void ls_swap_blocks(LS *S, int ru, int i, int a, int rv, int j, int b) {
     S->moves++;
 }
 
+// A zero prefix cuts at the depot. Two zero prefixes exchange whole routes between vehicles.
+static void ls_exchange(LS *S, int ru, int a, int rv, int b) {
+    Route *U = &S->R[ru], *V = &S->R[rv];
+    ls_room(U, a + (V->len - b)); ls_room(V, b + (U->len - a));
+    route_swap_tails(U->seq, &U->len, a, V->seq, &V->len, b, sizeof(int), S->buf);
+    ls_update(S, ru); ls_update(S, rv);
+}
+
+static inline void arc_flip(LS *S, const Route *R, int lo, int hi) { for (int q = lo; q <= hi; q++) S->ori[R->seq[q]] ^= 1; }
+
+// Join the prefixes and the tails, flipping each reversed arc. Save U's tail before overwriting it with V's prefix.
+static void ls_join(LS *S, int ru, int a, int rv, int b) {
+    Route *U = &S->R[ru], *V = &S->R[rv];
+    const int tu = U->len - a, tv = V->len - b;
+    ls_room(U, a + b); ls_room(V, tu + tv);
+    if (S->ori) { arc_flip(S, U, a, U->len - 1); arc_flip(S, V, 0, b - 1); }
+    for (int q = 0; q < tu; q++) S->buf[q] = U->seq[U->len - 1 - q];
+    for (int q = 0; q < b; q++) U->seq[a + q] = V->seq[b - 1 - q];
+    memmove(V->seq + tu, V->seq + b, sizeof(int) * tv);
+    memcpy(V->seq, S->buf, sizeof(int) * tu);
+    U->len = a + b; V->len = tu + tv;
+    ls_update(S, ru); ls_update(S, rv);
+}
+
 static inline double ls_dpen2(const LS *S, int la, int lb, int d) { return ls_pen(S, la - d) - ls_pen(S, la) + ls_pen(S, lb + d) - ls_pen(S, lb); }
 static inline double ls_dk(const LS *S, int d, int load) { return load > S->dk[d] ? S->lambda * (load - S->dk[d]) : 0.0; }
 // the depots' penalty change when load x leaves route ra's depot for route rb's
@@ -521,12 +555,7 @@ static inline __attribute__((always_inline)) int ls_move(LS *S, int u, int rv, i
         if (S->vof) g = VTG(g, hu + ls_d(S, u, Nv) + RV->du - EV[0] - RU->du, ls_d(S, RV->dep, N) + RU->du - hu - EU[i + 1] - RV->du);
         if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[0]).warp, sg_cat(S, RV->fw[0], RU->bw[i + 1]).warp) : 0.0;
         if (g < -S->eps && (i + 1 < RU->len || RV->len)) {   // u's head takes v's route; v's route becomes u's tail (moving a customer)
-            int *b = S->buf, lenT = RU->len - i - 1;
-            ls_room(RU, i + 1 + RV->len); ls_room(RV, lenT);
-            memcpy(b, RU->seq + i + 1, sizeof(int) * lenT);
-            memcpy(RU->seq + i + 1, RV->seq, sizeof(int) * RV->len); RU->len = i + 1 + RV->len;
-            memcpy(RV->seq, b, sizeof(int) * lenT); RV->len = lenT;
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_exchange(S, ru, i + 1, rv, 0); S->moves++; return 1;
         }
         const int lastU = RU->seq[RU->len - 1];   // (u's tail's last now first: from the start, not to the end)
         g = ls_d(S, u, RU->dep) + ls_d(S, N, Nv) - EU[i + 1] - EV[0]   // the other 2-opt*: u's route ends at u, u's tail reversed goes before v's route
@@ -548,12 +577,7 @@ static inline __attribute__((always_inline)) int ls_move(LS *S, int u, int rv, i
             g += W2(sg_cat(S, RU->fw[i + 1], RU->bw[RU->len]).warp, sg_cat(S, A, RV->bw[0]).warp);
         } else if (T) g = 0.0;
         if (g < -S->eps && N != RU->dep) {   // (u last: nothing moves)
-            int *b = S->buf, lenT = RU->len - i - 1;
-            ls_room(RV, RV->len + lenT);
-            for (int q = 0; q < lenT; q++) b[q] = RU->seq[RU->len - 1 - q];
-            memmove(RV->seq + lenT, RV->seq, sizeof(int) * RV->len); memcpy(RV->seq, b, sizeof(int) * lenT); RV->len += lenT;
-            RU->len = i + 1;
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_join(S, ru, i + 1, rv, 0); S->moves++; return 1;
         }
         return 0;
     }
@@ -645,12 +669,7 @@ static inline __attribute__((always_inline)) int ls_move(LS *S, int u, int rv, i
             if (S->vof) g = VTG(g, hu + ls_d(S, u, Nv) + RV->du - hv - EV[j + 1] - RU->du, hv + ls_d(S, v, N) + RU->du - hu - EU[i + 1] - RV->du);
             if (T) g = TWOK(g) ? g + W2(sg_cat(S, RU->fw[i + 1], RV->bw[j + 1]).warp, sg_cat(S, RV->fw[j + 1], RU->bw[i + 1]).warp) : 0.0;
             if (g < -S->eps && (i + 1 < RU->len || j + 1 < RV->len)) {   // the tails exchanged (one at least not empty)
-                int *b = S->buf, lenTU = RU->len - i - 1, lenTV = RV->len - j - 1;
-                ls_room(RU, i + 1 + lenTV); ls_room(RV, j + 1 + lenTU);
-                memcpy(b, RU->seq + i + 1, sizeof(int) * lenTU);
-                memcpy(RU->seq + i + 1, RV->seq + j + 1, sizeof(int) * lenTV); RU->len = i + 1 + lenTV;
-                memcpy(RV->seq + j + 1, b, sizeof(int) * lenTU); RV->len = j + 1 + lenTU;
-                ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+                ls_exchange(S, ru, i + 1, rv, j + 1); S->moves++; return 1;
             }
         }
         g = ls_d(S, u, v) + ls_d(S, N, Nv) - EU[i + 1] - EV[j + 1] + ls_penr(S, ru, headU + headV) + ls_penr(S, rv, tailU + tailV) - ls_penr(S, ru, RU->load) - ls_penr(S, rv, RV->load)
@@ -676,13 +695,7 @@ static inline __attribute__((always_inline)) int ls_move(LS *S, int u, int rv, i
 #endif
         } else if (T) g = 0.0;
         if (g < -S->eps) {   // u's head joined to v's head reversed; u's tail reversed joined to v's tail
-            int *b = S->buf, *b2 = S->buf + S->nc + 1, lenTU = RU->len - i - 1, lenHV = j + 1;
-            ls_room(RU, i + 1 + lenHV); ls_room(RV, lenTU + RV->len - j - 1);
-            for (int q = 0; q < lenTU; q++) b[q] = RU->seq[RU->len - 1 - q];   // u's tail reversed
-            for (int q = 0; q < lenHV; q++) b2[q] = RV->seq[j - q];             // v's head reversed
-            memcpy(RU->seq + i + 1, b2, sizeof(int) * lenHV); RU->len = i + 1 + lenHV;
-            memmove(RV->seq + lenTU, RV->seq + j + 1, sizeof(int) * (RV->len - j - 1)); memcpy(RV->seq, b, sizeof(int) * lenTU); RV->len = lenTU + (RV->len - j - 1);
-            ls_update(S, ru); ls_update(S, rv); S->moves++; return 1;
+            ls_join(S, ru, i + 1, rv, j + 1); S->moves++; return 1;
         }
     }
 #undef W1
@@ -888,17 +901,6 @@ static int ls_swapstar_pair(LS *S, int r1, int r2, Ins3 *I1, Ins3 *I2) {
 // Count each customer against a place as one test. SWAP* counts both routes' customers.
 static int ls_try(LS *S, int u, int rv, int j) { (*S->ntr)++; return S->ori ? arc_try_(S, u, rv, j) : ls_try_(S, u, rv, j); }
 
-// Exchange the customers, leaving each vehicle on its own slot. Updating both routes also stamps them for undo.
-static void ls_exchange(LS *S, int a, int b) {
-    Route *A = &S->R[a], *B = &S->R[b];
-    const int la = A->len;
-    ls_room(A, B->len); ls_room(B, la);
-    memcpy(S->buf, A->seq, sizeof(int) * la);
-    memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
-    memcpy(B->seq, S->buf, sizeof(int) * la); B->len = la;
-    ls_update(S, a); ls_update(S, b);
-}
-
 // Vehicle types: two routes' customers exchanged whole (their ends the same depot), priced by their loads, fixed costs
 // and rates alone; the best such exchange per route applied. Returns 1 when one was.
 static int ls_retype(LS *S) {
@@ -916,7 +918,7 @@ static int ls_retype(LS *S) {
             if (g < best) { best = g; b = r2; }
         }
         if (b < 0) continue;
-        ls_exchange(S, r1, b); S->moves++; any = 1;
+        ls_exchange(S, r1, 0, b, 0); S->moves++; any = 1;
     }
     return any;
 }
@@ -939,12 +941,7 @@ static int ls_retrip(LS *S) {
             }
         }
         if (b < 0) continue;
-        Route *B = &S->R[b];
-        int *t = S->buf, la = A->len;
-        ls_room(A, B->len); ls_room(B, la);
-        memcpy(t, A->seq, sizeof(int) * la); memcpy(A->seq, B->seq, sizeof(int) * B->len); A->len = B->len;
-        memcpy(B->seq, t, sizeof(int) * la); B->len = la;
-        S->vre = 1; ls_update(S, r1); ls_update(S, b); S->vre = 0; S->moves++; any = 1;
+        S->vre = 1; ls_exchange(S, r1, 0, b, 0); S->vre = 0; S->moves++; any = 1;
     }
     return any;
 }
