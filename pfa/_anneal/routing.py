@@ -1,6 +1,7 @@
 """Vehicle routing and team orienteering."""
 import ctypes
 import heapq
+import math
 import time
 
 import numpy as np
@@ -143,8 +144,6 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
 def _split_late_routes(routes, windows, points, pairs=None, rounding=None):
     """Replay the original times exactly. A large clock offset can hide lateness in the segment sums.
     A free fleet allows splits, but a pickup and its delivery must stay on the same route."""
-    import math
-
     def leg(a, b):
         dx, dy = (_exact_time(x) - _exact_time(y) for x, y in zip(points[a], points[b]))
         d2 = dx * dx + dy * dy
@@ -543,6 +542,16 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
                 s.clear()
                 if r[-1] < n or loads[i] == capacity:
                     break
+    # Replay physical charge intervals without the kernel's absolute time-warp tolerance.
+    xy = np.concatenate([points, stations])
+    for r in out:
+        legs = np.hypot(*np.diff(xy[[0, *r, 0]], axis=0).T)
+        start = 0
+        for j, c in enumerate(r + [0], 1):
+            if c == 0 or c >= n:
+                if math.fsum(legs[start:j]) > reach:
+                    raise RuntimeError("no routes within the capacity and the battery were found in num_steps restarts")
+                start = j
     return [r for r in out if r]
 
 
@@ -3204,7 +3213,6 @@ def _score_unit(p, units=None):
     """The greatest common divisor of the positive scores p, each read as the fraction of denominator at most 10^6 it
     equals (else its exact binary value). Optionally save the exact numerators over one denominator."""
     import fractions
-    import math
     fr = []
     for v in map(float, p):
         f = fractions.Fraction(v).limit_denominator(10**6)
