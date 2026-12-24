@@ -2120,15 +2120,18 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             days = [t for t in range(H) if m >> t & 1]
             if ri * days[0] > I0[i]:   # even a tiny shortfall needs an earlier visit
                 continue
-            gap = dict(zip(days, [s - t for t, s in zip(days, days[1:] + [H])]))   # a visit day: days to the next
+            stock = {t: ri * (s - t) for t, s in zip(days, days[1:] + [H])}
+            if ui > Q:   # Each later visit can bring at most one truckload. Carry the excess back.
+                for t, s in reversed(list(zip(days, days[1:]))):
+                    stock[t] += max(0, stock[s] - Q)
             for f in flags if ui != np.inf else (0,):
                 inv, q, ok, j = I0[i], [0.0] * H, True, 0
                 for t in range(H):
-                    if t in gap:
-                        need, room = ri * gap[t] - inv, ui - inv
+                    if t in stock:
+                        need, room = stock[t] - inv, ui - inv
                         q[t] = room if f >> j & 1 else need
                         j += 1
-                        if need > room + 1e-9 or q[t] <= 0:
+                        if need > min(room, Q) + 1e-9 or q[t] <= 0:
                             ok = False
                             break
                     inv += q[t] - ri
@@ -2143,7 +2146,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             tab[0] = ([0.0] * H, 0.0)
             bm[0] = [0]
         if not tab:
-            raise ValueError(f"customer {i} runs short whatever its visit days (its maximum below its need)")
+            raise ValueError(f"customer {i} runs short whatever its visit days (storage or truck capacity below its need)")
         sets.append(tab)
         by_mask.append(bm)
         if tuple(bm) not in shared:   # per day set those within two days of it, in the table's order

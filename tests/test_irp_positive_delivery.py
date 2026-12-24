@@ -30,3 +30,7 @@ print("IRP met both daily needs and kept the vehicle within capacity")
 # Ordinary decimal loads keep the LP's rounding tolerance.
 plan = pfa.irp(args[0], [0, 0.1], [0, 0], [0, 0.1], [0, 0], 1, 1, 1, 6, num_steps=1)
 np.testing.assert_allclose([day[0][0][1] for day in plan], [0.1] * 6, rtol=0, atol=1e-15)
+
+# The first day's stock covers consumption, but tomorrow's truck cannot supply ten.
+plan = pfa.irp(args[0], [0, 10], [0, 10], [0, np.inf], [0, 0], 5, 5, 1, 2, num_steps=100)
+assert plan == [[[(1, 5.)]], [[(1, 5.)]]], plan
