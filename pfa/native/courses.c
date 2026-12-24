@@ -41,7 +41,7 @@ typedef struct {
     const uint64_t *tw, *uw;
     int m; const int *dtype, *dreq, *dpen, *dp1, *dp2, *doff, *dmem;
     int **aj, **aw, *an, *acap;          // student pairs: per class the other classes and their counts
-    int ns, *scl, *bscl, *cnt;           // students: the class of each slot (stoff: CSR), at the best; students per class
+    int ns, *scl, *bscl;                 // students: the class of each slot (stoff: CSR), at the best
     int **sl, *sln, *slcap, *spos, *sst; // the slots of each class, a slot's place there, its student
     const int *stoff, *gid, *goff, *gmem, *par, *lim, *sub;   // a class's sibling group, the groups' classes, parents,
                                                                // seats, subpart
@@ -285,7 +285,7 @@ static void cs_reslot(CS *S, int s, int k, int b) {
         int j = S->scl[x];
         cs_half(S, a, j, -1); cs_half(S, j, a, -1); cs_half(S, b, j, 1); cs_half(S, j, b, 1);
     }
-    S->cnt[a]--; S->cnt[b]++; S->scl[k] = b;
+    S->scl[k] = b;
     int *L = S->sl[a], p = S->spos[k], last = L[--S->sln[a]];   // k leaves a's slots for b's
     L[p] = last; S->spos[last] = p;
     cs_slot(S, b, k);
@@ -310,9 +310,9 @@ static long cs_scost(CS *S, int s, int h0, int h1) {
     return v;
 }
 
-// student s's slot k to class b planned from S->pk[*np], and each slot of his under a moved class to that class's
-// child of the same subpart with a seat left, the one in fewest conflicts with his classes; 0 when one has none
-static int cs_carry(CS *S, int s, int k, int b, int *np) {
+// Plan s's slot k to b and its descendants to the least conflicting free seats.
+// If a child is full, the student exchanging out of b also vacates every class under it.
+static int cs_carry(CS *S, int s, int k, int b, int *np, int *partner) {
     int h0 = *np, k0 = S->stoff[s], k1 = S->stoff[s + 1];
     S->pk[*np] = k; S->pc[(*np)++] = b;
     for (int h = h0; h < *np; h++) {
@@ -323,7 +323,7 @@ static int cs_carry(CS *S, int s, int k, int b, int *np) {
             Choice best = CHOICE_EMPTY;
             for (int y = S->choff[nb]; y < S->choff[nb + 1]; y++) {
                 int c = S->ch[y], tc = S->ct[c];
-                if (S->sub[c] != S->sub[j] || S->cnt[c] >= S->lim[c]) continue;
+                if (S->sub[c] != S->sub[j] || S->sln[c] >= S->lim[c]) continue;
                 long v = rng_below(&S->c.rng, 64);
                 for (int z = k0; z < k1; z++) {
                     int o = S->scl[z], to = S->ct[o];
@@ -332,6 +332,15 @@ static int cs_carry(CS *S, int s, int k, int b, int *np) {
                 S->c.work += k1 - k0;
                 choice_rank(&best, c, 0, v);
             }
+            if (best.value < 0 && S->sln[b]) {
+                if (*partner < 0) *partner = S->sl[b][rng_below(&S->c.rng, S->sln[b])];
+                int t = S->sst[*partner];
+                for (int z = S->stoff[t]; z < S->stoff[t + 1]; z++) {
+                    int c = S->scl[z];
+                    if (S->par[c] == nb && S->sub[c] == S->sub[j]) best.value = c;
+                }
+                S->c.work += S->stoff[t + 1] - S->stoff[t];
+            }
             if (best.value < 0 || *np == S->pcap) return 0;
             S->pk[*np] = x; S->pc[(*np)++] = best.value;
         }
@@ -339,23 +348,23 @@ static int cs_carry(CS *S, int s, int k, int b, int *np) {
     return 1;
 }
 
-// a drawn student's class to a drawn sibling with a seat left, or, the sibling full, in exchange with a drawn student
-// of it; each carries his classes under the moved one to their counterparts under the new one; priced by their
-// conflicts after against before
+// Move to a sibling or, if it or a required child is full, exchange with one of its students.
+// Both students carry their dependent classes. Price the change in their combined conflicts.
 static void cs_student(CS *S) {
     int s = rng_below(&S->c.rng, S->ns), k0 = S->stoff[s], k1 = S->stoff[s + 1];
     if (k1 == k0) return;
     int k = k0 + rng_below(&S->c.rng, k1 - k0), a = S->scl[k], g = S->gid[a], gn = S->goff[g + 1] - S->goff[g];
     if (gn < 2) return;
     int b = S->gmem[S->goff[g] + rng_below(&S->c.rng, gn)], t = -1, np = 0, n1;
-    if (b == a || !cs_carry(S, s, k, b, &np)) return;
+    int k2 = -1;
+    if (b == a || !cs_carry(S, s, k, b, &np, &k2)) return;
     long d = cs_scost(S, s, 0, np) - cs_scost(S, s, 0, 0);
     n1 = np;
-    if (S->cnt[b] >= S->lim[b]) {
+    if (k2 >= 0 || S->sln[b] >= S->lim[b]) {
         if (S->sln[b] == 0) return;
-        int k2 = S->sl[b][rng_below(&S->c.rng, S->sln[b])];
+        if (k2 < 0) k2 = S->sl[b][rng_below(&S->c.rng, S->sln[b])];
         t = S->sst[k2];
-        if (!cs_carry(S, t, k2, a, &np)) return;
+        if (!cs_carry(S, t, k2, a, &np, &k)) return;
         d += cs_scost(S, t, n1, np) - cs_scost(S, t, 0, 0);
     }
     d *= S->ws;
@@ -866,9 +875,8 @@ void *pfa_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw
     for (int x = 0; x < ns; x++) if (stoff[x + 1] - stoff[x] > S->pcap) S->pcap = stoff[x + 1] - stoff[x];
     S->sc = malloc(sizeof(int) * S->pcap); S->pcap *= 2;
     S->pk = malloc(sizeof(int) * S->pcap); S->pc = malloc(sizeof(int) * S->pcap);
-    S->scl = malloc(sizeof(int) * (stoff[ns] + 1)); S->bscl = malloc(sizeof(int) * (stoff[ns] + 1)); S->cnt = calloc(n, sizeof(int));
+    S->scl = malloc(sizeof(int) * (stoff[ns] + 1)); S->bscl = malloc(sizeof(int) * (stoff[ns] + 1));
     memcpy(S->scl, scl, sizeof(int) * stoff[ns]); memcpy(S->bscl, scl, sizeof(int) * stoff[ns]);
-    for (int k = 0; k < stoff[ns]; k++) S->cnt[scl[k]]++;
     S->sl = calloc(n, sizeof(int *)); S->sln = calloc(n, sizeof(int)); S->slcap = calloc(n, sizeof(int));
     S->spos = malloc(sizeof(int) * (stoff[ns] + 1)); S->sst = malloc(sizeof(int) * (stoff[ns] + 1));
     for (int s = 0; s < ns; s++) for (int k = stoff[s]; k < stoff[s + 1]; k++) { S->sst[k] = s; cs_slot(S, scl[k], k); }
@@ -922,7 +930,7 @@ void pfa_cs_free(void *h) {
     free(S->cdoff); free(S->cd); free(S->cdpos); free(S->rmoff); free(S->rm); free(S->rmn); free(S->rmpos); free(S->dval); free(S->hw);
     free(S->ct); free(S->cr); free(S->buf); free(S->gj); free(S->gt); free(S->gr);
     for (int i = 0; i < S->n; i++) { free(S->aj[i]); free(S->aw[i]); }
-    free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl); free(S->cnt);
+    free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl);
     for (int i = 0; i < S->n; i++) free(S->sl[i]);
     free(S->sl); free(S->sln); free(S->slcap); free(S->spos); free(S->sst);
     free(S->choff); free(S->ch); free(S->pk); free(S->pc); free(S->sc);
