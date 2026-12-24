@@ -111,3 +111,16 @@ work = problem.region(np.random.default_rng(11), 20)
 assert 0 < work <= 20 and sorted(problem.pool[:12]) == list(range(12))
 D = np.linalg.norm(points[:, None] - points[None], axis=2)
 assert check(problem.best_routes(), D, dem, srv, 2, 3, fleet, 22) == problem.plen[0] == 16
+
+# Reserving the close pair consumes the only vehicle at its depot. The
+# remaining four customers must be renumbered into a single-depot problem.
+points = np.column_stack(([0, 100, 5, 5.25, 98, 99, 102, 103], np.zeros(8)))
+dem = np.array([0, 0] + [1] * 6)
+srv, fleet = dem * 2., np.array([1, 2])
+problem = A._Depots(points, dem, 2, 2, fleet, 202, srv)
+problem.pool[:9] = [6, 2, 3, 7, 0, 1, 8, 4, 5]
+problem.plen[0] = 394
+work = problem.region(np.random.default_rng(4), 30)
+D = np.linalg.norm(points[:, None] - points[None], axis=2)
+assert 0 < work <= 30 and (0, [2, 3]) in problem.best_routes()
+assert check(problem.best_routes(), D, dem, srv, 2, 2, fleet, 202) == problem.plen[0] == 20.5
