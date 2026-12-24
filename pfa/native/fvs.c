@@ -450,11 +450,7 @@ static void fv_walk(Fvs *F, long until) {
 // The saved set changes only after a complete move, even if the budget cuts a parent walk short.
 long pfa_fvs_slice(void *h, long left) {
     Fvs *F = h;
-    long w0 = F->work;
-    F->limit.end = cap_open(w0);
-    if (setjmp(F->limit.stop)) pfa_cap_refuse();
-    else fv_walk(F, w0 + (left > 0 ? left : 1));
-    cap_close(F->work - w0);
+    WORK_SLICE(F, fv_walk(F, F->work + (left > 0 ? left : 1)));
     return F->bc;
 }
 

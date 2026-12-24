@@ -362,6 +362,15 @@ static inline void work_check(WorkLimit *limit, uint64_t work, uint64_t cost) {
     if (limit->end && (work > limit->end || cost > limit->end - work)) longjmp(limit->stop, 1);
 }
 
+// Keep the jump target in the calling frame. On refusal, charge the work completed before the jump.
+#define WORK_SLICE(walk, call) do { \
+    const uint64_t before_ = (walk)->work; \
+    (walk)->limit.end = cap_open((long)before_); \
+    if (setjmp((walk)->limit.stop)) pfa_cap_refuse(); \
+    else call; \
+    cap_close((long)((walk)->work - before_)); \
+} while (0)
+
 #define WORK_ADD(walk, units) do { \
     uint64_t charge_ = (units); \
     work_check(&(walk)->limit, (walk)->work, charge_); \

@@ -705,11 +705,7 @@ long pfa_dfvs_best(void *h, int *out) {
 // closings until `left` more counted work; returns the best size
 long pfa_dfvs_slice(void *h, long left) {
     Dfvs *D = h;
-    long w0 = D->work;
-    D->limit.end = cap_open(w0);
-    if (setjmp(D->limit.stop)) pfa_cap_refuse();
-    else df_close_slice(D, w0 + (left > 0 ? left : 1));
-    cap_close(D->work - w0);
+    WORK_SLICE(D, df_close_slice(D, D->work + (left > 0 ? left : 1)));
     return D->bc;
 }
 

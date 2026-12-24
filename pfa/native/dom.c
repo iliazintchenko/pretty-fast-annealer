@@ -119,13 +119,9 @@ void *pfa_dom_new(int m, int n, long nnz, const int *ri, const int *cj, uint64_t
     return D;
 }
 
-// The walk for `left` counted work; returns its best size.
-long pfa_dom_slice(void *h, long left) {
-    Dom *D = h; Scs *S = &D->S;
-    uint64_t w0 = S->work, end = w0 + (uint64_t)left;
-    S->limit.end = cap_open((long)w0);
-    if (setjmp(S->limit.stop)) pfa_cap_refuse();
-    else for (;;) {
+static void dom_walk(Dom *D, uint64_t end) {
+    Scs *S = &D->S;
+    for (;;) {
         if (S->nu == 0) {
             if (S->nc <= 1) break;
             scs_drop(S);
@@ -140,7 +136,12 @@ long pfa_dom_slice(void *h, long left) {
         if (cb != ca) dom_step_part(D, cb);
         if (away) dom_rest(D, ca);
     }
-    cap_close((long)(S->work - w0));
+}
+
+// The walk for `left` counted work, returning its best size.
+long pfa_dom_slice(void *h, long left) {
+    Dom *D = h;
+    WORK_SLICE(&D->S, dom_walk(D, D->S.work + (uint64_t)left));
     return D->bsize;
 }
 

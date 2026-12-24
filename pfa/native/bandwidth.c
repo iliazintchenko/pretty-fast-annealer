@@ -342,10 +342,6 @@ static void bw_walk(Bw *B, long end, int lb) {
 
 long pfa_bw_slice(void *h, long left, int lb) {
     Bw *B = h;
-    long w0 = B->work;
-    B->limit.end = cap_open(w0);
-    if (setjmp(B->limit.stop)) pfa_cap_refuse();
-    else bw_walk(B, B->work + left, lb);
-    cap_close(B->work - w0);
+    WORK_SLICE(B, bw_walk(B, B->work + left, lb));
     return B->best_k;
 }
