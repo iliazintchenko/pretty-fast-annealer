@@ -1087,11 +1087,12 @@ import subprocess, sys
 out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
 check("two-hop product by memory", {"returns in 6 GB": out.returncode == 0}, (out.stdout + out.stderr).strip()[-300:])
 
-# the separable draw's bound on the coupling term is over pairs of two different variables: with every off-diagonal
-# coupling 10^4 and fields [0, i % 2] (exchange differences of 1 beside a coupling term of 2 10^4 on every pair), a
+# the separable draw's bound on the coupling term is over pairs of two different variables: with off-diagonal
+# couplings near 10^4 and fields [0, i % 2] (exchange differences of 1 beside a coupling term near 2 10^4), a
 # bound from the zero diagonal refused every draw and enumerated every pair at each step; from the couplings, none
 sn = 400
 sJ = 1e4 * (np.ones((sn, sn)) - np.eye(sn)); sh = np.zeros((sn, 2)); sh[:, 1] = np.arange(sn) % 2
+sJ[0, 1] = sJ[1, 0] = 10001   # A constant coupling matrix would bypass the draw.
 sx = np.repeat([0, 1], sn // 2)[np.random.default_rng(5).permutation(sn)]
 st = np.zeros(4, dtype=np.int64); anneal._lib.pfa_swap_sep_stats(st)
 anneal.run(sJ, sh, counts=np.array([sn // 2, sn // 2]), table=1.0 - np.eye(2), start=sx, num_steps=16 * sn, seed=1)

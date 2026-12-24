@@ -122,6 +122,18 @@ def _swap_worse(A, fields, table, start, x):
                if type(u) is not type(t) or u != t) > 0
 
 
+def _constant_couplings(A):
+    """With fixed counts, each pair of values occurs a fixed number of times."""
+    n, count = A.shape[0], _count(A)
+    if count != n * (n - 1):
+        return not count
+    if hasattr(A, "tocsr"):
+        return not A.diagonal().any() and A.data.min() == A.data.max()
+    # Between consecutive diagonal entries lie n off-diagonal entries.
+    values = A.ravel()[1:].reshape(n - 1, n + 1)[:, :-1]
+    return values.min() == values.max()
+
+
 def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda, tabu_tenure, start, until):
     """run() with counts, on validated input: the value of each variable. until > 0: the process CPU time at which the
     run ends; off the cold move and the levels, where the time left at the modelled cost of a step (_swap_kernels)
@@ -136,7 +148,7 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
     different = table != table[0, 1]
     if len(counts) == n:
         np.fill_diagonal(different, False)
-    if not different.any() or not _count(couplings):
+    if not different.any() or _constant_couplings(couplings):
         x = fields.argmin(axis=1)
         if np.array_equal(np.bincount(x), counts):
             _report(0)
