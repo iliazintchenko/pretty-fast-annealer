@@ -495,6 +495,14 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         _CALL.current.label_log = log
     top = _Labels(A, U, q, clock + cpu_limit if cpu_limit else 0.0, (cpu_limit, num_steps))
     n = top.n
+    from .run import K, W, _run
+    if q == 2 and not U.size and num_steps >= K * W * n:
+        # Equal labels cost (1 + s_i s_j) / 2. Count spin flips and score in label units.
+        if _CALL.current:
+            _CALL.current.spent = 0   # presolve can settle every component before a walk opens
+        s = _run(A, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+        x = (s > 0).astype(np.int32)
+        return x, top.energy(x)
     spent, cast, lanes = 0, 0.0, 0
     used = lambda: spent + top.split_steps   # the run's steps so far, the splits that build levels included
     stop = lambda s: used() + s >= num_steps or bool(cpu_limit and time.process_time() - clock > cpu_limit)
