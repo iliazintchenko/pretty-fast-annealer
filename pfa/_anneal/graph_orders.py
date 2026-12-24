@@ -7,7 +7,7 @@ import numpy as np
 from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
-from .reduction import _simple_graph, _kernel_index, _lift_vertices, _spans, _split_csr
+from .reduction import _edges, _simple_graph, _kernel_index, _lift_vertices, _spans, _split_csr
 from .run import _Order, _Subset, _planned, _run
 
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
@@ -462,12 +462,23 @@ def _feedback(n, edges, num_steps, seed, cpu_limit, target, books, directed):
     if N:
         idx = _kernel_index(n, keep)
         u, v = idx[rs[:k]], idx[rd[:k]]
-        if directed:
-            cost = _DfvsSubset(N, *_csr(N, u, v), *_csr(N, v, u), t0)
+        kt = None if target is None else max(0, int(target) - forced)
+        # Compaction leaves at most one arc per direction. A pair occurring twice forces an endpoint.
+        pairs = _edges(np.column_stack((u, v)), N) if directed and k % 2 == 0 else ()
+        if k and len(pairs) * 2 == k:
+            from .graphs import COVER_UNIT, _cover_reduced
+            rate = int(COVER_UNIT / DFVS_UNIT)
+            a, b = np.ascontiguousarray(pairs.T, np.int32)
+            _, x = _cover_reduced(N, a, b, None, num_steps, seed, kt or 0, log,
+                                  t0 + cpu_limit if cpu_limit else 0.0, budget=int(num_steps) * rate)
+            if log is not None:
+                log["spent"] = (log["spent"] + rate - 1) // rate
+                log["log"] = [((w + rate - 1) // rate, c + log["presolve"][2]) for w, c in log["log"]]
         else:
-            cost = _FvsSubset(N, *_split_csr(N, u, v))
-        x = _run(subset=N, cost=cost, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
-                 target=None if target is None else float(max(0, int(target) - forced)), books=log)
+            cost = (_DfvsSubset(N, *_csr(N, u, v), *_csr(N, v, u), t0) if directed else
+                    _FvsSubset(N, *_split_csr(N, u, v)))
+            x = _run(subset=N, cost=cost, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
+                     target=kt, books=log)
         _lift_vertices(mark, keep, x)
     if not (_lib.pfa_dfvs_acyclic(n, o_off, o_adj, mark) if directed else _lib.pfa_fvs_forest(n, m, src, dst, mark)):
         raise RuntimeError("the set found leaves a cycle")

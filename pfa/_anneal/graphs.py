@@ -207,11 +207,18 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     V, e = _simple_graph(edges, vertices)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
-    weighted = weights is not None
-    if weighted:
+    vw = None
+    if weights is not None:
         vw = np.ascontiguousarray(weights, dtype=np.int64)
         if vw.shape != (V,) or (vw <= 0).any():
             raise ValueError("weights must give one positive int per vertex")
+    return _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until)
+
+
+def _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until, *, budget=None):
+    """Reduce, search and lift a simple graph. A caller with its own work unit supplies a raw cover budget."""
+    weighted = vw is not None
+    if weighted:
         # The total bounds every neighbourhood, fold and independent set in the reductions.
         total = _cover_weight(vw)
         if total >= 2**63:
@@ -241,7 +248,10 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
             kt = max(int(target) - settled, 0) if target > 0 else 0
             if weighted:
                 kt = min(kt, 2**63 - 1)
-            _, kx = _search(k, ke, num_steps, weighted, until)(k, ku, kv, num_steps, seed, kt, books, vw=kw)
+            if budget is None:
+                _, kx = _search(k, ke, num_steps, weighted, until)(k, ku, kv, num_steps, seed, kt, books, vw=kw)
+            else:
+                _, kx = _cover(k, ku, kv, num_steps, seed, kt, books, vw=kw, budget=min(budget, 2**62), until=until)
         else:
             kx = np.zeros(k, dtype=np.int32)
             _report(None if weighted else 0, proven=True)
