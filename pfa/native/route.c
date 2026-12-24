@@ -1215,6 +1215,66 @@ static double ls_vex(const LS *S) {
     return X;
 }
 
+#ifndef ROUTE_CYCLE
+#define ROUTE_CYCLE
+// Start at the first depot. A prize cycle adds one copy and a marker nc anywhere in the unvisited route.
+typedef struct { const int *t; int nc, n, depot, pos, left, slot; } RouteCycle;
+static RouteCycle route_cycle(const int *t, int nc, int m, int prize) {
+    int pos = 0;
+    while (t[pos] < nc + prize) pos++;
+    return (RouteCycle){t, nc, nc + m + 2 * prize, nc + prize, pos, m + prize};
+}
+// Keep the preceding copy. Compact reads skip empty and marked routes and return zero once exhausted.
+static int route_next(RouteCycle *z, int *seq, int base, int compact) {
+    while (z->left) {
+        int len = 0, marked = 0;
+        z->left--;
+        z->slot = z->t[z->pos] - z->depot;
+        for (;;) {
+            if (++z->pos == z->n) z->pos = 0;
+            int c = z->t[z->pos];
+            if (c >= z->depot) break;
+            if (c == z->nc) marked = 1; else seq[len++] = c + base;
+        }
+        if (!compact || (len && !marked)) return len;
+    }
+    return 0;
+}
+// Only anonymous population blocks put their separator last.
+static int *route_put(int *t, int dep, const int *seq, int len, int base, int trailing) {
+    if (!trailing) *t++ = dep;
+    for (int i = 0; i < len; i++) *t++ = seq[i] - base;
+    if (trailing) *t++ = dep;
+    return t;
+}
+#endif
+
+// A prize rollback (since > 0) keeps empty slots and restores only routes changed since the save.
+static void ls_load(LS *S, const int *t, int *aback, int since) {
+    const int nc = S->nc, m = S->m, compact = S->pz && !since;
+    RouteCycle z = route_cycle(t, nc, m, S->pz != NULL);
+    if (compact) for (int c = 0; c <= nc; c++) S->rof[c] = -1;
+    for (int r = 0; r < m; r++) {
+        int len = route_next(&z, S->buf, 1, compact);
+        Route *R = &S->R[S->md ? z.slot : r];
+        if (since && R->stamp <= since) continue;
+        ls_room(R, len); R->len = len;
+        memcpy(R->seq, S->buf, sizeof(int) * len);
+    }
+    if (compact && route_next(&z, S->buf, 1, 1)) abort();   // more than m visited routes
+    if (S->DA) for (int i = 0; i < m; i++) arc_orient(S->DA, nc, S->R[i].seq, S->R[i].len, S->ori, aback);
+    for (int i = 0; i < m; i++) if (!since || S->R[i].stamp > since) ls_update(S, i);
+    if (since) {   // The saved cycle ends with the unvisited customers.
+        int len = route_next(&z, S->buf, 1, 0);
+        for (int i = 0; i < len; i++) S->rof[S->buf[i]] = -1;
+    }
+}
+static int *ls_pack(const LS *S, int *t) {
+    int dep = S->nc + (S->pz != NULL);
+    for (int r = 0; r < S->m; r++) t = route_put(t, dep + r, S->R[r].seq, S->R[r].len, 1, 0);
+    return t;
+}
+
 // From the cycle with depot copies (customers 0 .. nc - 1, copies nc .. nc + m - 1) to routes, the descent, and back.
 // x, y and demand are per city of the cycle (the copies at the depot). nn: nc x K candidate customers (0-based).
 // tw: (nc + 1) x 3 time windows and service times, the depot first, or NULL; mu the penalty per unit of time warp, the
@@ -1237,19 +1297,11 @@ double pfa_route_ls(int nc, int m, const double *x, const double *y, int round_m
 static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, long *moves, const int *bn, double lambda,
                        double mu, double *warp, const double *arcs) {
     LS S = *S_;
-    const int nc = S.nc, m = S.m, n = nc + m, Q = S.Q, md = S.md;
+    const int nc = S.nc, m = S.m, Q = S.Q;
     const double *tw = S.tw;
     ls_reset(&S, lambda, mu);
     int *aback = arcs ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL;
-    int p0 = 0;
-    while (tour_io[p0] < nc) p0++;
-    for (int q = 0, r = -1; q < n; q++) {
-        int c = tour_io[(p0 + q) % n];
-        if (c >= nc) r = md ? c - nc : r + 1;   // with depots a route keeps its copy
-        else { ls_room(&S.R[r], S.R[r].len + 1); S.R[r].seq[S.R[r].len++] = c + 1; }
-    }
-    if (arcs) for (int r = 0; r < m; r++) arc_orient(arcs, nc, S.R[r].seq, S.R[r].len, S.ori, aback);
-    for (int r = 0; r < m; r++) ls_update(&S, r);
+    ls_load(&S, tour_io, aback, 0);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
     for (int v = 0; S.vof && v < S.nv; v++) S.vst[v] = 1;
@@ -1266,11 +1318,9 @@ static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, lon
     }
     ls_run(&S);
     if (arcs) for (int r = 0; r < m; r++) S.R[r].dist = arc_orient(arcs, nc, S.R[r].seq, S.R[r].len, NULL, aback);
-    int k = 0;
+    ls_pack(&S, tour_io);
     double L = 0.0, X = 0.0, Wp = 0.0;
     for (int r = 0; r < m; r++) {
-        tour_io[k++] = nc + r;
-        for (int i = 0; i < S.R[r].len; i++) tour_io[k++] = S.R[r].seq[i] - 1;
         if (S.rq) { const int q = S.rq[r]; L += S.R[r].dist + (S.R[r].len ? S.rf[r] : 0.0); X += S.R[r].load > q ? S.R[r].load - q : 0; Wp += S.R[r].warp; continue; }
         L += S.R[r].dist; X += S.R[r].load > Q ? S.R[r].load - Q : 0; Wp += S.R[r].warp;
     }
@@ -1533,13 +1583,9 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
     if (R < 0) goto done;   // no predecessor chain
     int *starts = malloc(sizeof(int) * (R + 1)), r = R;
     for (int j = nc; j > 0; j = prev[j]) starts[--r] = prev[j];
-    int k = 0;
-    for (int q = 0; q < R; q++) {
-        tour_out[k++] = depot + q;
-        int from = starts[q], to = q + 1 < R ? starts[q + 1] : nc;
-        for (int i = from; i < to; i++) tour_out[k++] = order[i];
-    }
-    for (int q = R; q < m; q++) tour_out[k++] = depot + q;
+    starts[R] = nc;
+    for (int q = 0; q < R; q++) tour_out = route_put(tour_out, depot + q, order + starts[q], starts[q + 1] - starts[q], 0, 0);
+    for (int q = R; q < m; q++) *tour_out++ = depot + q;
     free(starts);
 done:
     free(best); free(prev); free(cnt); free(dq); free(L); free(qa); free(ka);

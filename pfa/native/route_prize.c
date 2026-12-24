@@ -92,50 +92,17 @@ static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int 
     free(S->ang); S->ang = NULL;   // routes from a start to another end: no sectors about one point
 }
 
-static void pz_load(LS *S, const int *t) {
-    int *seq = S->buf, *off = seq + S->nc;   // at most nc nonempty routes
-    const int nr = route_unpack(S->nc, S->m, t, seq, off, NULL);
-    for (int c = 0; c <= S->nc; c++) S->rof[c] = -1;
-    for (int r = 0; r < S->m; r++) {
-        Route *R = &S->R[r];
-        R->len = r < nr ? off[r + 1] - off[r] : 0;
-        ls_room(R, R->len);
-        for (int i = 0; i < R->len; i++) R->seq[i] = seq[off[r] + i] + 1;
-        ls_update(S, r);
-    }
-}
-
 // S's routes written as a cycle t (the routes, then the last copy, the marker and the unvisited ascending). Returns the
 // cost (unvisited prizes plus length), the time warp in *warp.
 static double pz_store(const LS *S, int *t, double *warp) {
     const int nc = S->nc, m = S->m;
-    int k = 0;
+    t = ls_pack(S, t);
     double cost = 0.0, Wp = 0.0;
-    for (int r = 0; r < m; r++) {
-        t[k++] = nc + 1 + r;
-        for (int i = 0; i < S->R[r].len; i++) t[k++] = S->R[r].seq[i] - 1;
-        cost += S->R[r].dist; Wp += S->R[r].warp;
-    }
-    t[k++] = nc + 1 + m; t[k++] = nc;
-    for (int c = 1; c <= nc; c++) if (S->rof[c] < 0) { t[k++] = c - 1; cost += S->pz[c]; }
+    for (int r = 0; r < m; r++) { cost += S->R[r].dist; Wp += S->R[r].warp; }
+    *t++ = nc + 1 + m; *t++ = nc;
+    for (int c = 1; c <= nc; c++) if (S->rof[c] < 0) { *t++ = c - 1; cost += S->pz[c]; }
     *warp = Wp < 1e-9 ? 0.0 : Wp;
     return cost;
-}
-
-// Restore just the changed routes from pz_store's cycle, preserving empty slots and the other routes' stamps.
-static void pz_undo(LS *S, const int *t, int clock) {
-    int k = 0;
-    for (int r = 0; r < S->m; r++) {
-        const int start = ++k;
-        while (t[k] < S->nc) k++;
-        Route *R = &S->R[r];
-        if (R->stamp <= clock) continue;
-        R->len = k - start;
-        ls_room(R, R->len);
-        for (int i = 0; i < R->len; i++) R->seq[i] = t[start + i] + 1;
-        ls_update(S, r);
-    }
-    for (k += 2; k < S->nc + S->m + 2; k++) S->rof[t[k] + 1] = -1;
 }
 
 // The descent of the cycle t at mu per unit of time warp, its passes stopped at the route deadline (route_late); t
@@ -144,7 +111,7 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
                          const double *tw, const double *pzl, const int *dem, double mu, int *t, double *warp) {
     LS S;
     pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
-    pz_load(&S, t);
+    ls_load(&S, t, NULL, 0);
     S.clock = 1;
     for (int r = 0; r < m; r++) S.R[r].stamp = 1;
     do ls_run(&S); while (!route_late() && pz_pass(&S, NULL, NULL, NULL));
@@ -191,18 +158,18 @@ static double pz_split(int nc, int m, const int *order, const double *D, const d
         }
         double *tmp = prev; prev = row; row = tmp;
     }
-    int k = 0, r = 0;
+    int r = 0;
     double prize = 0.0;
     memset(in, 0, nc);
     for (int i = 0; i < L && r < rows;) {
         if (!(take[(long)(rows - 1 - r) * stride + (i >> 3)] & (1u << (i & 7)))) { i++; continue; }
-        t[k++] = nc + 1 + r++;
         const int end = jend[i];
-        for (; i <= end; i++) { t[k++] = pos[i]; in[pos[i]] = 1; prize += scores[pos[i]]; }
+        t = route_put(t, nc + 1 + r++, pos + i, end - i + 1, 0, 0);
+        for (; i <= end; i++) { in[pos[i]] = 1; prize += scores[pos[i]]; }
     }
-    for (; r < m; r++) t[k++] = nc + 1 + r;
-    t[k++] = nc + 1 + m; t[k++] = nc;
-    for (int c = 0; c < nc; c++) if (!in[c]) t[k++] = c;
+    for (; r <= m; r++) *t++ = nc + 1 + r;
+    *t++ = nc;
+    for (int c = 0; c < nc; c++) if (!in[c]) *t++ = c;
     return prize;
 }
 
@@ -379,7 +346,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     pzl[0] = 0.0;
     for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
     int *dem = calloc(nc, sizeof(int)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
-    int *t = malloc(sizeof(int) * 2 * n), *save = t + n;   // pz_load packs nonempty routes, so cur can differ at first
+    int *t = malloc(sizeof(int) * 2 * n), *save = t + n;   // ls_load packs nonempty prize routes, so cur can differ at first
     PairSt *pair = pst_new();
     int *mark = malloc(sizeof(int) * 2 * m), *rd = malloc(sizeof(int) * m);
     Ins3 *I1 = malloc(sizeof(Ins3) * (nc + 1)), *I2 = malloc(sizeof(Ins3) * (nc + 1));
@@ -394,7 +361,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
     pz_open(&S, nc, m, x, y, K, nn, D, tw, pzl, dem, mu);
     S.prom = malloc(nc + 1);
     if (cur[0] < 0) memcpy(cur, pool + (long)pool_best(P, plen) * n, sizeof(int) * n);
-    pz_load(&S, cur);
+    ls_load(&S, cur, NULL, 0);
     memset(S.prom, 0, nc + 1);
     double wp, now = pz_store(&S, save, &wp);
     if (now < ist[3]) ist[3] = now;
@@ -479,7 +446,7 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
         if (take) {
             memcpy(cur, t, sizeof(int) * n); save = cur;
             now = cost; if (cost < ist[3]) ist[3] = cost;
-        } else pz_undo(&S, save, c0);
+        } else ls_load(&S, save, NULL, c0);
         improved += plen[pool_best(P, plen)] < best0 - 1e-9;
     }
     pop_close(&V);

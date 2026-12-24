@@ -381,30 +381,26 @@ static int pr_rebuild(PS *S, int *ps, int np, int newr, int k, double cap) {
 
 // routes from the cycle t (customers 0 .. nc - 1, copies nc .. nc + m - 1); and back
 static void pr_load(PS *S, const int *t) {
-    const int n = S->nc + S->m;
-    int p0 = 0;
-    while (t[p0] < S->nc) p0++;
-    for (int q = 0, r = -1; q < n; q++) {
-        const int c = t[(p0 + q) % n];
-        if (c >= S->nc) { S->R[++r].len = 0; continue; }
+    RouteCycle z = route_cycle(t, S->nc, S->m, 0);
+    for (int r = 0; r < S->m; r++) {
         PRoute *R = &S->R[r];
-        pr_reserve(R, R->len + 1);
-        R->seq[R->len++] = c + 1;
+        R->len = route_next(&z, S->buf, 1, 0);
+        pr_reserve(R, R->len);
+        memcpy(R->seq, S->buf, sizeof(int) * R->len);
+        pr_update(S, R, r);
     }
-    for (int r = 0; r < S->m; r++) pr_update(S, &S->R[r], r);
 }
 // the cycle of the routes into t; returns the routes used; their length, excess load and time warp out
 static int pr_write(PS *S, int *t, double *len, double *ex, double *wp) {
-    int k = 0, nr = 0, dep = S->nc;
+    int nr = 0;
     double L = 0.0, W = 0.0, X = 0.0;
     for (int r = 0; r < S->m; r++) {
         const PRoute *R = &S->R[r];
         if (!R->len) continue;
-        t[k++] = dep++; nr++;
-        for (int i = 0; i < R->len; i++) t[k++] = R->seq[i] - 1;
+        t = route_put(t, S->nc + nr++, R->seq, R->len, 1, 0);
         L += R->dist; W += R->warp; X += R->ex;
     }
-    while (dep < S->nc + S->m) t[k++] = dep++;
+    for (int r = nr; r < S->m; r++) *t++ = S->nc + r;
     *len = L; *ex = X; *wp = W < 1e-9 ? 0.0 : W;
     return nr;
 }

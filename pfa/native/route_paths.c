@@ -126,18 +126,13 @@ int pfa_route_paths(int n, int m, const double *d, const int *q, int Q, int iter
     uint64_t rng = seed | 1;
     int it = 0;
     for (; it < iters && !route_late(); it++) {
-        int start = 0, r = -2;
-        while (tour[start] < n-1) start++;
-        for (int a = 0; a < count; a++) p[a].len = 0;
-        for (int i = 0; i < stride; i++) {
-            int c = tour[(start+i) % stride] + 1;
-            if (c >= n) { r += 2; continue; }
-            RPath *s = p + r + (q[c] < 0);
-            s->x[++s->len] = c;
-        }
-        for (int a = 1; a < count; a += 2) {
-            int *x = p[a].x;
-            for (int i = 1, j = p[a].len; i < j; i++, j--) { int u = x[i]; x[i] = x[j]; x[j] = u; }
+        RouteCycle cycle = route_cycle(tour, n-1, m, 0);
+        for (int a = 0; a < count; a += 2) {
+            int len = route_next(&cycle, tmp, 1, 0);
+            RPath *s = p+a, *t = s+1;
+            s->len = t->len = 0;
+            for (int i = 0; i < len; i++) if (q[tmp[i]] >= 0) s->x[++s->len] = tmp[i];
+            for (int i = len-1; i >= 0; i--) if (q[tmp[i]] < 0) t->x[++t->len] = tmp[i];
         }
         for (int a = 0; a < count; a++) {
             path_sum(p+a, q); dirty[a] = !it;
@@ -173,11 +168,13 @@ int pfa_route_paths(int n, int m, const double *d, const int *q, int Q, int iter
             if (last != s->x[s->len]) dirty[a^1] = 1;
         }
         double z = 0;
-        int *u = out + it*stride, k = 0;
+        int *u = out + it*stride, *w = u;
         for (int a = 0; a < count; a += 2) {
-            int c = 0; u[k++] = n-1+a/2;
-            for (int i = 1; i <= p[a].len; i++) { int v = p[a].x[i]; u[k++] = v-1; z += PATH_D(c, v); c = v; }
-            for (int i = p[a+1].len; i > 0; i--) { int v = p[a+1].x[i]; u[k++] = v-1; z += PATH_D(c, v); c = v; }
+            int c = 0, len = 0;
+            for (int i = 1; i <= p[a].len; i++) tmp[len++] = p[a].x[i];
+            for (int i = p[a+1].len; i > 0; i--) tmp[len++] = p[a+1].x[i];
+            w = route_put(w, n-1+a/2, tmp, len, 1, 0);
+            for (int i = 0; i < len; i++) { z += PATH_D(c, tmp[i]); c = tmp[i]; }
             z += PATH_D(c, 0);
         }
         cost[it] = z;

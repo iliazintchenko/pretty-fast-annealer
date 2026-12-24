@@ -63,6 +63,8 @@
 #define vt_of RS_(vt_of)
 #define vt_s RS_(vt_s)
 #define ls_route_cost RS_(ls_route_cost)
+#define ls_load RS_(ls_load)
+#define ls_pack RS_(ls_pack)
 #define ls_solve RS_(ls_solve)
 #define ls_reset RS_(ls_reset)
 #define ls_keep RS_(ls_keep)

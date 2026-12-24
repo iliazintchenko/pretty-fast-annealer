@@ -80,21 +80,13 @@ enum { ROUTE_LOAD, ROUTE_TIMED, ROUTE_PAIRS, ROUTE_PRIZES };
 // Pack the nonempty routes of a cycle. Save their vehicle copies, or for prizes
 // (copy NULL) omit the route with the unvisited marker, even when it wraps.
 static int route_unpack(int nc, int m, const int *t, int *seq, int *off, int *copy) {
-    int prize = !copy, n = nc + m + 2 * prize, first = 0, nr = 0, k = 0, marked = 0;
-    while (t[first] < nc + prize) first++;
-    int cp = t[first];
+    RouteCycle z = route_cycle(t, nc, m, !copy);
+    int nr = 0, k = 0, len;
     off[0] = 0;
-    for (int q = 1; q <= n; q++) {
-        int c = t[(first + q) % n];
-        if (c < nc) { seq[k++] = c; continue; }
-        if (prize && c == nc) { marked = 1; continue; }
-        if (marked) k = off[nr];
-        else if (k > off[nr]) {
-            if (nr == m) abort();
-            if (copy) copy[nr] = cp - nc;
-            off[++nr] = k;
-        }
-        cp = c; marked = 0;
+    while ((len = route_next(&z, seq + k, 0, 1))) {
+        if (nr == m) abort();
+        if (copy) copy[nr] = z.slot;
+        off[++nr] = k += len;
     }
     return nr;
 }
@@ -228,11 +220,8 @@ static PopBlocks route_read(const RouteModel *M, const int *t) {
 
 // Anonymous separators follow their blocks. An owner identifies the block after its marker.
 static void route_pack(const PopResources *p, const PopSlot *out, int *child) {
-    for (int i = 0; i < p->m; i++) {
-        if (p->owner) *child++ = p->n + out[i].slot;
-        for (int j = 0; j < out[i].len; j++) *child++ = out[i].seq[j];
-        if (!p->owner) *child++ = p->n + i;
-    }
+    for (int i = 0; i < p->m; i++)
+        child = route_put(child, p->n + (p->owner ? out[i].slot : i), out[i].seq, out[i].len, 0, !p->owner);
 }
 
 static double route_gfold(const RouteModel *M, const int *a, PopBlocks *B, PopSlot *out, int *child, int *taken, int *groups) {
@@ -337,10 +326,7 @@ static void route_exchange(LS *S, const RouteModel *M, PopChild z, const int *a,
         if (!nr || (a && nr < m && 2 * route_edge(M, -1, c - 1) < best)) { br = nr++; pos = 0; }
         ls_insert(&S->R[br], pos, &c, 1); ls_update(S, br);
     }
-    for (int r = 0; r < m; r++) {
-        *child++ = nc + r;
-        for (int i = 0; i < S->R[r].len; i++) *child++ = S->R[r].seq[i] - 1;
-    }
+    ls_pack(S, child);
 }
 
 // Reprice the infeasible pool from the share of feasible offspring in a block.
@@ -624,11 +610,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     const int nc = S->nc, m = S->m, n = nc + m;
     if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
     if (!(I->cur < INFINITY)) {   // the pool's best, read into the routes
-        const int *t = pool + (long)pool_best(P, plen) * n;
-        int p0 = 0; while (t[p0] < nc) p0++;
-        for (int r = 0; r < m; r++) S->R[r].len = 0;
-        for (int q = 0, r = -1; q < n; q++) { const int c = t[(p0 + q) % n]; if (c >= nc) r = S->md ? c - nc : r + 1; else { ls_room(&S->R[r], S->R[r].len + 1); S->R[r].seq[S->R[r].len++] = c + 1; } }
-        for (int r = 0; r < m; r++) ls_update(S, r);
+        ls_load(S, pool + (long)pool_best(P, plen) * n, NULL, 0);
         memset(S->prom, 1, nc + 1);
         S->lambda = st[0]; S->mu = S->tw || S->vof ? st[3] : 0.0;
         double ex, wp;
@@ -667,9 +649,9 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
         if (par[0] > 0) route_steer(st, par[0], S->tw || (S->md && S->vof) ? TW_UPDATE : 100,
                                     S->tw || S->vof ? ROUTE_TIMED : ROUTE_LOAD, ex, wp);
         if (ex == 0 && wp == 0) {
-            int q = 0;
+            ls_pack(S, I->t);
             double len = 0.0;
-            for (int r = 0; r < m; r++) { I->t[q++] = nc + r; for (int i = 0; i < S->R[r].len; i++) I->t[q++] = S->R[r].seq[i] - 1; len += S->rq && S->R[r].len ? S->R[r].dist + S->rf[r] : S->R[r].dist; }
+            for (int r = 0; r < m; r++) len += S->rq && S->R[r].len ? S->R[r].dist + S->rf[r] : S->R[r].dist;
 #ifdef ROUTE_CC
             for (int r = 0; r < m; r++) len += S->R[r].warp;
 #endif
