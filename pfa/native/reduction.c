@@ -121,6 +121,47 @@ static inline void red_explain(const RedPaths *r, int id, void *ctx, void (*emit
     while (id >= 0) { const int *p = red_path(r, id); emit(ctx, p[RED_EDGE]); id = p[RED_PREV]; }
 }
 
+// Scatter backwards from row ends to preserve input order and leave row starts in off.
+// Edges normally contribute consecutive arcs. Split order puts all forward arcs before
+// all reverse arcs, with the optional permutation for gathering per-arc data.
+typedef struct {
+    const uint8_t *keep;
+    int *id, *slot;
+    const int64_t *weight;
+    int64_t *cost;
+    int split, *order;
+} CsrData;
+
+#define CSR_ROWS(name, T) \
+static inline void name(int n, T m, const int *u, const int *v, T *off, int *adj, CsrData d) { \
+    memset(off, 0, ((size_t)n + 1) * sizeof *off); \
+    for (T e = 0; e < m; e++) if (!d.keep || d.keep[e]) { off[u[e]]++; off[v[e]]++; } \
+    for (int i = 0; i < n; i++) off[i + 1] += off[i]; \
+    for (int64_t i = 2L * m; i-- > 0;) { \
+        int rev = d.split ? i >= m : i & 1; \
+        T e = d.split ? i - rev * m : i / 2; \
+        if (d.keep && !d.keep[e]) continue; \
+        T k = --off[rev ? v[e] : u[e]]; \
+        adj[k] = rev ? u[e] : v[e]; \
+        if (d.id) d.id[k] = e; \
+        if (d.slot) d.slot[i] = k; \
+        if (d.cost) d.cost[k] = d.weight[e]; \
+        if (d.order) d.order[k] = i; \
+    } \
+}
+CSR_ROWS(csr32, int)
+CSR_ROWS(csr64, int64_t)
+#undef CSR_ROWS
+
+static void csr_new(int n, int m, const int *u, const int *v, int **off, int **adj, CsrData d) {
+    *off = malloc(((size_t)n + 1) * sizeof(int)); *adj = malloc((2L * m + 1) * sizeof(int));
+    csr32(n, m, u, v, *off, *adj, d);
+}
+
+void pfa_csr_split(int n, int m, const int *u, const int *v, int *off, int *adj, int *order) {
+    csr32(n, m, u, v, off, adj, (CsrData){.split = 1, .order = order});
+}
+
 // Threshold peeling. A deletion lowers each surviving neighbour's bound by its weight (unit by default).
 // Peel when the resulting bound is at most the cutoff.
 typedef struct {

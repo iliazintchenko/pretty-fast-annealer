@@ -7,7 +7,7 @@ import numpy as np
 from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
-from .reduction import _kernel_index, _lift_vertices, _spans
+from .reduction import _kernel_index, _lift_vertices, _spans, _split_csr
 from .run import _Order, _Subset, _planned, _run
 
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
@@ -112,7 +112,7 @@ def _order_graph(n, edges, twin=False, keep_edges=False):
     key = np.sort(E[:, 0] * n + E[:, 1])   # one key per edge, repeats dropped (sorted, not np.unique: many times faster)
     key = key[np.diff(key, prepend=-1) != 0]
     u, v = key // n, key % n
-    return (np.stack((u, v), 1) if keep_edges else None), *_csr(n, np.concatenate([u, v]), np.concatenate([v, u]))
+    return (np.stack((u, v), 1) if keep_edges else None), *_split_csr(n, u, v)
 
 
 def _twin_eval(n, off, adj, x, cap):   # the replay's width (pfa_twin_eval), -1 for a sequence that does not contract
@@ -330,7 +330,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         lift[keep] = np.where(kx >= 0, keep[kx], -1)
         lev = np.zeros(n, dtype=np.int64); lev[keep] = _td_levels(kx)[0]
         RE = loc[E[out[E[:, 0]] & out[E[:, 1]]]]
-        roff, radj = _csr(len(rid), np.concatenate([RE[:, 0], RE[:, 1]]), np.concatenate([RE[:, 1], RE[:, 0]]))
+        roff, radj = _split_csr(len(rid), *RE.T)
         h = _lib.pfa_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)
         px = np.empty(len(rid), dtype=np.int32); _lib.pfa_tdp_best(h, px); _lib.pfa_tdp_free(h)
@@ -470,7 +470,7 @@ def _feedback(n, edges, num_steps, seed, cpu_limit, target, books, directed):
         if directed:
             cost = _DfvsSubset(N, *_csr(N, u, v), *_csr(N, v, u), t0)
         else:
-            cost = _FvsSubset(N, *_csr(N, np.concatenate([u, v]), np.concatenate([v, u])))
+            cost = _FvsSubset(N, *_split_csr(N, u, v))
         x = _run(subset=N, cost=cost, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
                  target=None if target is None else float(max(0, int(target) - forced)), books=log)
         _lift_vertices(mark, keep, x)
@@ -687,7 +687,7 @@ def fas(n: int, arcs, *, weights=None, num_steps: int | None = None, seed: int =
     base = const + int(Wt[loop].sum())
     log = dict(spent=0, log=[], lanes=None, walks=[]) if books is not None else None
     if N:
-        idx = np.full(n, -1, dtype=np.int64); idx[keep] = np.arange(N)
+        idx = _kernel_index(n, keep)
         if out is None:
             src, dst, w = ps, pt, pc
         else:
@@ -695,13 +695,8 @@ def fas(n: int, arcs, *, weights=None, num_steps: int | None = None, seed: int =
             src = np.repeat(keep, np.fromiter((len(out[a]) for a in ks), dtype=np.int64, count=N))
             dst = np.fromiter(itertools.chain.from_iterable(out[a] for a in ks), dtype=np.int64, count=src.size)
             w = np.fromiter(itertools.chain.from_iterable(out[a].values() for a in ks), dtype=np.int64, count=src.size)
-        u, v = np.concatenate([src, dst]), np.concatenate([dst, src])
         out = inn = None   # freed before the search, not after it
-        iu = idx[u]
-        o = _order(iu)   # _csr's order, shared with the weights
-        off = np.zeros(N + 1, dtype=np.int32)
-        np.cumsum(np.bincount(iu, minlength=N), out=off[1:])
-        adj = np.ascontiguousarray(idx[v][o], dtype=np.int32)
+        off, adj, o = _split_csr(N, idx[src], idx[dst], order=True)
         wd = np.ascontiguousarray(np.concatenate([w, -w])[o], dtype=np.int32)
         lim = 0.0
         if cpu_limit > 0:   # the search ends early by the finishing's CPU, measured once on a random order

@@ -156,12 +156,8 @@ static uint64_t arw_adjacency(int V, int E) { return 6 * MEM_SEQ * E + 3 * MEM_S
 
 Arw *pfa_arw_open(int V, int E, const int *eu, const int *ev, const int *cover, uint64_t seed) {
     Arw *A = calloc(1, sizeof *A);
-    A->V = V; A->off = calloc(V + 1, sizeof(int)); A->nbr = malloc(2L * E * sizeof(int));
-    for (int e = 0; e < E; e++) { A->off[eu[e] + 1]++; A->off[ev[e] + 1]++; }
-    for (int v = 0; v < V; v++) A->off[v + 1] += A->off[v];
-    int *fill = malloc(V * sizeof(int)); memcpy(fill, A->off, V * sizeof(int));
-    for (int e = 0; e < E; e++) { A->nbr[fill[eu[e]]++] = ev[e]; A->nbr[fill[ev[e]]++] = eu[e]; }
-    free(fill);
+    A->V = V;
+    csr_new(V, E, eu, ev, &A->off, &A->nbr, (CsrData){0});
     A->in = calloc(V, 1); A->forced = calloc(V, 1); A->inq = calloc(V, 1); A->best = calloc(V, 1);
     A->tau = calloc(V, sizeof(int)); A->sol = malloc(V * sizeof(int)); A->spos = malloc(V * sizeof(int));
     A->fre = malloc(V * sizeof(int)); A->fpos = malloc(V * sizeof(int)); A->age = calloc(V, sizeof(long));

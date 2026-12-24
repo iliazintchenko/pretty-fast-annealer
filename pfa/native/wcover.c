@@ -77,20 +77,9 @@ static int wh_pop(WHeap *h, int *at, int n) {   // n entries left after the pop
     return v;
 }
 
-// Fill backwards from row ends, retaining input order. The two-for-one rule needs sorted edges.
-static void wcov_rows(int V, int E, const int *eu, const int *ev, int **off, int **nbr, int sorted) {
-    int *p = *off = calloc(V + 1, sizeof(int)), *a = *nbr = malloc((2L * E + 1) * sizeof(int));
-    for (int e = 0; e < E; e++) { p[eu[e]]++; p[ev[e]]++; }
-    for (int v = 1; v <= V; v++) p[v] += p[v - 1];
-    for (int e = E - 1; e >= 0; e--) {
-        if (sorted && e && !(eu[e - 1] < eu[e] || (eu[e - 1] == eu[e] && ev[e - 1] < ev[e]))) abort();
-        a[--p[ev[e]]] = eu[e]; a[--p[eu[e]]] = ev[e];
-    }
-}
-
 void pfa_wcover_greedy(int V, int E, const int *eu, const int *ev, const int64_t *vw, int *inc) {
     int *off, *nbr, *at = malloc((V + 1) * sizeof(int)), *deg = malloc((V + 1) * sizeof(int));
-    wcov_rows(V, E, eu, ev, &off, &nbr, 0);
+    csr_new(V, E, eu, ev, &off, &nbr, (CsrData){0});
     WHeap *h = malloc(V * sizeof(WHeap));
     for (int v = 0; v < V; v++) { deg[v] = off[v + 1] - off[v]; wh_raise(h, at, v, (double)vw[v] / (deg[v] + 1), v); }
     for (int n = V; n > 0; ) {
@@ -297,7 +286,7 @@ typedef struct {
 void *pfa_wcombine_open(int V, int E, const int *eu, const int *ev) {
     WComb *K = calloc(1, sizeof *K);
     K->V = V;
-    wcov_rows(V, E, eu, ev, &K->off, &K->nbr, 0);
+    csr_new(V, E, eu, ev, &K->off, &K->nbr, (CsrData){0});
     K->side = malloc(V + 1); K->loc = malloc((V + 1) * sizeof(int)); K->ids = malloc((V + 2) * sizeof(int));
     K->aoff = malloc((V + 3) * sizeof(int)); K->lev = malloc((V + 2) * sizeof(int)); K->it = malloc((V + 2) * sizeof(int));
     K->qu = malloc((V + 2) * sizeof(int));
@@ -623,7 +612,7 @@ void *pfa_wregion_open(int V, int E, const int *eu, const int *ev, const int64_t
     G->roots = red_queue(V, RED_LIFO);
     G->nin = malloc((V + 1) * sizeof(int)); G->win = malloc((V + 1) * sizeof(int64_t));
     G->V = V; G->vw = vw; G->kmin = kmin; G->kmax = kmax; G->rng = (seed << 1) | 1;
-    wcov_rows(V, E, eu, ev, &G->off, &G->nbr, 0);
+    csr_new(V, E, eu, ev, &G->off, &G->nbr, (CsrData){0});
     G->in = malloc(V + 1); G->col = malloc(V + 1); G->loc = malloc((V + 1) * sizeof(int)); G->mark = calloc(V + 1, sizeof(int));
     G->best_out = malloc((V + 1) * sizeof(int));
     int cap = V + 1;   // a region may pass 2^kmax by one vertex's neighbours

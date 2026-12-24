@@ -564,6 +564,8 @@ _lib.pfa_wcover_opening.restype = ctypes.c_uint64
 _lib.pfa_clique_reduce.argtypes = [ctypes.c_int, _i64, _i32, _i64, ctypes.c_uint64, ctypes.c_int64, _i32, _i32, _i32]
 _lib.pfa_clique_reduce.restype = ctypes.c_int64
 _lib.pfa_clique_csr.argtypes = [ctypes.c_int, ctypes.c_int64, _i32, _i32, _i64, _i32]
+_lib.pfa_csr_split.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, ctypes.c_void_p]
+_lib.pfa_csr_split.restype = None
 # the clique walk (clique.c): open (V, CSR offsets and neighbours, weights, seed); slice (work), returns the best's cost;
 # the best as the complement's cover; take a cover's clique; counted work; close
 _lib.pfa_cwalk_open.argtypes = [ctypes.c_int, _i64, _i32, _i64, ctypes.c_uint64]

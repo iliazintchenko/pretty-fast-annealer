@@ -10,7 +10,7 @@ from .certificates import checked as _checked
 from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
-from .reduction import _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans
+from .reduction import _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans, _split_csr
 from .run import _Subset, _deadline, _ends, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
@@ -48,11 +48,8 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
         raise ValueError("vertices must exceed every index and k must be positive")
     e = _edges(edges)
     deg = np.bincount(e.ravel(), minlength=V)
-    off = np.zeros(V + 1, dtype=np.int64)
-    off[1:] = np.cumsum(deg)
-    order = np.argsort(np.concatenate((e[:, 0], e[:, 1])), kind="stable")
-    nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
-    off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
+    off, nbr = _split_csr(V, *e.T)
+    k = int(k)
     if deg.min() >= k:
         return _colour_search(V, k, off, nbr, num_steps, seed, cpu_limit, t0)
 
@@ -639,8 +636,9 @@ class _CdsSubset(_Subset):
             raise RuntimeError(f"the best set weighs {self.result}, the search's best {e}")
 
 def _clique_csr(V, u, v):
-    """Both directions of the edges (u[i], v[i]) as CSR over V vertices: (offsets, neighbours). Each list is sorted when
-    the edges rise (u < v, in lexicographic order, as _edges gives them)."""
+    """Undirected CSR with 64-bit offsets. Canonical edges from _edges give sorted rows."""
+    if V >= 2**31:
+        raise ValueError("the vertex count must fit int32")
     off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
     _lib.pfa_clique_csr(V, len(u), np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32), off, adj)
     return off, adj
@@ -1905,12 +1903,8 @@ def _mcs_adj(n, edges, name):
 
 
 def _mcs_lists(n, E):
-    """The neighbour lists of the checked edges E (_mcs_edges), each ascending and once: (ptr int64 n + 1, the
-    neighbours int32), v's in [ptr[v], ptr[v + 1])."""
-    key = np.unique(np.concatenate((E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0])))
-    ptr = np.zeros(n + 1, dtype=np.int64)
-    np.cumsum(np.bincount(key // n, minlength=n), out=ptr[1:])
-    return ptr, np.ascontiguousarray(key % n, dtype=np.int32)
+    """Canonicalize the checked edges so each row is ascending and duplicate-free."""
+    return _clique_csr(n, *_edges(E).T)
 
 
 def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books):

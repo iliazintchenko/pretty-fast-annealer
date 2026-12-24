@@ -163,18 +163,9 @@ static void cov_weights(Cov *S) {
 
 static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *inc, uint64_t *w, uint64_t seed) {
     S->V = V; S->E = E; S->eu = eu; S->ev = ev; S->inc = inc; S->w = w;
-    S->off = calloc(V + 1, sizeof(int)); S->nbr = malloc(2L * E * sizeof(int)); S->ned = malloc(2L * E * sizeof(int));
+    S->ned = malloc(2L * E * sizeof(int));
     S->wa = malloc(2L * E * sizeof(int)); S->slot = malloc(2L * E * sizeof(int));
-    for (int e = 0; e < E; e++) { S->off[eu[e] + 1]++; S->off[ev[e] + 1]++; }
-    for (int v = 0; v < V; v++) S->off[v + 1] += S->off[v];
-    int *fill = malloc(V * sizeof(int));
-    memcpy(fill, S->off, V * sizeof(int));
-    for (int e = 0; e < E; e++) {
-        int a = eu[e], b = ev[e];
-        S->slot[2 * e] = fill[a]; S->nbr[fill[a]] = b; S->ned[fill[a]++] = e;
-        S->slot[2 * e + 1] = fill[b]; S->nbr[fill[b]] = a; S->ned[fill[b]++] = e;
-    }
-    free(fill);
+    csr_new(V, E, eu, ev, &S->off, &S->nbr, (CsrData){.id = S->ned, .slot = S->slot});
     cov_mirror(S);
     S->ds = malloc(V * sizeof(int)); S->conf = malloc(V * sizeof(int)); S->ts = calloc(V, sizeof(long));
     S->ulist = malloc(E * sizeof(int)); S->upos = malloc(E * sizeof(int));

@@ -39,6 +39,18 @@ def _kernel_index(n, keep):
     return at
 
 
+def _split_csr(n, u, v, *, order=False):
+    """Stable rows of u -> v followed by v -> u, optionally with their arc indices."""
+    m = len(u)
+    if n >= 2**31 or m >= 2**30:
+        raise ValueError("the vertices and twice the edge count must fit int32")
+    off, adj = np.empty(n + 1, np.int32), np.empty(2 * m, np.int32)
+    o = np.empty_like(adj) if order else None
+    _lib.pfa_csr_split(n, m, np.ascontiguousarray(u, np.int32), np.ascontiguousarray(v, np.int32),
+                       off, adj, o.ctypes.data if order else None)
+    return (off, adj, o) if order else (off, adj)
+
+
 def _twins(off, adj):
     """Group identical nonempty CSR rows by first occurrence. Empty rows get -1."""
     cls = np.empty(len(off) - 1, dtype=np.int32)

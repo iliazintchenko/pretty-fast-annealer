@@ -1046,16 +1046,12 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     StW *W = calloc(1, sizeof *W); if (!W) abort();
     W->n = n; W->m = m; W->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL; if (!W->rng) W->rng = 1;
     W->sigma = sigma;
-    W->off = calloc(n + 1, sizeof(int)); W->to = malloc(sizeof(int) * 2 * (size_t)m + 1); W->eid = malloc(sizeof(int) * 2 * (size_t)m + 1);
+    W->eid = malloc(sizeof(int) * 2 * (size_t)m + 1);
     W->eu = malloc(sizeof(int) * (size_t)m + 1); W->ev = malloc(sizeof(int) * (size_t)m + 1); W->w = malloc(sizeof(double) * (size_t)m + 1);
     W->noisy = malloc(sizeof(double) * (size_t)m + 1);
     W->term = malloc(n); W->terms = malloc(sizeof(int) * n);
     memcpy(W->eu, eu, sizeof(int) * m); memcpy(W->ev, ev, sizeof(int) * m); memcpy(W->w, w, sizeof(double) * m); memcpy(W->term, term, n);
-    for (int e = 0; e < m; e++) { W->off[eu[e] + 1]++; W->off[ev[e] + 1]++; }
-    for (int v = 0; v < n; v++) W->off[v + 1] += W->off[v];
-    int *f = malloc(sizeof(int) * (n + 1)); memcpy(f, W->off, sizeof(int) * (n + 1));
-    for (int e = 0; e < m; e++) { W->to[f[eu[e]]] = ev[e]; W->eid[f[eu[e]]++] = e; W->to[f[ev[e]]] = eu[e]; W->eid[f[ev[e]]++] = e; }
-    free(f);
+    csr_new(n, m, eu, ev, &W->off, &W->to, (CsrData){.id = W->eid});
     W->wa = malloc(sizeof(double) * 2 * (size_t)m + 1); W->wan = malloc(sizeof(double) * 2 * (size_t)m + 1);
     for (int a = 0; a < 2 * m; a++) W->wa[a] = w[W->eid[a]];
     for (int v = 0; v < n; v++) if (term[v]) W->terms[W->nt++] = v;
@@ -1538,15 +1534,11 @@ int pfa_steiner_reduce_pc(int n, int m, const int *eu0, const int *ev0, const in
 // fixed); returns their count.
 int pfa_steiner_fix_pc(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz, int tries,
                        uint8_t *fixed) {
-    int *off = calloc(n + 1, sizeof(int)), *to = malloc(sizeof(int) * (2 * (size_t)m + 1));
+    int *off, *to;
     int64_t *wa = malloc(sizeof(int64_t) * (2 * (size_t)m + 1)), *d = malloc(sizeof(int64_t) * (n + 1));
     int *ord = malloc(sizeof(int) * (n + 1)), no = 0, nf = 0;
     StHeapI H = {0};
-    for (int e = 0; e < m; e++) { off[eu[e] + 1]++; off[ev[e] + 1]++; }
-    for (int v = 0; v < n; v++) off[v + 1] += off[v];
-    int *f = malloc(sizeof(int) * (n + 1)); memcpy(f, off, sizeof(int) * (n + 1));
-    for (int e = 0; e < m; e++) { to[f[eu[e]]] = ev[e]; wa[f[eu[e]]++] = w[e]; to[f[ev[e]]] = eu[e]; wa[f[ev[e]]++] = w[e]; }
-    free(f);
+    csr_new(n, m, eu, ev, &off, &to, (CsrData){.weight = w, .cost = wa});
     memset(fixed, 0, n);
     for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
     for (int i = 0; i < no && i < tries; i++) {   // the most prized first: selection, no sort of the rest
@@ -1766,12 +1758,8 @@ static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *
     }
     // what the kept edges no longer join to r is out too (every tree holding r lies in its part)
     for (int v = 0; v < n; v++) mk[v] = 0;
-    int *eo = calloc(n + 1, sizeof(int)), *ea = malloc(sizeof(int) * (2 * (size_t)m + 1)), ns = 0;
-    for (int e = 0; e < m; e++) if (ekeep[e]) { eo[eu[e] + 1]++; eo[ev[e] + 1]++; }
-    for (int v = 0; v < n; v++) eo[v + 1] += eo[v];
-    { int *fe = malloc(sizeof(int) * (n + 1)); memcpy(fe, eo, sizeof(int) * (n + 1));
-      for (int e = 0; e < m; e++) if (ekeep[e]) { ea[fe[eu[e]]++] = ev[e]; ea[fe[ev[e]]++] = eu[e]; }
-      free(fe); }
+    int *eo, *ea, ns = 0;
+    csr_new(n, m, eu, ev, &eo, &ea, (CsrData){.keep = ekeep});
     mk[r] = 1; S[ns++] = r;
     for (int i = 0; i < ns; i++) for (int j = eo[S[i]]; j < eo[S[i] + 1]; j++) if (!mk[ea[j]]) { mk[ea[j]] = 1; S[ns++] = ea[j]; }
     for (int v = 0; v < n; v++) vkeep[v] = vkeep[v] && mk[v];

@@ -7,7 +7,7 @@ from .bindings import _lib
 from .certificates import checked as _checked
 from .drive import _Move, _cap_count, _cap_fits
 from .loop import _check_budget, _clock, _clocked, _report
-from .reduction import _spans, _twins
+from .reduction import _spans, _split_csr, _twins
 from .run import _Order, _planned, _run
 
 LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
@@ -295,11 +295,9 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
         _report(0)
         return 0, np.arange(n, dtype=np.int64)
     eu, ev = np.ascontiguousarray(E[:, 0], dtype=np.int32), np.ascontiguousarray(E[:, 1], dtype=np.int32)
-    ends = np.concatenate([eu, ev]); other = np.concatenate([ev, eu]); ids = np.concatenate([np.arange(m)] * 2)
-    o = np.argsort(ends, kind="stable")
-    adj, eid = np.ascontiguousarray(other[o], dtype=np.int32), np.ascontiguousarray(ids[o], dtype=np.int32)
-    deg = np.bincount(ends, minlength=n)
-    st = np.ascontiguousarray(np.concatenate([[0], np.cumsum(deg)]), dtype=np.int32)
+    st, adj, eid = _split_csr(n, eu, ev, order=True)
+    eid %= m  # the two orientations carry the same edge index
+    deg = np.diff(st).astype(np.int64)
     lb = int((deg.max() + 1) // 2)
     stop = lb if target is None else max(lb, int(target))
 
@@ -389,6 +387,7 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
     if (not hub and stop < initial <= n // 3 and n <= 1024 and (n <= 512 or m < 2 * n or initial <= n // 24)
             and scans <= min(8_000_000, num_steps - setup, BW_UNIT * cpu_limit if cpu_limit else np.inf)
             and (not cpu_limit or time.process_time() - t0 < cpu_limit / 2)):
+        ends, other = np.concatenate([eu, ev]), np.concatenate([ev, eu])
         near = np.ascontiguousarray(other[np.lexsort((deg[other], ends))], dtype=np.int32)
         roots = np.argsort(deg, kind="stable").astype(np.int32)
         score = np.empty(n)

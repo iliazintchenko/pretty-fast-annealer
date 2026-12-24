@@ -13,13 +13,7 @@
 
 // both directions of E edges (eu[i], ev[i]) as CSR over V vertices, by counting: off[V + 1], adj[2 E]
 void pfa_clique_csr(int V, int64_t E, const int32_t *eu, const int32_t *ev, int64_t *off, int32_t *adj) {
-    memset(off, 0, sizeof(int64_t) * (V + 1));
-    for (int64_t i = 0; i < E; i++) { off[eu[i] + 1]++; off[ev[i] + 1]++; }
-    for (int v = 0; v < V; v++) off[v + 1] += off[v];
-    int64_t *at = malloc(sizeof(int64_t) * V);
-    memcpy(at, off, sizeof(int64_t) * V);
-    for (int64_t i = 0; i < E; i++) { adj[at[eu[i]]++] = ev[i]; adj[at[ev[i]]++] = eu[i]; }
-    free(at);
+    csr64(V, E, eu, ev, off, adj, (CsrData){0});
 }
 
 static _Thread_local int64_t *clq_key;

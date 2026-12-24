@@ -518,13 +518,7 @@ typedef struct {
 void *pfa_combine_open(int V, int E, const int *eu, const int *ev) {
     Comb *K = calloc(1, sizeof *K);
     K->V = V;
-    K->off = calloc(V + 1, sizeof(int)); K->nbr = malloc((2L * E + 1) * sizeof(int));
-    for (int e = 0; e < E; e++) { K->off[eu[e] + 1]++; K->off[ev[e] + 1]++; }
-    for (int v = 0; v < V; v++) K->off[v + 1] += K->off[v];
-    int *at = malloc((V + 1) * sizeof(int));
-    memcpy(at, K->off, (V + 1) * sizeof(int));
-    for (int e = 0; e < E; e++) { K->nbr[at[eu[e]]++] = ev[e]; K->nbr[at[ev[e]]++] = eu[e]; }
-    free(at);
+    csr_new(V, E, eu, ev, &K->off, &K->nbr, (CsrData){0});
     K->side = malloc(V + 1); K->z = malloc(V + 1);
     K->mate = malloc((V + 1) * sizeof(int)); K->dist = malloc((V + 1) * sizeof(int)); K->itp = malloc((V + 1) * sizeof(int));
     K->qu = malloc((V + 1) * sizeof(int)); K->sk = malloc((V + 1) * sizeof(int));

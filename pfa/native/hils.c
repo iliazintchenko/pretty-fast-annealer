@@ -276,7 +276,9 @@ static void hl_counts(Hils *G) {   // each vertex's weight and count of neighbou
 void *pfa_hils_open(int V, int E, const int *eu, const int *ev, const int64_t *vw, const int *cover, uint64_t seed) {
     Hils *G = calloc(1, sizeof *G);
     G->V = V; G->vw = vw; G->end = LONG_MAX; G->seed = (unsigned)seed; G->aap = 2L * E < HL_AAP;
-    wcov_rows(V, E, eu, ev, &G->off, &G->nbr, 1);
+    for (int e = 1; e < E; e++)   // the two-for-one rule needs sorted edges
+        if (eu[e - 1] > eu[e] || (eu[e - 1] == eu[e] && ev[e - 1] >= ev[e])) abort();
+    csr_new(V, E, eu, ev, &G->off, &G->nbr, (CsrData){0});
     G->most = malloc((V + 1) * sizeof(uint64_t));
     for (int v = 0; v < V; v++) {
         uint64_t m = 1 + HL_TOUCH * hl_deg(G, v);
