@@ -389,7 +389,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
                 seats[above] = np.minimum(seats[above], room[above])
                 cf[j] = above[np.isin(above, p)]
     section = (order, owner, par, limit, enrolment, rng)
-    secs = _cs_section(*section)
+    secs = _cs_section(*section) if len(enrolment) else []
     off = _offsets
     cat = lambda parts, col, dt=np.int32: np.ascontiguousarray(np.concatenate([p[:, col] for p in parts] + [np.zeros(0, np.int64)]).astype(dt))
     kinds = {k: i for i, k in enumerate(_CS_KINDS)}
@@ -470,6 +470,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         done = frac
         if over():
             break
+        if not secs:
+            continue
         conf, t1 = _cs_conflicts(Tall, Rall, trav, x[0], x[1]), time.process_time()
         for _ in range(CS_PASSES):
             secs = _cs_section(*section, conf, secs, stop)
