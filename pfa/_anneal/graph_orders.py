@@ -717,7 +717,7 @@ class _FasOrder(_Order):
     """fas()'s pricer (run()'s order form): fas.c's walk on the N vertices the reductions leave (off, adj, wd: arcs
     out positive, in negative), its region move as the fold (FAS_W consecutive items by lop()'s kernel), its own CPU
     deadline (end); the best order finished (the reductions undone) and its weight checked on the whole graph."""
-    pre, deadline = "fas", False
+    pre, deadline, take = "fas", False, "replay"
     keys = ("kicks", "accepted", "regions", "region_falls", "work")
 
     def __init__(self, N, off, adj, wd, keep, finish, base, end):

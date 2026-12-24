@@ -375,10 +375,12 @@ long pfa_fas_region(void *h, long left, double reps) {
 int pfa_fas_take(void *h, const int *x, long s) {
     Fas *F = h;
     if (s >= F->cc) return 0;
+    if (!pfa_cap_fits((long)F->off[F->n] + F->n + (s < F->bc ? F->n : 0))) return 0;
+    fa_open(F);
     fa_load(F, x);
-    if (F->cc != s) return 0;
-    if (s < F->bc) fa_save(F);
-    return 1;
+    if (F->cc == s && s < F->bc) fa_save(F);
+    fa_shut(F);
+    return F->cc == s;
 }
 
 // the reductions undone on a list over n items (nxt, prv; n its sentinel), events in the order given: kind 0, v

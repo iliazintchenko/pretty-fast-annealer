@@ -32,3 +32,17 @@ cols = np.arange(8, dtype=np.int32)
 ones = np.ones(8, np.int64)
 h = L.pfa_sp_open(8, 8, offsets, cols, offsets, cols, ones, ones, 1, 8, 512, 0, 8, 1, 1, 0, 1)
 check("sp", h, ones.astype(np.int32), 8, 24)
+
+def offer(pre, new, length, source, dest, short=1):
+    x = np.empty(length, np.int32)
+    h = new(source)
+    cost = getattr(L, f"pfa_{pre}_best")(h, x)
+    getattr(L, f"pfa_{pre}_free")(h)
+    check(pre, new(dest), x, cost, short)
+
+
+n = 30
+u, v = np.where(np.triu(np.random.default_rng(18).random((n, n)) < .22, 1))
+off, adj, order = A._split_csr(n, u, v, order=True)
+wd = np.where(order < len(u), 1, -1).astype(np.int32)
+offer("fas", lambda s: L.pfa_fas_new(n, off, adj, wd, s, 8, .5, 60, 1, 0), n, 0, 3)
