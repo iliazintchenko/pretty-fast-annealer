@@ -69,8 +69,9 @@ def validate(
         If any of the checks fail.
     """
 
-    if couplings.shape[0] != couplings.shape[1]:
-        raise ValueError("Couplings must be square matrix")
+    shape = getattr(couplings, "shape", ())
+    if len(shape) != 2 or shape[0] != shape[1]:
+        raise ValueError("couplings must be a square NumPy array or SciPy sparse matrix")
     if fields is not None and len(fields) != couplings.shape[0]:
         raise ValueError("Fields must have the same length as couplings matrix")
     sparse = hasattr(couplings, "tocsr")   # a scipy.sparse matrix

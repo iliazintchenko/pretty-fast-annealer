@@ -4,7 +4,10 @@ from pathlib import Path
 
 import numpy as np
 
-_lib = ctypes.CDLL(str(Path(__file__).parent.parent / "native" / "libpfa.so"))
+_path = Path(__file__).parent.parent / "native" / "libpfa.so"
+if not _path.is_file():
+    raise ImportError(f"Missing {_path}. Run 'make' or 'pip install .' from the PFA repository root.")
+_lib = ctypes.CDLL(str(_path))
 
 _f64 = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags="C_CONTIGUOUS")
 _f32 = np.ctypeslib.ndpointer(dtype=np.float32, ndim=1, flags="C_CONTIGUOUS")

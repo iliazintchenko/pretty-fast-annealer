@@ -16,7 +16,7 @@ from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _run
-from .tours import WALK_SHARE, tour
+from .tours import WALK_SHARE, _rounding, tour
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_NEAR = 40         # route() without windows or pickups: this many (AILS-II's neighbourhood size, varphi 40; an
@@ -127,8 +127,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
             raise ValueError("windows must be n x 3 (ready, due, service), ready <= due, service >= 0, the depot first")
     plain = windows is None and pickups is None
-    make = lambda like: _Routes(points, demands.astype(np.int64), int(capacity),
-                                {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows, restarts=num_steps, ils=True,
+    rm = _rounding(rounding, floor=True)
+    make = lambda like: _Routes(points, demands.astype(np.int64), int(capacity), rm, windows, restarts=num_steps, ils=True,
                                 greedy=True, pickups=pickups, like=like, cand=ROUTE_NEAR if plain else 0)
     first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
     first.plan, first.answer = _lanes(first, make, plain), lambda x, rng: x   # the loop's state: the lanes' best routes
@@ -809,7 +809,7 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
                 need -= take
         return routes
 
-    round_ = {None: None, "nint": np.floor, "ceil": np.ceil, "floor": np.floor}[rounding]
+    round_ = (None, np.floor, np.ceil, np.floor)[_rounding(rounding, floor=True)]
     if n == 2 or late():   # one customer: every trip costs the same and packing uses the fewest
         return packed()
     x, y = points.T
@@ -1712,6 +1712,8 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, *, num_steps: int | No
     each iteration of the local search. Returns (type, customers) per route, customers as indices into points.
     """
     _check_budget(num_steps, seed, cpu_limit)
+    if end is not None and not callable(end):
+        raise TypeError("end must be callable")
     problem = _Fleet(points, demands, fleet, restarts=num_steps)
     problem.halt = end
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
@@ -1817,7 +1819,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     W = np.where(W > np.iinfo(np.int32).max, q.sum(), W)
     if W.sum() < q.sum() or q[k:].max() > W.max():
         raise ValueError("the depots cannot hold the demand")
-    rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
+    rm = _rounding(rounding)
     Q, F = int(capacity), float(vehicle_cost)
 
     def dist(a, b):
@@ -2064,7 +2066,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     if (r < 0).any() or (I0 < 0).any() or (h < 0).any() or (I0[1:] > U[1:]).any() or production < 0:
         raise ValueError("demands, inventories, holding costs and production must be non-negative, each start at "
                          "most the maximum")
-    rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
+    rm = _rounding(rounding)
     D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
     D = np.floor(D + 0.5) if rm == 1 else np.ceil(D) if rm == 2 else D
     d = D.tolist()
@@ -2982,6 +2984,9 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     _check_cpu(cpu_limit)
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
+    if end is not None and not callable(end):
+        raise TypeError("end must be callable")
+    rm = _rounding(rounding, floor=True)
     back = np.asarray(backhauls, dtype=bool)
     n = len(points)
     if points.ndim != 2 or points.shape[1] != 2 or not 4 <= n <= 3001 or len(demands) != n or len(back) != n:
@@ -3008,7 +3013,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     free = 0 if vehicles else min(int((~back[1:]).sum()), max(_fleet_floor(line[1:], capacity),
                                                                 _fleet_floor(demands[back], capacity)))
     model = _Backhauls if vehicles and n <= 513 and back.any() else _Routes
-    problem = model(points, line, int(capacity), {None: 0, "nint": 1, "ceil": 2, "floor": 3}[rounding], windows,
+    problem = model(points, line, int(capacity), rm, windows,
                     restarts=num_steps, copies=vehicles or 0, fleet=free)
     problem.D = np.ascontiguousarray(problem.D.copy())
     problem.D[0, 1:][back[1:]] += H            # from the depot to a backhaul (the depot's row is read as from the start)

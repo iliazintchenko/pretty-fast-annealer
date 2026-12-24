@@ -43,6 +43,13 @@ TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a spa
 TOUR_QUADRANT = 2   # on the sparse graph, candidates added to the alpha-nearest: the least-alpha edges into quadrants they miss
 
 
+def _rounding(name, *, floor=False):
+    modes = (None, "nint", "ceil", "floor") if floor else (None, "nint", "ceil")
+    if name not in modes:
+        raise ValueError(f"rounding must be one of {modes}, got {name!r}")
+    return modes.index(name)
+
+
 @contextmanager
 def _tour_clock(end):
     """Share the absolute deadline across native phases, restoring the caller's clock on every exit."""
@@ -73,7 +80,7 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
         raise ValueError("points must be n x 2 coordinates of at least eight cities")
     deadline = t0 + cpu_limit if cpu_limit else 0.0
     with _tour_clock(deadline):
-        problem = _Tour(points, {None: 0, "nint": 1, "ceil": 2}[rounding],
+        problem = _Tour(points, _rounding(rounding),
                         end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0)
         if deadline and time.process_time() >= deadline:   # candidate rows may be incomplete
             _report(0, why="cpu_limit")
@@ -845,7 +852,7 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
     m = int(cl.max()) + 1 if n else 0
     if points.ndim != 2 or points.shape[1] != 2 or cl.shape != (n,) or cl.min() < 0 or m < 3 or len(np.unique(cl)) != m:
         raise ValueError("points must be n x 2, clusters n labels 0 .. m - 1 each used, m at least 3")
-    rm = {None: 0, "nint": 1, "ceil": 2}[rounding]
+    rm = _rounding(rounding)
     x, y = np.ascontiguousarray(points[:, 0]), np.ascontiguousarray(points[:, 1])
     cv = np.argsort(cl, kind="stable").astype(np.int32)
     cs = np.concatenate([[0], np.cumsum(np.bincount(cl, minlength=m))]).astype(np.int32)

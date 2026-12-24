@@ -5,6 +5,7 @@ import inspect
 import math
 import threading
 import time
+from collections.abc import MutableMapping as _MutableMapping
 
 import numpy as np
 
@@ -325,6 +326,8 @@ def _clocked(f):
         # Clear before binding, which can itself fail.
         books = kwargs.get("books") if own else kwargs.pop("books", None)
         if books is not None:
+            if not isinstance(books, _MutableMapping):
+                raise TypeError("books must be a mutable mapping such as a dict")
             books.clear()
         try:
             return solve(args, kwargs, books, t0)
@@ -336,6 +339,8 @@ def _clocked(f):
 
     def solve(args, kwargs, books, t0):
         stop = kwargs.pop("stop", None) if routing else None
+        if stop is not None and not callable(stop):
+            raise TypeError("stop must be callable")
         bound = sig.bind(*args, **kwargs)
         a = bound.arguments
         num_steps = a.get("num_steps")

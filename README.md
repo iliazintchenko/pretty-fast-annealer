@@ -11,29 +11,22 @@ a process CPU limit in seconds (`cpu_limit`), or both.
 
 ## Quick start
 
-Run from the checkout with Python 3.10+, NumPy and SciPy (OpenBLAS or Apple Accelerate), Make and GCC
-or Clang. A working Linux combination is Python 3.12, NumPy 2.5.5 and SciPy 1.18.1 with OpenBLAS.
-Some [packing](#packing-and-cutting) paths use a private SciPy interface.
+Use Python 3.10+, Make and GCC or Clang. From the repository root, install PFA in a virtual environment.
+Pip installs NumPy and SciPy and runs `make` to build the native library for this CPU.
 
 ```sh
-# Optional setup for Python 3.12. Other Python versions may need different wheels.
 python3 -m venv .venv
 . .venv/bin/activate
-python3 -m pip install numpy==2.5.5 scipy==1.18.1
-```
-
-With dependencies available, build and run a smoke test from the repository root.
-
-```sh
-make
-python3 -c 'import pfa; print(pfa.__file__, pfa.simd_path())'
+python3 -m pip install .
 python3 -m examples.lockers
 ```
 
-Use the built tree directly. There is no `pip install .` step. For a script elsewhere use
-`PYTHONPATH=/path/to/checkout python3 my_script.py`. If Python cannot find `pfa`, check the working
-directory and import path. If it finds `pfa` but cannot load `libpfa.so`, run `make` in that checkout.
-After moving to a different CPU or changing build flags, use `make -B`.
+For development, use `python3 -m pip install -e .` in place of the install command above. Run `make` after
+editing C sources. You can also run directly from the checkout with `make` if the dependencies are installed.
+Reinstall on each machine or use `make -B` in the checkout after changing CPUs or build flags.
+
+Use NumPy and SciPy with OpenBLAS or Apple Accelerate. A tested Linux combination is Python 3.12,
+NumPy 2.5.5 and SciPy 1.18.1 with OpenBLAS. Some [packing](#packing-and-cutting) paths use a private SciPy interface.
 
 ### Choose a solver
 
@@ -410,7 +403,7 @@ without improvement.
 
 ## Usage
 
-Run `make` with GCC or Clang before importing `pfa`. It builds `pfa/native/pfa.c` and its included kernels as
+Both pip and a manual `make` build `pfa/native/pfa.c` and its included kernels as
 `pfa/native/libpfa.so` for this machine. `pfa.simd_path()` reports the array kernels' build target (SVE or NEON
 on 64-bit ARM, AVX-512 or AVX2 on x86-64, otherwise scalar). To rebuild for AVX2 with FMA, use
 `make -B ARCH_FLAGS="-mavx2 -mfma"`. See [third-party notices](THIRD_PARTY.md).
