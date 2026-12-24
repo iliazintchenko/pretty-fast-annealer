@@ -214,7 +214,7 @@ def _cs_section(order, owner, parent, limit, enrol, rng, conf=None, prev=None, e
                 for sp in cf:
                     sp = np.asarray(sp, dtype=np.int64); p_ = parent[sp]
                     ok = (p_ < 0)[None, :] | (rows[:, :, None] == p_[None, None, :]).any(1)
-                    if not ok.any(): ok[:] = True
+                    if not ok.any(): break
                     add = 1000.0 * (left[sp] <= 0) - seats * left[sp]
                     if conf is not None:
                         if on.size: add = add + conf[np.ix_(sp, on)].sum(1)
@@ -223,7 +223,10 @@ def _cs_section(order, owner, parent, limit, enrol, rng, conf=None, prev=None, e
                     top = np.argsort(key, axis=None)[:min(CS_BEAM, int(ok.sum()))]
                     r, x = np.unravel_index(top, key.shape)
                     rows, sc = np.concatenate((rows[r], sp[x][:, None]), 1), key.ravel()[top]
-                options.append(rows[0]); prices.append(sc[0])
+                else:
+                    options.append(rows[0]); prices.append(sc[0])
+            if not options:
+                raise RuntimeError("no sections with compatible parents")
             pick = 0 if len(options) == 1 else _choice_rows(None, np.asarray(prices))[0]
             base.extend(options[pick])
         new = np.array(sorted(base), dtype=np.int64)
@@ -368,6 +371,23 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
                 for p_ in np.unique(par[sp]):
                     g = np.asarray(sp)[par[sp] == p_]
                     gid[g] = len(grp); grp.append(g)
+    # Prune parents with no child in a compulsory subpart before they can fill the beam.
+    # Work from the leaves, also counting the seats usable for the overbooking repair.
+    seats = np.array(limit, dtype=np.int64)
+    room = np.zeros_like(seats)
+    for cfgs in order:
+        for cf in cfgs:
+            index = {sub[sp[0]]: j for j, sp in enumerate(cf)}
+            for sp in reversed(cf):
+                p = par[sp]
+                if not p.size or (p < 0).any() or (sub[p] != sub[p[0]]).any() or sub[p[0]] not in index:
+                    continue
+                j = index[sub[p[0]]]
+                above = np.asarray(cf[j])
+                room[above] = 0
+                np.add.at(room, p, seats[sp])
+                seats[above] = np.minimum(seats[above], room[above])
+                cf[j] = above[np.isin(above, p)]
     section = (order, owner, par, limit, enrolment, rng)
     secs = _cs_section(*section)
     off = _offsets
@@ -456,19 +476,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
         late = time.process_time() - t1
     bt, br = x
     if secs and (np.bincount(np.concatenate(secs), minlength=n) > limit).any():
-        # Retry an overbooked assignment without soft conflicts. For each required child
-        # subpart, only as many seats of a parent are usable as its children can fill.
-        seats = np.array(limit, dtype=np.int64)
-        for cfgs in order:
-            for cf in cfgs:
-                for sp in reversed(cf):
-                    p = par[sp]
-                    if (p < 0).any() or (sub[p] != sub[p[0]]).any():
-                        continue
-                    above = sub == sub[p[0]]
-                    room = np.zeros_like(seats)
-                    np.add.at(room, p, seats[sp])
-                    seats[above] = np.minimum(seats[above], room[above])
+        # Retry an overbooked assignment without soft conflicts.
         secs = _cs_section(order, owner, par, seats, enrolment, rng)
     data = students(secs)[:-9] + none + tail   # held while the walk reads it
     h = _lib.pfa_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1, 0)
@@ -485,7 +493,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     _check_choices(ridx + (nr == 0), n, np.maximum(nr, 1))
     if secs:
         _check_choices(np.concatenate(secs), sum(map(len, secs)), n, limit)
-        configs = [[{sub[sp[0]] for sp in cf} for cf in cfgs] for cfgs in order]
+        configs = [[{sub[sp[0]] for sp in cf} for cf in cfgs] for cfgs in courses_]
         for chosen, enrolled in zip(secs, enrolment):
             classes = set(chosen)
             if len(classes) != len(chosen) or any(not anc[i] <= classes for i in chosen):
