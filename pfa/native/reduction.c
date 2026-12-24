@@ -216,6 +216,129 @@ void pfa_csr_split(int n, int m, const int *u, const int *v, int *off, int *adj,
     csr32(n, m, u, v, off, adj, (CsrData){.split = 1, .order = order});
 }
 
+// Sorted CSR with a bit matrix for small graphs. A search can also track the remaining
+// vertices and their live degrees (-1 once queued for removal).
+typedef struct {
+    const int64_t *off; const int *adj;
+    uint64_t *bits, *work; int64_t words;
+    int n, *live, *deg, count, min, max;
+    int *cand; uint32_t *mark, stamp;
+} RedGraph;
+
+static RedGraph red_graph(int n, const int64_t *off, const int *adj, uint64_t *work) {
+    RedGraph g = {.off = off, .adj = adj, .n = n, .work = work};
+    g.cand = malloc(sizeof(int) * n); g.mark = calloc(n, sizeof(uint32_t));
+    if (n <= 30000) {
+        g.words = (n + 63) / 64; g.bits = calloc((size_t)n * g.words, sizeof(uint64_t));
+        for (int u = 0; u < n; u++) for (int64_t e = off[u]; e < off[u + 1]; e++)
+            g.bits[u * g.words + (adj[e] >> 6)] |= 1ULL << (adj[e] & 63);
+    }
+    return g;
+}
+
+static void red_graph_free(RedGraph *g) { free(g->bits); free(g->cand); free(g->mark); free(g->live); free(g->deg); }
+static inline int64_t red_deg(const RedGraph *g, int v) { return g->off[v + 1] - g->off[v]; }
+static inline int red_adj(const RedGraph *g, int u, int v) {
+    if (g->bits) return (g->bits[u * g->words + (v >> 6)] >> (v & 63)) & 1;
+    int64_t lo = g->off[u], hi = g->off[u + 1] - 1;
+    *g->work += 8;
+    while (lo <= hi) {
+        int64_t m = (lo + hi) >> 1;
+        if (g->adj[m] == v) return 1;
+        if (g->adj[m] < v) lo = m + 1; else hi = m - 1;
+    }
+    return 0;
+}
+
+static void red_live(RedGraph *g) {
+    g->count = g->min = g->n;
+    g->live = malloc(sizeof(int) * g->n); g->deg = malloc(sizeof(int) * g->n);
+    for (int v = 0; v < g->n; v++) {
+        g->live[v] = v; int d = g->deg[v] = (int)red_deg(g, v);
+        if (d < g->min) g->min = d;
+        if (d > g->max) g->max = d;
+    }
+}
+
+static inline int red_candidate(RedGraph *g, const int *pos, int n, int v) {
+    if (pos[v] < 0 && g->mark[v] != g->stamp) { g->mark[v] = g->stamp; g->cand[n++] = v; }
+    return n;
+}
+
+// Scan the neighbours of the k least-degree members, or all members for a smaller set.
+// At the cutoff a vertex scan is cheaper. Return -1 on a refused scan.
+static inline int red_candidates(RedGraph *g, const int *s, int ns, const int *pos, int k,
+                                 int64_t cutoff, void *ctx, int (*fits)(void *, int64_t)) {
+    int low[65], n = 0;
+    g->stamp++;
+    if (ns >= k) {
+        if (k > 65) k = 65;
+        int64_t sum = (int64_t)k * g->min;
+        if (sum < cutoff) {
+            if (!fits(ctx, (int64_t)ns * k)) return -1;
+            memcpy(low, s, sizeof(int) * k);
+            int high = -1;   // first maximum, valid until replaced
+            for (int i = k; i < ns; i++) {
+                if (high < 0) {
+                    high = 0;
+                    for (int j = 1; j < k; j++) if (red_deg(g, low[j]) > red_deg(g, low[high])) high = j;
+                }
+                if (red_deg(g, s[i]) < red_deg(g, low[high])) { low[high] = s[i]; high = -1; }
+            }
+            *g->work += (uint64_t)ns * k;
+            s = low; ns = k; sum = 0;
+            if (cutoff < INT64_MAX) for (int i = 0; i < k; i++) sum += red_deg(g, s[i]);
+        }
+        if (sum >= cutoff) {
+            if (!fits(ctx, g->n)) return -1;
+            for (int v = 0; v < g->n; v++) if (pos[v] < 0) g->cand[n++] = v;
+            *g->work += g->n;
+            return n;
+        }
+    }
+    for (int i = 0; i < ns; i++) {
+        int v = s[i];
+        if (!fits(ctx, red_deg(g, v))) return -1;
+        for (int64_t e = g->off[v]; e < g->off[v + 1]; e++) n = red_candidate(g, pos, n, g->adj[e]);
+        *g->work += red_deg(g, v);
+    }
+    return n;
+}
+
+// Mark on enqueue so every vertex enters the FIFO once. Charge the removal hook
+// per vertex and a live minimum, when requested, over the full compaction scan.
+static inline void red_peel_live(RedGraph *g, int64_t need, void *ctx,
+                                 int (*fits)(void *, int64_t), RedRule remove, int *minimum) {
+    int n = g->count, *d = g->deg, *q = g->cand, nq = 0;
+    if (need <= (minimum ? *minimum : 0) || !fits(ctx, n)) return;
+    for (int i = 0; i < n; i++) {
+        int v = g->live[i];
+        if (d[v] < need) { q[nq++] = v; d[v] = -1; }
+    }
+    *g->work += n;
+    for (int i = 0; i < nq; i++) {
+        int v = q[i]; int64_t cost = red_deg(g, v) + (remove != NULL);
+        if (!fits(ctx, cost)) return;
+        for (int64_t e = g->off[v]; e < g->off[v + 1]; e++) {
+            int u = g->adj[e];
+            if (d[u] >= 0 && --d[u] < need) { d[u] = -1; q[nq++] = u; }
+        }
+        if (remove) remove(ctx, v);
+        *g->work += cost;
+    }
+    if (minimum) {
+        if (!fits(ctx, n)) return;
+        *minimum = g->n; *g->work += n;
+    } else if (!nq) return;
+    g->count = 0;
+    for (int i = 0; i < n; i++) {
+        int v = g->live[i];
+        if (d[v] < 0) continue;
+        g->live[g->count++] = v;
+        if (minimum && d[v] < *minimum) *minimum = d[v];
+    }
+}
+
 // Threshold peeling. A deletion lowers each surviving neighbour's bound by its weight (unit by default).
 // Peel when the resulting bound is at most the cutoff.
 typedef struct {
