@@ -469,11 +469,9 @@ int pfa_tw_check(void *h, const int *order) {
 // Replay the degree peeling on the original graph. Its k-core witnesses
 // width at least k and depth at least k + 1.
 int pfa_tw_core(int n, const int *off, const int *adj, int k) {
-    size_t len = n + 1L;
-    int *p = malloc(5 * len * sizeof(int));
+    int *p = red_degree_scratch(n);
     if (!p) return 0;
-    Dp D = {.n=n, .off=off, .adj=adj, .buf=p, .tsz=p+len, .job=p+2*len, .q=p+3*len, .tlev=p+4*len};
-    int lb = dp_degeneracy(&D);
+    int lb = red_degeneracy(n, off, NULL, adj, p, NULL);
     free(p);
     return lb >= k;
 }

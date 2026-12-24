@@ -602,32 +602,9 @@ static void dp_from(Dp *D, const int *x) {
     D->work += 2 * n;
 }
 
-// the degeneracy: the largest least degree met when removing a least-degree vertex at a time
 static int dp_degeneracy(Dp *D) {
-    int n = D->n, lb = 0, md = 0, *dg = D->tsz, *bh = D->buf, *bn = D->job, *bp = D->q, *out = D->tlev;
-    for (int d = 0; d <= n; d++) bh[d] = -1;
-    for (int v = 0; v < n; v++) {
-        dg[v] = D->off[v + 1] - D->off[v]; out[v] = 0;
-        bp[v] = -1; bn[v] = bh[dg[v]]; if (bh[dg[v]] >= 0) bp[bh[dg[v]]] = v; bh[dg[v]] = v;
-    }
-    for (int r = 0; r < n; r++) {
-        while (bh[md] < 0) md++;
-        int v = bh[md];
-        if (md > lb) lb = md;
-        bh[md] = bn[v]; if (bn[v] >= 0) bp[bn[v]] = -1;
-        out[v] = 1;
-        for (int i = D->off[v]; i < D->off[v + 1]; i++) {
-            int u = D->adj[i];
-            if (out[u]) continue;
-            if (bp[u] >= 0) bn[bp[u]] = bn[u]; else bh[dg[u]] = bn[u];
-            if (bn[u] >= 0) bp[bn[u]] = bp[u];
-            dg[u]--;
-            bp[u] = -1; bn[u] = bh[dg[u]]; if (bh[dg[u]] >= 0) bp[bh[dg[u]]] = u; bh[dg[u]] = u;
-            if (dg[u] < md) md = dg[u];
-        }
-    }
-    D->work += n + D->off[n];
-    return lb;
+    D->work += D->n + D->off[D->n];
+    return red_degeneracy(D->n, D->off, NULL, D->adj, D->job, NULL);
 }
 
 // a walk's room for n vertices (its separators also serve treewidth.c on smaller graphs)
