@@ -586,7 +586,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     Every move then reads its change of objective from a field kept per
     variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
     coupling touched is counted work); the assignment moves are off. Unconstrained objectives use spins
-    and a prescribed cardinality uses exchanges when the fields are exact and a scan fits.
+    and a prescribed cardinality uses exchanges. Disjoint one-hot rows use categorical moves.
+    These routes require exact fields, room for the representation and a budget for one scan.
     On packing structure the greedy by gain per unit of
     weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
     coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
@@ -681,7 +682,8 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
                     books.update(path="linear", work=0)
                 cost = problem.integer_cost(x) if problem.integer_objective else float(lin @ x)
                 return cost, x, cost
-    if problem.Q is not None and (not problem.m or problem.m == 1 and problem.sense[0] == 2):
+    if problem.Q is not None and np.all(problem.sense == 2) and (
+            not problem.m or sum(np.count_nonzero(a) for _, a, _, _ in rows) == problem.n):
         result = problem.anneal(num_steps, seed, cpu_limit, books)
         if result is not None:
             return result
@@ -1335,14 +1337,22 @@ class _Binary:
         _, ptr, col, data, _ = self.quad
         n = self.n
         unit = 1 + (len(data) + n - 1) // n
-        if self.m:
+        if self.m == 1:
             k = self.rhs[0] * self.rv[0]
             if not (len(self.rc) == n and abs(self.rv[0]) == 1 and np.all(self.rv == self.rv[0]) and
                     0 <= k <= n and k == np.floor(k)):
                 return None
             unit *= 2
+        elif self.m:
+            # The one-hot converter holds dense input and output matrices.
+            if (64 * n * n > _memory() or n * n >= 2**31 or not np.all(abs(self.rhs) == 1)
+                    or not np.all(self.rv == np.repeat(self.rhs, np.diff(self.rb)))
+                    or not np.all(np.bincount(self.rc, minlength=n) == 1)):
+                return None
+            unit *= 2
         steps = int(num_steps) // unit
-        if not len(data) or steps < K * W * n:
+        variables = self.m if self.m > 1 else n
+        if not len(data) or steps < K * W * variables:
             return None
         # Leave five significand bits for changes of basis. Fractional terms must
         # share the same binary grid through every partial sum.
@@ -1357,13 +1367,20 @@ class _Binary:
             # x = (s+1)/2. Multiplying the objective by four keeps every coupling integral.
             h = 2 * self.lin + A.sum(axis=1).A1
             x = (run(A, fields=h, **options) > 0).astype(np.int64)
-        else:
+        elif self.m == 1:
             fields = np.column_stack((np.zeros(n), self.lin))
             x = run(A, fields=fields, counts=[n-k, k], table=[[0, 0], [0, 1]], **options)
+        else:
+            from .convert import from_one_hot, to_one_hot
+            groups = np.empty(n, dtype=np.int32)
+            groups[self.rc] = np.repeat(np.arange(self.m), np.diff(self.rb))
+            J, h, sizes, _ = from_one_hot(A.toarray(), self.lin, groups)
+            x = to_one_hot(run(J, fields=h, sizes=sizes, **options), groups).astype(np.int64)
         self.check(x)
         if books is not None:
             used = b["record"]["spent"] or 0
-            books.update(path="counts" if self.m else "spins", steps=used, work=unit * used)
+            path = "one_hot" if self.m > 1 else "counts" if self.m else "spins"
+            books.update(path=path, steps=used, work=unit * used)
             _report(unit * used)
         cost = self.integer_cost(x) if self.integer_objective else float(self.cost @ x + x @ (self.Q @ x))
         return cost, x, None
