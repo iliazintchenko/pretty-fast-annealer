@@ -2256,7 +2256,13 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         return spent[0] < num_steps and not out_of_time()
 
     mask, R = fresh()
-    while left():
+    while True:
+        cost, over, ex = total(mask, R)
+        # Save feasible starts before polling, without steering restarts or the penalty from them.
+        if over < 1e-9 and ex < 1e-9 and (constructed is None or cost < constructed[0] - 1e-9):
+            constructed = delivery(cost, mask, R)
+        if not left():
+            break
         # state: where[i][t] route of i on day t; loads; cumulative deliveries
         where = [[-1] * H for _ in range(n)]
         load = [[0.0] * K for _ in range(H)]
@@ -2266,10 +2272,6 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     where[i][t] = k
                     load[t][k] += sets[i][mask[i]][0][t]
         day = [sum(sets[i][mask[i]][0][t] for i in range(1, n)) for t in range(H)]
-        cost, over, ex = total(mask, R)
-        # Save feasible starts before the next stop poll, without steering restarts or the penalty from them.
-        if over < 1e-9 and ex < 1e-9 and (constructed is None or cost < constructed[0] - 1e-9):
-            constructed = delivery(cost, mask, R)
         steps = min(IRP_PHASE, num_steps - spent[0])
         T1 = T0 * IRP_TEMPS[phase % len(IRP_TEMPS)]
         phase += 1
