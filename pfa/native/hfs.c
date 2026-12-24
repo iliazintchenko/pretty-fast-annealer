@@ -66,6 +66,7 @@ static long hfs_decode(Hfs *H, const int *seq, int k, long *span, int *st, int *
 // the cost of seq[0 .. k); at or above H->cut (unset: none) a decode may stop early and return H->cut
 static long hfs_cost(Perm *P, const int *seq, int k) {
     Hfs *H = (Hfs *)P;
+    if (!perm_fits(P, (long)k * H->s)) return LONG_MAX;
     long mx, sum = hfs_decode(H, seq, k, &mx, NULL, NULL);
     return mx < 0 ? H->cut : mx * H->W + sum;
 }
@@ -122,8 +123,7 @@ static long hfs_move(Perm *P, const int *seq, int at, int *to) {
 // after a step: a current makespan below the best is recorded
 static void hfs_check(Hfs *H) {
     Perm *P = &H->P;
-    long c;
-    hfs_decode(H, P->cur, P->n, &c, NULL, NULL);
+    long c = P->cc / H->W;
     if (c >= H->bestC) return;
     H->bestC = c; H->improved++;
     memcpy(H->bseq, P->cur, sizeof(int) * P->n);
@@ -131,7 +131,8 @@ static void hfs_check(Hfs *H) {
 
 // a walk: jobs in a random order (shuffle) or by decreasing total time (NEH's), each at its best position, then the
 // descent; rev: on the shop read backwards
-void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int d, double Tp, int shuffle, int win, int rev) {
+void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int d, double Tp, int shuffle, int win, int rev,
+                  long floor) {
     Hfs *H = calloc(1, sizeof(Hfs));
     if (rev) {   // the shop read backwards: a schedule of it turned in time is one of the shop, of the same makespan
         H->rp = malloc(sizeof(int) * nj * s); H->rmc = malloc(sizeof(int) * s);
@@ -160,14 +161,25 @@ void *pfa_hfs_new(int nj, int s, const int *p, const int *mc, uint64_t seed, int
     order_init(P->ord, nj, shuffle ? &P->rng : NULL);
     if (!shuffle) order_rank(P->ord, nj, (OrderKeys){sum});
     free(sum);
-    long c = hfs_cost(P, P->cur, 0);
-    perm_build(P, P->cur, 0, P->ord, nj, &c);
-    if (P->dl) memset(P->dl, 0, nj);
-    perm_descend(P, P->cur, &c);
-    hfs_decode(H, P->cur, nj, &H->bestC, NULL, NULL);
-    memcpy(H->bseq, P->cur, sizeof(int) * nj);
-    P->cc = P->bc = c;
-    memcpy(P->best, P->cur, sizeof(int) * nj);
+    perm_open(P);
+    H->bestC = LONG_MAX;
+    if (!shuffle) {   // a complete schedule each way, even if insertion cannot finish
+        if (!rev) P->end -= (long)nj * s;   // reserve the reverse decode
+        order_init(H->bseq, nj, NULL);
+        hfs_decode(H, H->bseq, nj, &H->bestC, NULL, NULL);
+    }
+    if (H->bestC > floor) {
+        long c = 0;
+        perm_build(P, P->cur, 0, P->ord, nj, &c);
+        if (!P->capped) {
+            perm_descend(P, P->cur, &c);
+            P->cc = P->bc = c;
+            memcpy(P->best, P->cur, sizeof(int) * nj);
+            hfs_check(H);
+            H->improved = 0;
+        }
+    }
+    perm_shut(P);
     return H;
 }
 
@@ -197,13 +209,17 @@ long pfa_hfs_best(void *h, int *out) {
 long pfa_hfs_slice(void *h, long left) {
     Hfs *H = h;
     long until = H->P.work + (left > 0 ? left : 1);
-    while (H->P.work < until && !perm_late(&H->P)) { perm_slice(&H->P, 1); hfs_check(H); }
+    perm_open(&H->P);
+    while (H->P.work < until && !H->P.capped && !perm_late(&H->P)) { perm_slice(&H->P, 1); hfs_check(H); }
+    perm_shut(&H->P);
     return H->bestC;
 }
 
 int pfa_hfs_fold(void *h, const int *other) {
     Hfs *H = h;
+    perm_open(&H->P);
     int r = perm_fold(&H->P, other);
+    perm_shut(&H->P);
     hfs_check(H);
     return r;
 }
@@ -213,10 +229,11 @@ int pfa_hfs_take(void *h, const int *x, long s) {
     Hfs *H = h;
     Perm *P = &H->P;
     if (s >= H->bestC) return 0;
-    memcpy(P->cur, x, sizeof(int) * P->n);
-    P->cc = hfs_cost(P, P->cur, P->n);
+    perm_open(P);
+    long c = hfs_cost(P, x, P->n);
+    perm_shut(P);
+    if (!perm_take(P, x, c)) return 0;
     hfs_check(H);
-    if (P->cc < P->bc) { P->bc = P->cc; memcpy(P->best, P->cur, sizeof(int) * P->n); }
     return 1;
 }
 
@@ -449,9 +466,9 @@ static int hts_cmp(const void *x, const void *y) {
     return a->j < b->j ? -1 : a->j > b->j;
 }
 
-// the tabu search from the schedule st, ma (nj x s: starts, machines) until `work` more counted work (operations
+// the tabu search from the schedule st, ma (nj x s: starts, machines) until *work (budget in, spent out, operations
 // timed), perm.c's deadline or a makespan at `floor`; the best schedule found back into st and ma; returns its makespan
-long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, long work, uint64_t seed, int tenure, int stall,
+long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, int64_t *work, uint64_t seed, int tenure, int stall,
                   int kick, long floor) {
     Hts T = {0};
     int n = nj;
@@ -479,9 +496,10 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
     hts_eval(&T);
     int best = T.cmax, since = 0;
     memcpy(T.ba, T.arr, sizeof(int) * n * s); memcpy(T.bo, T.off, sizeof(int) * s * (n + 1));
-    long until = T.work + work, tick = T.work + 65536;
+    long eval = T.work, until = *work - eval, tick = T.work + 65536;   // reserve the final evaluation
+    long scan = until - eval - (2L * n + 3);   // one more price on two sequences and the chosen move
     int late = 0;
-    while (!late && T.work < until && best > floor) {
+    while (!late && T.work <= scan && best > floor) {
         HtsMove pick = {0}, m;
         int bv = 0x7fffffff, cnt = 0;
         for (int g = 0; g < s && !late; g++) {
@@ -505,6 +523,7 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
                         if (kind == 3 && u == len - 1) continue;
                         m = (HtsMove){0, g, kind == 2 ? a[i] : kind == 3 ? a[e] : a[i + u], k,
                                       kind == 0 ? b0 : kind == 1 ? b0 + len - 1 : b0 + u, -1};
+                        if (T.work > scan) goto select_move;
                         int pv, pw, val = hts_value(&T, &m, &pv, &pw);
                         if (hts_tabu(&T, m.v * s + g, k, pv) && val >= best) continue;
                         if (val < bv) { bv = val; cnt = 1; pick = m; }
@@ -529,6 +548,7 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
                             int wi = c - 1;
                             if ((t == 0 && c > hi) || (t == 1 && (wi < 0 || wi >= L))) continue;
                             m = t == 0 ? (HtsMove){0, g, v, k2, c, -1} : (HtsMove){1, g, v, k2, -1, sq[wi]};
+                            if (T.work > scan) goto select_move;
                             int pv, pw, val = hts_value(&T, &m, &pv, &pw);
                             if (val >= best && (hts_tabu(&T, o, k2, pv) || (t == 1 && hts_tabu(&T, sq[wi] * s + g, k1, pw))))
                                 continue;
@@ -543,6 +563,7 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
                 }
             }
         }
+select_move:
         if (late || !cnt) break;
         hts_apply(&T, &pick, tenure);
         T.it++;
@@ -550,6 +571,7 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
             best = T.cmax; since = 0;
             memcpy(T.ba, T.arr, sizeof(int) * n * s); memcpy(T.bo, T.off, sizeof(int) * s * (n + 1));
         } else if (++since >= stall) {   // back to the best, then `kick` random insertions within a stage
+            if (T.work + (kick + 1) * eval > until) break;
             since = 0;
             memcpy(T.arr, T.ba, sizeof(int) * n * s); memcpy(T.off, T.bo, sizeof(int) * s * (n + 1));
             hts_eval(&T);
@@ -564,6 +586,7 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
     }
     memcpy(T.arr, T.ba, sizeof(int) * n * s); memcpy(T.off, T.bo, sizeof(int) * s * (n + 1));
     hts_eval(&T);
+    *work = T.work;
     for (int j = 0; j < n; j++)
         for (int g = 0; g < s; g++) { st[(long)j * s + g] = T.r[j * s + g]; ma[(long)j * s + g] = T.mach[j * s + g]; }
     free(T.mcg); free(T.off); free(T.arr); free(T.mach); free(T.pos); free(T.r); free(T.q); free(T.hb); free(T.A); free(T.B);

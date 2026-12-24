@@ -1497,7 +1497,8 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     its best position within HFS_WIN of its own until a pass gains nothing, skipping a job that gained nothing
     until a move lands within HFS_WIN of it (don't-look bits); the kick takes HFS_D jobs out and puts them back one by one
     at their best positions, then the descent, looking first near them, accepted at a constant temperature (HFS_TP). The
-    cost is the makespan, then the sum of completions. A walk starts from the jobs by decreasing total time, each at its
+    cost is the makespan, then the sum of completions. The first lane decodes the input order each way even if these
+    two schedules exceed num_steps. A walk builds from the jobs by decreasing total time, each at its
     best position (NEH's). Each lane holds a second walk, on the shop read backwards (stages in reverse), whose schedules
     turned in time are the shop's with the same makespan; the loop shares the lane's slices between the walks' moves by
     falls. Each walk also holds the fold of its order with the run's best when that is of its direction; fresh lanes
@@ -1516,7 +1517,7 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     a new best, back to the best and HFS_TS_KICK random insertions within a stage.
     Returns (makespan, start, machine): start[j, g] and machine[j, g] the schedule, checked, its makespan recomputed.
     books, a dict when given, gets "spent", "log" ((work, makespan) at each fall), "lanes", "walks" and "tabu" (the
-    walks' best makespan and the tabu search's).
+    walks' best makespan and the tabu search's) with its work in "tabu_work", included in "spent".
     """
     P = np.asarray(p)
     mc = np.asarray(machines)
@@ -1534,28 +1535,34 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     bound = lb
     if target is not None:
         lb = max(lb, int(target))
-    c = _HfsOrder(P, mc)
+    c = _HfsOrder(P, mc, lb)
     budget, share = _Phase(num_steps, cpu_limit, _entry_t0()), HFS_TS if s > 1 else 0.0
     walks = budget.part(1 - share)
     _run(order=n + 1, cost=c, num_steps=walks.steps(), seed=seed, cpu_limit=walks.seconds, target=lb, books=books)
     mk, st, ma = c.result
     if books is not None and not books["log"]:   # the construction remained the walks' best
-        books["log"].append((0, mk))
-    if share > 0 and mk > lb and (not budget.deadline or time.process_time() < budget.deadline):
+        books["log"].append((c.opening_work, mk))
+    tabu = budget.part(share).steps(0)
+    if tabu > 6 * n * s and mk > lb and (not budget.deadline or time.process_time() < budget.deadline):
+        work = np.array([tabu], dtype=np.int64)
         st32, ma32 = np.ascontiguousarray(st, dtype=np.int32).ravel(), np.ascontiguousarray(ma, dtype=np.int32).ravel()
         _lib.pfa_perm_deadline(budget.deadline)
         try:
-            m2 = int(_lib.pfa_hfs_tabu(n, s, c.pf, c.mf, st32, ma32, budget.part(share).steps(), seed & (2**63 - 1),
+            m2 = int(_lib.pfa_hfs_tabu(n, s, c.pf, c.mf, st32, ma32, work, seed & (2**63 - 1),
                                        max(1, int(HFS_TS_TENURE * n)), max(1, int(HFS_TS_STALL * n)), int(HFS_TS_KICK), lb))
         finally:
             _lib.pfa_perm_deadline(0.0)
         if books is not None:
             books["tabu"] = (mk, m2)
+            books["tabu_work"] = int(work[0])
+            books["spent"] += int(work[0])
+            if m2 < mk:
+                books["log"].append((books["spent"], m2))
         if m2 < mk:
             st, ma = st32.reshape(n, s).astype(np.int64), ma32.reshape(n, s).astype(np.int64)
             _hfs_check(P.astype(np.int64), mc, st, ma, m2)
             mk = m2
-    _report(proven=mk == bound)
+    _report(books["spent"] if books is not None else None, proven=mk == bound)
     return mk, st, ma
 
 
@@ -1564,7 +1571,8 @@ class _HfsOrder(_Order):
     state is the order and its walk's direction (n + 1 entries); fold and take only between walks of one direction."""
     pre, keys = "hfs", ("kicks", "folds", "fold_falls", "bests", "cuts", "work")
 
-    def __init__(self, P, mc):
+    def __init__(self, P, mc, floor):
+        self.floor = floor
         self.unit = HFS_UNIT
         (self.jobs, self.s), self.n, self.P, self.mc, self.dirs = P.shape, P.shape[0] + 1, P, mc, {}
         self.pf = np.ascontiguousarray(P.ravel(), dtype=np.int32)
@@ -1580,12 +1588,13 @@ class _HfsOrder(_Order):
         hs = []
         for rev in (0, 1):
             h = _lib.pfa_hfs_new(self.jobs, self.s, self.pf, self.mf, seed + (rev << 31), HFS_D, HFS_TP, int(k > 0), HFS_WIN,
-                                 rev)
+                                 rev, self.floor)
             self.dirs[h] = rev
             hs.append(h)
         return tuple(hs)
 
     def first(self, hs):
+        self.opening_work = sum(_lib.pfa_hfs_work(h) for h in hs)
         return (*min(map(self.best, hs), key=lambda pair: pair[0]), 0)
 
     def best(self, h):   # the order, then its walk's direction (1: the shop read backwards)
