@@ -1877,12 +1877,30 @@ def _mcs_lists(n, E):
     return ptr, np.ascontiguousarray(key % n, dtype=np.int32)
 
 
-def _mcs_induced(E, keep):
-    """Renumber an induced graph in the order of the retained vertices."""
-    index = np.full(len(keep), -1, dtype=np.int64)
-    index[keep] = np.arange(keep.sum())
-    edges = index[E]
-    return edges[(edges >= 0).all(axis=1)]
+def _mcs_cover(l1, E1, l2, E2, num_steps, seed, cpu_limit, books):
+    """One pair per shared label. Delete a cover of the edges present on exactly one side."""
+    _, u, v = np.intersect1d(l1, l2, return_indices=True)
+
+    def keys(n, E, order):
+        a, b = _induced_edges(n, E, order)
+        return np.minimum(a, b) * len(order) + np.maximum(a, b)
+
+    diff = np.setxor1d(keys(len(l1), E1, u), keys(len(l2), E2, v))
+    f = np.full(len(l1), -1, dtype=np.int64)
+    f[u] = v
+    log = {} if books is not None else None
+    if len(diff):
+        a, b = divmod(diff, len(u))
+        _, drop = cover(np.column_stack((a, b)), vertices=len(u), num_steps=num_steps, seed=seed,
+                        cpu_limit=cpu_limit, books=log)
+        f[u[drop != 0]] = -1
+        if not (drop[a] | drop[b]).all():
+            raise RuntimeError("the best map is not a common induced subgraph")
+    if books is not None:
+        record = log.get("record", {})
+        books.update(spent=record.get("spent", 0), log=[], lanes=None, walks=[])
+        _report(why=record.get("why"), proven=not len(diff) or record["status"] == "proven_optimal")
+    return int((f >= 0).sum()), f
 
 
 @_clocked
@@ -1892,9 +1910,10 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     Maximum common induced subgraph of two undirected graphs, G on vertices 0 .. n1 - 1 and H on 0 .. n2 - 1 (edges1,
     edges2: m x 2 integer arrays): the largest injective map f from vertices of G to vertices of H with u ~ u' in G
     exactly when f(u) ~ f(u') in H; with labels1 and labels2 (one integer per vertex) a vertex maps only to one of its
-    label. It is a maximum clique of the modular product (pairs (u, v), two pairs adjacent when they agree on both
-    graphs), walked without building it (mcs.c): an n1 x n2 table counts each pair's conflicts with the mapped
-    pairs, so the add and swap sets of clique()'s walk are its zeros and ones; an add or drop updates the table in
+    label. If every shared label occurs once on each side, cover() solves the disagreements in adjacency, with
+    num_steps and spent in exchange steps. Otherwise the walk (mcs.c) seeks a maximum clique of the modular
+    product without building it. An n1 x n2 table counts each pair's conflicts with the mapped pairs.
+    Its zeros and ones give the add and swap sets. An add or drop updates the table in
     n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
     label and adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
     lanes of the loop. Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
@@ -1904,26 +1923,33 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     n1, n2 = int(n1), int(n2)
     if n1 < 1 or n2 < 1:
         raise ValueError("n1 and n2 must be at least 1")
-    if min(n1, n2) > 16000 or n1 * n2 > 2**25:
-        raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
     _check_budget(num_steps, seed, cpu_limit)
     E1, E2 = _mcs_edges(n1, edges1, "edges1"), _mcs_edges(n2, edges2, "edges2")
     if (labels1 is None) != (labels2 is None):
         raise ValueError("labels1 and labels2 come together")
-    l1 = np.zeros(n1, dtype=np.int64) if labels1 is None else _integer_ids(labels1)
-    l2 = np.zeros(n2, dtype=np.int64) if labels2 is None else _integer_ids(labels2)
-    if l1.shape != (n1,) or l2.shape != (n2,):
-        raise ValueError("labels1 and labels2 must give one integer per vertex")
-    # Only the kernel and the upper bound use the compressed labels. Check the map against the originals.
-    _, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
-    c1, c2 = np.bincount(li[:n1], minlength=li.max() + 1), np.bincount(li[n1:], minlength=li.max() + 1)
-    top = int(np.minimum(c1, c2).sum())
-    i1, i2 = np.ascontiguousarray(li[:n1], dtype=np.int32), np.ascontiguousarray(li[n1:], dtype=np.int32)
+    if labels1 is not None:
+        l1, l2 = _integer_ids(labels1), _integer_ids(labels2)
+        if l1.shape != (n1,) or l2.shape != (n2,):
+            raise ValueError("labels1 and labels2 must give one integer per vertex")
+        labels, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
+        c1, c2 = np.bincount(li[:n1], minlength=len(labels)), np.bincount(li[n1:], minlength=len(labels))
+        top = int(np.minimum(c1, c2).sum())
+        if c1 @ c2 == top:   # no more compatible pairs than can be matched
+            return _mcs_cover(l1, E1, l2, E2, num_steps, seed, cpu_limit, books)
+        i1, i2 = li[:n1].astype(np.int32), li[n1:].astype(np.int32)
+    if min(n1, n2) > 16000 or n1 * n2 > 2**25:
+        raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
+    if labels1 is None:
+        l1 = i1 = np.zeros(n1, dtype=np.int32)
+        l2 = i2 = np.zeros(n2, dtype=np.int32)
+        top = min(n1, n2)
     # Vertices without partners cannot extend any prefix. Counting them can favour a dead end.
-    reduced = top > 0 and (not c1.all() or not c2.all())
+    reduced = labels1 is not None and (not c1.all() or not c2.all())
     if reduced:
-        keep1, keep2 = c2[i1] > 0, c1[i2] > 0
-        E1, E2 = _mcs_induced(E1, keep1), _mcs_induced(E2, keep2)
+        keep1, keep2 = np.flatnonzero(c2[i1]), np.flatnonzero(c1[i2])
+        E1 = np.column_stack(_induced_edges(n1, E1, keep1))
+        E2 = np.column_stack(_induced_edges(n2, E2, keep2))
+        lifted = np.full(n1, -1, dtype=np.int64)
         l1, l2, i1, i2 = l1[keep1], l2[keep2], i1[keep1], i2[keep2]
         n1, n2 = len(l1), len(l2)
     flip = n1 > n2   # the smaller graph as the table's rows
@@ -1945,10 +1971,9 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
         g[v] = u
         f = g
     if reduced:
-        g = np.full(len(keep1), -1, dtype=np.int64)
         mapped = f >= 0
-        g[np.flatnonzero(keep1)[mapped]] = np.flatnonzero(keep2)[f[mapped]]
-        f = g
+        lifted[keep1[mapped]] = keep2[f[mapped]]
+        f = lifted
     if books is not None:
         books.update(spent=log["spent"], log=[(w, n1 - c) for w, c in log["log"]], lanes=log.get("lanes"),
                      walks=log["walks"])
