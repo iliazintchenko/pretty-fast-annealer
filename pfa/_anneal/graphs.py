@@ -10,7 +10,7 @@ from .certificates import checked as _checked
 from .drive import _Move, _fits, _opening
 from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
-from .reduction import _integer_ids, _kernel_index, _spans
+from .reduction import _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans
 from .run import _Subset, _deadline, _ends, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
@@ -24,6 +24,7 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
     Returns (conflicts, colours), one colour in 0 .. k - 1 per vertex. A legal colouring has zero
     conflicts. A positive count leaves k-colourability undecided, even if the record says feasible.
 
+    Search only the k-core. Restore peeled vertices in reverse order, each with fewer than k coloured neighbours.
     Kernel: TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
     Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
     from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
@@ -52,6 +53,36 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
     order = np.argsort(np.concatenate((e[:, 0], e[:, 1])), kind="stable")
     nbr = np.concatenate((e[:, 1], e[:, 0]))[order]
     off, nbr, k = off.astype(np.int32), nbr.astype(np.int32), int(k)
+    if deg.min() >= k:
+        return _colour_search(V, k, off, nbr, num_steps, seed, cpu_limit, t0)
+
+    stack = np.flatnonzero(deg < k).tolist()
+
+    def peel(v):
+        nb = nbr[off[v]:off[v + 1]]
+        for u in nb:
+            deg[u] -= 1
+            if deg[u] == k - 1:   # crosses the threshold only once
+                stack.append(u)
+        return v, nb
+
+    def restore(x, nb):
+        used = set(x[nb])
+        return next(c for c in range(k) if c not in used)
+
+    undo = _reduce_vertices(stack, peel)
+    keep = np.flatnonzero(deg >= k)
+    if len(keep):
+        adj = _kernel_index(V, keep)[_spans(off, nbr, keep)]
+        ptr = np.cumsum(np.r_[0, deg[keep]], dtype=np.int32)
+        c, x = _colour_search(len(keep), k, ptr, adj[adj >= 0].astype(np.int32), num_steps, seed, cpu_limit, t0)
+    else:
+        _report(0, proven=True)
+        c, x = 0, []
+    return c, _lift_vertices(np.full(V, -1, np.int32), keep, x, undo, restore)
+
+
+def _colour_search(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
     rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
     for crossover in (0, 1):
         d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),

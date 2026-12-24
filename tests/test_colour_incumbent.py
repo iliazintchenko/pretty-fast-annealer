@@ -1,5 +1,4 @@
 """A colouring cannot cost more than any member of the two initial pools."""
-from itertools import combinations
 from unittest.mock import patch
 
 import pfa
@@ -11,18 +10,20 @@ scores = []
 
 
 def observe(*args):
+    assert args[0] == 100   # only the cycle survives
     result = start(*args)
     scores.extend(args[6].tolist())
     return result
 
 
-conflicts = 0
+cycle = [(i, (i + 1) % 100) for i in range(100)]
+edges = cycle + [(99, 100), (100, 101)]
 with patch.object(lib, "pfa_colour_start", observe):
-    for i, j in combinations(range(100), 2):
+    for seed in range(1, 33):
         scores.clear()
         books = {}
-        cost, x = pfa.colour([[i, j]], 2, vertices=100, num_steps=1000, seed=1, books=books)
-        assert len(scores) == 8 and cost == min(scores) == int(x[i] == x[j]), (i, j, cost, scores)
+        cost, x = pfa.colour(edges, 2, num_steps=1000, seed=seed, books=books)
+        assert len(scores) == 8 and cost == min(scores) == sum(x[i] == x[j] for i, j in edges), (seed, cost, scores)
         assert books["record"]["spent"] == 0
-        conflicts += cost
-print("4950 single edges matched the best of eight starts with", conflicts, "conflicts")
+        c, y = pfa.colour(cycle, 2, num_steps=1000, seed=seed)
+        assert c == cost and (x[:100] == y).all()

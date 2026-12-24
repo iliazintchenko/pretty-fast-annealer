@@ -38,6 +38,9 @@ def check(e, n, k, seed, budget):
     return c
 
 
+path = np.array([(i, i + 1) for i in range(99)])
+assert check(path, 100, 2, 42, 1000) == 0
+
 rng = np.random.default_rng(5)
 cases = 0
 for t in range(30):
