@@ -1772,16 +1772,18 @@ class _Binary:
         x = self._point(x)
         if not self.check(x, candidate=True):
             return None, None, None, info
-        # The two parts can cancel after each has lost units in binary64.
+        if self.Q is not None and not self.integer_objective:
+            # Both diagonal folding and separate subtotals can lose the same fraction.
+            from itertools import chain
+            from math import fsum
+            on = x != 0
+            price = fsum(chain(self.cost[on], self.Q[on][:, on].data))
+            if price > stop:
+                info["over"] = False
+            return price, x, bound, info
         price = self.integer_cost(x) if self.integer_objective else None
         if price is None or abs(price - best) > 1e-6 * max(1.0, abs(best)):
             cost = float(self.cost @ x) + (0.0 if self.Q is None else float(x @ (self.Q @ x)))
-            if self.Q is not None and price is None and abs(cost - best) > 1e-6 * max(1.0, abs(best)):
-                # Opposite linear and quadratic subtotals can lose the fractional part before cancellation.
-                from itertools import chain
-                from math import fsum
-                on = x != 0
-                cost = fsum(chain(self.cost[on], self.Q[on][:, on].data))
             if abs(cost - best) > 1e-6 * max(1.0, abs(best)):
                 raise RuntimeError(f"the best point's cost is {cost}, the search's {best}")
         return (price if price is not None else best), x, bound, info
