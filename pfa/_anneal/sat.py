@@ -7,6 +7,7 @@ import numpy as np
 from .bindings import _lib
 from .graph_orders import _order
 from .loop import LOOP_YIELD, _check_budget, _check_cpu, _check_seed, _clocked, _entry_t0, _report
+from .reduction import _edges
 
 
 def _sat_rows(hard, soft, weights):
@@ -227,7 +228,8 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
     the largest named plus one); costs one positive int per column, all ones if None. Minimises the total cost of a set
     of columns meeting every row.
     An exact presolve (not counted in the budget) removes the columns every cover needs, rows another
-    row implies and columns another covers more cheaply, and folds columns. The kernel is solved
+    row implies and columns another covers more cheaply, and folds columns. A kernel of pairs within the
+    flow weight range is vertex cover, searched in exchange units. Other kernels are solved
     as weighted partial Max-SAT by maxsat()'s loop (a hard clause per row, a soft clause per column of its cost) and the
     cover lifted back. On a kernel _setcover_gate admits (equal costs, entries per row outside the no-loop band), the
     loop gets SETCOVER_SPLIT of the budget and the rest, converted by SETCOVER_RATE, goes to an exchange from the
@@ -290,6 +292,18 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
         kt = max(int(target) - sum(map(int, c[fixed])) - sum(map(int, c[folds[:, 0]])), 0)   # each fold adds its c_s
         unit = int(kc[0])
+        # Live rows are nonempty and their distinct entries are consecutive.
+        if len(kri) == 2 * km and np.array_equal(kri[::2], kri[1::2]) and (kcj[::2] != kcj[1::2]).all():
+            from .graphs import _cover_reduced, _cover_weight
+            equal = np.all(kc == unit)
+            if equal or _cover_weight(kc) < (2**63 - 1) // 4:
+                u, v = np.ascontiguousarray(_edges(kcj.reshape(-1, 2)).T, dtype=np.int32)
+                log = {}
+                budget = int(num_steps) * SETCOVER_RATE[0] // SETCOVER_RATE[1]
+                _, pick = _cover_reduced(kn, u, v, None if equal else kc, num_steps, seed,
+                                         kt // unit if equal else kt, log, deadline, budget=budget)
+                x[cols] = pick
+                return finish(exchange=log.get("spent", 0))
         loopless = _setcover_loopless(km, len(kri), kc)
         nl = 0 if loopless else int(num_steps) * SETCOVER_SPLIT[0] // SETCOVER_SPLIT[1]   # the loop's share
         hx = (int(num_steps) - nl) * SETCOVER_RATE[0] // SETCOVER_RATE[1]   # the exchange's share, in its units

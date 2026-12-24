@@ -627,7 +627,7 @@ def presearch():
     finally:
         anneal._setcover_presolve = real_pre
 
-    # the no-loop band builds no clauses and runs no loop; under its floor, and where the gate admits, one build and one loop
+    # The band builds no clauses unless under its floor. A graph kernel always bypasses the clause loop.
     bg = np.random.default_rng(8205)
     bandc = []
     for rows, A, c in (planted(3000, 800, 81), planted(2000, 600, 82), near_graph(bg, 300, 100, 400), near_graph(bg, 500, 60, 700)):
@@ -649,7 +649,7 @@ def presearch():
     assert K[0] > 0 and anneal._setcover_gate(K[0], K[1], len(K[2]), c[K[4]], BIG), "no-clauses: the gate refuses the near-graph kernel"
     with Spy() as k:
         pfa.setcover(rows, costs=c, num_steps=9_000_001, seed=90, columns=n)
-    assert k.clauses == 1 and k.loops == 1, f"no-clauses: where the gate admits, {k.clauses} clause builds and {k.loops} loops"
+    assert k.clauses == k.loops == 0, f"graph kernel: {k.clauses} clause builds and {k.loops} loops"
     print(f"pre-search: ascending pairs skip np.unique; the band ({len(bandc)} instances) builds no clauses")
 
 
