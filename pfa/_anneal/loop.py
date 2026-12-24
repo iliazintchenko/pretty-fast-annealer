@@ -204,26 +204,30 @@ def _exact_time(t):
     return float(t) if t in (-np.inf, np.inf) else _exact_number(t)
 
 
+def _departure(now, travel, ready, due, service=0):
+    """Advance the exact clock through travel, waiting and service. Only the start of service must meet the deadline."""
+    start = max(ready, now + travel)
+    return None if start > due else start + service
+
+
 def _top_reachable(points, end, limit, windows):
     """Even the empty routes returned after filtering or a timeout travel from the start to the finish."""
     if not end:
         return True
     p = np.asarray(points, dtype=np.float64)
-    ready = 0 if windows is None else np.asarray(windows, dtype=object).flat[0]
-    return _exact_time(ready) + _exact_time(np.hypot(*(p[end] - p[0]))) <= _exact_time(limit)
+    ready = 0 if windows is None else _exact_time(np.asarray(windows, dtype=object).flat[0])
+    return _departure(ready, _exact_time(np.hypot(*(p[end] - p[0]))), 0, _exact_time(limit)) is not None
 
 
 def _tsptw_kept(matrix, windows, order):
-    """Whether the cycle `order` from city 0 meets every window of tsptw() (waiting allowed), the return included."""
-    # Read the original entries. A single leg can be smaller than the spacing of the clock.
+    """Replay the cycle and its return on the original entries. A leg can be smaller than the spacing of the clock."""
     C = matrix if isinstance(matrix, np.ndarray) else np.asarray(matrix, dtype=object)
     W = np.asarray(windows, dtype=object)
-    now, cur = _exact_time(W[0, 0]), 0
-    for v in list(order[1:]) + [0]:
-        now = max(now + _exact_time(C[cur, v]), _exact_time(W[v, 0]))
-        if now > _exact_time(W[v, 1]):
+    now = _exact_time(W[0, 0])
+    for a, b in zip(order, [*order[1:], 0]):
+        now = _departure(now, _exact_time(C[a, b]), *map(_exact_time, W[b]))
+        if now is None:
             return False
-        cur = v
     return True
 
 

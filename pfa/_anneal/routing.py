@@ -12,8 +12,8 @@ from .bindings import _lib, _native
 from .choice import _check_choices
 from .drive import _Move
 from .location import _NoAssignment, _exact_distances, cflp
-from .loop import (_Phase, _Rate, _check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _exact_time,
-    _report, _resume, _stop_of, _whole, _within)
+from .loop import (_Phase, _Rate, _check_budget, _check_cpu, _clocked, _cpu_end, _departure, _end, _entry_t0,
+    _exact_time, _report, _resume, _stop_of, _whole, _within)
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _planned, _run
@@ -164,17 +164,14 @@ def _split_late_routes(routes, windows, points, pairs=None, rounding=None):
             t, prev, end, pending = ready + service, 0, start, 0
             for j in range(start, len(route)):
                 c = route[j]
-                early, late, duration = times[c]
-                t = max(early, t + leg(prev, c))
-                if t > late:
+                t, prev = _departure(t, leg(prev, c), *times[c]), c
+                if t is None:
                     break
-                t += duration
                 if pickups is not None:
                     pending += 1 if c in pickups else -1
                 # Keep the longest feasible prefix. With rounded distances a later return can be shorter.
-                if not pending and t + leg(c, 0) <= due:
+                if not pending and _departure(t, leg(c, 0), ready, due) is not None:
                     end = j + 1
-                prev = c
             if end == start:
                 return None
             out.append(route[start:end])
@@ -3343,15 +3340,13 @@ class _Top:
         """Check a cycle, or collect a returned route while skipping late visits."""
         a, now = 0, self.clock[0][0]
         for b in path[1:]:
-            ready, due, _ = self.clock[b]
-            arrival = max(ready, now + self.clock[a][2] + _exact_time(D[a, b]))
-            if arrival > due:
+            leave = _departure(now, _exact_time(D[a, b]), *self.clock[b])
+            if leave is not None:
                 if route is not None and b:
-                    continue
+                    route.append(int(self.cust[b - 1]))
+                a, now = b, leave if b else self.clock[0][0]
+            elif route is None or not b:
                 return False
-            if route is not None and b:
-                route.append(int(self.cust[b - 1]))
-            a, now = b, arrival if b else ready
         return True
 
     def _timed_best(self, cycles):
