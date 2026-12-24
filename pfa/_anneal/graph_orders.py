@@ -622,7 +622,7 @@ def fas(n: int, arcs, *, weights=None, num_steps: int | None = None, seed: int =
     if n < 1 or n >= 2**30 or m >= 2**31 or (m and (A.min() < 0 or A.max() >= n)):
         raise ValueError("n must be in 1 .. 2^30 - 1 and every arc's ends in 0 .. n - 1")
     Wt = np.ones(m, dtype=np.int64) if weights is None else np.asarray(weights)
-    if Wt.shape != (m,) or (m and (Wt.dtype.kind not in "iu" or Wt.min() < 1 or int(Wt.sum()) >= 2**31)):
+    if Wt.shape != (m,) or (m and (Wt.dtype.kind not in "iu" or Wt.min() < 1 or Wt.max() >= 2**31 or int(Wt.sum()) >= 2**31)):
         raise ValueError("weights: one positive integer per arc, their sum below 2^31")
     _check_budget(num_steps, seed, cpu_limit)
     A, Wt = A.astype(np.int64), Wt.astype(np.int64)
