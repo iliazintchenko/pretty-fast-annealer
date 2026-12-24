@@ -247,7 +247,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
         if (target > 0) route_steer(st, target, TW_UPDATE, ROUTE_PRIZES, 0, wp);
         for (int q = 0, fm = 10; wp > 0 && q <= repair && !route_late(); q++, fm *= 10) len = pz_descend(nc, m, x, y, K, nn, D, tw, pzl, dem, fm * st[0], t, &wp);
         if (wp == 0)
-            route_offspring(&V, filled, t, len, child, nc1, m1, x, y, 0, Dg, NULL, 0.0, NULL, pzc, NULL, 0);
+            route_offspring(&V, filled, t, len, child, &(RouteModel){{nc1, m1}, x, y, Dg, .stride=nc1 + 1, .prize=pzc});
         improved += pop_finish(&V, j, j2);
     }
     pop_close(&V);

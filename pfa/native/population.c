@@ -1,6 +1,7 @@
 // Population management. The solver owns the states and the random stream. Draw in slot order,
 // optionally by binary tournament. A missing parent is -1 (no draws for it).
 #include "common.c"
+#include "fold_one.c"
 #include <math.h>
 #include <string.h>
 
@@ -44,6 +45,162 @@ static int pop_complete(PopChild *c, const int *order) {
 static PopPair pop_cuts(uint64_t *rng, int n) {
     PopPair q = pop_parents(rng, n, rng_mod, 0, NULL);
     return q.a < q.b ? q : (PopPair){q.b, q.a};
+}
+
+// Ordered partitions. A block's slot identifies the resource it came from.
+// For overlapping selections A has priority. Remap the spans to the child
+// while keeping the source sequences for repair.
+typedef struct { int nr, *start, *len, *seq, *rof, *slot; double *cost; unsigned char *pick; } PopBlocks;
+static int pop_inherit(PopChild *z, PopBlocks *A, PopBlocks *B) {
+    int split = 0;
+    for (PopBlocks *G = A; G; G = G == A ? B : NULL) {
+        for (int r = 0; r < G->nr; r++) {
+            int i = z->size;
+            if (G->pick[r] == (G == A)) pop_take(z, (PopBlock){G->seq + G->start[r], G->len[r]}, z->n);
+            G->start[r] = i; G->len[r] = z->size - i;
+        }
+        if (G == A) split = z->size;
+    }
+    return split;
+}
+
+// Complete, feasible partitions can also exchange whole connected components.
+// Each block links its items. Charge its cost and slot once to the component.
+typedef struct { double cost; int count, take; } PopDelta;
+typedef struct { PopBlocks *a, *b; PopDelta *delta; uint32_t *stamp; } PopFold;
+static void pop_terms(void *ctx, int32_t v, PfaFold *F) {
+    PopFold *x = ctx;
+    for (PopBlocks *G = x->a; G; G = G == x->a ? x->b : NULL) {
+        int r = G->rof[v], t = G == x->a ? r : x->a->nr + r;
+        pfa_fold_term_once(F, G->seq + G->start[r], G->len[r], 0, t, x->stamp + t);
+    }
+}
+static void pop_charge(void *ctx, int64_t t, int32_t root, int32_t u) {
+    (void)u;
+    PopFold *x = ctx;
+    PopDelta *d = x->delta + root;
+    if (t < x->a->nr) { d->cost -= x->a->cost[t]; d->count--; }
+    else { d->cost += x->b->cost[t - x->a->nr]; d->count++; }
+}
+
+// Minimise the loss for releasing at least j slots. Either parent fits,
+// so reverting every choice that used extra slots always suffices.
+static double pop_release(PopDelta *d, int *roots, int groups, int extra, int *taken) {
+    int width = extra + 1;
+    unsigned char *undo = calloc(groups, width);
+    double *cost = malloc(sizeof(double) * width);
+    cost[0] = 0;
+    for (int j = 1; j <= extra; j++) cost[j] = INFINITY;
+    for (int i = 0; i < groups; i++) {
+        PopDelta *g = d + roots[i];
+        if (!g->take) g->count = -g->count;
+        if (g->count <= 0) continue;
+        double loss = g->take ? -g->cost : g->cost;
+        for (int j = extra; j > 0; j--) {
+            double v = cost[j > g->count ? j - g->count : 0] + loss;
+            if (v < cost[j]) { cost[j] = v; undo[i * width + j] = 1; }
+        }
+    }
+    double loss = cost[extra];
+    for (int i = groups - 1; i >= 0 && extra > 0; i--) if (undo[i * width + extra]) {
+        PopDelta *g = d + roots[i];
+        *taken += g->take ? -1 : 1;
+        g->take ^= 1;
+        extra -= g->count;
+    }
+    free(undo); free(cost);
+    return loss;
+}
+
+typedef struct { const int *seq; int len, slot; double cost; } PopSlot;
+typedef struct {
+    int n, m, directed;
+    size_t repair;   // maximum cells for trading savings against the block count
+    const int *owner, *begin;   // positional slots have contiguous ranges per owner
+    int (*fits)(const void *, const PopSlot *);
+} PopResources;
+
+// With named slots reserve all uncontested names before relocating conflicts.
+// With positional slots the first claim wins immediately, including replacements.
+static int pop_place(const PopResources *p, PfaFold *F, PopSlot *out) {
+    PopFold *x = F->ctx;
+    int m = p->m, n = 0;
+    const int *owner = p->owner;
+    for (PopBlocks *G = x->a; G; G = G == x->a ? x->b : NULL) for (int r = 0; r < G->nr; r++) {
+        const int *s = G->seq + G->start[r];
+        int take = F->par[*s] != PFA_FOLD_NONE && x->delta[pfa_fold_root(F, *s)].take;
+        if (take == (G == x->b)) out[n++] = (PopSlot){s, G->len[r], G->slot[r], G->cost[r]};
+    }
+    memset(out + n, 0, (m - n) * sizeof(*out));
+    if (!owner) return 1;
+    int *at = calloc(m, sizeof(int));
+    if (!p->begin) for (int i = 0; i < n; i++) if (!at[out[i].slot]) at[out[i].slot] = i + 1;
+    for (int i = 0; i < n; i++) {
+        int q = out[i].slot;
+        if (at[q] && at[q] != i + 1) {
+            int v = owner[q], end = p->begin ? p->begin[v + 1] : m;
+            q = p->begin ? p->begin[v] : 0;
+            while (q < end && (at[q] || owner[q] != v)) q++;
+            if (q == end) { free(at); return 0; }
+            out[i].slot = q;
+        }
+        at[q] = i + 1;
+    }
+    for (int q = 0; q < m; q++) if (!at[q]) out[n++].slot = q;
+    free(at);
+    if (p->begin) for (int i = 0; i < m; i++) while (out[i].slot != i) {
+        PopSlot b = out[i]; out[i] = out[b.slot]; out[b.slot] = b;
+    }
+    return 1;
+}
+
+// Equal blocks stay with A, including its slot. Only the order within a block
+// matters for opening a component. A different slot constrains placement.
+static int pop_same(const int *s, const int *t, int len, int directed) {
+    if (!memcmp(s, t, sizeof(int) * len)) return 1;
+    if (directed) return 0;
+    for (int i = 0; i < len; i++) if (s[i] != t[len - 1 - i]) return 0;
+    return 1;
+}
+// Both partitions cover the same n items exactly once. A rejected combination
+// returns A's price and zero taken. Otherwise out holds all m slots, including empties.
+static double pop_recombine(const PopResources *p, const void *ctx, PopBlocks *A, PopBlocks *B,
+                            PopSlot *out, int *taken, int *groups) {
+    static const PfaFoldClass terms = {pop_terms, pop_charge, NULL};
+    int n = p->n, nd = 0, count = A->nr;
+    int32_t *dv = malloc(sizeof(int32_t) * n);
+    double total = 0, won = 0;
+    for (int r = 0; r < A->nr; r++) {
+        total += A->cost[r];
+        const int *s = A->seq + A->start[r];
+        int b = B->rof[*s];
+        A->pick[r] = A->len[r] != B->len[b] || !pop_same(s, B->seq + B->start[b], A->len[r], p->directed);
+    }
+    for (int i = 0; i < n; i++) if (A->pick[A->rof[i]]) dv[nd++] = i;
+    *taken = *groups = 0;
+    if (nd) {
+        PfaFold *F = pfa_fold_new(n);
+        PopDelta *d = calloc(n, sizeof(*d));
+        PopFold x = {A, B, d, calloc(A->nr + B->nr, sizeof(uint32_t))};
+        pfa_fold(F, &terms, &x, dv, nd);
+        for (int i = 0; i < nd; i++) {
+            int v = dv[i];
+            if (F->par[v] != (uint32_t)v) continue;
+            dv[(*groups)++] = v;
+            if (d[v].cost < -1e-9) {
+                d[v].take = 1; (*taken)++; won -= d[v].cost; count += d[v].count;
+            }
+        }
+        if (count > p->m) {
+            int extra = count - p->m;
+            if ((size_t)*groups * (extra + 1) > p->repair) *taken = 0;
+            else if ((won -= pop_release(d, dv, *groups, extra, taken)) <= 1e-9) *taken = 0;
+        }
+        if (*taken && (!pop_place(p, F, out) || (p->fits && !p->fits(ctx, out)))) *taken = 0;
+        pfa_fold_free(F); free(x.stamp); free(d);
+    }
+    free(dv);
+    return *taken ? total - won : total;
 }
 
 typedef struct { void *data; size_t width; } PopColumn;

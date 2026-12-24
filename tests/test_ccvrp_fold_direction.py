@@ -12,19 +12,20 @@ int main(void) {
     const double x[] = {1, 10, -1, -10, 0}, y[5] = {0};
     const int a[] = {4, 0, 1, 5, 3, 2}, b[] = {4, 1, 0, 5, 2, 3};
     int child[6], taken, groups;
-    double cost = route_gfold_cc(4, 2, x, y, 0, NULL, a, b, child, &taken, &groups,
-                                 NULL, 0, NULL, NULL, NULL, 0);
+    RouteModel m = {{4, 2, .directed=1}, x, y, .arrivals=1};
+    PopSlot out[2];
+    PopBlocks donor = route_read(&m, b);
+    double cost = route_gfold(&m, a, &donor, out, child, &taken, &groups);
+    gf_free(&donor);
     printf("arrival sum %g, groups %d, taken %d\n", cost, groups, taken);
-    if (cost != 22 || groups != 2 || taken != 1) return 1;
-    GSet routes = route_blocks(4, 2, child);
-    int seen = 0;
-    for (int i = 0; i < routes.nr; i++) {
-        int *s = routes.seq + routes.start[i];
-        if (routes.len[i] == 2 && s[1] == s[0] + 1) seen |= 1 << s[0];
-    }
-    gf_free(&routes);
-    if (seen != ((1 << 0) | (1 << 2))) return 1;
-    cost = route_gfold(4, 2, x, y, 0, NULL, a, b, child, &taken, &groups, NULL, 0, NULL, NULL, NULL, 0);
+    if (cost != 22 || groups != 2 || taken != 1 || memcmp(child, (int[]){0,1,4,2,3,5}, sizeof child)) return 1;
+    m.arrivals = 0;
+    donor = route_read(&m, b);
+    cost = route_gfold(&m, a, &donor, out, child, &taken, &groups);
+    if (cost != 40 || groups != 2 || taken) return 1;
+    m.blocks.directed = 0;
+    cost = route_gfold(&m, a, &donor, out, child, &taken, &groups);
+    gf_free(&donor);
     if (cost != 40 || groups || taken) return 1;
 
     // Moving the last customer to the front loses, but reversing the route wins.

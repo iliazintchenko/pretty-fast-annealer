@@ -817,10 +817,10 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
             pr_rebuild(&S, ps, nps, 0, kreg, INFINITY);
         } else if (rx) {   // route exchange: k neighbouring routes of one parent (by the angle of their centre) replace b's nearest; missing pairs put back
             const int *bb = pop_parent(&V, &I, j2);
-            GSet A = route_blocks(nc, m, a), B = route_blocks(nc, m, bb);
+            PopBlocks A = route_blocks(nc, m, a), B = route_blocks(nc, m, bb);
             PopChild z = pop_child(nc, child, out + 1);
             route_srex(&A, &B, x, y, nc, &rng);
-            int split = route_inherit(&z, &A, &B), nps = 0;
+            int split = pop_inherit(&z, &A, &B), nps = 0;
             int kept = pop_complete(&z, NULL);
             for (int i = kept; i < nc; i++) if (sb[child[i] + 1] > 0) ps[nps++] = child[i] + 1;
             // Loading and dropping separately charges each changed route's summaries.
@@ -864,7 +864,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
         if ((ex > 0 || wp > 0) && (rshare >= 1 || rng_unit(&rng) < rshare))
             for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) { pr_prices(&S, f * S.lam, f * S.mu); pr_descend(&S); nr = pr_write(&S, t, &len, &ex, &wp); }
         if (ex == 0 && wp == 0)
-            route_offspring(&V, filled, t, len + fixed * nr, child, nc, m, x, y, 0, dist, NULL, fixed, NULL, NULL, NULL, 0);
+            route_offspring(&V, filled, t, len + fixed * nr, child, &(RouteModel){{nc, m}, x, y, dist, .stride=nc + 1, .fixed=fixed});
         else if (ins < INFINITY) pop_offer(&V, child, ins);   // an empty pool takes the insertion the descent left infeasible
         improved += pop_finish(&V, j, j2);
     }

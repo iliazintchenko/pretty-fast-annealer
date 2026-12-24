@@ -77,7 +77,6 @@ static int route_short(int m, const int *len, uint64_t *rng) {
 
 enum { ROUTE_LOAD, ROUTE_TIMED, ROUTE_PAIRS, ROUTE_PRIZES };
 
-typedef struct { int nr; int *start, *len, *seq, *rof, *nb, *cp; double *cost; unsigned char *diff; } GSet;   // routes in order; nb: 2 per customer, -1 the depot; cp: each route's copy
 // Pack the nonempty routes of a cycle. Save their vehicle copies, or for prizes
 // (copy NULL) omit the route with the unvisited marker, even when it wraps.
 static int route_unpack(int nc, int m, const int *t, int *seq, int *off, int *copy) {
@@ -92,7 +91,7 @@ static int route_unpack(int nc, int m, const int *t, int *seq, int *off, int *co
         if (marked) k = off[nr];
         else if (k > off[nr]) {
             if (nr == m) abort();
-            if (copy) copy[nr] = cp;
+            if (copy) copy[nr] = cp - nc;
             off[++nr] = k;
         }
         cp = c; marked = 0;
@@ -101,18 +100,18 @@ static int route_unpack(int nc, int m, const int *t, int *seq, int *off, int *co
 }
 
 // Crossovers only need the blocks. Use rof and cost as scratch for the angle sort.
-static GSet route_blocks(int nc, int m, const int *t) {
-    GSet g = {.seq=malloc(sizeof(int) * nc), .rof=malloc(sizeof(int) * nc), .diff=calloc(m, 1),
-              .start=malloc(sizeof(int) * (m + 1)), .len=malloc(sizeof(int) * m),
-              .cp=malloc(sizeof(int) * m), .cost=malloc(sizeof(double) * m)};
-    g.nr = route_unpack(nc, m, t, g.seq, g.start, g.cp);
+static PopBlocks route_blocks(int nc, int m, const int *t) {
+    PopBlocks g = {.seq=malloc(sizeof(int) * nc), .rof=malloc(sizeof(int) * nc), .pick=calloc(m, 1),
+                   .start=malloc(sizeof(int) * (m + 1)), .len=malloc(sizeof(int) * m),
+                   .slot=malloc(sizeof(int) * m), .cost=malloc(sizeof(double) * m)};
+    g.nr = route_unpack(nc, m, t, g.seq, g.start, g.slot);
     for (int r = 0; r < g.nr; r++) g.len[r] = g.start[r + 1] - g.start[r];
     return g;
 }
-static void gf_free(GSet *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->nb); free(G->diff); free(G->cp); }
+static void gf_free(PopBlocks *G) { free(G->start); free(G->len); free(G->cost); free(G->seq); free(G->rof); free(G->pick); free(G->slot); }
 
 // Stable angle order of the route centres about the depot.
-static void route_angles(GSet *G, const double *x, const double *y, int nc) {
+static void route_angles(PopBlocks *G, const double *x, const double *y, int nc) {
     int *ord = G->rof;
     double *ang = G->cost;
     for (int r = 0; r < G->nr; r++) {
@@ -127,7 +126,7 @@ static void route_angles(GSet *G, const double *x, const double *y, int nc) {
 
 // HGS-CVRP's giant tour: neighbouring routes stay together across a cut, irrespective of the vehicle slots.
 static void route_sweep(int nc, int m, const double *x, const double *y, const int *t, int *out) {
-    GSet G = route_blocks(nc, m, t);
+    PopBlocks G = route_blocks(nc, m, t);
     route_angles(&G, x, y, nc);
     for (int j = 0; j < G.nr; j++) {
         const int r = G.rof[j];
@@ -139,7 +138,7 @@ static void route_sweep(int nc, int m, const double *x, const double *y, const i
 
 // Nagata and Kobayashi's SREX (an import). Match k consecutive routes by the
 // nearest angle to A's first route. Inherit in original route order.
-static void route_srex(GSet *A, GSet *B, const double *x, const double *y, int nc, uint64_t *rng) {
+static void route_srex(PopBlocks *A, PopBlocks *B, const double *x, const double *y, int nc, uint64_t *rng) {
     int lo = A->nr < B->nr ? A->nr : B->nr, *oa = A->rof, *ob = B->rof;
     double *aa = A->cost, *ab = B->cost;
     route_angles(A, x, y, nc);
@@ -149,388 +148,198 @@ static void route_srex(GSet *A, GSet *B, const double *x, const double *y, int n
         if (fabs(remainder(ab[ob[q]] - aa[oa[sa]], 6.283185307179586)) <
             fabs(remainder(ab[ob[sb]] - aa[oa[sa]], 6.283185307179586))) sb = q;
     for (int q = 0; q < k; q++) {
-        A->diff[oa[(sa + q) % A->nr]] = 1;
-        B->diff[ob[(sb + q) % B->nr]] = 1;
+        A->pick[oa[(sa + q) % A->nr]] = 1;
+        B->pick[ob[(sb + q) % B->nr]] = 1;
     }
 }
 
-// A's selected routes have priority over B's retained ones. Remap start/len to
-// the child's order, keeping the original sequences for repair. Return the boundary.
-static int route_inherit(PopChild *z, GSet *A, GSet *B) {
-    int split = 0;
-    for (GSet *G = A; G; G = G == A ? B : NULL) {
-        for (int r = 0; r < G->nr; r++) {
-            int i = z->size;
-            if (G->diff[r] == (G == A)) pop_take(z, (PopBlock){G->seq + G->start[r], G->len[r]}, z->n);
-            G->start[r] = i; G->len[r] = z->size - i;
-        }
-        if (G == A) split = z->size;
+// A feasible block keeps its load, service order and charge intervals when
+// inherited intact by the same owner. Only limits shared across slots need
+// checking again. Each depot accumulates demand, each vehicle trip duration.
+typedef struct {
+    PopResources blocks;
+    const double *x, *y, *dist;
+    int round_mode, stride, arrivals;
+    const double *arcs, *rate, *fee, *prize;
+    double fixed;
+    const int *depot, *capacity, *demand;
+    int groups;
+    const double *service;
+    double duration;
+} RouteModel;
+
+static double route_duration(const double *service, const int *s, int len, double d) {
+    for (int i = 0; i < len; i++) d += service[s[i] + 1];
+    return d;
+}
+static int route_fits(const void *ctx, const PopSlot *slot) {
+    const RouteModel *M = ctx;
+    double *used = calloc(M->groups, sizeof(double));
+    int ok = 1;
+    for (int i = 0; i < M->blocks.m; i++) if (slot[i].len) {
+        PopSlot b = slot[i];
+        if (M->service) used[M->blocks.owner[b.slot]] += route_duration(M->service, b.seq, b.len, b.cost);
+        else for (int j = 0; j < b.len; j++) used[M->depot[b.slot]] += M->demand[b.seq[j]];
     }
-    return split;
-}
-#endif
-
-#include "fold_one.c"
-// The group fold of two sets of routes, a call of the one fold (fold_one.c): the variables are the customers, the
-// terms the routes (a route of a, a route of b), a term's variables the customers on it, its change of cost minus its
-// length for a route of a and plus its length for a route of b. A customer differs when its route differs (some
-// customer on it has other neighbours in the other set); the groups are then the routes of the two sets that share
-// customers, joined, and each group covers the same customers in both, so either reading of it is a set of routes
-// within the capacity when both sets are. Take the cheaper routes of each group. For cumulative costs an overfull
-// child can trade some of the saving for fewer routes.
-// Both sets as the pool holds them: a cycle of the customers 0 .. nc - 1 and m depot copies nc .. nc + m - 1.
-typedef struct { const GSet *A, *B; double *gain; uint32_t *stamp; } GCtx;   // stamp: per term (a's routes, then b's) the pass that read it
-
-static inline double gf_d(int nc, const double *x, const double *y, int round_mode, const double *dist, int i, int j) {   // i, j customers, or -1 the depot
-    if (dist) return dist[(long)(i + 1) * (nc + 1) + (j + 1)];
-    return tour_dist(x, y, round_mode, i < 0 ? nc : i, j < 0 ? nc : j);
+    for (int i = 0; i < M->groups; i++) if (used[i] > (M->service ? M->duration : M->capacity[i])) ok = 0;
+    free(used);
+    return ok;
 }
 
-// For a group fold also index neighbours and price each route. With arcs
-// use the best orientations, with depots the route's own copy at both ends.
-static void gf_read(GSet *G, int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *t, const double *arcs, int md,
-                    const double *DM, int w) {
-    *G = route_blocks(nc, m, t);
-    G->nb = malloc(sizeof(int) * 2 * nc);
-#define GF_D(i, j) (md ? DM ? DM[(long)(((i) < 0 ? cp : (i)) + 1) * w + ((j) < 0 ? cp : (j)) + 1] \
-                          : tour_dist(x, y, round_mode, (i) < 0 ? cp : (i), (j) < 0 ? cp : (j)) : gf_d(nc, x, y, round_mode, dist, i, j))
-    for (int r = 0; r < G->nr; r++) {
-        int *s = G->seq + G->start[r], len = G->len[r], cp = G->cp[r];
-        double at = 0.0;
-        G->cost[r] = 0.0;
-        for (int i = 0; i < len; i++) {
-            int c = s[i], prev = i ? s[i - 1] : -1;
-            G->rof[c] = r; G->nb[2 * c] = prev; G->nb[2 * c + 1] = i + 1 < len ? s[i + 1] : -1;
-#ifdef ROUTE_CC
-            at += GF_D(prev, c); G->cost[r] += at;
-#else
-            if (!arcs) at += GF_D(prev, c);
-#endif
-        }
-        if (arcs) {
+static inline double route_edge(const RouteModel *M, int i, int j) {
+    int nc = M->blocks.n;
+    if (M->dist) return M->dist[(long)(i + 1) * M->stride + j + 1];
+    return tour_dist(M->x, M->y, M->round_mode, i < 0 ? nc : i, j < 0 ? nc : j);
+}
+
+// A named slot is a city in the distance table. Other routes use depot row zero.
+static PopBlocks route_read(const RouteModel *M, const int *t) {
+    int nc = M->blocks.n, m = M->blocks.m, named = M->blocks.owner && !M->blocks.begin;
+    PopBlocks g = route_blocks(nc, m, t);
+    for (int r = 0; r < g.nr; r++) {
+        int *s = g.seq + g.start[r], len = g.len[r], q = g.slot[r];
+        for (int i = 0; i < len; i++) g.rof[s[i]] = r;
+        double cost = 0;
+        if (M->arcs) {
             int *a = malloc(sizeof(int) * 3 * len);
             for (int i = 0; i < len; i++) a[i] = s[i] + 1;
-            G->cost[r] = arc_orient(arcs, nc, a, len, NULL, a + len);
+            cost = arc_orient(M->arcs, nc, a, len, NULL, a + len);
             free(a);
+        } else {
+            int dep = named ? nc + q : -1, prev = dep;
+            double at = 0;
+            for (int i = 0; i < len; i++) {
+                at += route_edge(M, prev, s[i]);
+                if (M->arrivals) cost += at;
+                prev = s[i];
+            }
+            if (!M->arrivals) cost = at + route_edge(M, prev, dep);
         }
-#ifndef ROUTE_CC
-        else G->cost[r] = at + GF_D(s[len - 1], -1);
-#endif
+        if (M->fixed > 0) cost += M->fixed;
+        g.cost[r] = M->fee ? cost * (M->rate ? M->rate[q] : 1.0) + M->fee[q] : cost;
     }
-#undef GF_D
-}
-static void gf_terms(void *ctx, int32_t v, PfaFold *F) {   // a route read once a pass, not from each of its customers
-    const GCtx *X = ctx; const GSet *A = X->A, *B = X->B;
-    const int ra = A->rof[v], rb = B->rof[v];
-    pfa_fold_term_once(F, A->seq + A->start[ra], A->len[ra], 0, ra, X->stamp + ra);
-    pfa_fold_term_once(F, B->seq + B->start[rb], B->len[rb], 0, A->nr + rb, X->stamp + A->nr + rb);
-}
-static void gf_charge(void *ctx, int64_t term, int32_t root, int32_t u) {   // u: always -1 (a route links its customers)
-    (void)u;
-    const GCtx *X = ctx;
-    X->gain[root] += term < X->A->nr ? -X->A->cost[term] : X->B->cost[term - X->A->nr];
-}
-static const PfaFoldClass gf_class = {gf_terms, gf_charge, NULL};
-
-#ifdef ROUTE_CC
-// The cheapest groups together can require too many vehicles. Minimise the loss
-// for saving at least j routes, then undo the selected groups in reverse order.
-static void gf_fleet(PfaFold *F, GSet *A, GSet *B, int nc, int extra, int groups,
-                     const double *gain, int *taken, double *won, unsigned char *pick) {
-    int *delta = calloc(nc, sizeof(int)), *root = malloc(sizeof(int) * groups);
-    for (GSet *G = A; G; G = G == A ? B : NULL)
-        for (int r = 0; r < G->nr; r++) if (G->diff[r])
-            delta[pfa_fold_root(F, G->seq[G->start[r]])] += G == B ? 1 : -1;
-    int width = extra + 1, n = 0;
-    unsigned char *undo = calloc(groups, width);
-    double *cost = malloc(sizeof(double) * width);
-    cost[0] = 0;
-    for (int j = 1; j <= extra; j++) cost[j] = INFINITY;
-    for (int i = 0; i < nc; i++) if (F->par[i] == (uint32_t)i) {
-        pick[i] = gain[i] < -1e-9;
-        if (!pick[i]) delta[i] = -delta[i];
-        if (delta[i] <= 0) continue;
-        double loss = pick[i] ? -gain[i] : gain[i];
-        for (int j = extra; j > 0; j--) {
-            double v = cost[j > delta[i] ? j - delta[i] : 0] + loss;
-            if (v < cost[j]) { cost[j] = v; undo[n * width + j] = 1; }
-        }
-        root[n++] = i;
+    if (M->prize) {   // the marker's route holds the unvisited customers
+        int r = g.rof[nc - 1];
+        g.cost[r] = 0;
+        for (int i = 0; i < g.len[r]; i++) g.cost[r] += M->prize[g.seq[g.start[r] + i]];
     }
-    *won -= cost[extra];
-    for (int k = n - 1; k >= 0 && extra > 0; k--) if (undo[k * width + extra]) {
-        int i = root[k];
-        *taken += pick[i] ? -1 : 1;
-        pick[i] ^= 1;
-        extra -= delta[i];
-    }
-    if (*won <= 1e-9) *taken = 0;
-    free(delta); free(root); free(undo); free(cost);
-}
-#endif
-
-// a, b: two sets of routes within the capacity. Writes to child a with every group of routes b has shorter and
-// returns its length (each route also costing fixed); *taken the groups taken, *groups the groups (taken 0, and a's length, when the two do not
-// differ, nothing is shorter, or the child would need more than m routes). pz (route_prize.c) or NULL: per customer a
-// prize; the route holding customer nc - 1 is then the unvisited customers, its cost the sum of their prizes.
-// (DM, w: with depots the kernel's matrix, as gf_read's)
-static double route_gfold(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, const int *a, const int *b, int *child,
-                           int *taken, int *groups, const double *arcs, double fixed, const int *cdep, const double *pz, const double *DM, int w) {
-    GSet A, B;
-    gf_read(&A, nc, m, x, y, round_mode, dist, a, arcs, cdep != NULL, DM, w);
-    gf_read(&B, nc, m, x, y, round_mode, dist, b, arcs, cdep != NULL, DM, w);
-    if (fixed > 0) { for (int r = 0; r < A.nr; r++) A.cost[r] += fixed; for (int r = 0; r < B.nr; r++) B.cost[r] += fixed; }
-    if (cdep && hf_cf)   // vehicle types: each route's length at its rate, plus its fixed cost
-        for (GSet *G = &A; G; G = G == &A ? &B : NULL) for (int r = 0; r < G->nr; r++) G->cost[r] = G->cost[r] * (hf_ca ? hf_ca[G->cp[r] - nc] : 1.0) + hf_cf[G->cp[r] - nc];
-    if (pz) for (GSet *G = &A; G; G = G == &A ? &B : NULL) {
-        const int r = G->rof[nc - 1];
-        G->cost[r] = 0.0;
-        for (int q = 0; q < G->len[r]; q++) G->cost[r] += pz[G->seq[G->start[r] + q]];
-    }
-    double total = 0.0, *gain = calloc(nc, sizeof(double));
-    int32_t *dv = malloc(sizeof(int32_t) * nc), nd = 0;
-    for (int r = 0; r < A.nr; r++) total += A.cost[r];
-    for (int c = 0; c < nc; c++) {
-        const int *p = A.nb + 2 * c, *q = B.nb + 2 * c;
-        if (p[0] == q[0] && p[1] == q[1]) continue;
-#ifndef ROUTE_CC
-        // Reversal preserves length but can change every arrival time.
-        if (p[0] == q[1] && p[1] == q[0]) continue;
-#endif
-        A.diff[A.rof[c]] = B.diff[B.rof[c]] = 1;
-    }
-    for (int c = 0; c < nc; c++) if (A.diff[A.rof[c]] || B.diff[B.rof[c]]) dv[nd++] = c;
-    *taken = *groups = 0;
-    if (nd) {
-        GCtx X = {&A, &B, gain, calloc(A.nr + B.nr, sizeof(uint32_t))};
-        PfaFold *F = pfa_fold_new(nc);
-        pfa_fold(F, &gf_class, &X, dv, nd);
-        int routes = 0, k = 0, dep = nc; double won = 0.0;
-        for (int32_t i = 0; i < nd; i++) if (pfa_fold_root(F, (uint32_t)dv[i]) == (uint32_t)dv[i]) { (*groups)++; if (gain[dv[i]] < -1e-9) { (*taken)++; won -= gain[dv[i]]; } }
-        unsigned char *pick = NULL;
-#define GF_ROOT(G, r) pfa_fold_root(F, (uint32_t)(G).seq[(G).start[r]])
-#define GF_TAKEN(G, r) ((G).diff[r] && (pick ? pick[GF_ROOT(G, r)] : gain[GF_ROOT(G, r)] < -1e-9))
-        for (int r = 0; r < A.nr; r++) routes += !GF_TAKEN(A, r);
-        for (int r = 0; r < B.nr; r++) routes += GF_TAKEN(B, r);
-#ifdef ROUTE_CC
-        if (routes > m && (size_t)*groups * (routes - m + 1) <= (1u << 20)) {
-            pick = calloc(nc, 1);
-            gf_fleet(F, &A, &B, nc, routes - m, *groups, gain, taken, &won, pick);
-            routes = m;   // the fleet now suffices, possibly with spare copies
-        }
-#endif
-        if (*taken && routes <= m && vt_nv && !cdep) {   // vehicles: each route keeps its slot, or takes a free one of its
-            // vehicle (none free, no child); a vehicle over the duration, no child; the child with the slots in order
-            int *at = malloc(sizeof(int) * m), ok = 1;   // per slot its route: r of a, nr + r of b, -1 free
-            double *vd = calloc(vt_nv, sizeof(double));
-            for (int q = 0; q < m; q++) at[q] = -1;
-            for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) at[A.cp[r] - nc] = r;
-            for (int r = 0; r < B.nr && ok; r++) if (GF_TAKEN(B, r)) {
-                int q = B.cp[r] - nc;
-                if (at[q] >= 0) {
-                    const int v = vt_of[q];
-                    q = vt_beg[v];
-                    while (q < vt_beg[v + 1] && at[q] >= 0) q++;
-                    if (q == vt_beg[v + 1]) ok = 0;
-                }
-                if (ok) at[q] = A.nr + r;
-            }
-            for (int q = 0; q < m && ok; q++) if (at[q] >= 0) {
-                const GSet *G = at[q] < A.nr ? &A : &B; const int r = at[q] < A.nr ? at[q] : at[q] - A.nr;
-                double d = G->cost[r];
-                for (int i = 0; i < G->len[r]; i++) d += vt_s[G->seq[G->start[r] + i] + 1];
-                vd[vt_of[q]] += d;
-            }
-            for (int v = 0; v < vt_nv && ok; v++) if (vd[v] > vt_T) ok = 0;
-            if (ok) {
-                for (int q = 0; q < m; q++) {
-                    child[k++] = nc + q;
-                    if (at[q] < 0) continue;
-                    const GSet *G = at[q] < A.nr ? &A : &B; const int r = at[q] < A.nr ? at[q] : at[q] - A.nr;
-                    memcpy(child + k, G->seq + G->start[r], sizeof(int) * G->len[r]); k += G->len[r];
-                }
-                total -= won;
-            } else *taken = 0;
-            free(at); free(vd);
-        } else if (*taken && routes <= m && cdep) {   // depots: each route keeps its copy, or takes a free copy of its depot; none free, no child
-            unsigned char *use = calloc(m, 1); int *bcp = malloc(sizeof(int) * (B.nr + 1)), ok = 1;
-            for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) use[A.cp[r] - nc] = 1;
-            for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { bcp[r] = B.cp[r]; if (use[bcp[r] - nc]) bcp[r] = -1; else use[bcp[r] - nc] = 1; }
-            for (int r = 0; r < B.nr && ok; r++) if (GF_TAKEN(B, r) && bcp[r] < 0) {
-                int q = 0; while (q < m && (use[q] || cdep[q] != cdep[B.cp[r] - nc])) q++;
-                if (q == m) ok = 0; else { use[q] = 1; bcp[r] = nc + q; }
-            }
-            if (ok && dc_dep) {   // depot capacities: the child's depots within them, else no child
-                int *ld = calloc(dc_nd, sizeof(int));
-                for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) for (int i = 0; i < A.len[r]; i++) ld[dc_dep[A.cp[r] - nc]] += dc_dem[A.seq[A.start[r] + i]];
-                for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) for (int i = 0; i < B.len[r]; i++) ld[dc_dep[bcp[r] - nc]] += dc_dem[B.seq[B.start[r] + i]];
-                for (int d = 0; d < dc_nd; d++) if (ld[d] > dc_cap[d]) ok = 0;
-                free(ld);
-            }
-            if (ok) {
-                for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) { child[k++] = A.cp[r]; memcpy(child + k, A.seq + A.start[r], sizeof(int) * A.len[r]); k += A.len[r]; }
-                for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { child[k++] = bcp[r]; memcpy(child + k, B.seq + B.start[r], sizeof(int) * B.len[r]); k += B.len[r]; }
-                for (int q = 0; q < m; q++) if (!use[q]) child[k++] = nc + q;
-                total -= won;
-            } else *taken = 0;
-            free(use); free(bcp);
-        } else if (*taken && routes <= m) {
-            for (int r = 0; r < A.nr; r++) if (!GF_TAKEN(A, r)) { memcpy(child + k, A.seq + A.start[r], sizeof(int) * A.len[r]); k += A.len[r]; child[k++] = dep++; }
-            for (int r = 0; r < B.nr; r++) if (GF_TAKEN(B, r)) { memcpy(child + k, B.seq + B.start[r], sizeof(int) * B.len[r]); k += B.len[r]; child[k++] = dep++; }
-            while (dep < nc + m) child[k++] = dep++;
-            total -= won;
-        } else *taken = 0;
-#undef GF_TAKEN
-#undef GF_ROOT
-        free(pick);
-        pfa_fold_end(F, dv, nd); pfa_fold_free(F); free(X.stamp);
-    }
-    gf_free(&A); gf_free(&B); free(gain); free(dv);
-    return total;
+    return g;
 }
 
-// Only the first result skips the fold. Each subsequent offer can change the members still to be visited.
-static void route_offspring(Population *V, int filled, const int *t, double len, int *child, int nc, int m,
-                            const double *x, const double *y, int round_mode, const double *dist, const double *arcs,
-                            double fixed, const int *cdep, const double *pz, const double *DM, int w) {
+// Anonymous separators follow their blocks. An owner identifies the block after its marker.
+static void route_pack(const PopResources *p, const PopSlot *out, int *child) {
+    for (int i = 0; i < p->m; i++) {
+        if (p->owner) *child++ = p->n + out[i].slot;
+        for (int j = 0; j < out[i].len; j++) *child++ = out[i].seq[j];
+        if (!p->owner) *child++ = p->n + i;
+    }
+}
+
+static double route_gfold(const RouteModel *M, const int *a, PopBlocks *B, PopSlot *out, int *child, int *taken, int *groups) {
+    PopBlocks A = route_read(M, a);
+    double cost = pop_recombine(&M->blocks, M, &A, B, out, taken, groups);
+    if (*taken) route_pack(&M->blocks, out, child);
+    gf_free(&A);
+    return cost;
+}
+
+// Each offer can replace members still to be visited.
+static void route_offspring(Population *V, int filled, const int *t, double len, int *child, const RouteModel *M) {
     pop_offer(V, t, len);
     if (!filled) return;
+    PopBlocks B = route_read(M, t);
+    PopSlot *out = malloc(sizeof(*out) * M->blocks.m);
     for (int i = 0; i < V->cap; i++) if (V->cost[i] < INFINITY) {
-        if (cdep && !(i & 3) && cpu_expired()) break;
+        if (M->blocks.owner && !M->blocks.begin && !(i & 3) && cpu_expired()) break;
         int tk, gr;
-        double c = route_gfold(nc, m, x, y, round_mode, dist, pop_member(V, i), t, child, &tk, &gr, arcs, fixed, cdep, pz, DM, w);
+        double c = route_gfold(M, pop_member(V, i), &B, out, child, &tk, &gr);
         if (tk && c < fmin(V->cost[i], len) - 1e-9) { V->used[i] = 1; pop_offer(V, child, c); }
     }
+    free(out); gf_free(&B);
 }
 
-// Vehicles (pfa_route_vehicles): the routes of the cycle t (Split's) given to the vehicles longest first, each to the
-// vehicle of least duration so far with a free slot (LPT; the multi-trip memetic algorithm's assignment after its split,
-// an import); t rewritten with each slot's copy (nc + q) before its route, the slots in order.
-static void vt_assign(int nc, int m, const double *x, const double *y, int round_mode, const double *dist, int *t) {
-    GSet G;
-    gf_read(&G, nc, m, x, y, round_mode, dist, t, NULL, 0, NULL, 0);
-    double *du = malloc(sizeof(double) * (G.nr + 1)), *vd = calloc(vt_nv, sizeof(double));
-    int *ord = malloc(sizeof(int) * (G.nr + 1)), *used = calloc(vt_nv, sizeof(int)), *at = malloc(sizeof(int) * m);
+// Assign Split's trips longest first to the least busy vehicle with a free slot
+// (LPT from the multi-trip memetic algorithm). Ties follow the order in Split.
+static void vt_assign(const RouteModel *M, int *t) {
+    const int *beg = M->blocks.begin;
+    int nv = M->groups;
+    PopBlocks G = route_read(M, t);
+    double *vd = calloc(nv, sizeof(double));
+    int *ord = G.rof, *used = calloc(nv, sizeof(int));
+    PopSlot *out = calloc(M->blocks.m, sizeof(*out));
+    for (int q = 0; q < M->blocks.m; q++) out[q].slot = q;
     for (int r = 0; r < G.nr; r++) {
-        du[r] = G.cost[r];
-        for (int i = 0; i < G.len[r]; i++) du[r] += vt_s[G.seq[G.start[r] + i] + 1];
-        int p = r;   // longest first (insertion; ties by order)
-        while (p > 0 && du[ord[p - 1]] < du[r]) { ord[p] = ord[p - 1]; p--; }
+        G.cost[r] = route_duration(M->service, G.seq + G.start[r], G.len[r], G.cost[r]);
+        int p = r;
+        while (p && G.cost[ord[p - 1]] < G.cost[r]) { ord[p] = ord[p - 1]; p--; }
         ord[p] = r;
     }
-    for (int q = 0; q < m; q++) at[q] = -1;
     for (int z = 0; z < G.nr; z++) {
-        int v = -1;
-        for (int w = 0; w < vt_nv; w++) if (used[w] < vt_beg[w + 1] - vt_beg[w] && (v < 0 || vd[w] < vd[v])) v = w;
-        at[vt_beg[v] + used[v]++] = ord[z]; vd[v] += du[ord[z]];
+        int v = -1, r = ord[z];
+        for (int w = 0; w < nv; w++) if (used[w] < beg[w + 1] - beg[w] && (v < 0 || vd[w] < vd[v])) v = w;
+        int q = beg[v] + used[v]++;
+        out[q] = (PopSlot){G.seq + G.start[r], G.len[r], q};
+        vd[v] += G.cost[r];
     }
-    int k = 0;
-    for (int q = 0; q < m; q++) {
-        t[k++] = nc + q;
-        if (at[q] >= 0) { memcpy(t + k, G.seq + G.start[at[q]], sizeof(int) * G.len[at[q]]); k += G.len[at[q]]; }
-    }
-    gf_free(&G); free(du); free(vd); free(ord); free(used); free(at);
+    route_pack(&M->blocks, out, t);
+    gf_free(&G); free(vd); free(used); free(out);
 }
+#endif
 
-// Customers put back one by one into linked routes at their cheapest place: the added length plus mu times the added
-// time warp (tw) plus lam times the added excess load (demand), after a placed customer or at a route's start; a new
-// route of its own when that is cheaper and allowed (newr) and the copies last.
-static int rx_reinsert(int *nx, int *head, int nr, int nc, int m, const double *x, const double *y, int round_mode, const double *dist,
-                       const double *tw, double mu, const int *demand, int Q, double lam, const int *miss, int nm, int newr) {
-    #define SX_D(i, j) gf_d(nc, x, y, round_mode, dist, i, j)
-    #define SX_S(i) sg_city(tw, (i) + 1, i)   // a city's segment, -1 the depot (row 0)
-    Seg *fs = malloc(sizeof(Seg) * (nc + 2)), *bs = malloc(sizeof(Seg) * (nc + 2));
-    int *rs = malloc(sizeof(int) * (nc + 1));
-    for (int q = 0; q < nm; q++) {
-        const int c = miss[q];
-        double best = INFINITY; int after = -2, br = -1;   // after: a customer, or -1 with br the route whose start
-        for (int h = 0; h < nr; h++) {   // each route: the places after its start and after each customer
-            int L = 0, load = 0; for (int e = head[h]; e >= 0; e = nx[e]) { rs[L++] = e; if (demand) load += demand[e]; }
-            const double dl = demand ? lam * ((load + demand[c] > Q ? load + demand[c] - Q : 0) - (load > Q ? load - Q : 0)) : 0.0;
-            if (tw) {   // fs[i]: the depot and rs[0 .. i - 1]; bs[i]: rs[i ..] and the depot
-                fs[0] = bs[L] = SX_S(-1);
-                for (int i = 0; i < L; i++) fs[i + 1] = sg_join(fs[i], SX_S(rs[i]), SX_D(i ? rs[i - 1] : -1, rs[i]));
-                for (int i = L - 1; i >= 0; i--) bs[i] = sg_join(SX_S(rs[i]), bs[i + 1], SX_D(rs[i], i + 1 < L ? rs[i + 1] : -1));
-            }
-            const double w0 = tw ? sg_join(fs[L], bs[L], SX_D(L ? rs[L - 1] : -1, -1)).warp : 0.0;
-            for (int i = 0; i <= L; i++) {   // c between position i - 1 and i
-                const int pa = i ? rs[i - 1] : -1, pb = i < L ? rs[i] : -1;
-                double g = SX_D(pa, c) + SX_D(c, pb) - SX_D(pa, pb) + dl;
-                if (tw && g < best) g += mu * (sg_join(sg_join(fs[i], SX_S(c), SX_D(pa, c)), bs[i], SX_D(c, pb)).warp - w0);
-                if (g < best) { best = g; if (i) after = pa; else { after = -1; br = h; } }
-            }
-        }
-        if (!nr || (newr && nr < m && 2 * SX_D(-1, c) < best)) { head[nr++] = c; nx[c] = -1; }
-        else if (after >= 0) { nx[c] = nx[after]; nx[after] = c; }
-        else { nx[c] = head[br]; head[br] = c; }
-    }
-    #undef SX_D
-    #undef SX_S
-    free(fs); free(bs); free(rs);
-    return nr;
-}
-
-// With no donor, eliminate one of the three shortest routes and forbid new ones.
-// Time-window repair visits B's surviving routes first and its missing items in B order.
-static void route_exchange(PopChild z, int m, const double *x, const double *y, int round_mode, const double *dist,
-                           const int *a, const int *b, int *child, uint64_t *rng, const double *tw, double mu,
-                           const int *demand, int Q, double lam) {
-    int nc = z.n;
-    GSet A = {0}, B = route_blocks(nc, m, b);
-    if (a) {
-        A = route_blocks(nc, m, a);
-        route_srex(&A, &B, x, y, nc, rng);
-    } else B.diff[route_short(B.nr, B.len, rng)] = 1;
-    route_inherit(&z, &A, &B);
-    int kept = pop_complete(&z, B.seq), *nx = B.rof, *head = B.cp, nr = 0;
-    for (GSet *G = &B; G; G = G == &B ? &A : NULL) for (int r = 0; r < G->nr; r++) if (G->len[r]) {
-        int *s = z.order + G->start[r];
-        head[nr++] = s[0];
-        for (int i = 1; i < G->len[r]; i++) nx[s[i - 1]] = s[i];
-        nx[s[G->len[r] - 1]] = -1;
-    }
-    nr = rx_reinsert(nx, head, nr, nc, m, x, y, round_mode, dist, tw, mu, a ? NULL : demand, Q, lam, z.order + kept, nc - kept, a != NULL);
-    int k = 0, dep = nc;
-    for (int h = 0; h < nr; h++) { child[k++] = dep++; for (int c = head[h]; c >= 0; c = nx[c]) child[k++] = c; }
-    while (dep < nc + m) child[k++] = dep++;
-    gf_free(&A); gf_free(&B);
-}
-
-// Keep each vehicle's depot. Reinsert missing customers in random order at
-// their cheapest penalised position, including starts and unused vehicles.
-static void route_mix(LS *S, PopChild z, const int *a, const int *b, int *t, uint64_t *rng, double lam, double mu) {
-    const int m = S->m, nc = S->nc, start = rng_mod(rng, m), count = 1 + rng_mod(rng, m / 2);
-    GSet A = route_blocks(nc, m, a), B = route_blocks(nc, m, b);
+// Exchange a span of named slots or a sector of routes. Without a donor,
+// eliminate a short route. Reuse the descent's segment summaries for repair.
+static void route_exchange(LS *S, const RouteModel *M, PopChild z, const int *a, const int *b,
+                           int *child, uint64_t *rng, int mix, double lam, double mu) {
+    int nc = z.n, m = S->m, nr = mix ? m : 0;
+    PopBlocks A = a ? route_blocks(nc, m, a) : (PopBlocks){0}, B = route_blocks(nc, m, b);
+    if (mix) {
+        int start = rng_mod(rng, m), count = 1 + rng_mod(rng, m / 2);
+        for (PopBlocks *G = &A; G; G = G == &A ? &B : NULL)
+            for (int r = 0; r < G->nr; r++) G->pick[r] = (G->slot[r] + m - start) % m < count;
+    } else if (a) route_srex(&A, &B, M->x, M->y, nc, rng);
+    else B.pick[route_short(B.nr, B.len, rng)] = 1;
+    pop_inherit(&z, &A, &B);
+    int kept = pop_complete(&z, mix ? NULL : B.seq);
     ls_reset(S, lam, mu);
-    for (GSet *G = &A; G; G = G == &A ? &B : NULL)
-        for (int r = 0; r < G->nr; r++) G->diff[r] = (G->cp[r] - nc + m - start) % m < count;
-    route_inherit(&z, &A, &B);
-    for (GSet *G = &A; G; G = G == &A ? &B : NULL) for (int r = 0; r < G->nr; r++) if (G->len[r]) {
-        Route *R = &S->R[G->cp[r] - nc];
+    // A claims overlaps first. Repair in slot order for depots, survivors of B first for sectors.
+    for (PopBlocks *G = &B; G; G = G == &B ? &A : NULL) for (int r = 0; r < G->nr; r++) if (G->len[r]) {
+        Route *R = &S->R[mix ? G->slot[r] : nr++];
         ls_room(R, G->len[r]); R->len = G->len[r];
         for (int i = 0; i < R->len; i++) R->seq[i] = z.order[G->start[r] + i] + 1;
     }
     gf_free(&A); gf_free(&B);
-    for (int r = 0; r < m; r++) ls_update(S, r);
-    int kept = pop_complete(&z, NULL), left = nc - kept, *miss = z.order + kept;
-    while (left) {
-        const int i = rng_mod(rng, left), c = miss[i] + 1;
-        miss[i] = miss[--left];
+    for (int r = 0; r < nr; r++) ls_update(S, r);
+    int *miss = z.order + kept;
+    for (int left = nc - kept; left; left--) {
+        int j = mix ? rng_mod(rng, left) : 0, c = miss[j] + 1;
+        if (mix) miss[j] = miss[left - 1]; else miss++;
         int br = 0, pos = 0;
         double best = INFINITY;
-        for (int r = 0; r < m; r++) {
+        for (int r = 0; r < nr; r++) {
             const Route *R = &S->R[r];
-            Ins3 ins;
-            ls_ins3(S, c, R, &ins);
-            double g = ins.c[0] + ls_pen(S, R->load + S->dem[c]) - ls_pen(S, R->load);
-            if (S->vof) g += ls_ot(S, R->du + ins.c[0] + S->vs[c]) - ls_ot(S, R->du);
-            if (g < best) { best = g; br = r; pos = ins.p[0] + 1; }
+            if (!S->tw) {   // the shortest detour also minimises extra overtime
+                Ins3 ins;
+                ls_ins3(S, c, R, &ins);
+                double g = ins.c[0] + ls_pen(S, R->load + S->dem[c]) - ls_pen(S, R->load);
+                if (S->vof) g += ls_ot(S, R->du + ins.c[0] + S->vs[c]) - ls_ot(S, R->du);
+                if (g < best) { best = g; br = r; pos = ins.p[0] + 1; }
+            } else {
+                int excess = R->load + S->dem[c] - S->Q;
+                double dl = a || excess <= 0 ? 0 : lam * (R->load > S->Q ? S->dem[c] : excess);
+                for (int k = 0; k <= R->len; k++) {
+                    int u = ls_city(R, k - 1), v = ls_city(R, k);
+                    double g = route_edge(M, u - 1, c - 1) + route_edge(M, c - 1, v - 1) - route_edge(M, u - 1, v - 1) + dl;
+                    if (g < best) g += mu * (sg_movein(S, R, -1, k - 1, c) - R->warp);
+                    if (g < best) { best = g; br = r; pos = k; }
+                }
+            }
         }
+        if (!nr || (a && nr < m && 2 * route_edge(M, -1, c - 1) < best)) { br = nr++; pos = 0; }
         ls_insert(&S->R[br], pos, &c, 1); ls_update(S, br);
     }
-    for (int r = 0, j = 0; r < m; r++) {
-        t[j++] = nc + r;
-        for (int i = 0; i < S->R[r].len; i++) t[j++] = S->R[r].seq[i] - 1;
+    for (int r = 0; r < m; r++) {
+        *child++ = nc + r;
+        for (int i = 0; i < S->R[r].len; i++) *child++ = S->R[r].seq[i] - 1;
     }
 }
 
@@ -601,6 +410,19 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     ls_open(&S, nc, m, x, y, round_mode, demand, Q, lam, K, nn, dist, d16, tw, mu, arcs, md);
     S.plain = !tw && par[3] < 0;
     ls_keep(&S);
+    RouteModel model = {{nc, m, .owner=md ? cdep : S.vof, .begin=md ? NULL : S.vbeg},
+                        x, y, S.Dm, round_mode, S.dn, .arcs=arcs, .rate=S.ra, .fee=S.rf};
+#ifdef ROUTE_CC
+    model.arrivals = model.blocks.directed = 1;
+    model.blocks.repair = 1u << 20;
+#endif
+    if (S.dd) {
+        model.depot = S.dd; model.capacity = S.dk; model.demand = dc_dem; model.groups = S.nd;
+        model.blocks.fits = route_fits;
+    } else if (S.vof && !md) {
+        model.service = S.vs; model.duration = S.vT; model.groups = S.nv;
+        model.blocks.fits = route_fits;
+    }
     for (int r = 0; r < restarts && !route_late(); r++) {
         int j, j2, filled = pop_start(&V, &I, lam, mu, &rng, &j, &j2);
         const int crossed = !elim && j2 >= 0 && r % 4 != 3;
@@ -610,9 +432,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         if (el) { if (j2 >= 0 && j2 < P && V.score[j2] < V.score[j]) j = j2; j2 = -1; }
         const int *a = pop_parent(&V, &I, j), *b = pop_parent(&V, &I, j2);
         int *bn = NULL;
-        if (mix) route_mix(&S, pop_child(nc, order, taken), a, b, t, &rng, lam, mu);
-        else if (el || rx) route_exchange(pop_child(nc, order, taken), m, x, y, round_mode, dist, el ? NULL : a, el ? a : b,
-                                          t, &rng, tw, mu, demand, Q, lam);
+        if (el || rx) route_exchange(&S, &model, pop_child(nc, order, taken), el ? NULL : a, el ? a : b, t, &rng, mix, lam, mu);
         else if (crossed && !tw && !md && !arcs && filled == P && !S.plain) {
             route_sweep(nc, m, x, y, a, order);
             route_sweep(nc, m, x, y, b, child);
@@ -626,14 +446,14 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         }
         if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd, S.Dmd, S.dn);
         else if (!rx && !el && pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs) < 0) continue;
-        if (!rx && !el && !md && vt_nv) vt_assign(nc, m, x, y, round_mode, dist, t);   // vehicles: the trips to them
+        if (!rx && !el && model.blocks.begin) vt_assign(&model, t);   // vehicles: the trips to them
         ls_solve(&S, t, &len, &ex, &mv, bn, lam, mu, &wp, arcs);
         if (target > 0) route_steer(st, target, tw ? TW_UPDATE : 100, W ? ROUTE_TIMED : ROUTE_LOAD, ex, wp);
         if ((ex > 0 || wp > 0) && PI > 0) pop_infeasible(&I, &V, t, len, ex, wp, lam, mu);
         if ((ex > 0 || wp > 0) && (rshare >= 1 || (double)(rng_next(&rng) >> 11) * 0x1p-53 < rshare))
             for (double f = 10; (ex > 0 || wp > 0) && f <= fmax; f *= 10) ls_solve(&S, t, &len, &ex, &mv, NULL, f * lam, f * mu, &wp, arcs);
         if (full && (!filled || (ex == 0 && wp == 0 && len < V.best))) {
-            const int *owner = md ? cdep : S.vof;
+            const int *owner = model.blocks.owner;
             for (int i = 0; i < m;) {   // copies are contiguous by type, depot or vehicle
                 const int d = owner ? owner[i] : 0;
                 int busy = 1;
@@ -642,7 +462,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             }
         }
         if (ex == 0 && wp == 0)
-            route_offspring(&V, filled, t, len, child, nc, m, x, y, round_mode, dist, arcs, 0.0, cdep, NULL, S.Dmd, S.dn);
+            route_offspring(&V, filled, t, len, child, &model);
         improved += pop_finish(&V, j, j2);
     }
     ls_close(&S);
