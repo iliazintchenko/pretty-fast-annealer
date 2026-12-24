@@ -27,12 +27,14 @@ assert pfa.binary_program([1, 0], rows, bounds=bounds, num_steps=10000000000) ==
 rows = definitions + [([0, 1], np.ones(2, dtype=bool), "<=", 2.5)]
 assert pfa.binary_program([1, 0], rows, bounds=bounds, num_steps=10000000000)[0] == 1
 
-# A dropped term can break an otherwise exact cover. Reversing its sign is harmless.
+# A small negative term breaks the cover. The binary tree can still find a feasible point.
 for d in (-2**-40, 2**-40):
     rows = [([0, 1, 2], [1, 1, d], ">=", 1)]
     cost, x, bound = pfa.binary_program([1, 2, -1], rows, num_steps=10000000000)
     if d < 0:
-        assert cost is x is bound is None
+        assert cost == 1 and list(x) == [1, 0, 0]
     else:
         assert cost == 0 and list(x) == [1, 0, 1]
+cost, x, _ = pfa.binary_program([-2, 2, -1], [([0, 1, 2], [1, 1, -2**-32], ">=", 1)], num_steps=100000)
+assert cost == -2 and list(x) == [1, 0, 0]
 print("integer points meet the original rows with and without a bound")

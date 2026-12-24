@@ -466,9 +466,10 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     bound is None. A feasible point with cost equal to the returned lower bound is optimal.
 
     Each row is (zero-based columns, coefficients, sense, rhs) with sense "<=", ">=" or "=".
-    Input coefficients and costs below 1e-9 in magnitude
-    are dropped, as Local-MIP's reader does. A row left with fewer than two terms is refused (ValueError): fixing its
-    variable is the caller's. A variable named twice in one row is refused. The search starts from all zeros.
+    Local-MIP's input threshold drops coefficients and costs below 1e-9 in magnitude. Linear 0-1 programs keep
+    all terms of a row if dropping a term could relax it. A row left with fewer than two terms at the threshold
+    is refused (ValueError). The caller must fix its variable. A variable named twice in one row is refused.
+    The search starts from all zeros.
     bounds, (lower, upper) one integer each per variable (+-inf allowed), makes the program an integer one: a variable
     outside 0-1 also moves one unit either way, to its bounds, and by the jump (Feasibility Jump's: the value leaving
     the least row weight violated), and starts at 0 or its nearer bound; the assignment and packing moves need every
@@ -1143,8 +1144,8 @@ def _parity_solve(problem, late):
 
 
 class _Binary:
-    """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
-    input terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
+    """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable.
+    The scope test determines whether the assignment moves apply."""
 
     def __init__(self, c, rows, bounds=None, continuous=None, Q=None):
         cost = np.asarray(c, dtype=np.float64)
@@ -1191,9 +1192,16 @@ class _Binary:
             raise ValueError([f"row {r}: columns must be variable indices and coefficients one number each", f"row {r}: a variable index outside 0..{n - 1}",
                               f"row {r}: a variable named twice", f"row {r}: sense must be '<=', '>=' or '=', and the coefficients and right-hand side finite",
                               f"row {r} has {nkeep[r]} terms: Local-MIP's presolve would delete it"][next(k for k, f in enumerate(fails) if f[r])])
+        sense, rhs = [BINARY_SENSES[sn] for _, _, sn, _ in rows], [b for _, _, _, b in rows]
+        # A positive term can tighten <=, a negative one >=, either sign an equality.
+        # Restore the whole row so terms of opposite signs can still cancel.
+        if self.binary and Q is None and np.count_nonzero(cv) > nkeep.sum():
+            sn = np.asarray(sense)[rid]
+            tight = ~keep & (((cv > 0) & (sn != 1)) | ((cv < 0) & (sn != 0)))
+            keep |= (cv != 0) & (np.bincount(rid[tight], minlength=m)[rid] > 0)
+            nkeep = np.bincount(rid[keep], minlength=m)
         o = o[keep[o]]   # the kept terms, each row's by variable
         rc, rv, rb = cc[o], cv[o], np.concatenate([[0], np.cumsum(nkeep)])
-        sense, rhs = [BINARY_SENSES[sn] for _, _, sn, _ in rows], [b for _, _, _, b in rows]
         if len(rc) + n >= 2**31:
             raise ValueError("more than 2^31 terms")
         self.n, self.m, self.cost = n, m, cost
