@@ -106,8 +106,15 @@ static void kd_drop(KDC *R, int v) {
 static void kd_sets(KDC *R) {
     R->na = R->ns = 0;
     int64_t kadd = R->kb[R->nc + 1], kmax = kadd > R->kb[R->nc] + 1 ? kadd : R->kb[R->nc] + 1;
-    int kk = kmax + 1 < 64 ? (int)kmax + 1 : 64;
+    int kk = kmax < KD_SAMPLE ? (int)kmax + 1 : KD_SAMPLE;
     int nca = red_candidates(&R->g, R->S, R->nc, R->pos, kk, R->V, R, kd_fits);
+    // An addition can miss the entire clipped sample. Complete a partial scan in that case.
+    if (nca >= 0 && nca < R->V - R->nc && R->nc >= kk && kadd - R->miss >= kk) {
+        // Greedy starts only need a best addition. An unseen vertex has at most nc - kk neighbours.
+        int i = 0;
+        if (!R->step) while (i < nca && R->cnt[R->g.cand[i]] <= R->nc - kk) i++;
+        if (i == nca) nca = red_candidates(&R->g, R->S, R->nc, R->pos, kk, 0, R, kd_fits);
+    }
     if (nca < 0) return;
     if (R->nc < kk) for (int d = 0; d < KD_SAMPLE; d++)
         nca = red_candidate(&R->g, R->pos, nca, (int)(split_next(&R->rng) % (uint64_t)R->V));
@@ -415,9 +422,13 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
     }
     if (L == upper) goto solved;
     KDC *R = pfa_kd_open(V, kb, off, adj, seed);
-    for (int s = 0; L < upper && s < starts && s < V; s++) {
+    // Beyond the sample, try the peeling incumbent too if even a non-neighbour can enter.
+    for (int s = L >= KD_SAMPLE && kb[L+1] >= L ? -1 : 0; L < upper && s < starts && s < V; s++) {
         while (R->nc > 0) kd_drop(R, R->S[R->nc - 1]);
-        kd_add(R, ord[s]);
+        if (s < 0) {
+            for (int i = 0; i < L; i++) kd_add(R, best[i]);
+            if (R->miss + L > kb[L+1]) continue;
+        } else kd_add(R, ord[s]);
         while (R->nc < upper) {
             kd_sets(R);
             int pick = -1, pc = -1;
