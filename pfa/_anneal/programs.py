@@ -338,7 +338,7 @@ class _SetpartSubset(_Subset):
     def __init__(self, walk, kc, g, tree, hl, proven):
         self.walk, self.kc, self.g, self.tree, self.hl, self.proven = walk, kc, g, tree, hl, proven
         self.n, self.unit = walk[1], SETPART_UNIT
-        self.take = lambda h, x, e: _lib.pfa_sp_take(h, x, e)
+        self.take = "replay"
         self.done = lambda: proven[0]
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed

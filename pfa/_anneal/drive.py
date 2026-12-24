@@ -132,6 +132,8 @@ class _Move:
     level(energy) -> the energy's higher level on a cost whose higher level comes first (e.g. its routes); lead: the move
         aimed at that level, which holds the run while its falls lower it (loop.c's lead), in a run without lanes."""
 
+    replay = False
+
     def __init__(self, go, *, take=None, cut=False, stalled=None, own=None, rest=False, evidence=1, level=None,
                  lead=False, done=None):
         self.go, self.take, self.cut, self.stalled, self.own, self.rest = go, take, cut, stalled, own, rest
@@ -160,6 +162,7 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
     if lanes is not None and not all(m.own for m in table):
         raise ValueError("every lane move needs own()")
     energy, state, spent = first
+    replayed = 0
     sliced, capped, top = state is not None, False, False
     error = reason = None
     log = []
@@ -191,7 +194,7 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
         return 1
 
     def advance(i, until=None):
-        nonlocal energy, state, spent, sliced, capped, top
+        nonlocal energy, state, spent, sliced, capped, top, replayed
         if capped or (until is not None and spent >= budget and energy < np.inf):
             fell[i] = 0
             return 0
@@ -206,8 +209,11 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
             refused = _refused()
             if until is None:
                 taken, work = m.take(energy, state, rng)
+                # In a timed run, charge state reconstruction to the run without shortening the search slices.
+                if m.replay and _CALL.current and _CALL.current.cpu_only:
+                    replayed += work
             elif m.cut:
-                total, work = max(0, until - int(spent)), 0
+                total, work = max(0, until + replayed - int(spent)), 0
                 while True:
                     pull = min(int(piece), total - work) if piece > 0 else total
                     energy, state, w = m.go(energy, state, rng, pull)
@@ -280,7 +286,7 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
     c_top = _L_LANE(lambda ctx, i: top) if led else _L_LANE()
     c_open = callback(_L_LANE, opened) if lanes is not None else _L_LANE()
     c_fell = _L_LANE(lambda ctx, i: fell[i]) if lanes is not None else _L_LANE()
-    c_clock = callback(_L_CLOCK, lambda ctx: min(int(spent), 2**64 - 1), 2**64 - 1)
+    c_clock = callback(_L_CLOCK, lambda ctx: min(int(spent) - replayed, 2**64 - 1), 2**64 - 1)
     out = (ctypes.c_double * (6 * cap))() if books is not None else None
     lo = (ctypes.c_double * (1 + 4 * (cap // n)))() if books is not None and lanes is not None else None
     _lib.pfa_loop_yield(yield_after)

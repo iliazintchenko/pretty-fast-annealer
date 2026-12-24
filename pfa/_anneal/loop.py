@@ -357,6 +357,7 @@ def _clocked(f):
                 # Zero means unlimited. A positive duration rounding to the entry instant means expired.
                 a["cpu_limit"] = max(parent - t0, np.finfo(float).tiny)
         call = _Solve(outer.stop if outer and stop is None else stop, books is not None, t0, deadline)
+        call.cpu_only = outer.cpu_only if outer else bool(limit and num_steps == UNBOUNDED)
         _CALL.current = call
         try:
             if deadline != parent:
@@ -465,9 +466,13 @@ LANE_RENEW_MIN = 1.0   # a lane's walk is renewed (_lane) only after this many o
 def _lane(pre, hs, owns, h, best, fold=None, take=None, renew=None):
     """A native walk h of pfa_<pre>_* as a lane's moves for _drive: slices of its search and, with fold(h, e, x, left), of
     folds with the run's best. best(h) -> (energy, state); take(h, state, energy) -> taken, the state offered as int32.
+    With take="replay", pfa_<pre>_take rebuilds the walk from that state and charges its work to the cap.
     renew: (stall, new, free, unit): once the walk has gone without a lower best of its own for stall times the work it
     took to reach its last one (at least LANE_RENEW_MIN of the loop's nominal seconds, unit work each), it is freed
     and the lane goes on from new(), a fresh walk (the run's best is the loop's, so nothing is lost)."""
+    replay = take == "replay"
+    if replay:
+        take = getattr(_lib, f"pfa_{pre}_take")
     hs.append(h); owns.append(np.inf)
     i = len(hs) - 1
     work, slice_ = getattr(_lib, f"pfa_{pre}_work"), getattr(_lib, f"pfa_{pre}_slice")
@@ -506,6 +511,7 @@ def _lane(pre, hs, owns, h, best, fold=None, take=None, renew=None):
         return bool(t), left - _lib.pfa_cap_get()
 
     mv = [_Move(walk, take=taken if take else None, cut=True, own=lambda: owns[i])]
+    mv[0].replay = replay
     if fold:
         mv.append(_Move(folded, cut=True, own=lambda: owns[i]))
     return mv

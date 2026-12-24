@@ -167,13 +167,16 @@ void pfa_sp_best(void *p, int32_t *x) {
     for (int i = 0; i < P->nbest; i++) x[P->bx[i]] = 1;
 }
 
-// moves the walk to the partition {j : x[j] = 1} of cost e; returns 1
+// A partition visits each row twice and may also set a record.
 int pfa_sp_take(void *p, const int32_t *x, int64_t e) {
     SetPart *P = p;
+    if (!pfa_cap_fits(P->n + 2L * P->m + P->n / 8)) return 0;
+    uint64_t w0 = P->work;
     sp_clear(P);
     for (int j = 0; j < P->n; j++) if (x[j]) sp_add(P, j);
     P->work += P->n;
     sp_record(P);
+    cap_close(P->work - w0);
     P->last = P->step;
     (void)e;
     return 1;
