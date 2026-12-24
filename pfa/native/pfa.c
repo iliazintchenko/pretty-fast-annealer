@@ -243,10 +243,10 @@ const char *pfa_simd_path(void) { return SIMD_PATH; }
 #include "tour_fold.c"
 #include "tour_ipt.c"
 #include "tour_or3.c"
-#include "sop.c"
 #include "choice.c"
 #include "tour_gtsp.c"
 #include "population.c"
+#include "sop.c"
 #include "relink.c"
 #include "ruin.c"
 static _Thread_local uint64_t route_tries;   // per thread: the route descents' tests, every variant's (pfa_route_tries): the work a move is priced by

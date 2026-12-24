@@ -258,35 +258,6 @@ typedef struct {
     int pass;
 } SopBeam;
 
-typedef struct { double c, r; int q, v; } SopKid;
-
-static inline int sop_kid_less(const SopKid *x, const SopKid *y) {
-    return x->c < y->c || (x->c == y->c && (x->q < y->q || (x->q == y->q && x->v < y->v)));
-}
-
-static void sop_kid_select(SopKid *a, long n, long k) {   // the k least of a[0..n) to the front (quickselect)
-    long lo = 0, hi = n - 1;
-    while (hi > lo) {
-        const long mid = lo + (hi - lo) / 2;
-        SopKid t;
-        if (sop_kid_less(&a[mid], &a[lo])) { t = a[mid]; a[mid] = a[lo]; a[lo] = t; }
-        if (sop_kid_less(&a[hi], &a[lo])) { t = a[hi]; a[hi] = a[lo]; a[lo] = t; }
-        if (sop_kid_less(&a[hi], &a[mid])) { t = a[hi]; a[hi] = a[mid]; a[mid] = t; }
-        const SopKid p = a[mid];
-        long i = lo, j = hi;
-        while (i <= j) {
-            while (sop_kid_less(&a[i], &p)) i++;
-            while (sop_kid_less(&p, &a[j])) j--;
-            if (i <= j) { t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
-        }
-        if (k - 1 <= j) hi = j; else if (k - 1 >= i) lo = i; else return;
-    }
-}
-
-static int sop_kid_cmp(const void *x, const void *y) {
-    return sop_kid_less(x, y) ? -1 : sop_kid_less(y, x) ? 1 : 0;
-}
-
 static SopState *sop_state(SopBeam *B, uint64_t a, uint64_t b, int add) {   // the state's slot, or NULL (absent, not added)
     if (add && B->used * 2 >= B->cap && B->cap < B->capmax) {   // grown by doubling
         SopState *old = B->tab;
@@ -353,7 +324,8 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
     int *last = malloc(sizeof(int) * width * 2);
     uint64_t *ha = malloc(sizeof(uint64_t) * width * 2), *hb = malloc(sizeof(uint64_t) * width * 2);
     int *par = malloc(sizeof(int) * (long)width * n), *city = malloc(sizeof(int) * (long)width * n);
-    SopKid *kid = malloc(sizeof(SopKid) * bufcap);
+    // Rank by path cost, parent and city. Carry the remaining bound with each child.
+    PopRank *kid = malloc(sizeof(*kid) * bufcap);
     int cut = 0, side = 0;
     long m = 1;
     memset(pl, 0, sizeof(uint64_t) * w); memset(rd, 0, sizeof(uint64_t) * w);
@@ -382,12 +354,12 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
                 // A proof must keep even improvements smaller than the descent tolerance.
                 if (c + r >= ub) continue;
                 if (c > thr) { cut = 1; continue; }
-                kid[nk].c = c; kid[nk].r = r; kid[nk].q = (int)q; kid[nk].v = v; nk++;
+                kid[nk++] = (PopRank){.key=c, .price=r, .i=q, .move=v};
                 if (nk >= bufcap - n) {   // compacted to the `keep` shortest; longer children dropped from here on
-                    sop_kid_select(kid, nk, keep);
-                    thr = kid[0].c;
-                    for (long i = 1; i < keep; i++) if (kid[i].c > thr) thr = kid[i].c;
-                    nk = keep; cut = 1;
+                    nk = pop_limit(kid, nk, keep, 0);
+                    thr = kid[0].key;
+                    for (long i = 1; i < nk; i++) if (kid[i].key > thr) thr = kid[i].key;
+                    cut = 1;
                 }
             }
             *work += 1;
@@ -395,32 +367,32 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
         *work += nk;
         long mk = 0, at = 0;   // kept, scanned
         while (at < nk && mk < width) {   // the shortest first, a chunk at a time
-            long chunk = nk - at;
-            if (chunk > width - mk + width / 4) { chunk = width - mk + width / 4; sop_kid_select(kid + at, nk - at, chunk); }
-            qsort(kid + at, chunk, sizeof(SopKid), sop_kid_cmp);
+            long chunk = pop_limit(kid + at, nk - at, width - mk + width / 4, 0);
+            qsort(kid + at, chunk, sizeof(*kid), pop_proposal_cmp);
             const long end = at + chunk;
             for (; at < end && mk < width; at++) {
-                const SopKid *k = &kid[at];
-                const long pq = o + k->q;
-                const uint64_t a = ha[pq] ^ B->za[k->v], b = hb[pq] ^ B->zb[k->v];
-                SopState *s = sop_state(B, (a ^ B->la[k->v]) | 1ULL, b ^ B->lb[k->v], 1);
+                const PopRank *k = &kid[at];
+                const int v = k->move;
+                const long pq = o + k->i;
+                const uint64_t a = ha[pq] ^ B->za[v], b = hb[pq] ^ B->zb[v];
+                SopState *s = sop_state(B, (a ^ B->la[v]) | 1ULL, b ^ B->lb[v], 1);
                 if (s) {
-                    if (s->c < k->c || (s->pass == B->pass && s->c == k->c)) continue;   // dominated
-                    s->c = k->c; s->pass = B->pass;
+                    if (s->c < k->key || (s->pass == B->pass && s->c == k->key)) continue;   // dominated
+                    s->c = k->key; s->pass = B->pass;
                 }
                 const long nq = o2 + mk;
                 uint64_t *pn = pl + nq * w, *rn = rd + nq * w;
                 memcpy(pn, pl + pq * w, sizeof(uint64_t) * w); memcpy(rn, rd + pq * w, sizeof(uint64_t) * w);
-                pn[k->v >> 6] |= 1ULL << (k->v & 63);
-                rn[k->v >> 6] &= ~(1ULL << (k->v & 63));
-                for (int e = B->ss[k->v]; e < B->ss[k->v + 1]; e++) {   // successors made ready
+                pn[v >> 6] |= 1ULL << (v & 63);
+                rn[v >> 6] &= ~(1ULL << (v & 63));
+                for (int e = B->ss[v]; e < B->ss[v + 1]; e++) {   // successors made ready
                     const int u = B->sv[e];
                     int ok = 1;
                     for (int f = B->ps[u]; f < B->ps[u + 1]; f++) { const int p = B->pv[f]; if (!(pn[p >> 6] >> (p & 63) & 1)) { ok = 0; break; } }
                     if (ok) rn[u >> 6] |= 1ULL << (u & 63);
                 }
-                cc[nq] = k->c; rr[nq] = k->r; last[nq] = k->v; ha[nq] = a; hb[nq] = b;
-                par[(long)d * width + mk] = k->q; city[(long)d * width + mk] = k->v;
+                cc[nq] = k->key; rr[nq] = k->price; last[nq] = v; ha[nq] = a; hb[nq] = b;
+                par[(long)d * width + mk] = k->i; city[(long)d * width + mk] = v;
                 mk++;
             }
         }

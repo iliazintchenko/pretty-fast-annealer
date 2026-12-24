@@ -263,6 +263,10 @@ static int pop_rank(const void *a, const void *b) {
     const PopRank *x = a, *y = b;
     return pop_less(*y, *x, 1) - pop_less(*x, *y, 1);
 }
+static int pop_proposal_cmp(const void *a, const void *b) {
+    const PopRank *x = a, *y = b;
+    return pop_less(*y, *x, 0) - pop_less(*x, *y, 0);
+}
 static inline void pop_exchange(PopRank *a, PopRank *b) {
     PopRank t = *a; *a = *b; *b = t;
 }
