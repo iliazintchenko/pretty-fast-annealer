@@ -904,16 +904,17 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         }
         // A large handoff gap with dense requests leaves room to repack
         // the same activities against several bottlenecks.
-        dense = target > 0 && best > 1.5 * target && 3 * requests >= 2 * K * (n - 2);
-        // With enough attempts, force moves when the average work per unit
-        // of capacity exceeds the time bound by a quarter. Smaller projects
-        // can afford more decisions because propagation scans fewer jobs.
+        dense = staged && target > 0 && best > 1.5 * target && 3 * requests >= 2 * K * (n - 2);
+        // On small resource-bound projects even a short search can afford
+        // wide joins. Spend the slots left by failed trees on priced moves.
+        int small = n <= 64 && count >= 100L * n && target > 0 && load > K * (double)target;
         int heavy = target > 0 && load > 1.25 * K * target;
         shift = pair && heavy;
-        if (count < 200L * n) r.window = (PjWindow){3, 18, 8, 96, 0};
-        else if (heavy)
-            r.window = n <= 64 ? (PjWindow){6, 28, 18, 6400, 1} : (PjWindow){4, 22, 12, 304, 1};
-        else r.window = n <= 64 ? (PjWindow){6, 28, 18, 1024, 0} : (PjWindow){4, 22, 11, 192, 0};
+        staged |= small;
+        if (!small && count < 200L * n) r.window = (PjWindow){3, 18, 8, 96, 0};
+        else if (n <= 64) r.window = (PjWindow){6, 28, 18, 1024, heavy};
+        else if (heavy) r.window = (PjWindow){4, 22, 12, 304, 1};
+        else r.window = (PjWindow){4, 22, 11, 192, 0};
         bounds = malloc((r.window.nodes + PJ_MOBILE) * 3 * n * sizeof(int));
     } else {
         g->weight = calloc(n, sizeof(double));

@@ -441,22 +441,29 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     remaining windows before the next decision. On equal makespans the search
     favours schedules with slack spread over many activities. With at least 500 repair slots
     per activity the compact search follows wide joins with a mixture of shorter joins and
-    fixed-start block repairs around a core activity. The first search uses 30% of the budget
-    up to 75,000 schedules. With the full reserve and at least 500 slots per activity,
-    the GA can fund a second search from the best list. It often releases two groups
-    at different times so whole blocks can exchange activities. When mean workload exceeds the target by over a quarter,
-    the search can shift the intervening activities together, giving one window time from the
-    other. It skips the serial replay of placements that stay within the current left and
-    right starts. Below 300,000 schedules the second search requires mean workload
+    fixed-start block repairs around a core activity. With up to 64 activities, if mean workload
+    exceeds the target, 100 slots per activity suffice for both wide joins and the mixture.
+    The base reserve is 30% of the budget up to 75,000 schedules. From 50,000 schedules
+    while the GA allowance fits within PROJECT_FIT, compact projects of up to 64 activities
+    with mean workload above the critical path reserve 42,000 instead. Three populations
+    of at most 40 run for 8,000 schedules each. Their best lists and the best across
+    lanes get 2,500 paired repair slots apiece, leaving 8,000 for the winner.
+    Paired repair releases two groups at different times to exchange activities. When mean
+    workload exceeds the target by over a quarter it can shift the intervening activities
+    together and skips replays of placements within the current left and right starts.
+    With the full base reserve and at least 500 slots per activity, a final paired walk
+    can follow the block search. Below 300,000 schedules this requires mean workload
     above the critical path. The two searches then share 30% of the budget, or 40%
     for projects eligible for larger reversed populations.
-    From 300,000 schedules the finish reserves 200,000
-    schedules plus 25,000 per extra population. There is one extra population
-    per 25,000 schedules above 250,000, up to ten. Each runs for 15,000 schedules.
-    Their best lists and the best across lanes get 8,000 schedules of paired
-    repair apiece. The best three get another 20,000 each before the winner
-    enters the two final searches.
-    Restart sizes use the original reserve. When at least two thirds of the interior requests
+    From 300,000 schedules the finish reserves 200,000 plus 25,000 per extra population,
+    one per 25,000 schedules above 250,000, up to ten. Each runs for 15,000 schedules.
+    Their best lists and the best across lanes get 8,000 paired slots apiece. The top
+    three get another 20,000 each before the winner enters the block search. If mean
+    workload exceeds the critical path, up to three unextended lists still tied for
+    the lead get 20,000 slots apiece from the final walk until one improves. If none
+    qualify and workload exceeds 1.5 critical paths, try one tied finalist instead.
+    Restart sizes use the base reserve. With at least 500 slots per activity, if at
+    least two thirds of the interior requests
     are nonzero and the handoff exceeds 1.5 times the target, wide joins get four attempts per
     five slots up to 60,000 attempts. Otherwise each failed wide join reserves a slot for the mixture.
     Resource prices use the peak cumulative deficits of the latest-start schedule at the
@@ -821,7 +828,8 @@ class _Project:
         # Fit the population to the whole budget. Reserve part of the last slice for the best across lanes.
         blocks = 0
         if alt is None and modes is None and lag is None and n >= 4 and mk0 > self.cp and num_steps >= 200 * pop:
-            if n <= 256 and self.K <= 8 and self.cap.max() < 128:
+            compact = n <= 256 and self.K <= 8 and self.cap.max() < 128
+            if compact:
                 blocks = min(75_000, 3 * num_steps // 10)
             else:
                 blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
@@ -844,6 +852,10 @@ class _Project:
                         blocks = 200_000 + 25_000 * rivals
                     elif staged and load > self.cp:
                         blocks = (4 if heavy else 3) * num_steps // 10
+                elif (0 < blocks < 75_000 and compact and n <= 64 and num_steps >= 50_000
+                      and num_steps - blocks <= PROJECT_FIT and (work / self.cap).mean() > self.cp):
+                    # Four short walks leave enough time to repack the winner.
+                    rivals, blocks = 3, 42_000
             else:
                 area = md[1].astype(np.int64)[:, None] * md[2].reshape(-1, self.K)
                 work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
@@ -874,17 +886,19 @@ class _Project:
         def done(m):
             return (stop is not None and m <= stop) or (end and time.process_time() >= end)
 
-        def compete(m, bl, i):
+        def compete(m, bl, i, tied):
             # A slightly worse list can have more room for repair. Compare
-            # independent populations after a short walk, then extend three.
+            # independent populations after a short walk. With a large
+            # reserve, extend the leading three before the final search.
+            size, steps, rounds = (pop, 15_000, (8000, 20_000)) if staged else (min(pop, 40), 8000, (2500,))
             pool = [(int(seed) + (1 << 48), i, bl)]
             pool.extend((int(seed) + (j << 48), None, None) for j in range(2, rivals + 2))
-            for count in (8000, 20_000):
+            for count in rounds:
                 scores = []
                 for u, slot, y in pool:
                     if slot is None:
                         slot, y = len(hs), np.empty_like(bl)
-                        v = _lib.pfa_project_slice(population(u, pop), 10**18, 15_000, y)
+                        v = _lib.pfa_project_slice(population(u, size), 10**18, steps, y)
                         if v >= 1 << 30:   # deadline before the first list
                             return m, bl
                         owns[slot] = v
@@ -897,7 +911,13 @@ class _Project:
                     if done(m):
                         return m, bl
                     scores.append((v, u + 1, slot, y))
-                pool = [item[1:] for item in sorted(scores)[:3]]
+                if staged and count == rounds[0]:
+                    scores.sort()
+                    pool = [item[1:] for item in scores[:3]]
+                    if load > self.cp:
+                        tied.extend(scores[3:6])
+                elif staged and load > 1.5 * self.cp and (not tied or tied[0][0] > m):
+                    tied[:] = [s for s in scores if s[0] == m and s[-1] is not bl][:1]
             return m, bl
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32, its population grown with k
@@ -923,16 +943,26 @@ class _Project:
                     if e <= m:
                         bl[:] = x
                         m = e
+                    tied = []
                     if rivals:
                         start = len(hs)
-                        m, bl = compete(m, bl, i)
+                        m, bl = compete(m, bl, i, tied)
                         extra = sum(_lib.pfa_project_work(g) for g in hs[start:])
                         remaining = num_steps - 1 - total()
                     if not done(m):
                         first_pass = min(remaining, reserve)
                         m = _lib.pfa_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
-                        if remaining > first_pass and not done(m):
-                            m = _lib.pfa_project_pair(h, remaining - first_pass, int(seed), int(target or 0), bl)
+                        remaining -= first_pass
+                        # If the leader stalls, try another packing at the same length.
+                        for v, u, _, y in tied:
+                            if v != m or remaining < 20_000 or done(m):
+                                break
+                            v = _lib.pfa_project_pair(h, 20_000, u, int(target or 0), y)
+                            remaining -= 20_000
+                            if v < m:
+                                m, bl = v, y
+                        if remaining > 0 and not done(m):
+                            m = _lib.pfa_project_pair(h, remaining, int(seed), int(target or 0), bl)
                 work = int(_lib.pfa_project_work(h) - w0) + extra
                 if m < (1 << 30) and m < owns[i]:   # 2^30: the GA's best before its population exists
                     owns[i] = float(m)
