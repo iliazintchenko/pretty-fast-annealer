@@ -1188,14 +1188,15 @@ static RO *ro_data(int N, int D, int Sn, int K, int NR, const int *smin, const i
     return S;
 }
 
-// One slot of minimum cover. Equal loads keep the first nurse in the shuffled order.
+// Prefer nurses below their soft total, then lighter loads, then shuffled order.
 typedef struct { RO *S; int day, *cnt, *ord; } RoCover;
 static void ro_cover_row(void *ctx, int v, int pass, Choice *c) {
     RoCover *r = ctx;
     for (int i = 0; i < r->S->N; i++) {
         int n = r->ord[i];
         if (c->left[n] && ro_has(r->S, n, v) && ro_ok(r->S, n, r->day, v))
-            choice_rank(c, n, 0, r->cnt[n]);
+            choice_price(c, n, 0, r->cnt[n] + (long)r->S->hist[6L*n + 4] >= r->S->con[8L*n + 1],
+                         r->cnt[n], NULL, 0, NULL);
     }
 }
 
@@ -1220,7 +1221,7 @@ void *pfa_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const int
     int *cnt = calloc(N, sizeof(int)), *ord = malloc(sizeof(int) * N), *left = malloc(sizeof(int) * N);
     for (int d = 0; d < D; d++) {
         RoCover row = {S, d, cnt, ord};
-        for (int n = 0; n < N; n++) left[n] = cnt[n] < con[8L * n + 1];
+        for (int n = 0; n < N; n++) left[n] = 1;
         for (int v = 0; v < Sn * K; v++) {
             for (int i = 0; i < N; i++) ord[i] = i;
             rng_shuffle(&S->c.rng, ord, N);

@@ -11,3 +11,8 @@ for changes in ({12: wide, 13: wide}, {13: wide}, {0: [2**32]}, {5: [2**32 + 7]}
         pfa.roster(*(changes.get(i, a) for i, a in enumerate(args)), num_steps=1, books={})
 
 assert pfa.roster(*args[:-2], cover.astype(float), cover, num_steps=1)[0] == 0
+
+# The only qualified nurse must cover day seven even at the soft maximum.
+args[5] = [6]
+cost, x = pfa.roster(*args[:-2], cover + 1, cover + 1, num_steps=1)
+assert cost == 20 and (x == 0).all()
