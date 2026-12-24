@@ -304,6 +304,12 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
         raise ValueError("weights must give one positive int per vertex")
     if weights is not None and _cover_weight(w) >= 2**63:
         raise ValueError("total weight must fit a signed 64-bit integer")
+    return _clique(e, V, w, weights is not None, num_steps, seed, books, until)
+
+
+def _clique(e, V, w, weighted, num_steps, seed, books, until, name="clique"):
+    """Exact clique parameters of the relaxed problems retain their raw counted-work budgets."""
+    budget = None if name == "clique" else min(int(num_steps), 2**62)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
     g = np.random.default_rng(seed)
@@ -313,7 +319,7 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     K = np.flatnonzero(keep)
     k = len(K)
     if books is not None:
-        books["clique"] = (V, k, L)
+        books[name] = (V, k, L)
     if k == 0:
         _report(proven=True)
         return L, x
@@ -321,7 +327,10 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     wk = w[K]
     if k * (k - 1) // 2 - len(pu) > CLIQUE_DENSE:
         koff, kadj = _clique_csr(k, pu, pv)
-        c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until)
+        if budget is not None and budget < k:   # the opening reads one vertex's neighbours
+            _report(0, why="num_steps")
+            return L, x
+        c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until, budget)
         indep = c == 0
     else:
         def portfolio(n, u, v, vw):
@@ -334,10 +343,10 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
             with contextlib.closing(_KernelSubset(n)) as moves:
                 run = moves.open("sccw", n, koff, kadj, coff, cadj, weight, int(dense), int(g.integers(1, 2**63)))
                 _lib.pfa_sccw_deadline(run, until)
-                return _cover(n, u, v, num_steps, seed, 0, books, vw=vw,
+                return _cover(n, u, v, num_steps, seed, 0, books, vw=vw, budget=budget,
                               extra=moves.kernels, until=until, lead=dense)
         cu, cv = _complement(k, pu, pv)
-        _, c = _cover_reduced(k, cu.astype(np.int32), cv.astype(np.int32), None if weights is None else wk,
+        _, c = _cover_reduced(k, cu.astype(np.int32), cv.astype(np.int32), wk if weighted else None,
                               num_steps, seed, 0, books, until, complement=portfolio)
         indep = c == 0
     if int(wk[indep].sum()) > L:
@@ -471,10 +480,15 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             books[name] = (V, 0, V)
         _report(proven=True)
         return V, np.ones(V, dtype=np.int32)
+    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    if float(limit) == (0 if name == "kdc" else 1):
+        size, x = _clique(e, V, np.ones(V, dtype=np.int64), False, num_steps, seed, books, end, name)
+        if x.sum() != size or (x[e[:, 0]] & x[e[:, 1]]).sum() != size * (size - 1) // 2:
+            raise RuntimeError("the best set is not a clique of the reported size")
+        return size, x
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     g = np.random.default_rng(seed)
     draw = int(g.integers(1, 2**63))
-    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     keep, best = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32)
     ceiling = np.empty(1, dtype=np.int32)
     if plex:
@@ -612,7 +626,7 @@ def _clique_csr(V, u, v):
     return off, adj
 
 
-def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
+def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0, budget=None):
     """The clique walk (pfa_cwalk_*) on a kernel of k vertices under the loop, for num_steps times the kernel's mean
     degree plus one in counted work, or to the process CPU until (> 0). Returns the best clique as the complement's
     cover (0 on the clique)."""
@@ -620,11 +634,13 @@ def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0):
         run = c.open("cwalk", k, off, adj, w, seed)
         first = np.empty(k, dtype=np.int32)
         _lib.pfa_cwalk_best(run, first)
-        per = len(adj) // k + 1
-        _report(per=per)
+        if budget is None:
+            per = len(adj) // k + 1
+            budget = min(int(num_steps) * per, 2**62)
+            _report(per=per)
         clock = dict(unit=COVER_UNIT, end=_ends(until), piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
         state = int(w[first != 0].sum()), first, _lib.pfa_cwalk_counted(run)
-        return c.search(state, clock, min(int(num_steps) * per, 2**62), books)[1]
+        return c.search(state, clock, budget, books)[1]
 
 
 def _counted_move(pre, h, n, exchange):
