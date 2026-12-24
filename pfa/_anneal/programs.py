@@ -514,7 +514,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     A program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
     under "<=" read negated), integer costs, is set covering: variables of cost at most 0 at 1 and their rows met, the rest
     solved by setcover() (books "path" "cover"; no bound).
-    An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, every cost one negative value or 0)
+    An independent set (every variable 0-1, every row x_u + x_v <= 1 or its negation, nonpositive integer costs or one profit)
     is the complement of a minimum cover of the conflict graph (books "path" "independent", "work" cover()'s
     counted work; no bound).
     With BINARY_PARITY a program of parity rows (every row "=" over integers, one term +-2 times a slack: a variable outside 0-1
@@ -741,7 +741,7 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
         return problem.integer_cost(x), x, None
     ind = problem.independent()
     if ind is not None:   # an independent set: the complement of a least vertex cover of the conflict graph, by cover()
-        w, on, e = ind
+        weights, on, e = ind
         x = np.zeros(problem.n, dtype=np.int64)
         x[on] = 1
         b = {}
@@ -749,12 +749,12 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
             if expired():
                 return late_setup()
             _, y = cover(e, num_steps=max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT)), seed=seed, vertices=len(on),
-                         cpu_limit=cpu_limit, books=b)
+                         cpu_limit=cpu_limit, books=b, weights=weights)
             x[on] = 1 - np.asarray(y)
         if books is not None:
             books.update(path="independent", work=int(b.get("spent", 0)))   # cover()'s counted work; none when its reductions settle it
         problem.check(x)
-        return (problem.integer_cost(x) if w == np.floor(w) else float(problem.cost @ x)), x, None
+        return (problem.integer_cost(x) if problem.integer_objective else float(problem.cost @ x)), x, None
     if expired():
         return late_setup()
     tree = None
@@ -1395,9 +1395,7 @@ class _Binary:
         return self.integer_cost(x), x, info
 
     def independent(self):
-        """independent set: every variable 0-1, no Q, every row x_u + x_v <= 1 (or its negation), every cost one negative
-        value or 0. Returns (cost, on, edges): that value, the variables of that cost, and the edges of the rows' graph on
-        them (on's positions); else None."""
+        """Return cover weights, profitable variables and their induced conflict graph, or None."""
         if not (self.binary and self.Q is None and self.m and np.all(np.diff(self.rb) == 2) and np.all(self.cost <= 0)):
             return None
         neg = self.sense == 1
@@ -1405,11 +1403,16 @@ class _Binary:
                 and np.all(self.rv == np.repeat(np.where(neg, -1.0, 1.0), 2))):
             return None
         on = np.flatnonzero(self.cost < 0)
-        if len(on) < 2 or np.any(self.cost[on] != self.cost[on[0]]):
+        if len(on) < 2:
+            return None
+        w = -self.cost[on]
+        if np.all(w == w[0]):
+            w = None
+        elif not self.integer_objective or w.max() >= 2**61 or _cover_weight(w.astype(np.int64)) >= (2**63 - 1) // 4:
             return None
         at = np.full(self.n, -1); at[on] = np.arange(len(on))
         u, v = at[self.rc[0::2]], at[self.rc[1::2]]
-        return float(self.cost[on[0]]), on, np.stack([u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]], 1)
+        return w, on, np.stack([u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]], 1)
 
     def _assignment(self):
         """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
