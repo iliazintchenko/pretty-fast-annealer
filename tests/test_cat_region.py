@@ -66,3 +66,10 @@ def trajectory(mb, seed):
 
 for seed in range(1, 5):
     assert trajectory(32, seed) == trajectory(2, seed)
+
+# Matching values interact. Do not expand a sparse matching to a dense table for dominance.
+d = 4096
+J = sp.bmat([[None, -3 * sp.eye(d)], [-3 * sp.eye(d), None]], format="csr")
+with patch.object(anneal, "_array", side_effect=AssertionError("dense matching")):
+    x = anneal.run(J, np.ones(2*d), sizes=[d+1, d+1], num_steps=100)
+    assert x[0] == x[1] > 0, x

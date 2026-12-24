@@ -25,7 +25,7 @@ def _run_categorical(couplings, fields, sizes, num_steps, seed, tabu_lambda, tab
     form = _Form(couplings, sizes[multi])
     alive = np.empty(form.starts[-1] + len(form.starts) - 1, dtype=np.int8)
     # Rebasing on a surviving value can fill an entire sparse block. Keep the original zero
-    # and all values when even the unreduced tables exceed memory.
+    # and all values when using compressed rows.
     if form.columns is not None or not _lib.pfa_eliminate(*form.lines, np.ascontiguousarray(fields), alive):
         x[multi] = _anneal_categorical(form, fields, *args, kinds=sizes[multi])
         return x
@@ -78,9 +78,11 @@ class _Form:
         need = 8 * tables + 24 * count if self.sparse else 8 * m * m
         vptr = np.searchsorted(left, np.arange(V + 1))
         self.columns = None
-        if need > _memory():
-            # Entries, neighbour indices, row offsets and the linear field and sampling workspaces.
-            need = 24 * count + 4 * len(pairs) + 80 * m + 64 * V
+        # Keep sparse input compressed when expanding its blocks would cost over 64 times
+        # the entire compressed workspace, even on a machine where those blocks fit.
+        compressed = 24 * count + 4 * len(pairs) + 80 * m + 64 * V
+        if need > _memory() or (entries is not None and need > 64 * compressed):
+            need = compressed
             if need > _memory():
                 raise MemoryError(f"the categorical kernel needs about {need / 1e6:.1f} MB on {m} rows "
                                   f"even in compressed rows, over this machine's {_memory() / 1e6:.1f} MB")
