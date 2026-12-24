@@ -223,7 +223,7 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
     """
     _check_budget(num_steps, seed, cpu_limit)
-    points = np.ascontiguousarray(points, dtype=np.float64)
+    points = _route_coordinates(points)
     demands = _whole(demands)
     n = len(points)
     if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1 \
