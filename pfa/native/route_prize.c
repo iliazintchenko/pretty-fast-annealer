@@ -295,16 +295,8 @@ static void pz_retour(LS *S, int r, uint64_t *rng) {
     }
     int p[3];
     for (int q = 0; q < 3; q++) p[q] = 1 + rng_mod(rng, k - 1);
-    if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }
-    if (p[1] > p[2]) { int z = p[1]; p[1] = p[2]; p[2] = z; }
-    if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }
-    if (p[0] == p[1] || p[1] == p[2]) goto out;
-    int z = 0;
-    for (int i = 0; i < k; i++) id[i] = i;
-    for (int i = 0; i < p[0]; i++) o[z++] = i;
-    for (int i = p[1]; i < p[2]; i++) o[z++] = i;
-    for (int i = p[0]; i < p[1]; i++) o[z++] = i;
-    for (int i = p[2]; i < k; i++) o[z++] = i;
+    order_init(id, k, NULL);
+    if (!seg_kick(k, id, o, p, NULL, NULL)) goto out;
     long chains = 0;
     if (pfa_tour_descent(k, M, M + k, 4, K, nn, NULL, o, 4, &chains, id) <= R->dist + 1e-9) {
         int at = 0;

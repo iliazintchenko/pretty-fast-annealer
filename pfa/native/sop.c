@@ -204,18 +204,14 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
             last = it; wread = *work;
             if (cpu_now() >= cpu_end) break;
         }
-        memcpy(t, t_io, sizeof(int) * n); memcpy(pos, pos0, sizeof(int) * n);
         int ok = 0;
-        for (int tries = 0; tries < 100 && !ok; tries++) {   // positions 1 .. n - 2 movable: p0 < p1 < p2 <= n - 1
-            int p0 = 1 + rng_below(&rng, n - 2), p1 = 1 + rng_below(&rng, n - 2), p2 = 1 + rng_below(&rng, n - 1);
-            if (p0 > p1) { int z = p0; p0 = p1; p1 = z; }
-            if (p1 > p2) { int z = p1; p1 = p2; p2 = z; }
-            if (p0 > p1) { int z = p0; p0 = p1; p1 = z; }
-            if (p0 == p1 || p1 == p2 || !sop_feasible(&F, t, pos, p0, p1 - p0, p2 - p1)) continue;
-            seg_swap(n, t, pos, buf, p0, p1 - p0, p2 - p1);
-            ok = 1;
+        for (int tries = 0; tries < 100 && !ok; tries++) {
+            int p[3];
+            for (int q = 0; q < 3; q++) p[q] = 1 + rng_below(&rng, q < 2 ? n - 2 : n - 1);
+            ok = seg_kick(n, t_io, t, p, &F, pos0);
         }
         if (!ok) continue;
+        for (int i = 0; i < n; i++) pos[t[i]] = i;
         double Lt = 0.0;
         for (int i = 0; i + 1 < n; i++) Lt += C[(long)t[i] * n + t[i + 1]];
         Lt += sop_local(n, C, K, out, in, t, pos, &F, &queue, buf, work, cpu_end);

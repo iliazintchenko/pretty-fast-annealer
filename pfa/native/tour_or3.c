@@ -45,6 +45,21 @@ static int sop_feasible(const SopFeas *F, const int *t, const int *pos, int i, i
     return 1;
 }
 
+// Sort the three cuts and copy A B C D as A C B D. Reject empty middle
+// segments and, on a path, swaps that would reverse a precedence.
+static int seg_kick(int n, const int *src, int *dst, const int *p, const SopFeas *F, const int *pos) {
+    int a = p[0], b = p[1], c = p[2];
+    if (a > b) { int z = a; a = b; b = z; }
+    if (b > c) { int z = b; b = c; c = z; }
+    if (a > b) { int z = a; a = b; b = z; }
+    if (a == b || b == c || (F && !sop_feasible(F, src, pos, a, b - a, c - b))) return 0;
+    memcpy(dst, src, sizeof(int) * a);
+    memcpy(dst + a, src + b, sizeof(int) * (c - b));
+    memcpy(dst + a + (c - b), src + a, sizeof(int) * (b - a));
+    memcpy(dst + c, src + c, sizeof(int) * (n - c));
+    return 1;
+}
+
 // [i, i + len1) and the next len2 exchanged on t of n positions (indices mod n), pos following when given
 static inline void seg_swap(int n, int *t, int *pos, int *buf, int i, int len1, int len2) {
     for (int q = 0; q < len1 + len2; q++) { int p = i + q; buf[q] = t[p < n ? p : p - n]; }
@@ -166,15 +181,7 @@ double pfa_tour_or3(int n, const double *C, int K, const int *out, const int *in
     for (int it = 0; it < kicks && !tour_late(); it++) {
         int p[3];
         for (int q = 0; q < 3; q++) p[q] = 1 + rng_below(&rng, n - 1);
-        if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }
-        if (p[1] > p[2]) { int z = p[1]; p[1] = p[2]; p[2] = z; }
-        if (p[0] > p[1]) { int z = p[0]; p[0] = p[1]; p[1] = z; }
-        if (p[0] == p[1] || p[1] == p[2]) continue;
-        int m = 0;   // A = [0, p0), B = [p0, p1), C = [p1, p2), D = [p2, n): A C B D
-        for (int i = 0; i < p[0]; i++) t[m++] = t_io[i];
-        for (int i = p[1]; i < p[2]; i++) t[m++] = t_io[i];
-        for (int i = p[0]; i < p[1]; i++) t[m++] = t_io[i];
-        for (int i = p[2]; i < n; i++) t[m++] = t_io[i];
+        if (!seg_kick(n, t_io, t, p, NULL, NULL)) continue;
         double Lt = 0.0;
         for (int i = 0; i < n; i++) { pos[t[i]] = i; Lt += C[(long)t[i] * n + t[i + 1 == n ? 0 : i + 1]]; }
         Lt += seg_descend(n, C, K, out, in, NULL, t, pos, &queue, buf, work);
