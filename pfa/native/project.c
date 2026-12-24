@@ -11,7 +11,7 @@
 //   - with base probability peak/100 the crossover is instead the peak crossover (Valls et al. 2008; an import): the
 //     father's window of highest resource utilisation kept in his order, the rest in the mother's (pj_peak);
 //   - with slack > 0, a child's first decode in either direction is relaxed: an activity may
-//     start early by overloading a resource at a penalty (pj_rssgs); FBI, or the forward justification, then restores a
+//     start early by overloading a resource at a penalty (pj_relax); FBI, or the forward justification, then restores a
 //     feasible schedule; the penalty steered at each generation's end toward a share `slack` of relaxed decodes with
 //     no overload;
 //   - with drop > 0 (the plain project), a child whose first decode (forward, or backward and justified forward)
@@ -148,37 +148,6 @@ static int pj_lag_ssgs(PjP *p, const int *list, int back, int *start, int *finis
     return viol ? 2 * H + (int)(viol < PJ_CUT ? viol : PJ_CUT) : mk;
 }
 
-static int pj_alt(PjP *p, int a, int es, int d);
-
-// Decode list against predecessor sets (bs, bl) and return the makespan.
-static int pj_ssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish) {
-    int n = p->n, K = p->K, H = p->H, mk = 0;
-    if (p->lag) return pj_lag_ssgs(p, list, bs != p->ps, start, finish);
-    if (!p->as) memset(p->use, 0, sizeof(int) * K * (H + 1));
-    for (int i = 0; i < n; i++) {
-        int a = list[i], es = 0, d = p->dur[a];
-        for (int e = bs[a]; e < bs[a + 1]; e++) if (finish[bl[e]] > es) es = finish[bl[e]];
-        p->work += 1 + (bs[a + 1] - bs[a]);
-        int t = es;
-        if (p->as && p->as[a + 1] > p->as[a]) {
-            t = pj_alt(p, a, es, d);
-        } else if (d > 0) {
-            t = pj_earliest(p, a, es, INT_MAX);
-            pj_reserve(p, a, t);
-        }
-        start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
-    }
-    p->count++;
-    if (!p->as) p->work += K * (H + 1);   // the profile cleared
-    else for (int a = 0; a < n; a++) {   // the cells written cleared
-        for (int k = 0; k < K; k++)
-            if (p->as[a + 1] > p->as[a] ? k == p->res[a] : p->req[a * K + k] != 0) {
-                memset(p->use + k * (H + 1) + start[a], 0, sizeof(int) * p->dur[a]); p->work += 1 + p->dur[a];
-            }
-    }
-    return mk;
-}
-
 // An activity with alternatives at its earliest start from es at which one listed resource has a free unit over
 // [t, t + d); that resource (on a tie the least idle before t, then the first listed) into res[a], the unit taken;
 // the start returned.
@@ -202,47 +171,94 @@ static int pj_alt(PjP *p, int a, int es, int d) {
     return bt;
 }
 
-// The relaxed serial SGS: as pj_ssgs, but an activity may start before its earliest resource-feasible start t* at the
-// t in [es, t*) of least t + lam * (the overload it adds: the units above each capacity, over the capacity, summed over
-// its run), when that is below t*; the profile may then exceed the capacities. The overload added over all activities
-// into *over (0: the schedule pj_ssgs gives); cw, H + 1 doubles of scratch. One schedule in the count.
-static int pj_rssgs(PjP *p, const int *list, const int *bs, const int *bl, int *start, int *finish, double lam, double *cw, double *over) {
-    int n = p->n, K = p->K, H = p->H, mk = 0; double ov = 0;
-    memset(p->use, 0, sizeof(int) * K * (H + 1));
+// For small profiles, keep one byte per resource. Bias each byte so bit 7 flags
+// overload. Even adding the largest request to a feasible profile cannot carry.
+#define PJ_OVER UINT64_C(0x8080808080808080)
+#define PJ_MOBILE 60
+typedef struct { int span, release, radius, nodes, displace, pair, shift; } PjWindow;
+typedef struct {
+    uint64_t empty, req[256], *use;
+    struct { int t, a; } *trail;
+    int added, m, jobs[256], weight[256], priority[256], nodes;
+    const int *left, *right;
+    PjWindow window;
+} PjRepair;
+
+typedef struct { PjRepair *packed; double lam, *cw, *over; } PjProfile;
+
+// Slide a duration-wide window up to the first feasible start. Pay for an earlier
+// start by the extra overload it adds, in fractions of each resource's capacity.
+static int pj_relax(PjP *p, int a, int es, int t, PjProfile profile) {
+    int d = p->dur[a], K = p->K, H = p->H;
+    double *cw = profile.cw;
+    int ts = t, span = ts - es + d - 1; double w = 0, best = ts, bw = 0;
+    for (int q = 0; q < span; q++) {
+        double c = 0; int tau = es + q;
+        for (int k = 0; k < K; k++) {
+            int r = p->req[a * K + k]; if (!r) continue;
+            int u = p->use[k * (H + 1) + tau], cp = p->cap[k], o0 = u > cp ? u - cp : 0, o1 = u + r > cp ? u + r - cp : 0;
+            c += (double)(o1 - o0) / cp;
+        }
+        cw[q] = c;
+    }
+    p->work += (long)span * K;
+    for (int q = 0; q < d; q++) w += cw[q];
+    for (int u = es; u < ts; u++) {
+        if (u > es) w += cw[u - es + d - 1] - cw[u - es - 1];
+        if (u + profile.lam * w < best) { best = u + profile.lam * w; t = u; bw = w; }
+    }
+    if (t == ts) bw = 0;
+    *profile.over += bw;
+    return t;
+}
+
+// Decode in list order, using successors as predecessors on the reversed project.
+// A packed profile is valid only before mk. Beyond it each slot starts empty.
+static int pj_serial(PjP *p, const int *list, int back, int *start, int *finish, PjProfile profile) {
+    int ordinary = !profile.packed && !profile.over;
+    const int *as = ordinary ? p->as : NULL;
+    if (ordinary && p->lag) return pj_lag_ssgs(p, list, back, start, finish);
+    const int *bs = back ? p->ss : p->ps, *bl = back ? p->sl : p->pl;
+    int n = p->n, K = p->K, H = p->H, mk = 0;
+    PjRepair *r = profile.packed;
+    if (profile.over) *profile.over = 0;
+    if (!r && !as) memset(p->use, 0, sizeof(int) * K * (H + 1));
     for (int i = 0; i < n; i++) {
         int a = list[i], es = 0, d = p->dur[a];
         for (int e = bs[a]; e < bs[a + 1]; e++) if (finish[bl[e]] > es) es = finish[bl[e]];
         p->work += 1 + (bs[a + 1] - bs[a]);
         int t = es;
-        if (d > 0) {
-            t = pj_earliest(p, a, es, INT_MAX);
-            if (t > es) {   // cw[tau - es]: the overload one unit of the run at tau adds; the window sums slid over [es, t)
-                int ts = t, span = ts - es + d - 1; double w = 0, bs_ = ts, bw = 0;
-                for (int q = 0; q < span; q++) {
-                    double c = 0; int tau = es + q;
-                    for (int k = 0; k < K; k++) {
-                        int r = p->req[a * K + k]; if (!r) continue;
-                        int u = p->use[k * (H + 1) + tau], cp = p->cap[k], o0 = u > cp ? u - cp : 0, o1 = u + r > cp ? u + r - cp : 0;
-                        c += (double)(o1 - o0) / cp;
-                    }
-                    cw[q] = c;
-                }
-                p->work += (long)span * K;
-                for (int q = 0; q < d; q++) w += cw[q];
-                for (int u = es; u < ts; u++) {
-                    if (u > es) w += cw[u - es + d - 1] - cw[u - es - 1];
-                    if (u + lam * w < bs_) { bs_ = u + lam * w; t = u; bw = w; }
-                }
-                if (t == ts) bw = 0;
-                ov += bw;
+        if (r) {
+            uint64_t q = r->req[a];
+            p->work += d;
+            for (int j = t; j < t + d && j < mk; j++) {
+                if ((r->use[j] + q) & PJ_OVER) t = j + 1;
+                p->work++;
             }
+            for (int j = t; j < t + d; j++) r->use[j] = (j < mk ? r->use[j] : r->empty) + q;
+        } else if (as && as[a + 1] > as[a]) {
+            t = pj_alt(p, a, es, d);
+        } else if (d > 0) {
+            t = pj_earliest(p, a, es, INT_MAX);
+            if (profile.over && t > es) t = pj_relax(p, a, es, t, profile);
             pj_reserve(p, a, t);
         }
         start[a] = t; finish[a] = t + d; if (finish[a] > mk) mk = finish[a];
     }
-    p->count++; p->work += K * (H + 1);
-    *over = ov;
+    p->count++;
+    if (r) return mk;
+    if (!as) p->work += K * (H + 1);
+    else for (int a = 0; a < n; a++) {   // the cells written cleared
+        for (int k = 0; k < K; k++)
+            if (as[a + 1] > as[a] ? k == p->res[a] : p->req[a * K + k] != 0) {
+                memset(p->use + k * (H + 1) + start[a], 0, sizeof(int) * p->dur[a]); p->work += 1 + p->dur[a];
+            }
+    }
     return mk;
+}
+
+static int pj_ssgs(PjP *p, const int *list, int *start, int *finish) {
+    return pj_serial(p, list, 0, start, finish, (PjProfile){0});
 }
 
 // A random precedence-feasible list: each next activity drawn among the eligible ones.
@@ -330,10 +346,9 @@ static void pj_reverse_order(PjGA *g, const int *list, int *out, const int *star
 // Decode backward, optionally allowing overload, then justify forward in the resulting order.
 static int pj_justify(PjGA *g, const int *rev, int *out, double *over) {
     PjP *p = &g->p;
-    if (over) pj_rssgs(p, rev, p->ss, p->sl, g->st, g->fi, g->lam, g->cw, over);
-    else pj_ssgs(p, rev, p->ss, p->sl, g->st, g->fi);
+    pj_serial(p, rev, 1, g->st, g->fi, (PjProfile){.lam = g->lam, .cw = g->cw, .over = over});
     pj_reverse_order(g, rev, out, g->st);
-    return pj_ssgs(p, out, p->ps, p->pl, g->st, g->fi);
+    return pj_ssgs(p, out, g->st, g->fi);
 }
 
 static int pj_fbi(PjGA *g, int *list, int old) {
@@ -539,44 +554,6 @@ static int pj_pack(PjGA *g, const int *start, int size, int *list) {
         }
     }
     return 1;
-}
-
-// For small profiles, keep one byte per resource. Bias each byte so bit 7 flags
-// overload. Even adding the largest request to a feasible profile cannot carry.
-#define PJ_OVER UINT64_C(0x8080808080808080)
-#define PJ_MOBILE 60
-typedef struct { int span, release, radius, nodes, displace, pair, shift; } PjWindow;
-typedef struct {
-    uint64_t empty, req[256], *use;
-    struct { int t, a; } *trail;
-    int added, m, jobs[256], weight[256], priority[256], nodes;
-    const int *left, *right;
-    PjWindow window;
-} PjRepair;
-
-// Serial justification on the packed profile. Everything before end has
-// already been written on this pass. A conflict at j rules out all starts
-// from t through j, even when the previous placement was much earlier.
-static int pj_packed(PjP *p, PjRepair *r, const int *list, int back, int *st, int *fi) {
-    const int *bs = back ? p->ss : p->ps, *bl = back ? p->sl : p->pl;
-    uint64_t *u = r->use;
-    int end = 0;
-    for (int i = 0; i < p->n; i++) {
-        int a = list[i], t = 0, d = p->dur[a];
-        for (int e = bs[a]; e < bs[a + 1]; e++) if (fi[bl[e]] > t) t = fi[bl[e]];
-        uint64_t q = r->req[a];
-        p->work += 1 + bs[a + 1] - bs[a] + d;
-        for (int j = t; j < t + d && j < end; j++) {
-            if ((u[j] + q) & PJ_OVER) t = j + 1;
-            p->work++;
-        }
-        st[a] = t;
-        fi[a] = t + d;
-        for (int j = t; j < t + d; j++) u[j] = (j < end ? u[j] : r->empty) + q;
-        if (t + d > end) end = t + d;
-    }
-    p->count++;
-    return end;
 }
 
 // A narrower window can only extend the compulsory part [latest start, earliest
@@ -873,7 +850,7 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
     long cap = p->count + count, tabu[24] = {0};
     int *cur = malloc(5L * n * sizeof(int)), *ch = cur + n, *mut = ch + n, *saved = mut + n, *right = saved + n;
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
-    int best = pj_ssgs(p, list, p->ps, p->pl, cur, g->fi);
+    int best = pj_ssgs(p, list, cur, g->fi);
     PjRepair r = {0};
     int *bounds = NULL, compact = n <= 256 && K <= 8 && best > 0;
     int dense = 0, shift = 0, ns = 0, misses = 0, staged = pair || count >= 500L * n;
@@ -930,8 +907,7 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         if (fresh) {
             for (int a = 0; a < n; a++) { ch[a] = a; g->fi[a] = cur[a] + p->dur[a]; }
             pj_reverse_order(g, ch, ch, cur);
-            if (bounds && staged) pj_packed(p, &r, ch, 1, g->st, right);
-            else pj_ssgs(p, ch, p->ss, p->sl, g->st, right);
+            pj_serial(p, ch, 1, g->st, right, (PjProfile){.packed = bounds && staged ? &r : NULL});
             for (int a = 0; a < n; a++) right[a] = best - right[a];
             if (bounds) {
                 // On a plateau prefer slack on many activities over a large gap on a few.
@@ -977,7 +953,7 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
                 pj_shift(p, ch, g->pos);
             }
             misses = 0;
-            int v = staged ? pj_packed(p, &r, ch, 0, g->st, g->fi) : pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+            int v = pj_serial(p, ch, 0, g->st, g->fi, (PjProfile){.packed = staged ? &r : NULL});
             if (v > best || !memcmp(cur, g->st, sizeof(int) * n)) continue;
             if (v < best) { best = v; slack = -1; memcpy(list, ch, sizeof(int) * n); }
             if (ns) {
@@ -1002,13 +978,13 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
             tries = valid = 0;
         }
         if (!ok) { p->count++; continue; }
-        int v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+        int v = pj_ssgs(p, ch, g->st, g->fi);
         if (p->count + 2 <= cap && v > best && v <= best * 1.03) v = pj_fbi(g, ch, v);
         if (p->count + 3 <= cap && !pj_below(p, 5)) {   // cancel a worsening mutation, including its start times
             memcpy(saved, g->st, n * sizeof(int)); memcpy(mut, ch, n * sizeof(int));
             for (int i = 0; i < n; i++) g->pos[mut[i]] = i;
             pj_shift(p, mut, g->pos);
-            int u = pj_ssgs(p, mut, p->ps, p->pl, g->st, g->fi);
+            int u = pj_ssgs(p, mut, g->st, g->fi);
             u = pj_fbi(g, mut, u);
             if (u <= v) { memcpy(ch, mut, n * sizeof(int)); v = u; }
             else memcpy(g->st, saved, n * sizeof(int));
@@ -1366,7 +1342,7 @@ int pfa_project_take(void *h, const int *list) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
     if (!g->started || g->reversed) return 0;
     if (g->M) { memcpy(g->M + (long)g->np * n, list + n, sizeof(int) * n); pj_on(g, g->np); }   // a free slot's modes
-    int v = pj_ssgs(p, list, p->ps, p->pl, g->st, g->fi), w = 0;
+    int v = pj_ssgs(p, list, g->st, g->fi), w = 0;
     for (int i = 1; i < g->np; i++) if (g->mk[i] > g->mk[w]) w = i;
     if (v >= g->mk[w]) return 0;
     memcpy(g->L + (long)w * n, list, sizeof(int) * n); memcpy(g->S + (long)w * n, g->st, sizeof(int) * n); g->mk[w] = v;
@@ -1404,7 +1380,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 pj_on(g, i);
             }
             if (g->alpha > 0) pj_biased_list(p, l, g->lf, g->alpha); else pj_random_list(p, l);
-            g->mk[i] = pj_ssgs(p, l, p->ps, p->pl, g->st, g->fi);
+            g->mk[i] = pj_ssgs(p, l, g->st, g->fi);
             if (p->count < back_cap) g->mk[i] = pj_fbi(g, l, g->mk[i]);
             if (g->M && g->walked) pj_cut_kept(g, g->mk[i]);
             memcpy(g->S + (long)i * n, g->st, sizeof(int) * n);
@@ -1440,8 +1416,7 @@ int pfa_project_slice(void *h, long left, long cap, int *best_list) {
                 }
             double ov, *over = g->slack > 0 ? &ov : NULL;
             if (back) v = pj_justify(g, list, ch, over);
-            else if (over) v = pj_rssgs(p, ch, p->ps, p->pl, g->st, g->fi, g->lam, g->cw, over);
-            else v = pj_ssgs(p, ch, p->ps, p->pl, g->st, g->fi);
+            else v = pj_serial(p, ch, 0, g->st, g->fi, (PjProfile){.lam = g->lam, .cw = g->cw, .over = over});
             if (over) {
                 g->nrel++; g->nfeas += ov == 0;
                 if (!back && ov > 0 && p->count >= back_cap) continue;   // no budget to repair a forward overload
@@ -1502,7 +1477,7 @@ int pfa_project_first(int n, int K, const int *dur, const int *req, const int *c
     if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); p.end = end;
     int *fi = malloc(sizeof(int) * n);
-    int mk = pj_ssgs(&p, list, ps, pl, start, fi);
+    int mk = pj_ssgs(&p, list, start, fi);
     *work = p.work; free(p.use); free(fi); free(p.res); free(p.lb);
     return lag && mk >= 2 * p.H && pj_late(&p) ? -1 : mk;
 }
@@ -1515,6 +1490,6 @@ int pfa_project_decode(int n, int K, const int *dur, const int *req, const int *
     for (int a = 0; a < n; a++) p.H += dur[a];
     if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); int *fi = malloc(sizeof(int) * n);
-    int m = pj_ssgs(&p, list, ps, pl, start, fi);
+    int m = pj_ssgs(&p, list, start, fi);
     free(p.use); free(fi); free(p.lb); return m;
 }
