@@ -704,26 +704,10 @@ def _presolve(couplings, fields):
         else:
             h[u] = x + term
 
-    # A rounded bond can tie a field during elimination or reconstruction. Keep exceptional sums
-    # beside the float rows until the edge is consumed, once per undirected edge.
-    exact = {}
-
-    def bond(u, w):
-        return (u, w) if u < w else (w, u)
-
     def add_bond(u, w, induced):
-        key = bond(u, w)
-        c = exact.pop(key, adj[u].get(w, 0.0))
-        if abs(c) < abs(induced):
-            c, induced = induced, c
-        # With the larger magnitude first, subtracting it recovers the smaller iff the sum was exact.
-        if type(c) is not float or type(induced) is not float or (c + induced) - c != induced:
-            total = _Fraction(c) + _Fraction(induced)
-            c = float(total)
-            if c and c != total:
-                exact[key] = total
-        else:
-            c += induced
+        # Combine before rounding: an existing bond may cancel the large part of the induced one.
+        c = adj[u].get(w, 0.0)
+        c = c + induced if type(induced) is float else float(_Fraction(c) + induced)
         if c == 0.0:
             adj[u].pop(w, None)
             adj[w].pop(u, None)
@@ -734,9 +718,6 @@ def _presolve(couplings, fields):
         if not alive[v] or not free(v):
             return None
         nb = list(adj[v].items())
-        if exact and any(bond(v, u) in exact for u, _ in nb):
-            h[v] = _Fraction(h[v])
-            nb = [(u, exact.pop(bond(v, u), _Fraction(a))) for u, a in nb]
         alive[v] = False
         for u, _ in nb:
             del adj[u][v]
