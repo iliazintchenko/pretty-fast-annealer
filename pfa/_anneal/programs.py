@@ -615,7 +615,7 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
     proof flags and bounds copied into books by specialized searches."""
     cost, x, bound = result
     b = books if books is not None else {}
-    p = dual.get("model")
+    p = dual.get("original", dual.get("model"))
     rejected = x is not None and p is not None and not p.recheck(x, rows, bounds)
     lp = b.get("lp")
     if lp and x is not None and lp[0] > cost:
@@ -625,6 +625,8 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
     tree = b.get("tree", (False,))[0] and (bound is None or isinstance(cost, int))
     if tree or b.get("proven") or any(b.get(k, {}).get("exhausted") for k in ("lptree", "lproot")):
         claims.append(cost if x is not None else np.inf)
+    if "original" in dual:
+        c, Q = dual["model"].cost, None
     if not rejected and (not claims or Q is None and (x is not None or bound is None)
                          and _certify(c, rows, cost, x, claims, bounds, continuous, dual)):
         if books is not None and claims:
@@ -661,6 +663,22 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
 
     if expired():
         return late_setup()
+    if Q is not None and not len(problem.quad[3]) and problem.Q.has_canonical_format and (
+            getattr(Q, "has_canonical_format", True) or Q.dtype.kind in "iu"):
+        # Antisymmetric terms cancel. Fold the diagonal only if the sum loses no low bits
+        # (subtract the larger addend first) and linear presolve keeps every price.
+        a, d, lin = problem.cost, problem.Q.diagonal(), problem.lin
+        exact = np.where(abs(a) >= abs(d), lin - a == d, lin - d == a)
+        if np.array_equal(a, c) and np.all(exact & ((lin == 0) | (abs(lin) >= 1e-9))):
+            dual["original"] = problem
+            problem = dual["model"] = _Binary(lin, rows, bounds, continuous)
+            # The unconstrained minimum can settle even a packing before the first search step.
+            x = (lin < 0).astype(np.int64)
+            if problem.check(x, candidate=True):
+                if books is not None:
+                    books.update(path="linear", work=0)
+                cost = problem.integer_cost(x) if problem.integer_objective else float(lin @ x)
+                return cost, x, cost
     prices = problem.cost
     agg = _aggregate(prices, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
     if agg is not None:   # the search on the program without its defined integers, its point carried back
