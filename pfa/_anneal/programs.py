@@ -2,6 +2,7 @@
 import ctypes
 import functools
 import time
+from sys import float_info as _float_info
 
 import numpy as np
 
@@ -475,9 +476,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     program's defined integers (a variable outside 0-1 fixed by an "=" row of integers whose other coefficients and side
     its coefficient divides) are first substituted out of the cost and the other rows, their costs moved onto the
     variables defining them (SCIP's multi-aggregation, an import of method), and every search below runs on that
-    program; the point is carried back exactly. Integer bounds must be representable as doubles. Integer costs,
-    coefficients and sides not representable as doubles require a linear 0-1 program after substitution.
-    The binary tree then runs alone on an exact expansion of those terms.
+    program; the point is carried back exactly. Integer bounds, costs, coefficients and sides must be exactly
+    representable as doubles. A substitution that would violate this condition is skipped.
     Once a feasible point is known (BINARY_STALL, BINARY_KICKS) the walk restarts from the best after twice
     the steps the last restart took to its best, its row weights kept, and three variables of the objective
     are first made one unit cheaper (ejected), the rows they break left to the walk. With BINARY_DEPEND a continuous variable
@@ -579,8 +579,8 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     target: None stops at the bound rounded up (assignment structure only); an integer lower bound the caller
     guarantees stops there (or at the bound, if higher). A target that is not a lower bound stops the run early.
     Q, an n x n array or scipy.sparse matrix, makes the objective quadratic: c x + x Q x (0-1 variables only; Q's diagonal is
-    read as costs, Q + Q' off it as the couplings). An integer Q entry outside double precision must be on the
-    diagonal and combine with its integer cost to an exactly representable value.
+    read as costs, Q + Q' off it as the couplings). Integer Q entries must be exactly representable as doubles.
+    Supply canonical sparse format when their absolute sum exceeds 2^53.
     Every move then reads its change of objective from a field kept per
     variable, its cost plus its couplings to the variables at 1, moved along a variable's couplings when it moves (a
     coupling touched is counted work); the assignment moves are off. On packing structure the greedy by gain per unit of
@@ -648,6 +648,8 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
     t0, end = _entry_t0(), _cpu_end()
     expired = _end(cpu_limit, t0)
     problem = _Binary(c, rows, bounds, continuous, Q)
+    if problem.low:
+        raise ValueError("integer terms in this program must be exactly representable as doubles")
     dual["model"] = problem
 
     def late_setup():
@@ -658,10 +660,6 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
     if expired():
         return late_setup()
     prices = problem.cost
-    if problem.low and not problem.binary:
-        if problem.cont.any() or np.any(prices != np.floor(prices)):
-            raise ValueError("mixed programs require integer terms exactly representable as doubles")
-        prices = np.fromiter(map(int, c), dtype=object)
     agg = _aggregate(prices, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
     if agg is not None:   # the search on the program without its defined integers, its point carried back
         c2, rows2, bounds2, cont2, off, post = agg
@@ -681,7 +679,7 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
         if not problem.check(x, candidate=True):
             return None, None, None
         if problem.integer_objective:
-            cost = problem.integer_cost(x, prices)
+            cost = problem.integer_cost(x)
         elif np.max(np.abs(prices * x)) >= 2**53 / len(x):
             from fractions import Fraction
             cost = float(sum(Fraction(a) * Fraction(v) for a, v in zip(prices.tolist(), x.tolist())))
@@ -690,18 +688,6 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
         if not len(c2):
             return cost, x, cost
         return cost, x, None if bound is None else bound + off
-    if problem.low:
-        # Only the binary tree compares full sums, including the low parts, exactly.
-        if not problem.binary or Q is not None:
-            raise ValueError("integer terms in this program must be exactly representable as doubles")
-        done, point, work = problem.expanded().tree(int(num_steps), end)
-        if books is not None:
-            books.update(path="tree", tree=(done, work), work=work)
-        if point is None:
-            return None, None, None
-        cost, x = point[0], point[1][:problem.n].copy()
-        problem.check(x)
-        return cost, x, None if not done else cost if isinstance(cost, int) else cost - BINARY_TREE_DELTA
     par = _parity_solve(problem, expired) if BINARY_PARITY else None
     if par is not None:
         if books is not None:
@@ -897,6 +883,10 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
     return cost, x, bound
 
 
+def _lossy_integer(v):
+    return isinstance(v, (int, np.integer)) and (abs(int(v)) > _float_info.max or int(v) != float(v))
+
+
 class _AggregateRows(list):
     """Rows of an already normalized program. Small residuals in its rows and costs can multiply large bounds."""
 
@@ -1051,6 +1041,10 @@ def _aggregate(c, rows, lo, up, cont):
         # to the offset so the walk stops at the only point.
         off += sum(a * number(v) for a, v in zip(cost[keep], lo2))
         cost[keep] = 0.0
+    # Check only the surviving terms. Intermediate integer products can cancel exactly.
+    if (any(_lossy_integer(v) for a in (cost[keep], lo2, up2) for v in a)
+            or any(_lossy_integer(b) or any(map(_lossy_integer, a)) for _, a, _, b in out)):
+        return None
 
     def post(x):
         full = np.zeros(n, dtype=object if not cont.any() else np.float64); full[keep] = x
@@ -1148,41 +1142,6 @@ def _parity_solve(problem, late):
     return out
 
 
-def _quadratic_costs(Q, q, cost):
-    """Recover integer terms lost in CSR conversion. A binary square can be folded into its linear term."""
-    from scipy.sparse import issparse
-    sparse = issparse(Q)
-    if (not sparse or getattr(Q, "has_canonical_format", False)) and q.data.min(initial=0) > -2**53 and q.data.max(initial=0) < 2**53:
-        return cost, q
-    if sparse:
-        if Q.dtype.kind not in "iu":
-            return cost, q
-        a = Q.tocoo(copy=False)
-        # Duplicate entries can cancel after losing units, or overflow during compression.
-        limit = 2**53 // max(1, a.nnz)
-        if a.data.min(initial=0) > -limit and a.data.max(initial=0) < limit:
-            return cost, q
-        sums = {}
-        for i, j, v in zip(a.row, a.col, a.data):
-            sums[i, j] = sums.get((i, j), 0) + int(v)
-        terms = sums.items()
-        q = q.copy()
-        q.sum_duplicates()
-    else:
-        terms = np.ndenumerate(np.asarray(Q, object))
-    cost = cost.copy()   # keep the submitted linear costs for the separate residual check
-    for (i, j), v in terms:
-        if not sparse and (not isinstance(v, (int, np.integer)) or abs(int(v)) < 2**53):
-            continue
-        if int(v) == int(q[i, j]):
-            continue
-        merged = int(v) + int(cost[i])
-        if i != j or not cost[i].is_integer() or int(float(merged)) != merged:
-            raise ValueError("integer terms in Q must be exactly representable as doubles after folding the diagonal")
-        cost[i], q[i, i] = merged, 0
-    return cost, q
-
-
 class _Binary:
     """A 0-1 linear program as the kernel takes it: the rows in the caller's order, each row's terms by variable, the
     input terms below 1e-9 dropped; scope, whether the assignment moves apply (the scope test, on the rows as given)."""
@@ -1196,7 +1155,7 @@ class _Binary:
         if lo.shape != (n,) or up.shape != (n,) or np.isnan(lo).any() or np.isnan(up).any() or (lo == np.inf).any() or (up == -np.inf).any():
             raise ValueError("bounds must be (lower, upper), one number each per variable")
         if bounds is not None and any(np.any(np.isfinite(v) & (np.abs(v) >= 2**53)) for v in (lo, up)):
-            if any(isinstance(v, (int, np.integer)) and int(v) != int(float(v)) for ends in bounds for v in ends):
+            if any(_lossy_integer(v) for ends in bounds for v in ends):
                 raise ValueError("integer bounds must be exactly representable as doubles")
         cont = np.zeros(n, dtype=np.uint8) if continuous is None else np.asarray(continuous, dtype=bool).astype(np.uint8)
         if cont.shape != (n,):
@@ -1241,22 +1200,32 @@ class _Binary:
         self.rins_children = None
         self.lin, self.Q, self.qwhole = cost, None, True
         if Q is not None:   # x Q x on 0-1 variables: the diagonal joins the costs
-            from scipy.sparse import csr_matrix
+            from scipy.sparse import csr_matrix, issparse
+            sparse = issparse(Q)
+            a = Q if sparse or isinstance(Q, np.ndarray) else np.asarray(Q, object)
+            if sparse and Q.dtype.kind in "iu":
+                a = Q.tocoo(copy=False).data
+                if not getattr(Q, "has_canonical_format", False):
+                    if sum(abs(int(v)) for v in a) > 2**53:
+                        raise ValueError("canonicalize sparse integer Q before combining large duplicate entries")
+                    Q = Q.astype(np.float64)   # sum duplicates outside the original integer width
+            if a.dtype.kind == "O" or a.dtype.kind in "iu" and max(-int(a.min(initial=0)), int(a.max(initial=0))) > 2**53:
+                if any(map(_lossy_integer, a.flat)):
+                    raise ValueError("integer terms in Q must be exactly representable as doubles")
             q = csr_matrix(Q, dtype=np.float64)
             self.qwhole = _lib.pfa_mip01_whole(q.nnz, np.ascontiguousarray(q.data))
             if q.shape != (n, n) or self.qwhole < 0:
                 raise ValueError("Q must be an n x n matrix of finite numbers")
             if not self.binary:
                 raise ValueError("Q needs every variable 0-1 (no bounds, no continuous variables)")
-            self.cost, self.Q = _quadratic_costs(Q, q, cost)
-            self.lin = self.cost + self.Q.diagonal()
+            self.lin, self.Q = cost + q.diagonal(), q
         self.rb, self.rc = np.array(rb, dtype=np.int32), np.array(rc, dtype=np.int32)
         self.rv, self.sense, self.rhs = np.array(rv, dtype=np.float64), np.array(sense, dtype=np.int32), np.array(rhs, dtype=np.float64)
         # Keep integer residuals that the conversion to the kernel's doubles would drop.
         self.low = {}
         if any(np.max(np.abs(v), initial=0) >= 2**53 for v in (cost, self.rv, self.rhs)):
             def retain(r, j, a):
-                if isinstance(a, (int, np.integer)) and int(a) != int(float(a)):
+                if _lossy_integer(a):
                     self.low[r, j] = int(a) - int(float(a))
 
             for j, a in enumerate(c):
@@ -1281,13 +1250,12 @@ class _Binary:
     def integer_objective(self):
         return bool(self.qwhole and np.all(self.cost == np.floor(self.cost)) and not np.any(self.cost[self.cont == 1]))
 
-    def integer_cost(self, x, prices=None):
-        """Price the original terms, including any integer residuals restored before aggregation."""
-        c = self.cost if prices is None else prices
+    def integer_cost(self, x):
+        """Price the selected terms in integer arithmetic."""
         if self.binary:
-            value = sum(map(int, c[x != 0]))
+            value = sum(map(int, self.cost[x != 0]))
         else:
-            value = sum(int(a) * int(v) for a, v in zip(c, x) if a)
+            value = sum(int(a) * int(v) for a, v in zip(self.cost, x) if a)
         if self.Q is not None:
             # The sparse product is exact when every partial sum fits in the significand.
             if np.abs(self.Q.data).sum() < 2**53:
@@ -1461,28 +1429,6 @@ class _Binary:
         pairs = {(int(j), int(g)) for j, g in zip(job, agent)}
         self.agents = len(ag)
         return len(pairs) == self.n == len(np.unique(job)) * len(ag)
-
-    def expanded(self):
-        """Express each integer's residual as a sum of doubles on copies of its bit, or on fixed ones for a side."""
-        cost = self.cost.tolist()
-        rows = []
-        for r in range(self.m):
-            s = slice(self.rb[r], self.rb[r + 1])
-            rows.append((self.rc[s].tolist(), self.rv[s].tolist(), ("<=", ">=", "=")[self.sense[r]], self.rhs[r]))
-        for (r, j), v in self.low.items():
-            while v:
-                k, a = len(cost), float(v)
-                v -= int(a)
-                cost.append(a if r == self.m else 0)
-                if j is None:
-                    cost.append(0)
-                    rows.append(([k, k + 1], [1, 1], "=", 2))
-                else:
-                    rows.append(([j, k], [1, -1], "=", 0))
-                if r != self.m:
-                    rows[r][0].append(k)
-                    rows[r][1].append(-a if j is None else a)
-        return _Binary(cost, rows)
 
     def tree(self, budget, cpu_end):
         """the depth-first search with bound propagation (tree01.c) on a 0-1 program, the objective its last row, each row's

@@ -14,7 +14,8 @@ rows = [([0, 2], [1, -M], "=", 0), ([1, 2], [1, -M], "=", 0)]
 bounds = ([0, 0, 0], [M, M, 1])
 optimum([2**38, -2**38, -1], rows, [M, M, 1], bounds)
 optimum([2**38, -2**38, -1], rows[::-1], [M, M, 1], bounds)
-optimum([2**53 + 1, -2**53, -1], rows, [0, 0, 0], bounds)
+with np.testing.assert_raises_regex(ValueError, "exactly representable"):
+    pfa.binary_program([2**53 + 1, -2**53, -1], rows, bounds=bounds, num_steps=10000)
 
 # A disconnected continuous or fractionally priced column cannot affect the substitution.
 for price, cont in [(0, 1), (0.5, 0)]:
@@ -32,12 +33,9 @@ optimum([2**38, 2**54, 1], [rows[0], ([1, 2], [1, 1], "=", 1)],
 optimum([2**38, 1, 0], [([0, 2], [1, 1], "=", M), ([1, 2], [1, -1], "=", 1)],
         [M - 1, 2, 1], bounds)
 
-for L in (2**53, 2**100):
-    optimum([1, 100], [([0, 1], [L, 1], ">=", L + 1)], [1, 1])
-    optimum([1, 100], [([0, 1], [-L, -1], "<=", -L - 1)], [1, 1])
-    optimum([-1, 100], [([0, 1], [L + 1, 1], "<=", L)], [0, 0])
-    optimum([L + 1, L], [([0, 1], [1, 1], "=", 1)], [0, 1])
-optimum([1, 100], [([0, 1], [2**53, 1], ">=", np.int64(2**53 + 1))], [1, 1])
+for a, b in [(2**53, np.int64(2**53 + 1)), (2**100 + 1, 2**100)]:
+    with np.testing.assert_raises_regex(ValueError, "exactly representable"):
+        pfa.binary_program([1, 100], [([0, 1], [a, 1], ">=", b)], num_steps=10000)
 
 # Reject bounds that would silently fix a variable to the neighbouring integer.
 b = 2**53 + 1
