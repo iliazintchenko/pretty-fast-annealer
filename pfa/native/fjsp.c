@@ -174,14 +174,8 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
     return s[M->p - 1 < F->pos[M->x] ? M->p - 1 : M->p];
 }
 
-// The tabu search (shop_search's rules): the best non-tabu move by its estimate, ties drawn, aspiration below the best,
-// a random move every SHOP_KICK iterations without a new best or when every move is tabu. The tabu attribute is
-// Mastrolilli and Gambardella's (an import): x moved off its place on machine k (within k or to another machine) may
-// not be moved while it stands on k (tab[x, k]) for |P| + |M_x| iterations (P the critical path it was moved on, M_x
-// its machine set), counted on the relink's iterations and kept across searches. A moved operation is frozen in
-// place, so a stalled search moves others; a tabu on its old neighbour only (x may not stand after the operation it
-// left) lets one block's operations be moved past each other over and over among orders of equal estimate.
-// Resumable between iterations at a clock count.
+// Mastrolilli and Gambardella's tabu freezes an operation on the machine it left
+// for the path length plus the size of its machine set, across relink searches.
 // The expiries, sparse (FjTabu): an open-addressed table of (attribute, expiry), an absent attribute expired. An expiry
 // at or below the count reads as an absent one from then on (the count only rises), so the table is rebuilt without
 // them once half full, and doubled while a quarter of it stays live: it holds about the attributes set within the
@@ -199,8 +193,8 @@ static inline long fj_tabu_slot(const FjTabu *T, uint64_t k) {   // k's slot, or
     while (T->key[h] && T->key[h] != k) h = (h + 1) & (T->cap - 1);
     return h;
 }
-static inline long fj_tabu_get(const FjTabu *T, uint64_t a) {   // attribute a's expiry, 0 when absent
-    return T->exp[fj_tabu_slot(T, a + 1)];
+static inline int fj_tabu_active(const FjTabu *T, uint64_t a, long now) {
+    return tabu_active(&(TabuWalk){T->exp, now}, fj_tabu_slot(T, a + 1), 0);
 }
 static long fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // returns the next iteration
     if (2 * (T->used + 1) > T->cap) {
@@ -216,72 +210,15 @@ static long fj_tabu_set(FjTabu *T, uint64_t a, long e, long now) {   // returns 
     return tabu_commit((TabuWalk){T->exp, now}, h, -1, e - now, 0).step;
 }
 
-typedef struct {
-    Fj *F; FjTabu *tab;
-    int *path, *work, *best; FjMove *moves; ShopRun *runs;
-    int bestc; long since, it, cutoff, *itg; uint64_t rng;
-} FjSearch;
-
-static FjSearch *fj_search_new(Fj *F, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
-    FjSearch *X = calloc(1, sizeof(FjSearch));
-    X->F = F; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed);
-    X->path = malloc(sizeof(int) * F->N); X->work = malloc(sizeof(int) * 3 * F->N);
-    // At most four block moves per operation and one reassignment per alternative beyond its current machine.
-    X->moves = malloc(sizeof(FjMove) * (3 * (size_t)F->N + F->slots));
-    X->runs = malloc(sizeof(ShopRun) * 5 * (F->N + 2));
-    X->best = best_state; X->bestc = F->cmax; fj_store(F, best_state);
-    return X;
-}
-static void fj_search_free(FjSearch *X) { free(X->path); free(X->work); free(X->moves); free(X->runs); free(X); }
-
 static inline uint64_t fj_tab(const Fj *F, int x, int k) { return (uint64_t)x * F->m + k; }
-static int fj_tie(void *rng, int a, int b, const TabuMove *m) { return !rng_below(rng, m->ties); }
 
-// Iterations until the search ends (1) or the clock reaches `until` (0).
-static int fj_search_run(FjSearch *X, uint64_t until) {
-    Fj *F = X->F;
-    for (; X->since < X->cutoff; X->it++) {
-        if (*F->work >= until) return 0;
-        int plen = n7_critical(fj_n7(F), F->cmax, X->path, NULL);
-        int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
-        if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
-        TabuWalk w = {X->tab->exp, *X->itg};
-        for (;;) {
-            TabuMove pick = TABU_EMPTY;
-            for (int i = 0; i < nm; i++) {
-                FjMove *M = &X->moves[i];
-                if (M->est == 0x7fffffff) continue;   // refused: it closed a cycle
-                *F->work += SHOP_C_ARCRD;
-                int k = F->mach[M->x];
-                TabuPrice p = {.key = M->est, .record = M->est < X->bestc};
-                p.blocked = !p.record && tabu_active(&w, fj_tabu_slot(X->tab, fj_tab(F, M->x, k) + 1), 0);
-                // For interchangeable machines the displaced endpoint must also be free.
-                if (!p.record && !p.blocked && F->interchangeable && M->k == k) {
-                    *F->work += SHOP_C_ARCRD;
-                    p.blocked = tabu_active(&w, fj_tabu_slot(X->tab, fj_tab(F, F->seq[k][M->p], k) + 1), 0);
-                }
-                tabu_offer(&pick, i, -1, 0, p, &X->rng, fj_tie);
-            }
-            if (pick.a < 0 || (X->since > 0 && X->since % SHOP_KICK == 0)) {
-                int live = 0;
-                for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick.a = i;
-                if (!live) return 1;
-            }
-            FjMove *M = &X->moves[pick.a];
-            const int x = M->x, k0 = F->mach[x];
-            const int p0 = fj_apply(F, M);
-            if (fj_eval(F)) {
-                *X->itg = fj_tabu_set(X->tab, fj_tab(F, x, k0), w.step + plen + F->nk[x], w.step);
-                break;
-            }
-            FjMove back = {x, k0, p0, 0};   // a reassignment outside the exact range closed a cycle: undone, refused
-            fj_apply(F, &back); fj_eval(F);
-            M->est = 0x7fffffff;
-        }
-        if (F->cmax < X->bestc) { X->bestc = F->cmax; fj_store(F, X->best); X->since = 0; }
-        else X->since++;
-    }
-    return 1;
+// On interchangeable machines a move within a row also displaces its other endpoint.
+static int fj_blocked(const Fj *F, const FjTabu *tab, long now, const FjMove *M) {
+    int k = F->mach[M->x];
+    if (fj_tabu_active(tab, fj_tab(F, M->x, k), now)) return 1;
+    if (!F->interchangeable || M->k != k) return 0;
+    *F->work += SHOP_C_ARCRD;
+    return fj_tabu_active(tab, fj_tab(F, F->seq[k][M->p], k), now);
 }
 
 // One leaf per job visiting a machine, in job order. A waiting job has a release and a completion.

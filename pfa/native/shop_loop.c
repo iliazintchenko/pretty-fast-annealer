@@ -85,6 +85,17 @@ static long osp_dist(const int *A, const int *B, int rows, int len, int *posB, i
     return d;
 }
 
+// A descent owns its fixed orders and stretch tabu. Flexible and open orders
+// borrow the relink's schedule, sparse tabu table and expiry clock.
+typedef struct {
+    int *path, best;
+    long it, since, cutoff;
+    uint64_t rng;
+    Shop *S; ShopMove *fixed; ShopTabu *T; ShopZView view;
+    Fj *F; FjMove *moves, *two; ShopRun *runs; int *work;
+    OspBB *B; int esc, tenure;
+} ShopSearch;
+
 typedef struct {
     int n, m, N, width, P, filled, busy;   // width: ints per schedule (N fixed, 2N flexible or open)
     int *pool, *pcost, *t, *best, *posB;
@@ -94,10 +105,178 @@ typedef struct {
     uint64_t rng, clock, arc;
     const int *mach, *dur;
     Shop *S; ShopSearch *X;
-    Fj *F, *W; FjSearch *Y; FjTabu *tab; long itg;
-    Osp *O, *walk; OspSearch *Z;
+    Fj *F, *W; FjTabu *tab; long itg;
+    Osp *O, *walk;
     Relink link;
 } ShopRelink;
+
+static void shop_save(ShopRelink *R) {
+    ShopSearch *X = R->X;
+    X->since = 0;
+    X->best = X->S ? X->S->cmax : X->F->cmax;
+    if (X->S) memcpy(R->best, X->S->seq, sizeof(int) * R->N);
+    else if (R->O) osp_store(R->O, R->best);
+    else fj_store(X->F, R->best);
+}
+
+static void shop_search_free(ShopRelink *R) {
+    ShopSearch *X = R->X;
+    if (!X) return;
+    if (X->S) { shop_free(X->S); shop_tabu_free(X->T); }
+    free(X->view.head); free(X->view.stamp); free(X->view.next); free(X->view.rank);
+    if (X->B) osp_bb_free(X->B);
+    free(X->path); free(X->fixed); free(X->moves); free(X->two); free(X->runs); free(X->work);
+    free(X); R->X = NULL;
+}
+
+static int shop_search_new(ShopRelink *R, const int *start, long cutoff) {
+    int n = R->n, m = R->m, N = R->N;
+    ShopSearch *X = R->X = calloc(1, sizeof(ShopSearch));
+    if (R->mach) {
+        X->S = shop_new(n, m, R->mach, R->dur, start);
+        X->S->work = &R->clock;
+        X->T = shop_tabu_new(n, 14, 1);
+        if (!shop_eval(X->S)) { shop_search_free(R); return 0; }
+        X->fixed = malloc(sizeof(ShopMove) * 4 * N);
+        int cap = X->T->Z->cap;
+        X->view.head = malloc(sizeof(int) * m); X->view.stamp = calloc(m, sizeof(long));
+        X->view.next = malloc(sizeof(int) * cap); X->view.rank = malloc(sizeof(int) * cap);
+    } else {
+        Fj *F = X->F = R->O ? R->O->F : R->F;
+        if (R->O) osp_load(R->O, start);
+        else fj_load(F, start);
+        if (!fj_eval(F)) {
+            if (R->O) abort();
+            shop_search_free(R); return 0;
+        }
+        // Four moves per path adjacency across both views, plus a paired
+        // insertion per operation or one reassignment per alternative machine.
+        size_t extra = R->O ? (size_t)N : F->slots - N;
+        X->moves = malloc(sizeof(FjMove) * (4 * (size_t)N + extra));
+        X->runs = malloc(sizeof(ShopRun) * 5 * (N + 2));
+        X->work = malloc(sizeof(int) * 3 * N);
+        if (R->O) {
+            X->two = malloc(sizeof(FjMove) * N);
+            X->tenure = 10 + (n > m ? n / m : m / n);
+        }
+    }
+    X->path = malloc(sizeof(int) * N);
+    X->cutoff = cutoff; X->rng = shop_seed(rng_next(&R->rng));
+    shop_save(R);
+    return 1;
+}
+
+// At a stall, search regions of the best open schedule until one changes it.
+// Only an improving escape renews the allowance of region moves.
+static int osp_escape(ShopRelink *R) {
+    ShopSearch *X = R->X;
+    Osp *O = R->O;
+    if (X->esc >= OSP_RJUMPS || X->best <= O->lb) return 0;
+    if (!X->B) X->B = osp_bb_new(O);
+    osp_load(O, R->best);
+    fj_eval(O->F);
+    for (int t = 0; t < OSP_RTRIES && !osp_late(O); t++)
+        if (osp_region(O, X->B, &X->rng)) {
+            X->esc++; X->since = 0;
+            if (O->F->cmax < X->best) { shop_save(R); X->esc = 0; }
+            return 1;
+        }
+    return 0;
+}
+
+static int shop_tie(void *rng, int a, int b, const TabuMove *m) { return !rng_below(rng, m->ties); }
+
+// Open moves are ordered by machine, job, then both. A joint move tests
+// and forbids the machine predecessor, just like a machine-only move.
+static int shop_pick(ShopRelink *R, int nm, int job_start, int pair_start) {
+    ShopSearch *X = R->X;
+    TabuMove pick = TABU_EMPTY;
+    for (int i = 0; i < nm; i++) {
+        TabuPrice p = {0};
+        if (X->S) {
+            ShopMove *M = &X->fixed[i];
+            if (M->est > pick.best.key) continue;
+            p.key = M->est;
+            p.blocked = shop_z_tabu(X->S, X->T->Z, &X->view, M);
+            p.record = p.blocked && M->est < X->best && shop_improves(X->S, *M, X->best);
+        } else {
+            FjMove *M = &X->moves[i];
+            if (M->est == INT_MAX) continue;
+            R->clock += SHOP_C_ARCRD;
+            p.key = M->est; p.record = M->est < X->best;
+            if (R->O) {
+                int job = i >= job_start && i < pair_start;
+                int pred = fj_new_pred(job ? R->O->T : X->F, M);
+                p.blocked = fj_tabu_active(R->tab, osp_tab(R->O, job, M->x, pred, M->k), R->itg);
+            } else if (!p.record) p.blocked = fj_blocked(X->F, R->tab, R->itg, M);
+        }
+        tabu_offer(&pick, i, -1, 0, p, &X->rng, X->S ? shop_mod_tie : shop_tie);
+    }
+    return shop_choice(pick.a, X->since, nm, X->moves, &X->rng);
+}
+
+// Commit a flexible ban only on an acyclic order. Undo a rejected insertion in
+// reverse order and exclude it from every subsequent draw of this step.
+static int shop_try(ShopRelink *R, int i, int job_start, int pair_start, int plen) {
+    ShopSearch *X = R->X;
+    if (X->S) {
+        shop_apply(X->S, X->T, &X->fixed[i], X->it + 3 + rng_below(&X->rng, 12), X->it);
+        return shop_eval(X->S) ? 1 : -2;   // a cycle violates the fixed-route acyclicity test
+    }
+    Osp *O = R->O;
+    int job = i >= job_start && i < pair_start;
+    Fj *F = X->F, *V = job ? O->T : F;
+    FjMove *M = X->moves + i;
+    int x = M->x, k = V->mach[x], pred = V->mp[x];
+    FjMove back = {x, k, job ? osp_apply(O, 1, M) : fj_apply(F, M), 0}, second;
+    if (i >= pair_start) second = (FjMove){x, O->T->mach[x], osp_apply(O, 1, X->two + (i - pair_start)), 0};
+    if (!fj_eval(F)) {
+        if (i >= pair_start) osp_apply(O, 1, &second);
+        if (job) osp_apply(O, 1, &back);
+        else fj_apply(F, &back);
+        fj_eval(F); M->est = INT_MAX;
+        return 0;
+    }
+    uint64_t attr = O ? osp_tab(O, job, x, pred, k) : fj_tab(F, x, k);
+    long tenure = O ? X->tenure + rng_below(&X->rng, X->tenure / 2 + 1) : (long)plen + F->nk[x];
+    R->itg = fj_tabu_set(R->tab, attr, R->itg + tenure, R->itg);
+    return 1;
+}
+
+// Resume between iterations. A rejected move consumes work but no iteration.
+static int shop_search_run(ShopRelink *R, uint64_t until) {
+    ShopSearch *X = R->X;
+    Shop *S = X->S; Fj *F = X->F; Osp *O = R->O;
+    const int *cmax = S ? &S->cmax : &F->cmax;
+    ShopN7 V = S ? shop_n7(S) : fj_n7(F);
+    for (;; X->it++) {
+        if (O && osp_late(O)) return 0;
+        if (X->since >= X->cutoff && !(O && osp_escape(R))) return 1;
+        if (R->clock >= until) return 0;
+        int plen = n7_critical(V, *cmax, X->path, S || O ? &X->rng : NULL);
+        int nm, job_start, pair_start;
+        if (S) nm = n7_moves(V, X->path, plen, S->runs, S->apc, X->fixed, NULL, 0);
+        else nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
+        job_start = pair_start = nm;
+        if (O) {
+            pair_start += fj_moves(O->T, X->path, plen, X->moves + job_start, X->work, X->runs);
+            int nr = osp_reinsert(O, X->path, plen, X->moves + pair_start, X->two, &X->rng);
+            if (nr < 0) return 0;
+            nm = pair_start + nr;
+        }
+        if (!nm) return 1;
+        if (S) shop_z_view(X->T->Z, X->it, &X->view);
+        for (;;) {
+            int i = shop_pick(R, nm, job_start, pair_start);
+            if (i < 0) return 1;
+            int ok = shop_try(R, i, job_start, pair_start, plen);
+            if (ok < 0) return ok;
+            if (ok) break;
+        }
+        if (*cmax < X->best) shop_save(R);
+        else X->since++;
+    }
+}
 
 static ShopRelink *rl_new(int n, int m, int N, int width, int ranks, long cutoff, int P, int *pool, int *pcost) {
     ShopRelink *R = calloc(1, sizeof(ShopRelink));
@@ -140,12 +319,10 @@ uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
 int pfa_shop_relink_busy(const ShopRelink *R) { return R->busy; }
 void pfa_shop_relink_stats(const ShopRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
 void pfa_shop_relink_free(ShopRelink *R) {
-    if (R->X) shop_search_free(R->X);
-    if (R->Y) fj_search_free(R->Y);
+    shop_search_free(R);
     if (R->S) shop_free(R->S);
     if (R->W) fj_free(R->W);
     if (R->F) fj_free(R->F);
-    if (R->Z) osp_search_free(R->Z);
     if (R->O) { osp_free(R->O); osp_free(R->walk); }
     if (R->tab) fj_tabu_free(R->tab);
     free(R->t); free(R->best); free(R->posB); free(R);
@@ -280,49 +457,28 @@ static int rl_begin(void *model, int final) {
         // The search copies its start. Keep the best polished point in t across the whole path.
         if (final && R->S) { shop_free(R->S); R->S = NULL; }
         if (!final) shop_repair(R->S, R->best, &R->rng);
-        R->X = shop_search_new(R->n, R->m, R->mach, R->dur, final ? R->t : R->best,
-                               cutoff, rng_next(&R->rng), R->best, &R->clock);
         R->refine = final;
-        return R->X != NULL;
+        return shop_search_new(R, final ? R->t : R->best, cutoff);
     }
     // Ordinary flexible schedules retain the last raw point if its descent sets no record.
     int *start = !final && (R->O || R->F->interchangeable) ? R->best : R->t;
-    if (R->O) {
-        if (!final) osp_store(R->walk, start);
-        osp_load(R->O, start);
-        if (!fj_eval(R->O->F)) abort();
-        R->Z = osp_search_new(R->O, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best);
-    } else {
-        if (!final) fj_store(R->W, start);
-        fj_load(R->F, start);
-        if (!fj_eval(R->F)) return 0;
-        R->Y = fj_search_new(R->F, R->tab, &R->itg, cutoff, rng_next(&R->rng), R->best);
+    if (!final) {
+        if (R->O) osp_store(R->walk, start);
+        else fj_store(R->W, start);
     }
-    return 1;
+    return shop_search_new(R, start, cutoff);
 }
 static int rl_descend(void *model, uint64_t until, long *cost) {
     ShopRelink *R = model;
-    if (R->mach) {
-        for (;;) {
-            int done = shop_search_run(R->X, until);
-            if (done <= 0) return done;
-            *cost = R->X->best; R->st[1] += R->X->it;
-            shop_search_free(R->X); R->X = NULL;
-            if (!R->refine) break;
-            // Give the long search's best a fresh tabu list and a second chance to improve.
-            R->refine = 0;
-            R->X = shop_search_new(R->n, R->m, R->mach, R->dur, R->best, R->cutoff,
-                                   rng_next(&R->rng), R->best, &R->clock);
-            if (!R->X) return -1;
-        }
-    } else if (R->O) {
-        if (!osp_search_run(R->Z, until)) return 0;
-        *cost = R->Z->bestc; R->st[1] += R->Z->it;
-        osp_search_free(R->Z); R->Z = NULL;
-    } else {
-        if (!fj_search_run(R->Y, until)) return 0;
-        *cost = R->Y->bestc; R->st[1] += R->Y->it;
-        fj_search_free(R->Y); R->Y = NULL;
+    for (;;) {
+        int done = shop_search_run(R, until);
+        if (done <= 0) return done;
+        *cost = R->X->best; R->st[1] += R->X->it;
+        shop_search_free(R);
+        if (!R->refine) break;
+        // Give the long fixed-route search's best a fresh tabu list and a second chance to improve.
+        R->refine = 0;
+        if (!shop_search_new(R, R->best, R->cutoff)) return -1;
     }
     if (R->link.phase == LINK_LONG) rl_offer(R, *cost);
     return 1;
@@ -350,10 +506,11 @@ long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
 
 // A cut can fall between samples or partway through a weaker descent.
 void pfa_shop_relink_flush(ShopRelink *R) {
-    int cost = R->X ? R->X->best : R->Y ? R->Y->bestc : INT_MAX;
+    if (R->O) return;   // the decision search reads the in-flight best directly
+    int cost = R->X ? R->X->best : INT_MAX;
     if ((R->mach || (R->F && R->F->interchangeable)) && R->link.best < cost)
         R->st[3] += rl_insert(R, R->t, R->link.best);
-    else if (R->X || R->Y) rl_offer(R, cost);
+    else if (R->X) rl_offer(R, cost);
 }
 
 void pfa_openshop_relink_seed(ShopRelink *R, uint64_t seed) { pfa_shop_relink_seed(R, seed); }
@@ -370,7 +527,7 @@ int pfa_openshop_relink_best(const ShopRelink *R, int *state) {
     for (int k = 1; k < R->P; k++) if (R->pcost[k] < R->pcost[i]) i = k;
     int c = R->pcost[i];
     const int *orders = R->pool + (long)i * R->width;
-    if (R->Z && R->Z->bestc < c) { c = R->Z->bestc; orders = R->best; }
+    if (R->X && R->X->best < c) { c = R->X->best; orders = R->best; }
     if (R->link.best < c) { c = R->link.best; orders = R->t; }
     if (c < INT_MAX) memcpy(state, orders, sizeof(int) * R->width);
     return c;
@@ -379,12 +536,11 @@ int pfa_openshop_relink_best(const ShopRelink *R, int *state) {
 // A schedule below the in-flight search's best (the decision form's) taken by that search: it goes on from there with
 // its tabu list, the schedule its best. Returns 1 when taken.
 int pfa_openshop_relink_adopt(ShopRelink *R, const int *state, int cost) {
-    OspSearch *X = R->Z;
-    if (!X || cost >= X->bestc) return 0;
-    osp_load(X->O, state);
-    if (!fj_eval(X->O->F) || X->O->F->cmax != cost) abort();
-    X->bestc = cost; osp_store(X->O, X->best); X->since = 0; X->esc = 0;
-    *X->O->F->work += SHOP_C_STEP * (uint64_t)X->O->N * 2;
+    if (!R->X || cost >= R->X->best) return 0;
+    osp_load(R->O, state);
+    if (!fj_eval(R->O->F) || R->O->F->cmax != cost) abort();
+    shop_save(R); R->X->esc = 0;
+    R->clock += SHOP_C_STEP * (uint64_t)R->N * 2;
     return 1;
 }
 

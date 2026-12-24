@@ -128,39 +128,10 @@ typedef struct OspBB OspBB;
 #define OSP_RNODES 2000    // a region's tree: nodes at most
 #define OSP_RTRIES 20      // regions tried at a stall before the search ends
 #define OSP_RJUMPS 10      // escapes per search (a region of lower makespan resets the count)
-static OspBB *osp_bb_new(const Osp *O);
-static void osp_bb_free(OspBB *B);
 
-// The tabu search, fjsp.c's rules over both views' moves. The tabu attribute: x leaving its place after a (on its
-// machine or in its job) forbids x to stand right after a again; first place: entry N + k (machine k) or N + m + j.
-typedef struct {
-    Osp *O; FjTabu *tab; int L;
-    int *path, *work, *best; FjMove *moves, *two; ShopRun *runs;
-    int bestc; long since, it, cutoff, *itg; uint64_t rng;
-    OspBB *B; int esc;
-} OspSearch;
-
-static OspSearch *osp_search_new(Osp *O, FjTabu *tab, long *itg, long cutoff, uint64_t seed, int *best_state) {
-    OspSearch *X = calloc(1, sizeof(OspSearch));
-    X->O = O; X->tab = tab; X->itg = itg; X->cutoff = cutoff; X->rng = shop_seed(seed);
-    const int big = O->n > O->m ? O->n : O->m, small = O->n > O->m ? O->m : O->n;
-    X->L = 10 + big / small;
-    X->path = malloc(sizeof(int) * O->N); X->work = malloc(sizeof(int) * 3 * O->N);
-    // Adjacent path operations share at most one of job and machine, giving at most four block
-    // moves per adjacency across both views. Only the one reinsertion per operation needs a second move.
-    X->moves = malloc(sizeof(FjMove) * 5 * O->N); X->two = malloc(sizeof(FjMove) * O->N);
-    X->runs = malloc(sizeof(ShopRun) * 5 * (O->N + 2));
-    X->best = best_state; X->bestc = O->F->cmax; osp_store(O, best_state);
-    return X;
-}
-static void osp_search_free(OspSearch *X) {
-    if (X->B) osp_bb_free(X->B);
-    free(X->two); free(X->path); free(X->work); free(X->moves); free(X->runs); free(X);
-}
-
-static inline uint64_t osp_tab(const OspSearch *X, int t, int x, int a, int k) {   // the attribute, in fjsp.c's FjTabu
-    const Osp *O = X->O;
-    return (uint64_t)x * (O->N + O->m + O->n) + (a >= 0 ? a : O->N + (t ? O->m : 0) + k);
+// Forbid x returning after a. Give the head of each machine and job its own attribute.
+static inline uint64_t osp_tab(const Osp *O, int job, int x, int a, int k) {
+    return (uint64_t)x * (O->N + O->m + O->n) + (a >= 0 ? a : O->N + (job ? O->m : 0) + k);
 }
 
 // One operation taken out of both its orders (its links cut), or put back at position a on its machine, b in its job.
@@ -348,87 +319,6 @@ static int osp_region(Osp *O, OspBB *B, uint64_t *rng) {
     osp_load(O, B->found ? B->best : B->orig);
     fj_eval(F);
     return B->found;
-}
-
-// A move of either kind applied (undo: its old places, *u) or undone.
-static void osp_do(Osp *O, const FjMove *M, const FjMove *two, int t, int *u) {
-    if (t < 2) { u[0] = osp_apply(O, t, M); return; }
-    u[0] = osp_apply(O, 0, M); u[1] = osp_apply(O, 1, two);
-}
-static void osp_undo(Osp *O, const FjMove *M, const FjMove *two, int t, int k0, int j0, const int *u) {
-    if (t < 2) { FjMove b = {M->x, k0, u[0], 0}; osp_apply(O, t, &b); return; }
-    FjMove bj = {M->x, j0, u[1], 0}, bm = {M->x, k0, u[0], 0};
-    osp_apply(O, 1, &bj); osp_apply(O, 0, &bm);
-}
-
-// The stalled search's escape: its best schedule re-solved over regions (OSP_RTRIES at most) until one changes it; the
-// search goes on from there (a lower makespan its new best and the escapes counted afresh).
-static int osp_escape(OspSearch *X) {
-    Osp *O = X->O;
-    if (X->esc >= OSP_RJUMPS || X->bestc <= O->lb) return 0;
-    if (!X->B) X->B = osp_bb_new(O);
-    osp_load(O, X->best);
-    fj_eval(O->F);
-    for (int t = 0; t < OSP_RTRIES && !osp_late(O); t++)
-        if (osp_region(O, X->B, &X->rng)) {
-            X->esc++; X->since = 0;
-            if (O->F->cmax < X->bestc) { X->bestc = O->F->cmax; osp_store(O, X->best); X->esc = 0; }
-            return 1;
-        }
-    return 0;
-}
-
-static int osp_search_run(OspSearch *X, uint64_t until) {
-    Osp *O = X->O; Fj *F = O->F;
-    for (;; X->it++) {
-        if (osp_late(O)) return 0;
-        if (X->since >= X->cutoff && !osp_escape(X)) break;
-        if (*F->work >= until) return 0;
-
-        int plen = n7_critical(fj_n7(F), F->cmax, X->path, &X->rng);
-        int n1 = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
-        int nt = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, X->runs);
-        int nr = osp_reinsert(O, X->path, plen, X->moves + nt, X->two, &X->rng);
-        if (nr < 0) return 0;
-        int nm = nt + nr;
-        if (nm == 0) return 1;   // no move: the path is one operation, or alternates with no block of two
-        const long now = *X->itg;
-        for (;;) {
-            int pick = -1, bestest = 0, ties = 0, admissible = 0;
-            for (int i = 0; i < nm; i++) {
-                FjMove *M = &X->moves[i];
-                if (M->est == 0x7fffffff) continue;
-                const int t = i < n1 ? 0 : i < nt ? 1 : 2;
-                *F->work += SHOP_C_ARCRD;
-                if (fj_tabu_get(X->tab, osp_tab(X, t & 1, M->x, fj_new_pred(t == 1 ? O->T : F, M), M->k)) > now && !(M->est < X->bestc)) continue;
-                admissible++;
-                if (pick < 0 || M->est < bestest) { pick = i; bestest = M->est; ties = 1; }
-                else if (M->est == bestest && rng_below(&X->rng, ++ties) == 0) pick = i;
-            }
-            if (!admissible || (X->since > 0 && X->since % SHOP_KICK == 0)) {
-                int live = 0;
-                for (int i = 0; i < nm; i++) if (X->moves[i].est != 0x7fffffff && rng_below(&X->rng, ++live) == 0) pick = i;
-                if (!live) return 1;
-            }
-            FjMove *M = &X->moves[pick];
-            const int t = pick < n1 ? 0 : pick < nt ? 1 : 2;
-            const FjMove *two = t == 2 ? X->two + (pick - nt) : NULL;
-            Fj *V = t == 1 ? O->T : F;
-            const int x = M->x, k0 = V->mach[x], a0 = V->mp[x], j0 = O->T->mach[x];
-            int u[2]; osp_do(O, M, two, t, u);
-            if (fj_eval(F)) {
-                long tenure = X->L + rng_below(&X->rng, X->L / 2 + 1);
-                fj_tabu_set(X->tab, osp_tab(X, t & 1, x, a0, k0), now + tenure, now);
-                break;
-            }
-            osp_undo(O, M, two, t, k0, j0, u); fj_eval(F);
-            M->est = 0x7fffffff;
-        }
-        (*X->itg)++;
-        if (F->cmax < X->bestc) { X->bestc = F->cmax; osp_store(O, X->best); X->since = 0; }
-        else X->since++;
-    }
-    return 1;
 }
 
 // The start times of a state (start, N), its makespan returned; -1 when an order is not a permutation of its machine's
