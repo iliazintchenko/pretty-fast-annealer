@@ -33,7 +33,7 @@ def _checked_lower(edges, off, adj, lower, walks, minor=None):
 
 
 @_clocked
-def treewidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Treewidth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
@@ -136,7 +136,7 @@ def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
 
 
 @_clocked
-def twinwidth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+def twinwidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Twin-width upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats
@@ -269,7 +269,7 @@ def _td_levels(par):
 
 
 @_clocked
-def treedepth(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Treedepth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
@@ -402,7 +402,7 @@ def _csr(n, u, v):
 
 
 @_clocked
-def dfvs(n: int, arcs, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def dfvs(n: int, arcs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
          books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Directed feedback vertex set: the fewest of the vertices 0 .. n - 1 whose removal leaves the directed graph of arcs
@@ -587,7 +587,7 @@ def _fas_reduce(n, out, inn, const, m, late):
 
 
 @_clocked
-def fas(n: int, arcs, weights=None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+def fas(n: int, arcs, weights=None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum (weighted) feedback arc set: the arcs of least total weight whose removal leaves the directed graph on
@@ -753,7 +753,7 @@ FVS_TB = 0.0            # the temperature of a decimating walk's cycle after its
 
 
 @_clocked
-def fvs(n: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def fvs(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Undirected feedback vertex set: the fewest of the vertices 0 .. n - 1 whose removal leaves the graph of edges

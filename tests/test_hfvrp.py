@@ -80,7 +80,7 @@ pts = np.array([[0, 0]] + [[10, 10]] * 3 + [[-5, -5]] * 3)
 dem = np.array([0, 5, 5, 1, 5, 5, 1])
 fleet = [(10, 0, 2, 1.0), (11, 0, 1, 1.5)]
 D = np.linalg.norm(pts[:, None] - pts[None, :], axis=2)
-routes = pfa.hfvrp(pts, dem, fleet)
+routes = pfa.hfvrp(pts, dem, fleet, num_steps=1000)
 assert abs(check(routes, D, dem, fleet) - optimum(D, dem, fleet)) < 1e-6
 
 FLEETS = [[(10, 20.0, 0), (20, 60.0, 0), (35, 140.0, 0)], [(12, 10.0, 2), (18, 50.0, 1), (40, 200.0, 1)],

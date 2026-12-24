@@ -72,12 +72,12 @@ def test_deterministic():
 
 
 def test_trivial():
-    assert pfa.dom(np.zeros((0, 2), dtype=np.int64), 0)[0] == 0
-    s, x = pfa.dom(np.zeros((0, 2), dtype=np.int64), 3)   # isolated vertices each dominate themselves
+    assert pfa.dom(np.zeros((0, 2), dtype=np.int64), 0, num_steps=10**14)[0] == 0
+    s, x = pfa.dom(np.zeros((0, 2), dtype=np.int64), 3, num_steps=10**14)   # isolated vertices each dominate themselves
     assert s == 3 and x.tolist() == [1, 1, 1]
-    s, x = pfa.dom(np.array([[0, 1], [0, 2], [0, 3], [1, 1]]), 4)   # a star with a loop
+    s, x = pfa.dom(np.array([[0, 1], [0, 2], [0, 3], [1, 1]]), 4, num_steps=10**14)   # a star with a loop
     assert s == 1 and x.tolist() == [1, 0, 0, 0]
-    for bad in (lambda: pfa.dom(np.array([[0, -1]]), 2), lambda: pfa.dom(np.array([[0, 5]]), 3),
+    for bad in (lambda: pfa.dom(np.array([[0, -1]]), 2, num_steps=10**14), lambda: pfa.dom(np.array([[0, 5]]), 3, num_steps=10**14),
                 lambda: pfa.dom(np.array([[0, 1]]), 2, num_steps=0)):
         try:
             bad()

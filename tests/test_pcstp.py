@@ -121,9 +121,9 @@ c3 = pfa.pcstp(n, E, W, P, num_steps=10_000_000_000, seed=4, target=a[0])[0]
 assert c3 <= a[0]
 print("large graph:", a[0], c2, "cpu_limit 0.5 s took", round(dt, 2))
 
-for bad in (lambda: pfa.pcstp(3, E[:1], W[:1], np.array([1, 2])),
-            lambda: pfa.pcstp(3, np.array([[0, 1]]), np.array([1]), np.array([1, -1, 0])),
-            lambda: pfa.pcstp(3, np.array([[0, 3]]), np.array([1]), np.array([1, 1, 0]))):
+for bad in (lambda: pfa.pcstp(3, E[:1], W[:1], np.array([1, 2]), num_steps=10000000000),
+            lambda: pfa.pcstp(3, np.array([[0, 1]]), np.array([1]), np.array([1, -1, 0]), num_steps=10000000000),
+            lambda: pfa.pcstp(3, np.array([[0, 3]]), np.array([1]), np.array([1, 1, 0]), num_steps=10000000000)):
     try:
         bad()
         raise AssertionError("no error")

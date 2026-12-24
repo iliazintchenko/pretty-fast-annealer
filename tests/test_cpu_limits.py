@@ -13,7 +13,7 @@ def child(num_steps=1, cpu_limit=0.):
 @_clocked
 def parent(num_steps=1, cpu_limit=0.):
     end = _entry_t0() + cpu_limit
-    return end, child(cpu_limit=1.), child(), child(cpu_limit=.02), _entry_t0() + cpu_limit
+    return end, child(cpu_limit=1.), child(num_steps=1), child(cpu_limit=.02), _entry_t0() + cpu_limit
 
 
 end, longer, inherited, shorter, restored = parent(cpu_limit=.2)

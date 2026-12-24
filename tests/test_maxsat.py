@@ -13,19 +13,19 @@ print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
 # Dropping an always true clause must still account for every literal, including its unread suffix.
 hard = [[1], [2, -2, 3]]
-cost, x = pfa.maxsat(hard, [])
+cost, x = pfa.maxsat(hard, [], num_steps=10000000000)
 assert cost == 0 and len(x) == 3 and x[0] == 1
 with np.testing.assert_raises_regex(ValueError, "variables"):
-    pfa.maxsat(hard, [], variables=1)
-assert len(pfa.maxsat([[1]], [iter([7, -7, 3])])[1]) == 7
+    pfa.maxsat(hard, [], variables=1, num_steps=10000000000)
+assert len(pfa.maxsat([[1]], [iter([7, -7, 3])], num_steps=10000000000)[1]) == 7
 with np.testing.assert_raises_regex(ValueError, "literal"):
-    pfa.maxsat([[1]], [[2, -2, 0]])
+    pfa.maxsat([[1]], [[2, -2, 0]], num_steps=10000000000)
 
 with np.testing.assert_raises_regex(ValueError, "num_steps"):
     pfa.maxsat([[1]], [], num_steps=0)
 
 books = {}
-assert pfa.maxsat([[1]], [[1, 2]], books=books)[0] == 0
+assert pfa.maxsat([[1]], [[1, 2]], books=books, num_steps=10000000000)[0] == 0
 record = books["record"]
 assert record["why"] == "target" and 0 < record["spent"] <= record["num_steps"], record
 print("MaxSAT rejects zero work and reports work to target")

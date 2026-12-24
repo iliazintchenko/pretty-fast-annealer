@@ -49,7 +49,7 @@ a = pfa.wtardiness(p, w, d, release=r, num_steps=500_000, seed=3)
 b = pfa.wtardiness(p, w, d, release=r, num_steps=500_000, seed=3)
 assert a[0] == b[0] and np.array_equal(a[1], b[1])
 bk = {}
-t = pfa.wtardiness(p, w, d, release=r, target=a[0] * 2, seed=3, books=bk)
+t = pfa.wtardiness(p, w, d, release=r, target=a[0] * 2, seed=3, books=bk, num_steps=10**12)
 assert t[0] <= a[0] * 2 and bk["spent"] < 10**9
 assert cost(p, w, d, r, None, t[1]) == t[0]
 

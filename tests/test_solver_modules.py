@@ -31,12 +31,12 @@ def outer(num_steps=1, cpu_limit=0):
     move = A._Move(lambda e, x, rng: (e, x, 1), own=lambda: 0)
     with patch.object(A, "LOOP_TABLE", 0):
         with np.testing.assert_raises(ArithmeticError):
-            inner(books={})
+            inner(num_steps=1, books={})
         A._drive((0, 0, 0), [move], 1, None, lanes=lambda k: [])
 
 
 books = {}
-outer(books=books)
+outer(num_steps=1, books=books)
 assert books["record"]["spent"] == 1
 
 core = import_module("pfa._anneal.core")

@@ -44,7 +44,7 @@ assert bins == 1 and not pl[:, 3].any()
 w, h = [6, 5, 5, 5, 5, 3, 7, 1], [51, 52, 52, 52, 52, 52, 49, 10]
 for args in ((w, h, 10, 100), (h, w, 100, 10)):
     books = {}
-    bins, pl = pfa.binpack2d(*args, seed=1, books=books)
+    bins, pl = pfa.binpack2d(*args, num_steps=10**10, seed=1, books=books)
     assert bins == 3 and not pl[:, 3].any() and books["record"]["why"] == "target"
 # A proof on the first packing can end the CPU budget test immediately.
 w = np.random.default_rng(45).integers(1, 21, 25)

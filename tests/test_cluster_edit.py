@@ -15,7 +15,7 @@ with patch.object(anneal, "_run_labels", side_effect=AssertionError("unnecessary
     for edges, n, expected in (([(0, 1)], 2, [0, 0]), ([], 3, [0, 1, 2]),
                                ([(0, 2), (2, 0), (1, 4)], 5, [0, 1, 0, 2, 1])):
         books = {}
-        edits, labels = pfa.cluster_edit(edges, n, books=books)
+        edits, labels = pfa.cluster_edit(edges, n, books=books, num_steps=10**12)
         assert edits == 0 and labels.tolist() == expected
         assert books["record"]["spent"] == 0 and not anneal.LABEL_LOG
 
@@ -114,7 +114,7 @@ for trial in range(60):
     beyond += trial % 2 and e1 < e0
 assert swapped > 0 and beyond > 0, (swapped, beyond)
 
-for bad in (lambda: pfa.cluster_edit([(0, 0)], 2), lambda: pfa.cluster_edit([(0, 2)], 2), lambda: pfa.cluster_edit([(0, 1)], 0)):
+for bad in (lambda: pfa.cluster_edit([(0, 0)], 2, num_steps=10**12), lambda: pfa.cluster_edit([(0, 2)], 2, num_steps=10**12), lambda: pfa.cluster_edit([(0, 1)], 0, num_steps=10**12)):
     try:
         bad()
     except ValueError:

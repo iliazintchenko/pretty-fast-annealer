@@ -111,10 +111,10 @@ a = pfa.mmproject(*inst, num_steps=2000, seed=3)
 b = pfa.mmproject(*inst, num_steps=2000, seed=3)
 assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all()
 
-for bad in (lambda: pfa.mmproject([np.array([1])], [np.array([[9]])], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]]),
+for bad in (lambda: pfa.mmproject([np.array([1])], [np.array([[9]])], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12),
             lambda: pfa.mmproject([np.array([1]), np.array([1])], [np.zeros((1, 1), int)] * 2, [np.array([[3]])] * 2,
-                                  np.array([5]), np.array([5]), [[1], []]),
-            lambda: pfa.mmproject([np.array([1.5])], [np.zeros((1, 1), int)], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]])):
+                                  np.array([5]), np.array([5]), [[1], []], num_steps=10**12),
+            lambda: pfa.mmproject([np.array([1.5])], [np.zeros((1, 1), int)], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12)):
     try:
         bad()
         raise AssertionError("no error raised")

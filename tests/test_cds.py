@@ -70,11 +70,11 @@ a, b = pfa.cds(e, vertices=300, num_steps=5_000_000, seed=4), pfa.cds(e, vertice
 assert a[0] == b[0] and (a[1] == b[1]).all()
 print("the same seed, the same set")
 
-for bad in (lambda: pfa.cds(np.array([(0, 1), (2, 3)])),                    # disconnected
-            lambda: pfa.cds(path, np.ones(29)),                              # weights' length
-            lambda: pfa.cds(path, np.r_[np.ones(29), 0.0]),                  # a zero weight
-            lambda: pfa.cds(path, vertices=10),                              # an index past vertices
-            lambda: pfa.cds(np.array([(0.5, 1.0)]))):                        # non-integer edges
+for bad in (lambda: pfa.cds(np.array([(0, 1), (2, 3)]), num_steps=10**14),                    # disconnected
+            lambda: pfa.cds(path, np.ones(29), num_steps=10**14),                              # weights' length
+            lambda: pfa.cds(path, np.r_[np.ones(29), 0.0], num_steps=10**14),                  # a zero weight
+            lambda: pfa.cds(path, vertices=10, num_steps=10**14),                              # an index past vertices
+            lambda: pfa.cds(np.array([(0.5, 1.0)]), num_steps=10**14)):                        # non-integer edges
     try:
         bad()
     except ValueError:

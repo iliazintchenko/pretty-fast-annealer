@@ -89,7 +89,7 @@ check(jobs, *a)
 
 for bad in ([], [[]], [[[]]], [[[(0, 0)]]], [[[(0, 2), (0, 3)]]], [[[(-1, 2)]]]):
     try:
-        pfa.fjsp(bad)
+        pfa.fjsp(bad, num_steps=100)
     except ValueError:
         continue
     raise AssertionError(f"accepted {bad}")

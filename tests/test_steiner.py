@@ -106,7 +106,7 @@ def test_budgets():
     assert time.process_time() - t0 < 3.0
     checked(E, W, T, c, x)
     assert books["spent"] > 0 and books["walks"]
-    c2, _ = pfa.steiner(n, E, W, T, target=c + 10**9, seed=5)
+    c2, _ = pfa.steiner(n, E, W, T, target=c + 10**9, seed=5, num_steps=10000000000)
     assert c2 <= c + 10**9
 
 
@@ -128,9 +128,9 @@ def test_small():
     W = np.array([5, 1, 3, 2])
     c, x = pfa.steiner(3, E, W, [0, 2], num_steps=1000)
     assert c == 5 and list(x) == [2, 3]
-    assert pfa.steiner(3, E, W, [1])[0] == 0
-    for bad in (lambda: pfa.steiner(3, E, -W, [0, 2]), lambda: pfa.steiner(3, E, W, [0, 3]),
-                lambda: pfa.steiner(4, E, W, [0, 3]), lambda: pfa.steiner(3, E[:, :1], W, [0, 2])):
+    assert pfa.steiner(3, E, W, [1], num_steps=10000000000)[0] == 0
+    for bad in (lambda: pfa.steiner(3, E, -W, [0, 2], num_steps=10000000000), lambda: pfa.steiner(3, E, W, [0, 3], num_steps=10000000000),
+                lambda: pfa.steiner(4, E, W, [0, 3], num_steps=10000000000), lambda: pfa.steiner(3, E[:, :1], W, [0, 2], num_steps=10000000000)):
         try:
             bad()
         except ValueError:

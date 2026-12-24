@@ -90,10 +90,10 @@ mk, st = pfa.lagproject(dur, req, cap, lags, seed=1, cpu_limit=1.0)
 assert time.process_time() - t0 <= 1.1, time.process_time() - t0
 check((dur, req, cap, lags), mk, st)
 
-mk, st = pfa.lagproject([2, 3], [[1], [1]], [2], [(0, 1, 1), (1, 0, -1)])   # no resource conflict: the bound returns
+mk, st = pfa.lagproject([2, 3], [[1], [1]], [2], [(0, 1, 1), (1, 0, -1)], num_steps=10**12)   # no resource conflict: the bound returns
 assert mk == 4 and list(st) == [0, 1], (mk, st)
 try:
-    pfa.lagproject([1, 1], [[0], [0]], [1], [(0, 1, 2), (1, 0, -1)])
+    pfa.lagproject([1, 1], [[0], [0]], [1], [(0, 1, 2), (1, 0, -1)], num_steps=10**12)
     raise AssertionError("a positive cycle accepted")
 except ValueError:
     pass

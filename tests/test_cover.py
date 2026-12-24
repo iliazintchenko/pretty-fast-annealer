@@ -326,7 +326,7 @@ print(f"3. 600 small graphs, searched whole and by cover(): every cover valid, a
 for label, args, kw in (("edges 1-D", (np.array([0, 1]),), {}), ("a negative index", (np.array([[0, -1]]),), {}),
                         ("vertices too few", (np.array([[0, 3]]),), dict(vertices=3))):
     try:
-        pfa.cover(*args, **kw)
+        pfa.cover(*args, num_steps=1000, **kw)
     except ValueError:
         pass
     else:

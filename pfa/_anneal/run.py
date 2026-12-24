@@ -19,7 +19,7 @@ def run(
     sizes: np.ndarray | None = None,
     counts: np.ndarray | None = None,
     table: np.ndarray | None = None,
-    num_steps: int = 1000,
+    num_steps: int | None = None,
     seed: int = 42,
     tabu_lambda: float = 3.0,
     tabu_tenure: float = 0.25,
@@ -150,7 +150,7 @@ def run(
         counts (np.ndarray, optional): For variables that exchange values, the number of variables at each value.
         table (np.ndarray, optional): With counts, the q x q symmetric table between the values.
         num_steps (int): The budget: steps in all, each flipping a spin or changing one variable's value, at least
-            K * W per variable (one doubling of the scan). Defaults to 1000.
+            K * W per variable (one doubling of the scan). Supply num_steps, a positive cpu_limit, or both.
         seed (int): Seed for the random number generator.
         tabu_lambda (float): Tabu penalty on a just-flipped spin, in temperatures. Defaults to 3.0.
         tabu_tenure (float): How long a spin stays tabu, as a fraction of n flips; 0 turns the tabu off.

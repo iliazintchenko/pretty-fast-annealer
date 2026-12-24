@@ -12,7 +12,7 @@ for n in (3, 256):
         side = -1 if h > 0 else 1
         fields = [-side*a - 1, -side*b - 1, h] + [0]*(n - 3)
         if n == 3:
-            s = pfa.run(J, fields=fields)
+            s = pfa.run(J, fields=fields, num_steps=1000)
         else:
             # A disjoint core needs search even when this component is solved entirely.
             graph = np.pad(J, (0, n - 3))

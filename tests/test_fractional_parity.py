@@ -5,7 +5,7 @@ import pfa
 def solve(c, coeff, rhs):
     books = {}
     cost, x, _ = pfa.binary_program(c, [([0, 1, 2], coeff, "=", rhs)],
-                                    bounds=([0]*4, [1, 1, 2, 1]), books=books)
+                                    bounds=([0]*4, [1, 1, 2, 1]), books=books, num_steps=10000000000)
     assert books["path"] == "parity" and list(x) == [1, 1, 1, 1], (cost, x)
     print("parity", cost, x.tolist())
     return cost

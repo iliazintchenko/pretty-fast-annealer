@@ -16,7 +16,7 @@ from .sat import _setcover_presolve, _setcover_unfold
 
 
 @_clocked
-def colour(edges: np.ndarray, k: int, num_steps: int = 10_000_000, seed: int = 42,
+def colour(edges: np.ndarray, k: int, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Minimise conflicts on a nonempty E x 2 list of zero-based edges. Pass vertices=n by keyword to
@@ -160,7 +160,7 @@ def _cover_weight(w):
 
 
 @_clocked
-def cover(edges: np.ndarray, num_steps: int = 10_000_000, seed: int = 42, vertices: int | None = None,
+def cover(edges: np.ndarray, num_steps: int | None = None, seed: int = 42, vertices: int | None = None,
           target: int = 0, books: dict | None = None, weights: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -263,7 +263,7 @@ CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: SCCWalk's dense 
 
 
 @_clocked
-def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int = 10_000_000, seed: int = 42,
+def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Maximum (weight) clique: edges is E x 2 (0-based; vertices defaults to one more than the largest index); weights,
@@ -345,7 +345,7 @@ KPLEX_UNIT = 1.2e9    # counted work (adjacency entries and members read) in the
 
 
 @_clocked
-def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42,
           cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Maximum k-plex: the largest vertex set in which every member is adjacent to all but at most k - 1 other members
@@ -399,7 +399,7 @@ KDC_UNIT = 1.2e9      # counted work (adjacency entries and members read) in the
 
 
 @_clocked
-def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Maximum k-defective clique: the largest vertex set missing at most k of the edges among its members (k = 0: a
@@ -417,7 +417,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
 
 
 @_clocked
-def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int = 10**14, seed: int = 42,
+def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42,
             cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Maximum gamma-quasi-clique: the largest vertex set with at least gamma s (s - 1) / 2 edges among its s members
@@ -525,7 +525,7 @@ CDS_UNIT = 2e8   # counted work (adjacency entries read) in the loop's nominal s
 
 
 @_clocked
-def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int | None = None, num_steps: int = 10**14,
+def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int | None = None, num_steps: int | None = None,
         seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
     """
     Minimum (weighted) connected dominating set: the lightest vertex set D with every vertex in D or next to a member
@@ -1113,7 +1113,7 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None, r
 
 
 @_clocked
-def dom(edges, vertices: int | None = None, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0,
+def dom(edges, vertices: int | None = None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum dominating set: edges an (m, 2) integer array of undirected edges over vertices 0 .. vertices - 1 (default
@@ -1208,7 +1208,7 @@ STEINER_REC_SHARE = 1 / 16     # with cpu_limit, the loop ends early by this sha
 
 
 @_clocked
-def steiner(n, edges, weights, terminals, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+def steiner(n, edges, weights, terminals, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The Steiner tree problem in graphs: n vertices; edges an m x 2 array of vertex pairs, weights m non-negative
@@ -1561,7 +1561,7 @@ def _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, target)
 
 
 @_clocked
-def pcstp(n, edges, weights, prizes, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
           target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     The prize-collecting Steiner tree problem (unrooted, as DIMACS 11's PCSPG): n vertices; edges an m x 2 array of
@@ -1871,7 +1871,7 @@ def _mcs_induced(E, keep):
 
 
 @_clocked
-def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int = 10**14, seed: int = 42,
+def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int | None = None, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Maximum common induced subgraph of two undirected graphs, G on vertices 0 .. n1 - 1 and H on 0 .. n2 - 1 (edges1,

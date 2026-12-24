@@ -97,9 +97,9 @@ P2 = np.stack([np.arange(n2 - 1), np.arange(1, n2)], axis=1)
 s, f = pfa.mcs(3, [[0, 1]], n2, P2, num_steps=10**9, seed=1)
 assert s == 3 and abs(f[0] - f[1]) == 1 and min(abs(f[2] - f[0]), abs(f[2] - f[1])) > 1, (s, f)
 
-for bad in (lambda: pfa.mcs(0, [], 3, []), lambda: pfa.mcs(3, [[0, 0]], 3, []), lambda: pfa.mcs(3, [[0, 3]], 3, []),
-            lambda: pfa.mcs(3, [], 3, [], labels1=[0, 1, 2]),
-            lambda: pfa.mcs(3, [], 3, [], labels1=[0], labels2=[0])):
+for bad in (lambda: pfa.mcs(0, [], 3, [], num_steps=10**14), lambda: pfa.mcs(3, [[0, 0]], 3, [], num_steps=10**14), lambda: pfa.mcs(3, [[0, 3]], 3, [], num_steps=10**14),
+            lambda: pfa.mcs(3, [], 3, [], labels1=[0, 1, 2], num_steps=10**14),
+            lambda: pfa.mcs(3, [], 3, [], labels1=[0], labels2=[0], num_steps=10**14)):
     try:
         bad()
     except ValueError:

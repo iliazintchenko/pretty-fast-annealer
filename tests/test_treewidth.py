@@ -101,7 +101,7 @@ def main():
     a = pfa.treewidth(36, e, num_steps=300_000, seed=3)
     b = pfa.treewidth(36, e, num_steps=300_000, seed=3)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), "not deterministic for a seed and a budget"
-    for bad in (lambda: pfa.treewidth(0, []), lambda: pfa.treewidth(3, [(0, 3)]), lambda: pfa.treewidth(3, [(0, 1)], num_steps=0)):
+    for bad in (lambda: pfa.treewidth(0, [], num_steps=10**12), lambda: pfa.treewidth(3, [(0, 3)], num_steps=10**12), lambda: pfa.treewidth(3, [(0, 1)], num_steps=0)):
         try:
             bad()
         except ValueError:

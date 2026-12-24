@@ -8,7 +8,7 @@ C = np.array([[0, 0, 0], [0, 0, 0], [0, 4, 0]])
 for A in (C, C.T):
     J, h, sizes, off = pfa.from_one_hot(A, [0, -1, 0], [0, 0, 1])
     assert h.tolist() == [1] and off == 0, (h, off)
-    assert pfa.run(J, h, sizes=sizes).tolist() == [0, 0]
+    assert pfa.run(J, h, sizes=sizes, num_steps=1000).tolist() == [0, 0]
 
 # Averaging the two entries first would round M + 1 to M.
 M = 2**54

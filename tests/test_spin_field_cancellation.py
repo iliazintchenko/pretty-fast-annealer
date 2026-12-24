@@ -24,9 +24,9 @@ J = np.ones((4, 4), dtype=np.int64) - np.eye(4, dtype=np.int64)
 J[0, 1] = J[1, 0] = L
 h = np.array([L, L, L, 2])
 start = [-1, 1, -1, -1]
-s = pfa.run(J, h, start=start)
+s = pfa.run(J, h, start=start, num_steps=1000)
 assert s @ J @ s // 2 + s @ h <= -2*L - 1, s
 
 # Only the sign of the change matters when its magnitude overflows.
-s = pfa.run(np.zeros((3, 3)), fields=[1e308]*3, start=[1]*3)
+s = pfa.run(np.zeros((3, 3)), fields=[1e308]*3, start=[1]*3, num_steps=1000)
 assert np.all(s == -1), s

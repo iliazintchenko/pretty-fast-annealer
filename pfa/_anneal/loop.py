@@ -153,6 +153,48 @@ _FEASIBLE = dict(maxsat=lambda r, b, a: r[0] >= 0, setpartition=lambda r, b, a: 
                  tsptw=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
 
 
+def _unit(name, a):
+    if name == "run":
+        if any(a.get(f) is not None for f in ("order", "subset", "assign")):
+            return "work"
+        if a.get("routes") is not None:
+            return "restarts"
+    return _UNITS.get(name, "work")
+
+
+def _missing_budget(name, a):
+    unit = _unit(name, a)
+    meaning = {
+        "steps": "a spin flip, value change or exchange", "iterations": "one recolouring iteration",
+        "chains": "one chain of exchanges", "pulls": "one search pull (kicks or a restart)",
+        "slices": "one slice of GTSP_ILS iterations", "exchange steps": "one exchange step at the greedy cover",
+        "work": "one count of kernel work based on memory traffic (1/16 of a cache line)",
+    }.get(unit, "one " + unit.removesuffix("s"))
+    meaning = {
+        "cluster_edit": "one label step", "sdvrp": "one step of SDVRP_ITERS iterations",
+        "clique": "one clique search step", "binary_program": "kernel work on a row, column term or knapsack cell",
+        "binpack": "one move evaluation", "hfs": "one decoded job stage", "lop": "one weight entry read",
+        "pmedian": "kernel work evaluating a facility or visiting a city",
+        "locate": "kernel work on a facility, city or sorted list entry",
+        "cflp": "kernel work on a facility or customer", "cutstock": "one move evaluation or scaled LP work",
+        "binpack2d": "one free rectangle read or item decoded", "setpartition": "one row or column entry read",
+        "dfvs": "one arc read", "fas": "one arc read", "fvs": "one edge read or parent visited",
+        "mcs": "one conflict table cell read or changed", "ocm": "one neighbour list entry read",
+        "twinwidth": "one list entry read", "wtardiness": "one job timed", "ttp": "one row entry priced",
+        "timetable": "one move or count update", "roster": "kernel work on a day or scaled pricing work",
+        "exams": "kernel work scanning clashes or rooms", "courses": "kernel work on moves or clashes",
+        **dict.fromkeys(("steiner", "pcstp"), "one heap operation or edge scanned"),
+        **dict.fromkeys(("flowshop", "bfsp", "flowtime"), "one scheduling table cell"),
+        **dict.fromkeys(("pmsetup", "rcmax"), "one position or pair priced"),
+        **dict.fromkeys(("kplex", "kdc", "qclique"), "one adjacency entry or set member read"),
+        **dict.fromkeys(("bandwidth", "cds", "treewidth", "treedepth"), "one adjacency entry read"),
+    }.get(name, meaning)
+    if name == "run" and unit == "work":
+        meaning = "one cost entry read or a unit of work counted by the supplied pricer"
+    return ValueError(f"{name} needs num_steps (one unit is {meaning}) or cpu_limit (CPU seconds), "
+                      "or both. Try cpu_limit=1 for a first look.")
+
+
 def _exact_time(t):
     if isinstance(t, np.bool_):
         return int(t)
@@ -250,12 +292,7 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
         else:
             why = "num_steps" if spent is not None and spent >= num_steps else "done"
     test = _FEASIBLE.get(name)
-    unit = _UNITS.get(name, "work")
-    if name == "run" and any(a.get(f) is not None for f in ("order", "subset", "assign")):
-        unit = "work"
-    elif name == "run" and a.get("routes") is not None:
-        unit = "restarts"
-    return dict(unit=unit, num_steps=int(num_steps), spent=None if spent is None else int(spent),
+    return dict(unit=_unit(name, a), num_steps=int(num_steps), spent=None if spent is None else int(spent),
                 why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=bool(test(out, books, a)) if test else True)
 
 
@@ -294,9 +331,13 @@ def _clocked(f):
         stop = kwargs.pop("stop", None) if routing else None
         bound = sig.bind(*args, **kwargs)
         a = bound.arguments
-        if "num_steps" not in a and a.get("cpu_limit", 0) > 0:
-            a["num_steps"] = UNBOUNDED
-        num_steps = a.get("num_steps", sig.parameters["num_steps"].default)
+        num_steps = a.get("num_steps")
+        if num_steps is None:
+            limit = a.get("cpu_limit", 0.0)
+            if not limit:
+                raise _missing_budget(f.__name__, a)
+            _check_cpu(limit)
+            num_steps = a["num_steps"] = UNBOUNDED
         if not num_steps >= 1:
             raise ValueError("num_steps must be at least 1")
         outer = _CALL.current

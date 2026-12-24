@@ -196,7 +196,7 @@ bad = (("one facility", (np.ones((1, 4), dtype=int), 1), {}),
        ("cpu_limit -1", (ok, 1), dict(cpu_limit=-1)))
 for label, args, kw in bad:
     try:
-        pfa.pmedian(*args, **kw)
+        pfa.pmedian(*args, **{"num_steps": 1000, **kw})
     except ValueError as e:
         print(f"ValueError on {label}: {e}")
     else:

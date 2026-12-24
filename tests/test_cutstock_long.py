@@ -5,7 +5,7 @@ import pfa
 
 h = 2**54
 books = {}
-k, pats, cnt = pfa.cutstock([h, h + 1], [2, 1], 2 * h, books=books)
+k, pats, cnt = pfa.cutstock([h, h + 1], [2, 1], 2 * h, books=books, num_steps=10**13)
 assert k == books["bound"] == 2, (k, books)
 assert (pats @ [h, h + 1] <= 2 * h).all() and (cnt @ pats == [2, 1]).all()
 

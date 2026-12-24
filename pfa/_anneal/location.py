@@ -38,7 +38,7 @@ def _rank_rows(costs, k=None, demand=None):
 
 
 @_clocked
-def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Uncapacitated facility location: n facilities, open_costs[i] >= 0 the cost of opening facility i; m cities; costs
@@ -95,7 +95,7 @@ def locate(open_costs, costs, *, num_steps: int = 10_000_000_000, seed: int = 42
 
 
 @_clocked
-def pmedian(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+def pmedian(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The p-median: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the cost of serving user j from facility
@@ -458,7 +458,7 @@ def _distance_ranks(original, a, target, side):
 
 
 @_clocked
-def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_limit: float = 0.0,
+def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: float | None = None, books: dict | None = None):
     """
     The p-center: n facilities, m users; costs an n x m array, costs[i, j] >= 0 the distance from facility i to user j (any
@@ -543,7 +543,7 @@ def pcenter(costs, p, *, num_steps: int = 10_000_000_000, seed: int = 42, cpu_li
 
 
 @_clocked
-def maxmin(dist, m, *, num_steps: int = 10**14, seed: int = 42, cpu_limit: float = 0.0, target: float | None = None,
+def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: float | None = None,
            books: dict | None = None):
     """
     Max-min diversity: dist an n x n symmetric array (the diagonal not read); exactly m of the n items are chosen
@@ -1061,7 +1061,7 @@ class _NoAssignment(RuntimeError):
 
 
 @_clocked
-def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int = 10_000_000_000, seed: int = 42,
+def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int | None = None, seed: int = 42,
          cpu_limit: float = 0.0, target: float | None = None, books: dict | None = None):
     """
     Capacitated facility location: n facilities, open_costs[i] the cost of opening facility i and capacities[i] its

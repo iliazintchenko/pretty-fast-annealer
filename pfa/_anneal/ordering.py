@@ -22,7 +22,7 @@ LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the 
 
 
 @_clocked
-def lop(a, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def lop(a, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The linear ordering problem: a an n x n integer array; an order of the n items scores the sum of a[i, j] over every
@@ -123,7 +123,7 @@ OCM_UNIT = 3e7          # counted work (neighbour-list entries read) in the loop
 
 
 @_clocked
-def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     One-sided crossing minimisation (PACE 2024): a bipartite graph between n_fixed vertices in a fixed order (their
@@ -256,7 +256,7 @@ def _cuthill_mckee(st, adj, deg, root, n):
 
 
 @_clocked
-def bandwidth(edges, n: int | None = None, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0,
+def bandwidth(edges, n: int | None = None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Graph bandwidth: edges an (m, 2) integer array of vertex pairs (self-loops and repeats dropped), n vertices (default:

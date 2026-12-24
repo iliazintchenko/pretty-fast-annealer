@@ -51,11 +51,10 @@ budgets and check the returned plans. Run them like `python3 -m examples.bakery`
 - Minimise cost under linear constraints: [`binary_program`](#satisfiability-set-systems-and-programs),
   [staffing](examples/staffing.py). Check for a point, then compare cost and lower bound if available.
 
-Use keywords for optional arguments. Many defaults allow billions of work units. For a first look,
-try `cpu_limit=0.1` for roughly a tenth of a second of process CPU. For repeatable comparisons on the
-same build, choose a fixed `num_steps` and `seed` without a time limit. Pass a dictionary as
-`books` to inspect the [termination record](#budgets-and-results). A good feasible plan may still
-have room for improvement.
+Every search needs an explicit budget. For a first look, try `cpu_limit=1` for roughly one second of
+process CPU. For repeatable comparisons on the same build, choose a fixed `num_steps` and `seed` without
+a time limit. Pass a dictionary as `books` to inspect the [termination record](#budgets-and-results).
+A good feasible plan may still have room for improvement.
 
 ### Pairwise costs
 
@@ -421,10 +420,15 @@ CPU budget, restoring the original thread counts when the last call finishes.
 
 ### Budgets and results
 
-Every solver accepts `num_steps`, `seed=42`, `cpu_limit=0` and `books=None`. Use a fixed seed and step budget for
-reproducibility on the same build. `num_steps` must be at least 1. A positive `cpu_limit` budgets process CPU
-seconds including setup. Given alone it sets `num_steps` to `pfa.anneal.UNBOUNDED` (10¹⁵). Timed runs depend on
-the machine and count other threads' CPU too. Checks are periodic, so a call can overrun the limit.
+All 73 solvers require `num_steps` (at least 1), a positive `cpu_limit` in seconds, or both.
+Omitting both raises `ValueError`, even on instances that presolve can solve exactly. No solver is exempt.
+The helpers `energy`, `from_binary`, `from_one_hot`, `to_one_hot`, `twinwidth_of` and `simd_path` do no search
+and need no budget.
+
+`cpu_limit=0` disables the clock. A positive limit given alone sets the internal step cap to
+`pfa.anneal.UNBOUNDED` (10¹⁵). Timed runs count process CPU including setup and other threads.
+Checks are periodic, so a call can overrun the limit. For reproducibility on the same build use
+a fixed step budget and seed (default 42) without a time limit.
 
 Pass a dict as `books` to get `books["record"]` after a normal return. Each call clears the dict
 on entry. If it raises, the dict may contain work from that call but has no result record.
@@ -444,7 +448,8 @@ Likewise, `why` describes termination. A user-supplied target may just be a sati
 For minimisation, a feasible cost U and a valid lower bound L leave at most U − L to gain.
 Failing to find a feasible point within budget generally leaves feasibility undecided.
 
-Work units differ across solvers. A search can stop short when the next operation would exceed the
+Work units differ across solvers. Where the unit is `work`, the kernels count operations based on the
+memory they touch. A search can stop short when the next operation would exceed the
 budget. For example, `colour` can report `why="num_steps"` and `spent=0` if no generation fits.
 Some searches finish a phase past `num_steps`. The record includes the full cost of that phase.
 
@@ -457,8 +462,10 @@ Some searches finish a phase past `num_steps`. The record includes the full cost
 
 ### General solver
 
-```python
-pfa.run(couplings=None, fields=None, sizes=None, counts=None, table=None, num_steps=1000, seed=42,
+The signature shows both budget options. Supply at least one.
+
+```text
+pfa.run(couplings=None, fields=None, sizes=None, counts=None, table=None, num_steps=None, seed=42,
         tabu_lambda=3.0, tabu_tenure=0.25, start=None, labels=None, factors=None, cpu_limit=0,
         order=None, routes=None, subset=None, assign=None, cycle=False, plan=None, cost=None, target=None, books=None)
 ```
@@ -480,8 +487,8 @@ the same result at fixed work. Fields default to zero. The result is the lowest-
   energy ends the run. `pfa.anneal.LABEL_LOG` lists (elapsed process CPU, energy) for each cycle of
   the latest completed label solve on the calling thread.
 
-Budget at least `K * W` steps per variable (16 by default), or one for labels. At these settings the
-default 1,000 steps cover at most 62 spin, categorical or fixed-count variables. With `sizes`, count
+Budget at least `K * W` steps per variable (16 by default), or one for labels. For example, 64 spins
+need at least `num_steps=1024` at the standard settings. With `sizes`, count
 `len(sizes)` variables, even when the coupling matrix has more rows. For spins and fixed counts,
 `start` accepts a valid state in output form and the result is no worse in energy. Setting `tabu_lambda` or
 `tabu_tenure` to zero disables the [annealing penalty](#annealing-and-restarts). Cold moves use their own rules.
@@ -492,9 +499,9 @@ search a short limit can shrink the exchange scan budget to the estimated steps 
 Multilevel exchanges start another cycle only if half the mean cycle time fits their remaining share.
 Coarsening, refinement and regional searches also check the deadline.
 
-`run(order=n, cost=C)` returns a permutation of n ≥ 2 items, charging integer `C[i, j]` when i precedes j
-(the search of `lop(C.T)`). Options include a starting sequence (`start`) and stopping cost (`target`).
-The budget counts work.
+`run(order=n, cost=C, cpu_limit=1)` returns a permutation of n ≥ 2 items, charging integer `C[i, j]` when i
+precedes j (the search of `lop(C.T, cpu_limit=1)`). Options include a starting sequence (`start`) and
+stopping cost (`target`). The step budget counts work.
 `books` also gets `spent`, the improvement `log` of (work, cost), `lanes` and `walks`.
 
 Class wrappers also call `run` with a size and a class-specific `cost` object, omitting couplings.
@@ -519,15 +526,14 @@ Class wrappers also call `run` with a size and a class-specific `cost` object, o
 
 ## Class solvers
 
-The calls below abbreviate signatures by leaving out some parameters **even in the middle**.
-Pass optional arguments by keyword, including `vertices=`, `rounding=`, `target=`, budgets and `books=`.
-For example, the third argument in `colour(edges, k, n)` sets `num_steps`. To include n vertices use
-`colour(edges, k, vertices=n)`. See `help(pfa.colour)` or `inspect.signature(pfa.colour)` for the
-calling convention, and likewise for the other solvers.
+The abbreviated signatures below omit common parameters. **Add `num_steps=` or `cpu_limit=` to every
+solver call.** Pass options by keyword. For example, the third positional argument to `colour` sets
+`num_steps`. To include n vertices use `pfa.colour(edges, k, vertices=n, cpu_limit=1)`.
+Use `help(pfa.colour)` or `inspect.signature(pfa.colour)` to see its full signature.
 
 ### Timetabling and rostering
 
-These solvers default to 10¹³ units of work and raise `RuntimeError` if no feasible schedule is found.
+These solvers count work and raise `RuntimeError` if no feasible schedule is found.
 
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula,
   unavailable=None, *, target=None)` returns the ITC2007 curriculum penalty, period and room per lecture.
@@ -551,29 +557,29 @@ These solvers default to 10¹³ units of work and raise `RuntimeError` if no fea
 Tours return city indices in visit order (`int64`). Coordinates are n × 2. Where accepted, `rounding=None`
 uses Euclidean distances, `"nint"` rounds to nearest (EUC_2D) and `"ceil"` rounds up (CEIL_2D).
 
-- `pfa.tour(points, rounding=None)` visits all n ≥ 8 cities. The budget defaults to 1000 chains.
-- `pfa.atsp(matrix)` takes an n × n distance matrix (n ≥ 4), possibly asymmetric. It defaults to 1000 chains
-  with eight candidates per city through 400 cities and five above. Timed runs may split the budget or
+- `pfa.tour(points, rounding=None)` visits all n ≥ 8 cities. Both `tour` and `atsp` count chains.
+- `pfa.atsp(matrix)` takes an n × n distance matrix (n ≥ 4), possibly asymmetric. It uses eight candidates
+  per city through 400 cities and five above. Timed runs may split the budget or
   restart after a stall of twice the time to the last improvement and at least 10% of the limit. Above
   400 cities, unless the budget is split, a restart pull makes three restarts and a fourth move kicks
   the best tour (iterated LK).
 - `pfa.gtsp(points, clusters, rounding=None)` visits one city from each cluster. Supply n cluster labels
-  covering 0 through m − 1 for m ≥ 3. The default budget is 10⁹ slices.
-- `pfa.sop(matrix)` returns a path from 0 to n − 1. A −1 at (i, j) requires j before i. It defaults to
-  10⁹ pulls, counted as chains if reduced to `atsp`.
+  covering 0 through m − 1 for m ≥ 3. The budget counts slices.
+- `pfa.sop(matrix)` returns a path from 0 to n − 1. A −1 at (i, j) requires j before i. The budget
+  counts pulls, or chains if reduced to `atsp`.
 - `pfa.tsptw(matrix, windows)` starts and ends at 0. Nonnegative arc times include service at the origin.
-  The n × 2 windows allow waiting and bound the return too. The default is 10⁹ pulls. Check
+  The n × 2 windows allow waiting and bound the return too. The budget counts pulls. Check
   `books["record"]["feasible"]` because the search may return a tour that misses a window.
 - `pfa.ttp(dist)` minimises travel for an even number of teams (at least four) playing a double round robin.
   It returns travel and a team × round schedule, +(j + 1) at home against j or −(j + 1) away. No repeat
   opponents in successive rounds and at most three straight home or away games. `books["violations"]` counts
-  breaches if the search found no schedule meeting both rules. The budget defaults to 10¹³ work units.
+  breaches if the search found no schedule meeting both rules. The budget counts work.
 
 ### Vehicle routing
 
 Routing calls take `stop=None`. A callable returning true requests termination at a Python polling point.
 `sdvrp` polls it only in the initial tour. Its native walk checks time alone. `hfvrp` and `vrpb` also accept
-`end` callbacks. `top` uses `end` for the destination. Budgets default to 1000 restarts except where noted.
+`end` callbacks. `top` uses `end` for the destination. Budgets count restarts except where noted.
 
 Use n × 2 `points` with the depot first and one demand per point, zero at depots. Unless specified, these
 solvers minimise total travel, respect vehicle capacity and return lists of customer indices omitting depots.
@@ -587,7 +593,7 @@ Rounding follows `tour` where available. `route`, `sdvrp` and `vrpb` also take `
   customer's due time, and the vehicle must return by the depot's due time. For each returned route r,
   sum travel on `[0] + r + [0]`, rounding each leg separately. Failure to find routes raises `RuntimeError`.
 - `pfa.sdvrp(points, demands, capacity, rounding=None)` permits split deliveries and demands above capacity.
-  Routes list (customer, amount) pairs. The default is 1000 steps of 20 iterations. A positive CPU limit
+  Routes list (customer, amount) pairs. Each step covers 20 iterations. A positive CPU limit
   replaces the step budget for the walk.
 - `pfa.mtvrp(points, demands, capacity, vehicles, duration, service=None)` returns trips grouped by vehicle.
   Each trip respects capacity. Each vehicle's total travel plus service must fit `duration`. The search uses
@@ -606,7 +612,7 @@ Rounding follows `tour` where available. `route`, `sdvrp` and `vrpb` also take `
 - `pfa.irp(points, demands, start, maximum, holding, production, capacity, vehicles, days, rounding=None)`
   returns daily routes of (customer, quantity) pairs for 1–12 days. Point 0 produces `production` per day.
   Up to `vehicles` routes per day must keep deliveries within customer storage and all end-of-day stocks
-  nonnegative. Cost adds daily holding to travel. The default is 200,000 moves.
+  nonnegative. Cost adds daily holding to travel. The budget counts moves.
 - `pfa.vrpb(points, demands, capacity, backhauls, vehicles=None, rounding=None, end=None)` uses a Boolean
   pickup flag per point. Every route has at least one delivery. All deliveries precede pickups. Each load must fit.
   Give an exact route count or leave it free.
@@ -628,7 +634,7 @@ Rounding follows `tour` where available. `route`, `sdvrp` and `vrpb` also take `
 ### Shops and sequencing
 
 Processing times are integers. Unless specified otherwise, `p` has n job rows and m machine columns.
-`shop`, `fjsp` and `openshop` default to 100 restarts, `nwfsp` to 10⁹ chains and the others to 10¹² work units.
+`shop`, `fjsp` and `openshop` count restarts, `nwfsp` counts chains and the others count work.
 
 - `pfa.shop(machines, durations)` needs at least two jobs and two machines. Both input arrays are n × m
   in operation order. Each job visits every machine (0 … m − 1) once, with a positive duration.
@@ -664,16 +670,8 @@ Processing times are integers. Unless specified otherwise, `p` has n job rows an
 ### Graphs and hypergraphs
 
 Edges and directed arcs are pairs of zero-based vertex indices. Where optional, `vertices` defaults to
-one past the largest index. Set masks have one 0/1 entry per vertex.
-
-| Solvers | Default `num_steps` |
-| --- | ---: |
-| `colour`, `cover`, `clique` | 10⁷ iterations, exchange steps or steps, respectively |
-| `steiner`, `pcstp` | 10¹⁰ work units |
-| `cluster_edit` | 10¹² label steps |
-| `hypart` | 10¹³ work units |
-| `kplex`, `kdc`, `qclique`, `dom`, `cds`, `mcs` | 10¹⁴ work units |
-| Feedback sets, bandwidth, treewidth, treedepth and twin-width | 10¹² work units |
+one past the largest index. Set masks have one 0/1 entry per vertex. `colour` counts iterations,
+`cover` exchange steps, `clique` steps and `cluster_edit` label steps. Other graph solvers count work.
 
 - `pfa.colour(edges, k, vertices=None)` needs at least one edge. Duplicate edges count once and
   self-loops are dropped. It returns the conflict count and a colour in 0 … k − 1 per vertex.
@@ -735,7 +733,7 @@ one past the largest index. Set masks have one 0/1 entry per vertex.
 
 ### Packing and cutting
 
-The budget defaults to 10¹³ work units for one-dimensional packing and cutting, 10¹⁰ for rectangles.
+All three solvers count work.
 
 - `pfa.binpack(sizes, capacity, *, target=None)` returns the bin count and a zero-based bin per item.
   Integer sizes must lie in 1 … capacity and sum to less than 2³¹.
@@ -767,7 +765,7 @@ steepest-edge pivots and smoothed prices with up to `BIN_LP_MORE` (5) extra patt
 
 ### Satisfiability, set systems and programs
 
-The budget defaults to 10¹⁴ work units for `setpartition` and 10¹⁰ for the other three solvers.
+All four solvers count work.
 
 - `pfa.maxsat(hard, soft, weights=None, variables=None, target=0)` minimises falsified soft weight
   subject to all hard clauses. Use nonempty clauses of signed, nonzero DIMACS literals, variables
@@ -795,8 +793,7 @@ The budget defaults to 10¹⁴ work units for `setpartition` and 10¹⁰ for the
 ### Projects
 
 These functions minimise makespan and return it with one start per activity. Inputs are integers.
-`num_steps` counts generated schedules and defaults to 50,000 for `project` and `msproject`, 10¹² for
-`mmproject` and `lagproject`. Supply only a guaranteed lower bound as `target`. The search stops at
+`num_steps` counts generated schedules. Supply only a guaranteed lower bound as `target`. The search stops at
 the larger of this and its own lower bound. For renewable resources the bound includes each resource's
 total workload divided by capacity, rounded up. With modes, each activity contributes its least
 duration times request over the available modes, separately for each resource.
@@ -817,7 +814,7 @@ duration times request over the available modes, separately for each resource.
 ### Location and diversity
 
 `costs` has n facility rows and m customer columns. An open set is a 0/1 mask over facilities.
-The budget defaults to 10¹⁰ work units for location problems and 10¹⁴ for `maxmin`.
+These solvers count work.
 
 - `pfa.locate(open_costs, costs, *, target=None)` returns total opening and service cost and the open
   set. Each customer uses its cheapest open facility. Costs are non-negative integers below 2³¹.

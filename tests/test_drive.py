@@ -37,7 +37,7 @@ def finished_moves():
 
     for lanes in (None, lambda k: []):
         books = {}
-        solve(lanes, books=books)
+        solve(lanes, num_steps=10, books=books)
         record = books["record"]
         assert record["why"] == "done" and record["spent"] == 3, record
 
@@ -50,7 +50,7 @@ def stop_record():
 
     events = iter([True, False])
     books = {}
-    assert route(stop=events.__next__, books=books)
+    assert route(num_steps=10, stop=events.__next__, books=books)
     assert books["record"]["why"] == "stop" and list(events) == [False], books
 
 

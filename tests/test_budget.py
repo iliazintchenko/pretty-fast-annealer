@@ -1,7 +1,7 @@
 """Every entry point driven by the loop (_drive) at a few small budgets: the work its own loop calls spend against what it
 was given. A run may pass num_steps only by its first state's work (a run always has one); any step, pull, slice or
 lane start past the budget fails. Then each with cpu_limit alone at a few small limits: a call takes at most SLACK
-times its limit in process CPU, its setup included, and at least FLOOR of it (num_steps left at its default is
+times its limit in process CPU, its setup included, and at least FLOOR of it (an omitted num_steps is
 unbounded) unless it ends at a bound or a proof its books report; no thread but the caller's spends CPU in it (BLAS
 workers: where /proc lists threads) and the BLAS thread counts are the caller's after it. Every OpenBLAS the process
 maps at the end was mapped by pfa's import and is held while a call runs (_BLAS). Then each one's books["record"]
@@ -514,7 +514,7 @@ def spend(name):
 
 LIMITS = (0.25, 1.0)   # cpu_limit given alone, in seconds of process CPU
 SLACK = 1.05           # a call may take this many times its cpu_limit, its setup included
-FLOOR = 0.9            # and at least this share of it: num_steps left at its default does not end the run
+FLOOR = 0.9            # and at least this share of it: an omitted num_steps does not end the run
 BOUND = {"colour", "openshop", "hfs", "msproject", "mmproject", "cutstock", "cutstock-types"}   # end at a proven bound,
 # a legal colouring or a target (their small instances solved in a few ms): FLOOR not read
 PROVEN = {   # nor where the call's books show it ended at a proof: pcstp's dual ascent bound met the walk's tree

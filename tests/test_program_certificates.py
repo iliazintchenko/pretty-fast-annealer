@@ -18,7 +18,7 @@ def withdraw(c, rows, point, cost, bound, **kw):
         return cost, x, bound
 
     with patch.object(programs, "_solve_program", offer):
-        got, y, b = pfa.binary_program(c, iter(rows), books=books, **kw)
+        got, y, b = pfa.binary_program(c, iter(rows), num_steps=10**10, books=books, **kw)
     assert got == cost and y is x and b is None, (got, y, b)
     assert books["tree"] == (False, 7) and not books["lptree"]["exhausted"]
     assert not books["proven"] and books["bound_raw"] == -np.inf
@@ -60,7 +60,7 @@ books = {}
 row = [([0, 1], [1, 1], ">=", 1)]
 _, _, b = pfa.binary_program([1.0000005, 1.0], row, num_steps=1000, books=books)
 assert books["tree"][0] and b is not None and b <= 1
-cost, _, _ = pfa.binary_program([1., .5], [([0, 1], [1, 1], "=", 1)], books=books)
+cost, _, _ = pfa.binary_program([1., .5], [([0, 1], [1, 1], "=", 1)], books=books, num_steps=10000000000)
 assert cost == .5 and books["lp"][0] is None, books
 
 # The LP alone cannot close this gap. Fold identical columns, then check
@@ -78,9 +78,9 @@ with patch.object(pfa.anneal, "SETPART_CUT_ROUNDS", 0):
 # A solver status or an arbitrary vector of prices is never a proof on its own.
 books = {}
 with patch.object(pfa.anneal._lib, "pfa_splp_root", return_value=np.inf):
-    assert pfa.setpartition([[0, 1]], [3, 1], books=books) == (-1, None)
+    assert pfa.setpartition([[0, 1]], [3, 1], books=books, num_steps=10**14) == (-1, None)
 assert not books["proven"] and books["lp"][0] is None
-pfa.binary_program([1, 1], [([0, 1], [1, 1], ">=", 1)], books=books)
+pfa.binary_program([1, 1], [([0, 1], [1, 1], ">=", 1)], books=books, num_steps=10000000000)
 assert "proven" not in books and "lp" not in books
 assert certificates.certify([1, 1], [], 1, [0, 1], 0)
 assert certificates.certify([Fraction(1, 3)], [], 0, [0], 0)

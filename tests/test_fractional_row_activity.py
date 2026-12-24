@@ -8,7 +8,7 @@ h = 2**51
 for sign, sense in ((1, "<="), (-1, ">="), (1, "=")):
     rows = [([0, 1], [sign*h, sign*0.125], sense, sign*h)]
     books = {}
-    cost, x, bound = pfa.binary_program([0, -1], rows, bounds=([1, 0], [1, 1]), books=books)
+    cost, x, bound = pfa.binary_program([0, -1], rows, bounds=([1, 0], [1, 1]), books=books, num_steps=10000000000)
     assert cost == bound == 0 and list(x) == [1, 0] and books["record"]["feasible"], (cost, x, bound)
 
     # Check the primal independently of presolve and the availability of a proof.

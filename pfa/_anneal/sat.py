@@ -63,7 +63,7 @@ def _clauses(clauses, weights=None, deadline=0.0):
 
 
 @_clocked
-def maxsat(hard, soft, weights=None, num_steps: int = 10_000_000_000, seed: int = 42, variables: int | None = None,
+def maxsat(hard, soft, weights=None, num_steps: int | None = None, seed: int = 42, variables: int | None = None,
            target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Weighted partial Max-SAT: hard and soft are lists of clauses, each a sequence of nonzero ints in DIMACS convention
@@ -220,7 +220,7 @@ def _setcover_clauses(km, kn, kri, kcj, kc, ordered=False):
 
 
 @_clocked
-def setcover(rows, costs=None, num_steps: int = 10_000_000_000, seed: int = 42, columns: int | None = None,
+def setcover(rows, costs=None, num_steps: int | None = None, seed: int = 42, columns: int | None = None,
              target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Weighted set covering: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to

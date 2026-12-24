@@ -92,7 +92,7 @@ TT_TIMED = (5.394, 0.069)   # under cpu_limit: one walk, one cycle cooling from 
 
 @_clocked
 def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, min_days, students, curricula,
-              unavailable=None, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+              unavailable=None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
               books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     Curriculum-based course timetabling (ITC2007 track 3): course c has lectures[c] lectures, taught by teachers[c] (an
@@ -287,7 +287,7 @@ def _cs_expected(courses, anc, limit, enrol, K):
 
 @_clocked
 def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
-            enrolment, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
+            enrolment, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
     University course timetabling with time patterns (ITC2019). Class i takes one of times[i], rows (weeks, days, start,
     length, penalty) with weeks and days as bitsets (bit k: week or day k, up to 32 days), start and length in slots, and one of
@@ -533,7 +533,7 @@ EX_REHEAT = 0.3         # below this temperature (in the unit), a timed walk sta
 @_clocked
 def exams(students, durations, period_days, period_durations, room_capacities, *, period_penalties=None, room_penalties=None,
           after=None, exclusion=None, coincidence=None, room_exclusive=None, two_in_a_row: int = 0, two_in_a_day: int = 0,
-          period_spread: int = 0, mixed_durations: int = 0, front_load=(0, 0, 0), num_steps: int = 10**13, seed: int = 42,
+          period_spread: int = 0, mixed_durations: int = 0, front_load=(0, 0, 0), num_steps: int | None = None, seed: int = 42,
           cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     Examination timetabling (ITC2007 track 1): exam i is sat by the students students[i] (an array of ids) for
@@ -731,7 +731,7 @@ def _ro_parts(nsk):
 def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
            min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests=None,
            hist_last_shift=None, hist_consec_shift=None, hist_consec_work=None, hist_consec_off=None, hist_total=None,
-           hist_weekends=None, *, weights=(30, 30, 30, 15, 10, 30, 20, 30), end_min: bool = False, num_steps: int = 10**13,
+           hist_weekends=None, *, weights=(30, 30, 30, 15, 10, 30, 20, 30), end_min: bool = False, num_steps: int | None = None,
            seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
     """
     Nurse rostering (INRC-II, the static form over D days, D a multiple of 7, day 0 a Monday): N nurses, S shift types,

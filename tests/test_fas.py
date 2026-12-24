@@ -85,8 +85,8 @@ c, out = pfa.fas(n, E, cpu_limit=0.5)
 cpu = time.process_time() - t0
 assert cpu <= 0.6 and acyclic(n, E, out) and c == len(out), (cpu, c)
 
-for bad in (lambda: pfa.fas(0, [(0, 0)]), lambda: pfa.fas(3, [(0, 3)]), lambda: pfa.fas(3, [(0, 1)], [0]),
-            lambda: pfa.fas(3, [(0, 1)], [1, 1]), lambda: pfa.fas(3, [(0.5, 1)])):
+for bad in (lambda: pfa.fas(0, [(0, 0)], num_steps=10**12), lambda: pfa.fas(3, [(0, 3)], num_steps=10**12), lambda: pfa.fas(3, [(0, 1)], [0], num_steps=10**12),
+            lambda: pfa.fas(3, [(0, 1)], [1, 1], num_steps=10**12), lambda: pfa.fas(3, [(0.5, 1)], num_steps=10**12)):
     try:
         bad()
     except ValueError:

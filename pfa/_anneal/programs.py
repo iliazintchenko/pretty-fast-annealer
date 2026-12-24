@@ -41,7 +41,7 @@ SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop'
 
 
 @_clocked
-def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int = 10**14, seed: int = 42,
+def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int | None = None, seed: int = 42,
                  cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray | None]:
     """
     Set partitioning: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to the
@@ -459,7 +459,7 @@ def _binary_params():
 
 
 @_clocked
-def binary_program(c, rows, *, num_steps: int = 10_000_000_000, seed: int = 42, target: int | None = None,
+def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, target: int | None = None,
                    books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """
     Minimise c x with one cost per variable. Variables are binary by default. Use bounds for integer

@@ -102,7 +102,7 @@ def larger():
 
 
 def validation():
-    for bad in (lambda: pfa.treedepth(0, []), lambda: pfa.treedepth(3, [(0, 3)]), lambda: pfa.treedepth(3, [(-1, 2)])):
+    for bad in (lambda: pfa.treedepth(0, [], num_steps=10**12), lambda: pfa.treedepth(3, [(0, 3)], num_steps=10**12), lambda: pfa.treedepth(3, [(-1, 2)], num_steps=10**12)):
         try:
             bad()
         except ValueError:

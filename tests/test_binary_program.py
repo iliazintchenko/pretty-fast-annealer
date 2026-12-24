@@ -139,7 +139,7 @@ for label, r in bad.items():
         raise AssertionError(label)
 for label, kw in {"seed -1": dict(seed=-1), "seed 2^32": dict(seed=2**32), "num_steps 0": dict(num_steps=0)}.items():
     try:
-        pfa.binary_program([1, 2], [([0, 1], [1, 1], ">=", 1)], **kw)
+        pfa.binary_program([1, 2], [([0, 1], [1, 1], ">=", 1)], **{"num_steps": 1000, **kw})
     except ValueError:
         print(f"refused, {label}")
     else:

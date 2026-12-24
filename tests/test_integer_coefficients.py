@@ -5,7 +5,7 @@ import pfa
 
 
 def optimum(c, rows, point, bounds=None):
-    cost, x, bound = pfa.binary_program(c, rows, bounds=bounds)
+    cost, x, bound = pfa.binary_program(c, rows, bounds=bounds, num_steps=10000000000)
     assert list(x) == point and cost == bound == sum(int(a) * v for a, v in zip(c, point)), (cost, x, bound)
 
 

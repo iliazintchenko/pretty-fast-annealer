@@ -76,7 +76,7 @@ print(f"unbounded above: the optimum {opt} at {x.tolist()}")
 
 for bad in [(np.zeros(2), np.full(2, -1.0)), (np.zeros(3), np.ones(3)), (np.full(2, np.inf), np.full(2, np.inf))]:
     try:
-        pfa.binary_program(c, rows, bounds=bad)
+        pfa.binary_program(c, rows, bounds=bad, num_steps=10000000000)
         raise AssertionError(f"bounds {bad} accepted")
     except ValueError as e:
         print("refused:", e)

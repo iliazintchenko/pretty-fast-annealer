@@ -109,7 +109,7 @@ def _bp2_columns(w, h, W, H, lb, steps, seed, seconds):
 
 
 @_clocked
-def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int = 10_000_000_000, seed: int = 42,
+def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Two-dimensional bin packing: n rectangles widths[i] x heights[i] (positive integers) into the fewest W x H bins,
@@ -1195,7 +1195,7 @@ def _bin_triples(w, C, bound, limit, end):
 
 
 @_clocked
-def binpack(sizes, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     One-dimensional bin packing: items of integer sizes 1 .. capacity into the fewest bins of that capacity.
@@ -1381,7 +1381,7 @@ CUT_REPACK = 0.3         # on types: binpack()'s share of the budget left after 
 
 
 @_clocked
-def cutstock(sizes, demands, capacity, *, num_steps: int = 10**13, seed: int = 42, cpu_limit: float = 0.0,
+def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     One-dimensional cutting stock: demands[j] pieces of length sizes[j] (distinct integers 1 .. capacity) cut from the

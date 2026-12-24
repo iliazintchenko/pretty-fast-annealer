@@ -30,7 +30,7 @@ def cost(routes):
     return total
 
 
-routes = pfa.carp(edges, demands, 3)
+routes = pfa.carp(edges, demands, 3, num_steps=1000)
 assert cost(routes) == 3.0, (routes, cost(routes))
 
 print("ok: every test passed")

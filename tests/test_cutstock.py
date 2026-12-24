@@ -57,7 +57,7 @@ k, P, c = pfa.cutstock(np.array([1]), np.array([anneal.CUT_ITEMS + 1]), 1, targe
 assert k == anneal.CUT_ITEMS + 1 and b["record"]["why"] == "done" and b["record"]["cpu"] < 5, b["record"]
 print("searched whole:", b["record"])
 try:
-    pfa.cutstock(np.array([3, 3]), np.array([1, 1]), 10)
+    pfa.cutstock(np.array([3, 3]), np.array([1, 1]), 10, num_steps=10**13)
     raise AssertionError("duplicate sizes accepted")
 except ValueError:
     pass

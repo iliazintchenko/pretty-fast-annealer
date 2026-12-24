@@ -4,7 +4,7 @@ import pfa
 
 def optimum(costs, rows, value, point):
     books = {}
-    cost, x, bound = pfa.binary_program(costs, rows, books=books)
+    cost, x, bound = pfa.binary_program(costs, rows, books=books, num_steps=10000000000)
     assert books["path"] == "tree" and books["tree"][0], books
     assert cost == bound == value and x.tolist() == point, (cost, x, bound)
 

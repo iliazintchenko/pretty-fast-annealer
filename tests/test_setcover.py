@@ -435,18 +435,18 @@ def basics():
             assert got[0] > 0 and covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"no cover at {kw}, costs to {wmax}"
 
     # degenerate inputs right, bad ones refused
-    assert pfa.setcover([[0]], books=books)[0] == 1
+    assert pfa.setcover([[0]], books=books, num_steps=10000000000)[0] == 1
     assert books["record"]["spent"] == 0, books
-    cost, x = pfa.setcover([[0, 1], [1]], [5, 2])
+    cost, x = pfa.setcover([[0, 1], [1]], [5, 2], num_steps=10000000000)
     assert cost == 2 and list(x) == [0, 1]
-    cost, x = pfa.setcover([[0], [0]], [3, 1], columns=2)        # column 1 covers nothing
+    cost, x = pfa.setcover([[0], [0]], [3, 1], columns=2, num_steps=10000000000)        # column 1 covers nothing
     assert cost == 3 and list(x) == [1, 0]
-    cost, x = pfa.setcover([[2, 0], [1, 2], [0, 1]])
+    cost, x = pfa.setcover([[2, 0], [1, 2], [0, 1]], num_steps=10000000000)
     assert cost == 2 and int(np.asarray(x).sum()) == 2
     for bad, kw in (([[0], []], {}), ([[-1]], {}), ([[3]], {"columns": 2}), ([[0, 1]], {"costs": [1, 0]}), ([[0, 1]], {"costs": [1]}),
                     ([], {})):
         try:
-            pfa.setcover(bad, **kw)
+            pfa.setcover(bad, num_steps=1000, **kw)
         except ValueError:
             continue
         raise AssertionError(f"no error on {bad} {kw}")

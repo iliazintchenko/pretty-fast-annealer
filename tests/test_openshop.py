@@ -78,7 +78,7 @@ print("10 x 10:", mk, books)
 
 for bad in (np.ones((1, 3)), -np.ones((2, 2)), np.full((2, 2), 1.5)):
     try:
-        pfa.openshop(bad)
+        pfa.openshop(bad, num_steps=100)
         raise AssertionError("accepted invalid input")
     except ValueError:
         pass
@@ -130,7 +130,7 @@ def observe(solver, bound, *args):
 p = np.random.default_rng(5).integers(1, 60, (25, 25), dtype=np.int32)
 clock = dict(unit=pfa.anneal.SHOP_UNIT, piece=7_812_500, end=lambda: len(seen) >= 2)
 with patch.object(L, "pfa_openshop_lcg_run", observe), patch.object(pfa.anneal, "_clock", return_value=clock):
-    mk, start = pfa.openshop(p, seed=2)
+    mk, start = pfa.openshop(p, seed=2, num_steps=100)
 check(p, mk, start)
 assert len(seen) == 2 and seen[1] <= seen[0] and mk <= seen[0], (seen, mk)
 

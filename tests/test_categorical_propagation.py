@@ -9,7 +9,7 @@ import pfa
 C = np.zeros((5, 5))
 C[0, 1] = C[1, 2] = C[2, 3] = 1
 C[0, 4] = -2
-x = pfa.run(C + C.T, [1, -1, -1, 1, 3], sizes=np.full(5, 2))
+x = pfa.run(C + C.T, [1, -1, -1, 1, 3], sizes=np.full(5, 2), num_steps=1000)
 assert np.array_equal(x, [0, 1, 0, 0, 0]), x
 
 # Only the last variable can be fixed initially. Each sweep then fixes its predecessor.

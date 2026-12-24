@@ -84,13 +84,13 @@ def test_larger_and_bound():
             o = np.lexsort((st[j, g] + p[j, g], st[j, g]))
             assert (st[j[o[1:]], g] >= st[j[o[:-1]], g] + p[j[o[:-1]], g]).all()
     one = np.array([[5, 1], [1, 5], [2, 2]])   # the bound is reached: the run stops there
-    assert pfa.hfs(one, np.array([3, 3]))[0] == 6
+    assert pfa.hfs(one, np.array([3, 3]), num_steps=10**12)[0] == 6
 
 
 def test_bad_input():
     for p, mc in ((np.ones((3, 2)), [1, 1]), (np.ones((3, 2), dtype=int), [1, 0]), (np.ones((3, 2), dtype=int), [1])):
         try:
-            pfa.hfs(p, np.asarray(mc))
+            pfa.hfs(p, np.asarray(mc), num_steps=10**12)
         except ValueError:
             continue
         raise AssertionError("bad input accepted")

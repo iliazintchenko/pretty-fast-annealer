@@ -28,7 +28,7 @@ def ok(label, d, r, c, s, mk, st):
 
 
 # project() equals _Project.run at the default budget with the critical-path bound as target
-mk, st = pfa.project(dur, req, cap, succ, seed=11)
+mk, st = pfa.project(dur, req, cap, succ, seed=11, num_steps=50000)
 ok("j1201_2, project(), seed 11", dur, req, cap, succ, mk, st)
 P = anneal._Project(dur, req, cap, succ)
 assert (mk, list(st)) == (lambda m, s, i: (m, list(P.starts(s))))(*P.run(50_000, 11, P.cp)), "project() is _Project.run with the bound"
@@ -156,7 +156,7 @@ dp, rp = dur[inv], req[inv]
 sp = [[int(pi[b]) for b in succ[inv[x]]] for x in range(n)]
 P2 = anneal._Project(dp, rp, cap, sp)
 assert not P2.src and not P2.sink and P2.cp == P.cp
-mk2, st2 = pfa.project(dp, rp, cap, sp, seed=11)
+mk2, st2 = pfa.project(dp, rp, cap, sp, seed=11, num_steps=50000)
 ok(f"permuted (the original's {mk}; not canonicalised, so only valid)", dp, rp, cap, sp, mk2, st2)
 
 # no dummy source or sink: the library adds both
@@ -164,7 +164,7 @@ dn, rn = dur[1:-1], req[1:-1]
 sn = [[b - 1 for b in succ[a] if b != n - 1] for a in range(1, n - 1)]
 P3 = anneal._Project(dn, rn, cap, sn)
 assert P3.src and P3.sink and P3.n == n and P3.cp == P.cp
-mk3, st3 = pfa.project(dn, rn, cap, sn, seed=11)
+mk3, st3 = pfa.project(dn, rn, cap, sn, seed=11, num_steps=50000)
 assert len(st3) == n - 2
 ok(f"no dummies ({P3.n - 2} activities, source and sink added; the original's {mk})", dn, rn, cap, sn, mk3, st3)
 

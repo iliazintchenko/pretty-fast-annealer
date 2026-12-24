@@ -12,7 +12,7 @@ with patch.object(pfa.anneal, "_bin_lp", side_effect=AssertionError("LP after op
                                       ([9_999_999, 10_000_001] * 4, 20_000_000, 4),
                                       ([6, 6, 6, 1, 1], 10, 3)):
         books = {}
-        k, x = pfa.binpack(sizes, capacity, books=books)
+        k, x = pfa.binpack(sizes, capacity, books=books, num_steps=10**13)
         assert k == expected == books["bound"] and books["record"]["why"] == "target", books
         loads = np.bincount(x, weights=sizes)
         assert len(loads) == k and 0 < loads.min() <= loads.max() <= capacity, loads

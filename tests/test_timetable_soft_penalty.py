@@ -4,7 +4,7 @@ import pfa
 
 for cost in (100000, 300000):
     books = {}
-    pen, periods, rooms = pfa.timetable(1, 1, [1], [0], [1], [1], [cost + 1], [], target=cost, books=books)
+    pen, periods, rooms = pfa.timetable(1, 1, [1], [0], [1], [1], [cost + 1], [], target=cost, books=books, num_steps=10**13)
     assert pen == cost and list(periods) == list(rooms) == [0], (pen, periods, rooms)
     assert books["record"]["why"] == "target"
 

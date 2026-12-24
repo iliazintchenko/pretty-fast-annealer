@@ -16,7 +16,7 @@ def initial(n, m, p, seed, state):
 books = {}
 with patch.object(anneal._lib, "pfa_openshop_start", initial), \
         patch.object(anneal._lib, "pfa_openshop_lcg_run", return_value=-2):
-    mk, start = pfa.openshop(np.ones((2, 2), int), books=books)
+    mk, start = pfa.openshop(np.ones((2, 2), int), books=books, num_steps=100)
 assert mk == 3 and start.tolist() == [[0, 1], [1, 2]] and not books["proven"]
 
 # Weighting the loads 5:3 proves eight. Uniform prices only prove six.

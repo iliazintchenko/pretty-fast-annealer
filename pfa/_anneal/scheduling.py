@@ -25,7 +25,7 @@ SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL
 
 
 @_clocked
-def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int = 100, seed: int = 42,
+def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int | None = None, seed: int = 42,
          cpu_limit: float = 0.0) -> tuple[int, list[list[int]]]:
     """
     Minimise makespan for n jobs on m machines (both at least two). Both arrays have shape (n, m).
@@ -165,7 +165,7 @@ class _Shop(_Relink):
 
 
 @_clocked
-def fjsp(jobs, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
+def fjsp(jobs, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
     The flexible job shop: jobs[j] the operations of job j in order, each a list of (machine, duration) pairs, the
     machines (0 .. m - 1, each at most once per operation) that can process it and its positive integer duration
@@ -251,7 +251,7 @@ def _openshop_proven(p, mk, start):
 
 
 @_clocked
-def openshop(p, *, num_steps: int = 100, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
+def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
     """
     The open shop: p is n x m, p[j, k] the non-negative integer time job j needs on machine k; every job visits every
     machine once in an order of its own choosing, one operation at a time per machine and per job; the makespan is
@@ -405,7 +405,7 @@ PROJECT_CUT = 0.1       # mmproject(): the share of lists whose modes are walked
 
 
 @_clocked
-def project(durations, requests, capacities, successors, num_steps: int = 50_000, seed: int = 42,
+def project(durations, requests, capacities, successors, num_steps: int | None = None, seed: int = 42,
             target: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     The resource-constrained project scheduling problem: minimise the makespan. n activities, durations[a] >= 0; K
@@ -477,7 +477,7 @@ def project(durations, requests, capacities, successors, num_steps: int = 50_000
 
 
 @_clocked
-def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, seed: int = 42,
+def msproject(durations, needs, levels, successors, *, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     The multi-skill project (MS-RCPSP): minimise the makespan. n activities, durations[a] >= 0; W workers, levels a
@@ -542,7 +542,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int = 50_000, 
 
 
 @_clocked
-def mmproject(durations, requests, consumption, capacities, stock, successors, *, num_steps: int = 10**12, seed: int = 42,
+def mmproject(durations, requests, consumption, capacities, stock, successors, *, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     The multi-mode project (MRCPSP): minimise the makespan. n activities, each in one of its modes: durations[a] its
@@ -629,7 +629,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
 
 
 @_clocked
-def lagproject(durations, requests, capacities, lags, *, num_steps: int = 10**12, seed: int = 42,
+def lagproject(durations, requests, capacities, lags, *, num_steps: int | None = None, seed: int = 42,
                cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray]:
     """
     The project with generalized precedences (RCPSP/max): minimise the makespan, the largest finish. n activities,
@@ -972,7 +972,7 @@ FT_SWAP = 10            # flowtime(): the exchange descent's pairs at most this 
 
 
 @_clocked
-def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def flowshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
              books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The permutation flow shop: p an n x m array, p[j, i] >= 0 the integer processing time of job j on machine i; every
@@ -1000,7 +1000,7 @@ def flowshop(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
 
 
 @_clocked
-def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def bfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
          books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The blocking flow shop: flowshop() without buffers between machines, a job finished on machine i stays there,
@@ -1021,7 +1021,7 @@ def bfsp(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, 
 
 
 @_clocked
-def flowtime(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def flowtime(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
              books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     The permutation flow shop with total flowtime: flowshop()'s jobs and machines, the sum of the jobs' completion
@@ -1039,7 +1039,7 @@ def flowtime(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0
 
 
 @_clocked
-def nwfsp(p, *, num_steps: int = 10**9, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
+def nwfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     The no-wait flow shop: flowshop() with each job passing from machine to machine without waiting, so a job's
     operations are fixed once its start is; the makespan is minimised. Job j may start d[i, j] after its predecessor
@@ -1232,7 +1232,7 @@ def _rcmax_proven(P, bound, prices):
 
 
 @_clocked
-def pmsetup(p, s, *, first=None, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def pmsetup(p, s, *, first=None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, list[np.ndarray]]:
     """
     Unrelated parallel machines with sequence-dependent setup times, makespan (Rm|sij|Cmax): p an n x m array, p[j, i] the
@@ -1300,7 +1300,7 @@ class _PmsOrder(_Order):
 
 
 @_clocked
-def rcmax(p, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def rcmax(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
           books: dict | None = None) -> tuple[int, list[np.ndarray]]:
     """
     Unrelated parallel machines, makespan (R||Cmax): p an n x m array, p[j, i] the integer processing time of job j on
@@ -1409,7 +1409,7 @@ HFS_TS_KICK = 4         # then this many random insertions within a stage
 
 
 @_clocked
-def hfs(p, machines, *, num_steps: int = 10**12, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     The hybrid flow shop, makespan: p an n x s array, p[j, g] >= 0 the integer time of job j at stage g; machines[g] >= 1
@@ -1566,7 +1566,7 @@ WT_UNIT = 2e7           # counted work (jobs timed) in the loop's nominal second
 
 
 @_clocked
-def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int = 10**12, seed: int = 42,
+def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int | None = None, seed: int = 42,
                cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Single-machine total weighted tardiness (1||sum wT), with optional sequence-dependent setups (1|sij|sum wT) and

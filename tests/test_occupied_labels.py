@@ -34,7 +34,7 @@ T = rng.integers(-9, 10, (6, 6))
 T = T + T.T
 F = rng.integers(-20, 20, (8, 6))
 for seed in range(1, 5):
-    small = pfa.run(A + A.T, F[:, held], counts=counts[held], table=T[np.ix_(held, held)], start=start, seed=seed)
-    full = pfa.run(A + A.T, F, counts=counts, table=T, start=held[start], seed=seed)
+    small = pfa.run(A + A.T, F[:, held], counts=counts[held], table=T[np.ix_(held, held)], start=start, seed=seed, num_steps=1000)
+    full = pfa.run(A + A.T, F, counts=counts, table=T, start=held[start], seed=seed, num_steps=1000)
     assert np.array_equal(full, held[small]), (full, small)
 print("exchange workspaces", sizes, "and supplied starts agree with the compact problem")

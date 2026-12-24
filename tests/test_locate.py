@@ -260,7 +260,7 @@ bad =(("no facilities", ([], np.zeros((0, 3), dtype=int)), {}),
        ("cpu_limit inf", ([1], [[1]]), dict(cpu_limit=float("inf"))))
 for label, args, kw in bad:
     try:
-        pfa.locate(*args, **kw)
+        pfa.locate(*args, **{"num_steps": 1000, **kw})
     except ValueError as e:
         print(f"ValueError on {label}: {e}")
     else:

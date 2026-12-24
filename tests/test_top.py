@@ -53,10 +53,10 @@ def check(points, scores, m, limit, end, seed, budget):
 
 
 # A split visits one customer. Descent inserts both and repair never removes either.
-score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999)
+score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999, num_steps=1000)
 assert score == 1 and routes in ([[1]], [[2]]), (score, routes)
 score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999,
-                        service=[0, 0.125, 0.125])
+                        service=[0, 0.125, 0.125], num_steps=1000)
 assert score == 1 and routes in ([[1]], [[2]]), (score, routes)
 
 # With windows the split and the pool must use the same exact comparison. The extra unit
@@ -90,5 +90,5 @@ for trial in range(120):
 print(f"top(): {runs} instances at the enumerated optimum")
 # degenerate: no customer fits alone
 pts = np.array([[0.0, 0.0], [50.0, 0.0], [0.0, 60.0]])
-assert pfa.top(pts, np.array([0, 5, 7]), 2, 10.0) == (0.0, [[], []])
+assert pfa.top(pts, np.array([0, 5, 7]), 2, 10.0, num_steps=1000) == (0.0, [[], []])
 print("ok")

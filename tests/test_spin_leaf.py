@@ -31,7 +31,7 @@ assert energy(s) <= energy(start) and list(s) == [1, -1, -1], s
 J = np.array([[0, 0, -1], [0, 0, -1], [-1, -1, 0]])
 for side in (-1, 1):
     start = [side] * 3
-    s = pfa.run(J, fields=[0, 0, -side * 2**54], start=start)
+    s = pfa.run(J, fields=[0, 0, -side * 2**54], start=start, num_steps=1000)
     assert list(s) == start, s
 
 print("ok: every test passed")

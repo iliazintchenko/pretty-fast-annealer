@@ -7,7 +7,7 @@ import pfa
 points = np.array([[0, 0], [.5, .9], [.55, 0], [.5, -.9]])
 d = np.floor(np.linalg.norm(points[:, None] - points, axis=2))
 demands = [0, 3, 2, 3]
-routes = pfa.sdvrp(points, demands, 5, rounding="floor")
+routes = pfa.sdvrp(points, demands, 5, rounding="floor", num_steps=1000)
 cost, split = pfa.anneal._sd_split(d, demands, 5, [1, 2, 3])
 actual = list(map(dict, routes))
 assert (pfa.anneal._sd_cost(d, actual), cost) == (2, 2), (actual, cost)
