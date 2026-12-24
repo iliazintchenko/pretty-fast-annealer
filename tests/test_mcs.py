@@ -99,6 +99,11 @@ s, f = pfa.mcs(n, path, n, path + [(0, n - 1)], labels1=range(n), labels2=range(
 assert s == n - 1 and (f >= 0).sum() == s and (f[0] == -1 or f[-1] == -1), s
 assert np.all((f == -1) | (f == np.arange(n))) and bk["record"]["status"] == "proven_optimal"
 
+# Without labels the identity is just one injection. Its cover cannot certify the full search.
+s, f = pfa.mcs(n, path, n, path + [(0, n - 1)], num_steps=1_000_000, books=bk)
+assert s == n - 1 and (f >= 0).sum() == s and (f[0] == -1 or f[-1] == -1), s
+assert np.all((f == -1) | (f == np.arange(n))) and bk["record"]["status"] == "feasible"
+
 # Only shared labels need to be unique. Compare edges after aligning the vertices.
 s, f = pfa.mcs(5, [(0, 2), (2, 0), (1, 3)], 4, [(0, 2), (2, 3)],
                labels1=[7, 2, 4, 2, 5], labels2=[4, 5, 7, 6], num_steps=1)

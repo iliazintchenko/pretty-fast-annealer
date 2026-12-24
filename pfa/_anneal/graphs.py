@@ -1877,7 +1877,7 @@ def _mcs_lists(n, E):
     return _clique_csr(n, *_edges(E).T)
 
 
-def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books):
+def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books, pairs=None):
     """Delete a cover of the conflicts between label-compatible pairs."""
     from scipy.sparse import csr_matrix, triu
 
@@ -1891,9 +1891,12 @@ def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books):
         A.setdiag(2)   # reusing a vertex conflicts with both an edge and a non-edge
         return A[order][:, order]
 
-    u, v = (incidence(l1) @ incidence(l2).T).nonzero()
-    order = np.lexsort((-v, -u, l1[u]))   # by label, lowest vertices first off the reduction stack
-    u, v = u[order], v[order]
+    if pairs is None:
+        u, v = (incidence(l1) @ incidence(l2).T).nonzero()
+        order = np.lexsort((-v, -u, l1[u]))   # by label, lowest vertices first off the reduction stack
+        u, v = u[order], v[order]
+    else:
+        u, v = pairs
     a, b = triu(adjacency(len(l1), E1, u) != adjacency(len(l2), E2, v), 1).nonzero()
     log = {} if books is not None else None
     if len(a):
@@ -1907,7 +1910,7 @@ def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books):
     if books is not None:
         record = log.get("record", {})
         books.update(spent=record.get("spent", 0), log=[], lanes=None, walks=[])
-        _report(why=record.get("why"), proven=not len(a) or record["status"] == "proven_optimal")
+        _report(why=record.get("why"), proven=not len(a) or pairs is None and record["status"] == "proven_optimal")
     return len(u), f
 
 
@@ -1919,7 +1922,8 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     edges2: m x 2 integer arrays): the largest injective map f from vertices of G to vertices of H with u ~ u' in G
     exactly when f(u) ~ f(u') in H; with labels1 and labels2 (one integer per vertex) a vertex maps only to one of its
     label. When the compatible pairs and their expanded adjacencies stay small, cover() solves their conflicts, with
-    num_steps and spent in exchange steps. Otherwise the walk (mcs.c) seeks a maximum clique of the modular
+    num_steps and spent in exchange steps. If the first table scan and update cannot fit, cover() instead removes
+    conflicts from one injection in label order. Otherwise the walk (mcs.c) seeks a maximum clique of the modular
     product without building it. An n1 x n2 table counts each pair's conflicts with the mapped pairs.
     Its zeros and ones give the add and swap sets. An add or drop updates the table in
     n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
@@ -1962,6 +1966,20 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     reduced = labels1 is not None and (not c1.all() or not c2.all())
     if reduced:
         keep1, keep2 = np.flatnonzero(c2[i1]), np.flatnonzero(c1[i2])
+    m1, m2 = (len(keep1), len(keep2)) if reduced else (n1, n2)
+    if num_steps < 2 * m1 * m2 + 8 * (m1 + m2):   # scan, free classes and first add, even before sampling
+        u = v = np.arange(top)
+        if labels1 is not None:
+            take = np.minimum(c1, c2)
+
+            def first(ids, counts):
+                # Skip surplus vertices of preceding labels.
+                skip = counts - take
+                return np.argsort(ids, kind="stable")[np.arange(top) + np.repeat(skip.cumsum() - skip, take)]
+
+            u, v = first(i1, c1), first(i2, c2)
+        return _mcs_cover(i1, E1, i2, E2, None, num_steps, seed, cpu_limit, books, pairs=(u, v))
+    if reduced:
         E1 = np.column_stack(_induced_edges(n1, E1, keep1))
         E2 = np.column_stack(_induced_edges(n2, E2, keep2))
         lifted = np.full(n1, -1, dtype=np.int64)
