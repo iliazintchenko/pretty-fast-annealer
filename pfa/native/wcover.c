@@ -355,7 +355,8 @@ static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, 
     for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
     for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
     #define WF_ARC(x, y, c) do { int p = fill[x]++, r = fill[y]++; F->ato[p] = y; F->cap[p] = c; F->ato[r] = x; F->cap[r] = 0; F->rev[p] = r; F->rev[r] = p; } while (0)
-    const int64_t INF = INT64_MAX / 4;
+    // Cutting either whole side costs less than INT64_MAX. Each residual pair sums to its initial capacity.
+    const int64_t INF = INT64_MAX;
     for (int i = 0; i < n; i++) {
         if (side[i] == 1) { WF_ARC(s, i, w[i]); for (int j = loff[i]; j < loff[i + 1]; j++) WF_ARC(i, ladj[j], INF); }
         else WF_ARC(i, t, w[i]);

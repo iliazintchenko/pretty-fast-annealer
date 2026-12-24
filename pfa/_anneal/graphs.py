@@ -251,7 +251,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
             kw = np.empty(k, dtype=np.int64)
             _lib.pfa_wmis_kernel(run, ku, kv, kw)
             settled = total - int(counts[5]) - int(kw.sum())
-            # Each weight must be below the unbounded arc of wcover.c's minimum cuts.
+            # Keep cover's public kernel weight limit, also used by wmis_bipartite.
             if ke and int(kw.max()) >= (2**63 - 1) // 4:
                 raise ValueError("kernel weight exceeds the flow capacity")
             if books is not None:
@@ -299,7 +299,7 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     clique when heavier. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call, read
     after each sixteenth of a slice and inside SCCWalk's slices. books, a dict when given,
     gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
-    clique one 0/1 per vertex.
+    clique one 0/1 per vertex. The total weight must fit a signed 64-bit integer.
     """
     _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
@@ -312,6 +312,8 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
     if w.shape != (V,) or (w <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
+    if weights is not None and _cover_weight(w) >= 2**63:
+        raise ValueError("total weight must fit a signed 64-bit integer")
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
