@@ -71,7 +71,9 @@ def _weighted_levels(problem, rng, until):
     if np.ptp(counts) > 1 or problem.fields.any() or n * k >= 2**31:
         return None
     A = csr_matrix(problem.A)
-    if not A.nnz or A.nnz >= 2**30 or not np.all(A.data == 1):
+    # Positive incident weights and all contracted sums fit if the undirected total fits.
+    if (not A.nnz or A.nnz >= 2**30 or A.data.min() <= 0 or A.data.max() >= 2**31 or A.data.sum() >= 2**32
+            or not np.all(A.data == np.rint(A.data))):
         return None
     if not _mesh(A):
         return None
@@ -79,7 +81,7 @@ def _weighted_levels(problem, rng, until):
         return problem.start(rng).astype(np.int64)
     x = np.empty(n, dtype=np.int32)
     cut = _lib.pfa_partition(n, k, np.ascontiguousarray(A.indptr, dtype=np.int32),
-                             np.ascontiguousarray(A.indices, dtype=np.int32), np.ones(A.nnz, dtype=np.int32),
+                             np.ascontiguousarray(A.indices, dtype=np.int32), np.ascontiguousarray(A.data, dtype=np.int32),
                              x, int(rng.integers(1, 2**63)), until, 192)
     if cut < 0:
         return problem.start(rng).astype(np.int64) if time.process_time() >= until else None
@@ -426,6 +428,9 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     lows = [np.inf] * len(forms)   # each form's lowest cycle
     shares = [1.0] + [(r.n - problem.n) / np.count_nonzero(np.diff(r.A.indptr) == 0) for r in roots[1:]]   # the slack's share of the free variables
     dense = top and _count(problem.A) >= LEVEL_DENSE * problem.n
+    # Unit graphs use relative link multiplicities for the contracted start. Weighted graphs
+    # must keep the original cost differences through contraction.
+    weighted = top and problem.A.max() > 1
     share = LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE
     first = int(cycle * share)
     floor = LEVEL_MIN * (held / 2) ** LEVEL_GROW if dense else LEVEL_MIN
@@ -486,7 +491,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         elif not big:
             x = _solve(levels[-1], first, rng, end=end)
         if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
-            y = _bisected(levels[-1], rng, until)
+            y = _bisected(levels[-1], rng, until, weighted)
             if (maps and skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
                     and levels[-1].fields_of(y)[1] > (1.0 + LEVEL_SKIP * np.sign(ex := levels[-1].fields_of(x)[1])) * ex):
                 skipped, share, scanned = True, LEVEL_SKIP_SHARE, first
@@ -583,7 +588,16 @@ def _halved(problem, budget, rng, until=0.0):
     return _cycled_seq(problem, x, until)
 
 
-def _bisected(problem, rng, until=0.0):
+def _net_weights(w, weighted=True):
+    """Keep integral cuts exact when the flow network has room for both directions."""
+    if (peak := w.max()) >= 2**62:
+        w = w / peak   # scale before summing or multiplying very large finite weights
+    elif weighted and w.sum(dtype=np.float64) < 2**62 and np.all(w == np.rint(w)):
+        return w.astype(np.int64)
+    return np.maximum(1, np.rint(w * 1e3 / w.mean())).astype(np.int64)
+
+
+def _bisected(problem, rng, until=0.0, weighted=True):
     """A state of the problem by hypart()'s initial partitioning on its couplings as 2-pin nets: recursive bisection,
     each the best of LEVEL_POOL rounds of KaHyPar's flat starts refined by 2-way FM, then the cold move at q; the blocks given to
     the values by size, then brought to the counts (_balanced). until > 0, a process CPU time: no round begins past it
@@ -597,7 +611,7 @@ def _bisected(problem, rng, until=0.0):
         return None
     eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
     pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
-    ew = np.ascontiguousarray(np.maximum(1, np.rint(w * 1e3 / w.mean())), dtype=np.int64)
+    ew = _net_weights(w, weighted)
     lmax = int(problem.counts.max())
     seed = int(rng.spawn(1)[0].integers(2**63))   # a child of rng's seed: rng's own stream does not move
     h = _lib.pfa_hp_new(n, m, eptr, pins, np.ones(n, dtype=np.int64), ew, k, lmax, lmax, seed,
@@ -634,10 +648,10 @@ def _flowed(problem, x, rng, until=0.0, share=1.0):
     m = len(w)
     eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
     pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
-    ew = np.rint(w if np.all(w == np.rint(w)) else w * 1e3 / w.mean()).astype(np.int64)
+    ew = _net_weights(w)
     lmax = int(problem.counts.max())
     seed = int(rng.spawn(1)[0].integers(2**63))
-    h = _lib.pfa_hp_new(n, m, eptr, pins, (~free).astype(np.int64), np.maximum(1, ew), q, lmax, lmax, seed,
+    h = _lib.pfa_hp_new(n, m, eptr, pins, (~free).astype(np.int64), ew, q, lmax, lmax, seed,
                         HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, n)
     _lib.pfa_hp_set(h, int(HP_RATE), 0, float(LEVEL_ALPHA), int(HP_ROUNDS), 0, lmax - room)
     _lib.pfa_hp_deadline(h, until, 0)
