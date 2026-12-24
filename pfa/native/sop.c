@@ -249,6 +249,7 @@ typedef struct { uint64_t a, b; double c; int pass; } SopState;
 
 typedef struct {
     int n, w;   // cities, 64-bit words of a city set
+    int exact;  // all prefix and remaining costs are exact integers
     const double *C;
     const int *ps, *pv, *ss, *sv;
     uint64_t *za, *zb, *la, *lb;   // hash keys of a city in the set, and as the last city
@@ -293,9 +294,14 @@ void *pfa_sop_beam_new(int n, const double *C, double big, const int *ps, const 
     for (int i = 0; i < n; i++) { B->za[i] = split_next(&s); B->zb[i] = split_next(&s); B->la[i] = split_next(&s); B->lb[i] = split_next(&s); }
     B->minin = malloc(sizeof(double) * n);
     B->rem0 = 0.0;
+    B->exact = big * n < 0x1p53;
     for (int v = 0; v < n; v++) {
         double m = INFINITY;
-        for (int u = 0; u < n - 1; u++) if (u != v && C[(long)u * n + v] < big && C[(long)u * n + v] < m) m = C[(long)u * n + v];
+        for (int u = 0; u < n - 1; u++) {
+            double c = C[(long)u * n + v];
+            if (c != trunc(c)) B->exact = 0;
+            if (u != v && c < big && c < m) m = c;
+        }
         B->minin[v] = v == 0 || m == INFINITY ? 0.0 : m;
         B->rem0 += B->minin[v];
     }
@@ -310,8 +316,8 @@ void pfa_sop_beam_free(void *h) {
 }
 
 // One pass of the given width: the shortest complete path found below ub into path (its length returned; INFINITY
-// when none). status: 1 when the pass dropped no child for its width (no path below ub other than one it met), 0 when it
-// did, -1 when the process CPU reached cpu_end (> 0; read at each level) first. work: the children met, added to.
+// when none). status: 1 for a proof, 2 for a full pass with rounded costs, 0 for a width cut, -1 at cpu_end.
+// work: the children met, added to.
 double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, int *status, long *work) {
     SopBeam *B = h;
     const int n = B->n, w = B->w;
@@ -351,8 +357,8 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
             for (int g = 0; g < w; g++) for (uint64_t x = rq[g]; x; x &= x - 1) {
                 const int v = g * 64 + __builtin_ctzll(x);
                 const double c = cc[o + q] + row[v], r = rr[o + q] - B->minin[v];
-                // A proof must keep even improvements smaller than the descent tolerance.
-                if (c + r >= ub) continue;
+                // A rounded sum of incoming arcs can exceed the cheapest completion.
+                if (B->exact ? c + r >= ub : d == n - 1 && c >= ub) continue;
                 if (c > thr) { cut = 1; continue; }
                 kid[nk++] = (PopRank){.key=c, .price=r, .i=q, .move=v};
                 if (nk >= bufcap - n) {   // compacted to the `keep` shortest; longer children dropped from here on
@@ -405,7 +411,7 @@ double pfa_sop_beam(void *h, long width, double ub, double cpu_end, int *path, i
             for (int e = n - 1; e >= 0; e--) { path[e] = city[(long)e * width + q]; q = par[(long)e * width + q]; }
         }
     }
-    *status = !cut;
+    *status = cut ? 0 : B->exact ? 1 : 2;
 done:
     free(pl); free(rd); free(cc); free(rr); free(last); free(ha); free(hb); free(par); free(city); free(kid);
     return res;
