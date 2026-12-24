@@ -215,7 +215,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     return _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until)
 
 
-def _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until, *, budget=None):
+def _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until, *, budget=None, complement=None):
     """Reduce, search and lift a simple graph. A caller with its own work unit supplies a raw cover budget."""
     weighted = vw is not None
     if weighted:
@@ -234,7 +234,7 @@ def _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until, *, budg
             _lib.pfa_wmis_kernel(run, ku, kv, kw)
             settled = total - int(counts[5]) - int(kw.sum())
             # Keep cover's public kernel weight limit, also used by wmis_bipartite.
-            if ke and int(kw.max()) >= (2**63 - 1) // 4:
+            if ke and complement is None and int(kw.max()) >= (2**63 - 1) // 4:
                 raise ValueError("kernel weight exceeds the flow capacity")
             if books is not None:
                 books["presolve"] = (k, ke, int(counts[2]), int(counts[3]), int(counts[6]), int(counts[7]), int(counts[8]))
@@ -248,7 +248,9 @@ def _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until, *, budg
             kt = max(int(target) - settled, 0) if target > 0 else 0
             if weighted:
                 kt = min(kt, 2**63 - 1)
-            if budget is None:
+            if complement is not None:
+                _, kx = complement(k, ku, kv, kw)
+            elif budget is None:
                 _, kx = _search(k, ke, num_steps, weighted, until)(k, ku, kv, num_steps, seed, kt, books, vw=kw)
             else:
                 _, kx = _cover(k, ku, kv, num_steps, seed, kt, books, vw=kw, budget=min(budget, 2**62), until=until)
@@ -267,6 +269,13 @@ CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many ed
 CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: SCCWalk's dense rule and the weighted exchange's lead
 
 
+def _complement(n, u, v):
+    """Missing pairs in an edge list with u < v."""
+    a = np.ones((n, n), dtype=bool)
+    a[u, v] = False
+    return np.nonzero(np.triu(a, 1))
+
+
 @_clocked
 def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -275,7 +284,8 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     when given, one positive int per vertex, else every vertex weighs 1. The reductions (pfa_clique_reduce) grow greedy
     cliques and peel every vertex whose weight plus its kept neighbours' cannot exceed the best clique's; the kept
     vertices (the kernel) hold every heavier clique. An empty kernel proves the greedy clique optimal. Otherwise a clique
-    of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges, one loop
+    of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges,
+    cover()'s exact reductions simplify that graph and one loop on the remaining vertices
     (_cover's, weighted when weights are given) runs the complement's cover moves beside SCCWalk's search (clique.c's
     pfa_sccw_*, an import: add and swap sets kept along the complement's lists, strong configuration checking, drops
     from a random half of the clique, walk perturbations, restarts; on a kernel of density CLIQUE_DENSE_RULE or more,
@@ -314,26 +324,22 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
         c = _clique_walk(k, koff, kadj, wk, num_steps, int(g.integers(1, 2**63)), books, until)
         indep = c == 0
     else:
-        A = np.zeros((k, k), dtype=bool)
-        A[pu, pv] = True
-        A |= A.T
-        np.fill_diagonal(A, True)
-        cu, cv = np.nonzero(np.triu(~A, 1))
-        del A
-        if len(cu) == 0:   # the kernel is a clique
-            _report(proven=True)
-            indep = np.ones(k, dtype=bool)
-        else:   # the walk beside the complement's cover moves, in one loop
-            cu, cv = cu.astype(np.int32), cv.astype(np.int32)
-            koff, kadj = _clique_csr(k, pu, pv)
-            coff, cadj = _clique_csr(k, cu, cv)
-            dense = 2 * len(pu) >= CLIQUE_DENSE_RULE * k * (k - 1)
-            with contextlib.closing(_KernelSubset(k)) as moves:
-                run = moves.open("sccw", k, koff, kadj, coff, cadj, wk, int(dense), int(g.integers(1, 2**63)))
+        def portfolio(n, u, v, vw):
+            # Folding changes adjacency. Rebuild the clique side only when the cover kernel shrinks.
+            a, b = (pu, pv) if n == k else _complement(n, u, v)
+            koff, kadj = (off, adj) if n == V else _clique_csr(n, a, b)
+            coff, cadj = _clique_csr(n, u, v)
+            dense = 2 * len(a) >= CLIQUE_DENSE_RULE * n * (n - 1)
+            weight = vw if vw is not None else w[:n]
+            with contextlib.closing(_KernelSubset(n)) as moves:
+                run = moves.open("sccw", n, koff, kadj, coff, cadj, weight, int(dense), int(g.integers(1, 2**63)))
                 _lib.pfa_sccw_deadline(run, until)
-                _, c = _cover(k, cu, cv, num_steps, seed, 0, books, vw=None if weights is None else wk,
+                return _cover(n, u, v, num_steps, seed, 0, books, vw=vw,
                               extra=moves.kernels, until=until, lead=dense)
-            indep = np.asarray(c) == 0
+        cu, cv = _complement(k, pu, pv)
+        _, c = _cover_reduced(k, cu.astype(np.int32), cv.astype(np.int32), None if weights is None else wk,
+                              num_steps, seed, 0, books, until, complement=portfolio)
+        indep = c == 0
     if int(wk[indep].sum()) > L:
         x[:] = 0
         x[K[indep]] = 1
