@@ -1572,8 +1572,8 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     duration: the longest a route may take (travel plus service; None: no limit); service: per point its service time
     (zero at the depots). route()'s machinery with a route carrying its depot (its copy, at the depot's coordinates):
     the descent prices a customer moved to a route of another depot with that depot as the route's ends (tails are
-    exchanged only between routes of one depot); Split serves each route from the depot that costs it least, with a
-    free vehicle there; the loop, pool, penalties and group fold are route()'s, the fold keeping each route's depot,
+    exchanged only between routes of one depot). Split tracks remaining vehicles jointly for small fleet products
+    and otherwise chooses the cheapest available depot in route order. The fold keeps each route's depot,
     and, once the pool fills, a block of vehicles can pass to a child with its routes intact. Missing customers
     go to their cheapest penalised positions. The iterated local search (ROUTE_CILS) runs in its adaptive mode
     (AILS-II's ruins, recreate and acceptance, as route()'s without windows; an import); up to ROUTE_MD_ILS

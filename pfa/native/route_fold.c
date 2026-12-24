@@ -443,7 +443,9 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
             if (a) bn = pop_key(&V, j < P ? j : P);
             pfa_route_walk(nc, x, y, K, nn, bn, share, rng_next(&rng), order);
         }
-        if (!rx && !el && md) pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd, S.Dmd, S.dn);
+        if (!rx && !el && md) {
+            if (pfa_route_split_md(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, cdep, nd, S.Dmd, S.dn) < 0) continue;
+        }
         else if (!rx && !el && pfa_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs) < 0) continue;
         if (!rx && !el && model.blocks.begin) vt_assign(&model, t);   // vehicles: the trips to them
         ls_solve(&S, t, &len, &ex, &mv, bn, lam, mu, &wp, arcs);

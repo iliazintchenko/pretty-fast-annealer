@@ -87,6 +87,7 @@
 #define MdSplit RS_(MdSplit)
 #define mds_append RS_(mds_append)
 #define mds_cost RS_(mds_cost)
+#define mds_price RS_(mds_price)
 #define pfa_route_ils RS_(pfa_route_ils)
 #define pfa_route_ils_close RS_(pfa_route_ils_close)
 #define pfa_route_ils_open RS_(pfa_route_ils_open)
