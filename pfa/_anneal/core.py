@@ -24,6 +24,23 @@ class _Halves:
         return first if first[0] <= late[0] else late
 
 
+def _anneal_args(energy, state, rng, noise, lam, tenure, *, regional):
+    """Prepare the two minima and the shared kernel arguments. To reproduce the same draws,
+    walks take the seed before the array kernel's Gumbel noise and regions take it after."""
+    if not regional:
+        seed = int(rng.integers(1, 2**63))
+    if noise is not None:
+        m = len(noise) // 2
+        g = rng.random(m)
+        np.negative(np.log(np.negative(np.log(g, out=g), out=g), out=g), out=g)
+        noise[:m] = g
+        noise[m:] = noise[:m]
+    if regional:
+        seed = int(rng.integers(1, 2**63))
+    lows = _Halves(energy, state)
+    return lows, (*lows.args, seed, lam, tenure)
+
+
 class _Slicer:
     """A walk advanced a slice at a time. step(b0, b1) anneals one slice of w steps from beta b0 to b1 and returns
     its lowest (energy, state); step(b0, b1, flips), where the walk takes it, runs that many flips instead. energy():

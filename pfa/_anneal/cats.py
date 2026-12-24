@@ -7,7 +7,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .core import W, _Halves, _Slicer, _solve
+from .core import W, _Slicer, _anneal_args, _solve
 from .levels import LEVEL_SHARE, _descend, _kept, _ladder, _random_scale, _refine
 from .run import _array, _ends, _entries, _memory, _spin_form, _use_sparse, _walk_over
 from .spins import _run_spins, _sparse_region
@@ -99,10 +99,33 @@ class _Form:
         self.lines = (starts.astype(np.int32), V, vptr.astype(np.int32), right.astype(np.int32), seg.astype(np.int64),
                       rows.astype(np.int64, copy=False), line.astype(np.int64), vals)
 
-    @property
+    @functools.cached_property
     def stored(self):
         first, _, vptr, adj, _, rows, _, vals = self.lines
         return first, vptr, adj, rows, vals, self.columns
+
+    def fields_of(self, fields, cur):
+        """The fields plus the couplings to the current values, and the energy."""
+        on = cur[cur >= 0]
+        if self.sparse:
+            row, col, data = self.couplings
+            taken = np.zeros(len(fields), dtype=bool)
+            taken[on] = True
+            sel = taken[row]
+            return (fields + np.bincount(col[sel], weights=data[sel], minlength=len(fields)),
+                    fields[on].sum() + 0.5 * data[sel & taken[col]].sum())
+        C = self.couplings
+        return fields + C[:, on].sum(axis=1), fields[on].sum() + 0.5 * C[np.ix_(on, on)].sum()
+
+    def anneal(self, cur, F, energy, steps, b0, b1, rng, lam, tenure, *, regional):
+        m, V = len(F), len(cur)
+        noise = None if self.sparse else np.empty(2 * m, dtype=np.float32)
+        lows, args = _anneal_args(energy, cur, rng, noise, lam, tenure, regional=regional)
+        if self.sparse:
+            _lib.pfa_anneal_sparse_categorical(*self.stored, F, m, V, cur, steps, b0, b1, *args)
+        else:
+            _lib.pfa_anneal_categorical(self.couplings, F, m, V, self.grp, cur, noise, steps, b0, b1, *args)
+        return lows
 
     @functools.cached_property
     def _region_rows(self):
@@ -353,7 +376,6 @@ class _Cats:
         self.m = int(self.starts[-1])
         self.sizes = np.diff(self.starts) + 1
         if form.sparse:
-            self.stored = form.stored
             row, _, data = form.couplings
             per_row = np.bincount(row, weights=np.abs(data), minlength=self.m)
         else:
@@ -383,17 +405,7 @@ class _Cats:
         return np.where(v == 0, -1, self.starts[:-1] + v - 1).astype(np.int32)
 
     def fields_of(self, cur):
-        """The fields plus the couplings to the current values, and the energy."""
-        on = cur[cur >= 0]
-        if self.form.sparse:
-            row, col, data = self.form.couplings
-            taken = np.zeros(self.m, dtype=bool)
-            taken[on] = True
-            sel = taken[row]
-            return (self.fields + np.bincount(col[sel], weights=data[sel], minlength=self.m),
-                    self.fields[on].sum() + 0.5 * data[sel & taken[col]].sum())
-        C = self.form.couplings
-        return self.fields + C[:, on].sum(axis=1), self.fields[on].sum() + 0.5 * C[np.ix_(on, on)].sum()
+        return self.form.fields_of(self.fields, cur)
 
     def scale(self, cur):
         """The beta scale of a state: one over the mean nonzero |dE| of a change of value (1 where there is none)."""
@@ -405,7 +417,7 @@ class _Cats:
 
     def walk(self, cur, rng, sweeps=None):
         sweeps = W if sweeps is None else sweeps
-        V, m, w = self.n, self.m, sweeps * self.n
+        w = sweeps * self.n
         cur = cur.copy()
         F, energy = self.fields_of(cur)
         F = np.ascontiguousarray(F)
@@ -414,15 +426,7 @@ class _Cats:
         def step(b0, b1):
             if _walk_over():   # past the walks' end (_walks_until): no slice, the state as it stands
                 return energy_c.value, cur.copy()
-            lows = _Halves(energy_c, cur)
-            args = (*lows.args, int(rng.integers(1, 2**63)), self.lam, self.tenure)
-            if self.form.sparse:
-                _lib.pfa_anneal_sparse_categorical(*self.stored, F, m, V, cur, w, b0, b1, *args)
-            else:
-                noise_vec = -np.log(-np.log(rng.random(m)))
-                noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
-                _lib.pfa_anneal_categorical(self.form.couplings, F, m, V, self.grp, cur, noise, w, b0, b1, *args)
-            return lows.best()
+            return self.form.anneal(cur, F, energy_c, w, b0, b1, rng, self.lam, self.tenure, regional=False).best()
 
         return _Slicer(step, lambda: energy_c.value, w)
 
@@ -441,9 +445,8 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
     the walks' end (_walks_until) no anneal is made: cur0 is each half's lowest."""
     if _walk_over():
         return [(energy0, cur0.copy()), (energy0, cur0.copy())]
-    whole_starts = form.starts
-    lo = whole_starts[S]
-    width = whole_starts[S + 1] - lo
+    lo = form.starts[S]
+    width = form.starts[S + 1] - lo
     keep = np.arange(width.sum()) + np.repeat(lo + width - np.cumsum(width), width)   # rows of S
     if form.sparse:
         stored, at = form._region_rows
@@ -456,40 +459,16 @@ def _anneal_cat(form, fields, S, cur0, energy0, beta_max, num_steps, rng, tabu_l
         sub = np.ascontiguousarray(form.couplings[np.ix_(keep, keep)])
         fixed = form.couplings[np.ix_(keep, on)].sum(axis=1)
     form, fields = _Form(sub, width + 1), np.ascontiguousarray(fields[keep] + fixed)
-    starts = form.starts
-    V, m = len(S), int(starts[-1])
-    grp, sparse, couplings = form.grp, form.sparse, form.couplings
-    if sparse:
-        row, col, data = couplings
-    tenure = int(tabu_tenure * V)
+    shift = form.starts[:-1] - lo   # whole rows to local rows, with -1 kept for value 0
+    tenure = int(tabu_tenure * len(S))
     cur = cur0[S]
-    cur = np.where(cur >= 0, cur - whole_starts[S] + starts[:-1], -1).astype(np.int32)   # the rows renumbered to the sub-problem
-    on = cur[cur >= 0]
-    if sparse:   # from the entries, so that the input format plays no part
-        taken = np.zeros(m, dtype=bool)
-        taken[on] = True
-        sel = taken[row]
-        F = fields + np.bincount(col[sel], weights=data[sel], minlength=m)
-        energy = fields[on].sum() + 0.5 * data[sel & taken[col]].sum()
-    else:
-        F = fields + couplings[:, on].sum(axis=1)
-        energy = fields[on].sum() + 0.5 * couplings[np.ix_(on, on)].sum()
+    cur = np.where(cur >= 0, cur + shift, -1).astype(np.int32)
+    F, energy = form.fields_of(fields, cur)
     offset = energy0 - energy                                   # the energy of the fixed variables
-    lows = _Halves(ctypes.c_double(energy), cur)
-    if sparse:
-        _lib.pfa_anneal_sparse_categorical(
-            *form.stored, F, m, V, cur, num_steps, 0.0, beta_max, *lows.args, int(rng.integers(1, 2**63)), tabu_lambda, tenure,
-        )
-    else:
-        noise_vec = -np.log(-np.log(rng.random(m)))
-        noise_buffer = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
-        _lib.pfa_anneal_categorical(
-            couplings, F, m, V, grp, cur, noise_buffer, num_steps, 0.0, beta_max, *lows.args,
-            int(rng.integers(1, 2**63)), tabu_lambda, tenure,
-        )
+    lows = form.anneal(cur, F, ctypes.c_double(energy), num_steps, 0.0, beta_max, rng, tabu_lambda, tenure, regional=True)
     states = []
     for value, found in lows.both():
         whole = cur0.copy()
-        whole[S] = np.where(found >= 0, found - starts[:-1] + whole_starts[S], -1)
+        whole[S] = np.where(found >= 0, found - shift, -1)
         states.append((value + offset, whole))
     return states

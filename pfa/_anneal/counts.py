@@ -9,7 +9,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count
-from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Halves, _Slicer, _solve
+from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Halves, _Slicer, _anneal_args, _solve
 from .loop import UNBOUNDED, _drive
 from .run import _array, _count, _entries, _memory
 
@@ -312,10 +312,7 @@ class _Swap:
         return np.repeat(np.arange(self.q), self.counts)[rng.permutation(self.n)].astype(np.int32)
 
     def fields_of(self, x):
-        """F[r, k] = f_r(k) + sum_s A_rs table(k, x_s), and the energy."""
-        F = np.ascontiguousarray(self.fields + self.A @ self.table[x])
-        rows = np.arange(self.n)
-        return F, float(self.fields[rows, x].sum() + 0.5 * (F[rows, x] - self.fields[rows, x]).sum())
+        return _swap_fields(self.A, self.table, self.fields, x)
 
     def scale(self, x):
         """The beta scale of a state: one over the mean nonzero |dE| of an exchange, over the pairs at different values
@@ -352,10 +349,7 @@ class _Swap:
         energy_c = ctypes.c_double(energy)
 
         def step(b0, b1):
-            lows = _Halves(energy_c, pos)
-            seed = int(rng.integers(1, 2**63))   # drawn before the array kernel's noise
-            _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, lows, seed, self.lam,
-                         _swap_noise(lay, rng), self.ws)
+            lows = _swap_kernel(lay, self.table, q, pos, F, w, b0, b1, energy_c, rng, self.lam, self.ws, regional=False)
             value, p = lows.best()
             y = np.empty(n, dtype=np.int32)
             y[p] = val
@@ -394,12 +388,12 @@ def _swap_layout(A, counts, tabu_tenure):
     positions at different values; tenure at a value, tabu_tenure times the mean steps between moves of a variable
     (pairs over the positions of other values); sep and sparse, the kernel taken (_swap_kernels); then the sparse kernel's stored entries (with each entry's mirror, its
     pair, and the pairs), or the couplings A as an array (with the separable draw its span), and for the array kernel rs
-    (rows padded to 64 pairs), P, D, its work array of P entries, and noise, a call's noise (_swap_noise)."""
+    (rows padded to 64 pairs), P, D, its work array of P entries, and noise, a call's noise (_anneal_args)."""
     n, q = int(np.sum(counts)), len(counts)
     order, block, sizes, val = _swap_blocks(counts)
     e = np.repeat(np.cumsum(sizes), sizes).astype(np.int32)
     pairs = int(np.sum(n - e))
-    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, block=block)
+    lay = types.SimpleNamespace(val=val, e=e, pairs=pairs, block=block, noise=None)
     lay.sep, lay.sparse, _ = _swap_kernels(_count(A), n, q, len(order), pairs)
     if lay.sep:
         lay.A = _array(A, n)
@@ -460,24 +454,18 @@ def _swap_blocks(counts):
     return order, block, sizes, np.repeat(order, sizes).astype(np.int32)
 
 
-def _swap_noise(lay, rng):
-    """The array kernel's Gumbel noise for a call, drawn from rng, stored twice in the layout's buffer (None for the
-    other kernels, which draw their own)."""
-    if lay.sparse or lay.sep:
-        return None
-    g = rng.random(lay.P)
-    np.negative(np.log(np.negative(np.log(g, out=g), out=g), out=g), out=g)
-    lay.noise[:lay.P] = g
-    lay.noise[lay.P:] = lay.noise[:lay.P]
-    return lay.noise
+def _swap_fields(A, table, fields, x):
+    """F[r, k] = f_r(k) + sum_s A_rs table(k, x_s), and the energy."""
+    F = np.ascontiguousarray(fields + A @ table[x])
+    rows = np.arange(len(x))
+    return F, float(fields[rows, x].sum() + 0.5 * (F[rows, x] - fields[rows, x]).sum())
 
 
-def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, lows, seed, lam, noise, ws):
+def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy, rng, lam, ws, *, regional):
     """One call of the exchange kernel the layout chose (_swap_layout: sparse, separable draw or array): `steps` steps
-    from beta b0 to b1 on the positions pos and fields F, lows the buffers for the two minima,
-    noise the array kernel's (_swap_noise), ws the problem's workspace (_Swap.ws)."""
+    from beta b0 to b1 on the positions pos and fields F in the problem's workspace ws. Return both minima."""
     n = len(pos)
-    args = (*lows.args, seed, lam, lay.tenure)
+    lows, args = _anneal_args(energy, pos, rng, lay.noise, lam, lay.tenure, regional=regional)
     if lay.sparse:
         _lib.pfa_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args, ws)
     elif lay.sep:
@@ -485,7 +473,8 @@ def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, lows, seed, lam, noise, w
                                  np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
                                  ctypes.byref(ctypes.c_double(lows.first.value)), -1)
     else:
-        _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, noise, steps, b0, b1, *args, ws)
+        _lib.pfa_anneal_swap(lay.A, table, n, q, lay.val, lay.e, lay.rs, pos, F, lay.D, lay.noise, steps, b0, b1, *args, ws)
+    return lows
 
 
 def _pairs(counts):
@@ -520,19 +509,14 @@ def _anneal_swap(A, table, fields, counts, S, x0, energy0, beta_max, num_steps, 
         q = len(held)
     else:
         f = fields[S] + _sub(A, S, T) @ table[x0[T]]
-    m = len(S)
     if not lay.sparse:
         A_S = lay.A
-    x = np.empty(m, dtype=np.int32)
+    x = np.empty(len(S), dtype=np.int32)
     x[pos] = lay.val
-    rows = np.arange(m)
-    F = np.ascontiguousarray(f + A_S @ table[x])                 # F[r, k] = f_r(k) + sum_s A_rs table(k, x_s)
-    energy = float(f[rows, x].sum() + 0.5 * (F[rows, x] - f[rows, x]).sum())
+    F, energy = _swap_fields(A_S, table, f, x)
     offset = energy0 - energy                                   # the energy of the fixed variables
-    lows = _Halves(ctypes.c_double(energy), pos)
-    noise = _swap_noise(lay, rng)   # drawn before the kernel's seed
-    _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, lows, int(rng.integers(1, 2**63)),
-                 tabu_lambda, noise, ws)
+    lows = _swap_kernel(lay, table, q, pos, F, num_steps, 0.0, beta_max, ctypes.c_double(energy), rng,
+                        tabu_lambda, ws, regional=True)
     states = []
     for value, p in lows.both():
         x = x0.copy()
