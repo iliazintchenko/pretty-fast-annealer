@@ -1908,30 +1908,38 @@ def _mcs_lists(n, E):
     return ptr, np.ascontiguousarray(key % n, dtype=np.int32)
 
 
-def _mcs_cover(l1, E1, l2, E2, num_steps, seed, cpu_limit, books):
-    """One pair per shared label. Delete a cover of the edges present on exactly one side."""
-    _, u, v = np.intersect1d(l1, l2, return_indices=True)
+def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books):
+    """Delete a cover of the conflicts between label-compatible pairs."""
+    from scipy.sparse import csr_matrix, triu
 
-    def keys(n, E, order):
-        a, b = _induced_edges(n, E, order)
-        return np.minimum(a, b) * len(order) + np.maximum(a, b)
+    def incidence(ids):
+        n = len(ids)
+        return csr_matrix((np.ones(n, bool), ids, np.arange(n + 1)), shape=(n, nlabels))
 
-    diff = np.setxor1d(keys(len(l1), E1, u), keys(len(l2), E2, v))
-    f = np.full(len(l1), -1, dtype=np.int64)
-    f[u] = v
+    def adjacency(n, E, order):
+        ptr, adj = _mcs_lists(n, E)
+        A = csr_matrix((np.ones(len(adj), np.uint8), adj, ptr), shape=(n, n))
+        A.setdiag(2)   # reusing a vertex conflicts with both an edge and a non-edge
+        return A[order][:, order]
+
+    u, v = (incidence(l1) @ incidence(l2).T).nonzero()
+    order = np.lexsort((-v, -u, l1[u]))   # by label, lowest vertices first off the reduction stack
+    u, v = u[order], v[order]
+    a, b = triu(adjacency(len(l1), E1, u) != adjacency(len(l2), E2, v), 1).nonzero()
     log = {} if books is not None else None
-    if len(diff):
-        a, b = divmod(diff, len(u))
+    if len(a):
         _, drop = cover(np.column_stack((a, b)), vertices=len(u), num_steps=num_steps, seed=seed,
                         cpu_limit=cpu_limit, books=log)
-        f[u[drop != 0]] = -1
         if not (drop[a] | drop[b]).all():
             raise RuntimeError("the best map is not a common induced subgraph")
+        u, v = u[drop == 0], v[drop == 0]
+    f = np.full(len(l1), -1, dtype=np.int64)
+    f[u] = v
     if books is not None:
         record = log.get("record", {})
         books.update(spent=record.get("spent", 0), log=[], lanes=None, walks=[])
-        _report(why=record.get("why"), proven=not len(diff) or record["status"] == "proven_optimal")
-    return int((f >= 0).sum()), f
+        _report(why=record.get("why"), proven=not len(a) or record["status"] == "proven_optimal")
+    return len(u), f
 
 
 @_clocked
@@ -1941,7 +1949,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     Maximum common induced subgraph of two undirected graphs, G on vertices 0 .. n1 - 1 and H on 0 .. n2 - 1 (edges1,
     edges2: m x 2 integer arrays): the largest injective map f from vertices of G to vertices of H with u ~ u' in G
     exactly when f(u) ~ f(u') in H; with labels1 and labels2 (one integer per vertex) a vertex maps only to one of its
-    label. If every shared label occurs once on each side, cover() solves the disagreements in adjacency, with
+    label. If every shared label occurs at most twice per side, cover() solves the conflicts between pairs, with
     num_steps and spent in exchange steps. Otherwise the walk (mcs.c) seeks a maximum clique of the modular
     product without building it. An n1 x n2 table counts each pair's conflicts with the mapped pairs.
     Its zeros and ones give the add and swap sets. An add or drop updates the table in
@@ -1965,8 +1973,9 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
         labels, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
         c1, c2 = np.bincount(li[:n1], minlength=len(labels)), np.bincount(li[n1:], minlength=len(labels))
         top = int(np.minimum(c1, c2).sum())
-        if c1 @ c2 == top:   # no more compatible pairs than can be matched
-            return _mcs_cover(l1, E1, l2, E2, num_steps, seed, cpu_limit, books)
+        shared = (c1 > 0) & (c2 > 0)
+        if (np.maximum(c1, c2)[shared] <= 2).all():   # each edge expands to at most four edges
+            return _mcs_cover(li[:n1], E1, li[n1:], E2, len(labels), num_steps, seed, cpu_limit, books)
         i1, i2 = li[:n1].astype(np.int32), li[n1:].astype(np.int32)
     if min(n1, n2) > 16000 or n1 * n2 > 2**25:
         raise ValueError("the graphs are too large: min(n1, n2) at most 16000 and n1 n2 at most 2^25")
