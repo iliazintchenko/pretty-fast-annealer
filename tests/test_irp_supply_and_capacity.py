@@ -22,3 +22,8 @@ plan = pfa.irp([[0, 0], [1, 0], [2, 0]], [0, 3*q, 3*q], [0]*3, [0, 4*q, 4*q], [1
 assert sorted(plan[0][0]) == [(1, 3*q), (2, 3*q)]
 assert pfa.irp([[0, 0], [1, 0]], np.array([False, True]), [0, 0], [0, np.inf], [0, 1],
                1, 1, 1, 1, num_steps=1, stop=iter([False, True]).__next__) == [[[(1, 1.)]]]
+
+# Let the final quantity LP run with an unbounded store, even when filling it would be cheaper.
+for holding in ([0, 1], [1, 0]):
+    plan = pfa.irp([[0, 0], [1, 0]], [0, 1], [0, 0], [0, np.inf], holding, 1, 1, 1, 1, num_steps=1)
+    assert plan == [[[(1, 1.)]]]

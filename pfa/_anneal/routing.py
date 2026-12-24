@@ -2120,7 +2120,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if ri * days[0] > I0[i]:   # even a tiny shortfall needs an earlier visit
                 continue
             gap = dict(zip(days, [s - t for t, s in zip(days, days[1:] + [H])]))   # a visit day: days to the next
-            for f in flags:
+            for f in flags if ui != np.inf else (0,):
                 inv, q, ok, j = I0[i], [0.0] * H, True, 0
                 for t in range(H):
                     if t in gap:
@@ -2251,7 +2251,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             for t in range(H):
                 js = [col[i, s] for s in range(t + 1) if (i, s) in col]
                 row(js, -1.0, I0[i] - (t + 1) * r[i])   # inventory at day t's end >= 0: -sum q <= start - (t+1) r
-                if (i, t) in col:   # before day t's delivery plus it at most the maximum
+                if (i, t) in col and U[i] != np.inf:   # before day t's delivery plus it at most the maximum
                     row(js, 1.0, U[i] - I0[i] + t * r[i])
         for t in range(H):
             for rt in R[t]:
