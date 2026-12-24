@@ -349,6 +349,38 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
     return order(top[1]).astype(np.int64) if top is not None else np.arange(n, dtype=np.int64)
 
 
+def _ready_walk(rng, best, left, score, advance):
+    """Start at city 0. A city with no pending predecessors is ready, a visited city has count -1.
+    Draw for the incumbent edge only when ready, otherwise sample among the three lowest scores."""
+    order = np.empty(len(left), dtype=np.int32)
+    if best is not None:
+        nxt = np.empty_like(order)
+        nxt[best] = np.roll(best, -1)
+    order[0], left[0] = 0, -1
+    for p in range(1, len(order)):
+        u = order[p - 1]
+        if best is not None and left[nxt[u]] == 0 and rng.random() < WALK_SHARE:
+            v = int(nxt[u])
+        else:
+            ready = np.flatnonzero(left == 0)
+            near = ready[np.argsort(score(u, ready), kind="stable")[:3]]
+            v = int(near[rng.integers(len(near))])
+        order[p], left[v] = v, -1
+        advance(u, v)
+    return order
+
+
+def _path_search(energy, first, descend, kicks, walk, rng, num_steps, end):
+    """Continue the setup stream with kicks of the lane's best and descents from fresh paths."""
+    def pull(t, count, rng):
+        return descend(t, count, rng), t
+
+    lane = _kick_lanes(energy, first, lambda best, r: pull(best.copy(), kicks, r),
+                      lambda best, r: pull(walk(r, best), 0, r))
+    plan = dict(first=(energy, first, 1), moves=lane(0), end=end, lanes=lane)
+    return _run(order=len(first), cost=_Cycle(len(first), plan), cycle=True, num_steps=num_steps, seed=rng)
+
+
 SOP_KICKS = 2000  # sop()'s kicks per pull of its iterated segment-swap descent
 SOP_TEMP = 0.1    # a kick that lengthens the path by d is kept with probability exp(-d / T), T this times the mean edge
 SOP_KEEP = 0.01   # once the run is stalled, a kick pull that ends on no shorter path and keeps fewer of its lengthening
@@ -411,28 +443,17 @@ def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu
     K = min(ATSP_OR3_K, n - 1)
     rng = np.random.default_rng(seed)
     out, inn = _tour_neighbours(W, rng, K)
-    npred = imm.sum(axis=1)
+    npred = imm[:, 1:].sum(axis=1)   # city 0 is placed before the first choice
     work = ctypes.c_long(0)
     heat, run = [1.0], {"e": np.inf, "pulls": 0, "fall": 0}
 
-    def walk(rng, best=None):   # a feasible path: from city 0, the best's next city or one of the three nearest ready
-        nxt = None
-        if best is not None:
-            nxt = np.empty(n, dtype=np.int64); nxt[best[:-1]] = best[1:]
-        left = npred.copy(); placed = np.zeros(n, dtype=bool)
-        t = np.empty(n, dtype=np.int32); t[0] = 0; placed[0] = True
-        left[imm[:, 0]] -= 1
-        for p in range(1, n):
-            cur = t[p - 1]
-            if nxt is not None and not placed[nxt[cur]] and left[nxt[cur]] == 0 and rng.random() < WALK_SHARE:
-                v = int(nxt[cur])
-            else:
-                ready = np.flatnonzero((left == 0) & ~placed)
-                near = ready[np.argsort(W[cur, ready], kind="stable")[:3]]
-                v = int(near[rng.integers(len(near))])
-            t[p] = v; placed[v] = True
+    def walk(rng, best=None):
+        left = npred.copy()
+
+        def advance(u, v):
             left[imm[:, v]] -= 1
-        return t
+
+        return _ready_walk(rng, best, left, lambda u, ready: W[u, ready], advance)
 
     def length(t):
         return float(W[t[:-1], t[1:]].sum())
@@ -455,17 +476,7 @@ def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu
     if proved:
         return best.astype(np.int64)
 
-    def kick(best, rng):
-        t = best.copy()
-        return descend(t, SOP_KICKS, rng), t
-
-    def walked(best, rng):
-        t = walk(rng, best)
-        return descend(t, 0, rng), t
-
-    lane = _kick_lanes(energy, best, kick, walked)
-    plan = dict(first=(energy, best, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
-    return _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)   # the setup's stream
+    return _path_search(energy, best, descend, SOP_KICKS, walk, rng, num_steps, _end(cpu_limit, t0))
 
 
 def _sop_beam(n, W, big, ps, pv, ss, sv, energy, best, descend, rng, num_steps, cpu_limit, t0):
@@ -578,40 +589,22 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, *, num_steps: int | None = No
         # so even an overflowing penalty cannot tie a feasible tour. The loop counts falls.
         return (int(late) << 64) + int(np.float64(score).view(np.uint64))
 
-    def walk(rng, best):   # from city 0: the best's next city (when given), or one of the three unplaced that can start soonest
-        nxt = None
-        if best is not None:
-            nxt = np.empty(n, dtype=np.int64); nxt[best] = np.roll(best, -1)
-        placed = np.zeros(n, dtype=bool); placed[0] = True
-        t = np.empty(n, dtype=np.int32); t[0] = 0
+    def walk(rng, best):
         now = W[0, 0]
-        for p in range(1, n):
-            cur = t[p - 1]
-            if nxt is not None and not placed[nxt[cur]] and rng.random() < WALK_SHARE:
-                v = int(nxt[cur])
-            else:
-                left = np.flatnonzero(~placed)
-                start = np.maximum(now + C[cur, left], W[left, 0])
-                near = left[np.argsort(start, kind="stable")[:3]]
-                v = int(near[rng.integers(len(near))])
-            now = max(now + C[cur, v], W[v, 0])
-            t[p] = v; placed[v] = True
-        return t
+
+        def start(u, ready):
+            return np.maximum(now + C[u, ready], W[ready, 0])
+
+        def advance(u, v):
+            nonlocal now
+            now = max(now + C[u, v], W[v, 0])
+
+        return _ready_walk(rng, best, np.zeros(n, dtype=np.int8), start, advance)
 
     first = np.concatenate([[0], 1 + np.lexsort((W[1:, 0], W[1:, 1]))]).astype(np.int32)   # by due time
     energy = ils(first, 0, rng)
 
-    def kick(best, rng):
-        t = best.copy()
-        return ils(t, TSPTW_KICKS, rng), t
-
-    def walked(best, rng):
-        t = walk(rng, best)
-        return ils(t, 0, rng), t
-
-    lane = _kick_lanes(energy, first, kick, walked)
-    plan = dict(first=(energy, first, 1), moves=lane(0), end=_end(cpu_limit, t0), lanes=lane)
-    order = _run(order=n, cost=_Cycle(n, plan), cycle=True, num_steps=num_steps, seed=rng)
+    order = _path_search(energy, first, ils, TSPTW_KICKS, walk, rng, num_steps, _end(cpu_limit, t0))
     # The callback sees every shorter candidate, including those the rounded clock accepts.
     return verified if verified is not None else order
 
