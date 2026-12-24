@@ -104,12 +104,12 @@ cases = {
     "an agent coefficient 2.5": lambda cc, rr: rr[n][1].__setitem__(1, 2.5),
     "an agent coefficient -1": lambda cc, rr: rr[n][1].__setitem__(1, -1),
     "an agent's right-hand side 7.5": lambda cc, rr: rr.__setitem__(n, (rr[n][0], rr[n][1], "<=", 7.5)),
-    "the agent rows as >= rows, negated": negate,
     "an agent row as =": lambda cc, rr: rr.__setitem__(n, (rr[n][0], rr[n][1], "=", rr[n][3])),
     "a (job, agent) pair deleted": drop_pair,
 }
 assert anneal._Binary(*changed(lambda cc, rr: cc.__setitem__(0, 12.0))).scope, "a cost written 12.0 is inside the scope"
 assert anneal._Binary(c, rows).scope
+assert anneal._Binary(*changed(negate)).scope
 for label, f in cases.items():
     cc, rr = changed(f)
     assert not anneal._Binary(cc, rr).scope, label

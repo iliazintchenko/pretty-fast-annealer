@@ -488,7 +488,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     a bound, the jump's threshold, no rounding), and their values in the point are returned as they are.
     The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
-    rhs, its agent; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
+    rhs, its agent, either row optionally negated; every (job, agent) pair exactly one variable; integer costs) also the exchange of two jobs'
     agents, the kick from the best, and the pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
     agents or more, PREC's path relinking with ejection chains (Yagiura, Ibaraki and Glover's; an import, mip01.c's ec_*)
     takes that share of the search's work on the same best (the walk first in each slice, a step that outruns its share
@@ -1275,16 +1275,18 @@ class _Binary:
                 for j, a in zip(cols, coef):
                     retain(r, j, a)
         self.agents = 0   # the agents on assignment structure
-        self.scope = self.Q is None and self._assignment()
-        cost = self.lin
-        self.kernel = (self.rv, self.sense, self.rhs, cost)   # the rows as the kernel takes them
-        if not self.scope:
-            row = np.repeat(np.arange(self.m), np.diff(self.rb))
-            neg = (np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0) & (self.sense != 2)   # every coefficient below 0
-            self.kernel = (np.where(neg[row], -self.rv, self.rv), np.where(neg, 1 - self.sense, self.sense).astype(np.int32),
-                           np.where(neg, -self.rhs, self.rhs), cost)
-        kv, ks = self.kernel[:2]   # packing: every row <= with nonnegative coefficients, every cost at most 0
-        self.packing = bool(self.binary and self.Q is None and self.m and np.all(ks == 0) and np.all(kv > 0) and np.all(cost <= 0))
+        row = np.repeat(np.arange(self.m), np.diff(self.rb))
+        neg = np.bincount(row, weights=self.rv > 0, minlength=self.m) == 0
+        ks = np.where(neg & (self.sense != 2), 1 - self.sense, self.sense).astype(np.int32)
+        kv, kr = np.where(neg[row], -self.rv, self.rv), np.where(neg, -self.rhs, self.rhs)
+        self.scope = self.Q is None and self._assignment(row, kv, ks, kr)
+        if not self.scope:   # Keep the general walk's order of the two sides of each equality.
+            flip = neg & (ks == 2)
+            if flip.any():
+                kv[flip[row]] *= -1
+                kr[flip] *= -1
+        self.kernel = kv, ks, kr, self.lin
+        self.packing = bool(self.binary and self.Q is None and self.m and np.all(ks == 0) and np.all(kv > 0) and np.all(self.lin <= 0))
 
     @functools.cached_property
     def integer_objective(self):
@@ -1445,26 +1447,25 @@ class _Binary:
         u, v = at[self.rc[0::2]], at[self.rc[1::2]]
         return w, on, np.stack([u[(u >= 0) & (v >= 0)], v[(u >= 0) & (v >= 0)]], 1)
 
-    def _assignment(self):
-        """the scope test (on the rows as given): every variable in one "=" row with coefficient and right-hand side 1
+    def _assignment(self, row, rv, sense, rhs):
+        """the scope test on sign-normalized rows: every variable in one "=" row with coefficient and right-hand side 1
         (its job) and in exactly one other row, a "<=" row of nonnegative integer coefficients and right-hand side under
         2^31, its coefficients' sum under 2^31 (its agent); every (job, agent) pair exactly one variable; integer costs
         under 2^31; every variable 0-1"""
         if not self.binary or not (np.all(self.cost == np.floor(self.cost)) and np.all(np.abs(self.cost) < 2**31)):
             return False
-        row = np.repeat(np.arange(self.m), np.diff(self.rb))
-        eq = self.sense[row] == 2
+        eq = sense[row] == 2
         job, agent = np.full(self.n, -1), np.full(self.n, -1)
         if np.bincount(self.rc[eq], minlength=self.n).max(initial=0) != 1 or np.bincount(self.rc[~eq], minlength=self.n).max(initial=0) != 1 \
                 or len(self.rc[eq]) != self.n or len(self.rc[~eq]) != self.n:
             return False
-        if not (np.all(self.rv[eq] == 1) and np.all(self.rhs[row[eq]] == 1)):
+        if not (np.all(rv[eq] == 1) and np.all(rhs[row[eq]] == 1)):
             return False
-        v, r, a = self.rc[~eq], row[~eq], self.rv[~eq]
-        if not (np.all(self.sense[r] == 0) and np.all(a == np.floor(a)) and np.all(a >= 0)):
+        v, r, a = self.rc[~eq], row[~eq], rv[~eq]
+        if not (np.all(sense[r] == 0) and np.all(a == np.floor(a)) and np.all(a >= 0)):
             return False
         ag = np.unique(r)
-        b = self.rhs[ag]
+        b = rhs[ag]
         if not (np.all(b == np.floor(b)) and np.all(b >= 0) and np.all(b < 2**31) and np.all(np.bincount(r, weights=a)[ag] < 2**31)):
             return False
         job[self.rc[eq]] = row[eq]; agent[v] = r
@@ -1625,7 +1626,7 @@ class _Binary:
         if cpu_limit > 0:
             if self.scope and dual is not None:
                 # Reserve time for lifting the dual and repricing the knapsacks.
-                cpu_limit -= min(0.08 * cpu_limit, 0.02 + self.n * (5e-7 + 8e-10 * self.rhs.max()))
+                cpu_limit -= min(0.08 * cpu_limit, 0.02 + self.n * (5e-7 + 8e-10 * self.kernel[2].max()))
             if self.Q is not None:
                 # Reserve the original CSR product for verification and the release of both matrices.
                 cpu_limit -= 1.5e-9 * self.Q.nnz + 3e-10 * len(quad[3])
