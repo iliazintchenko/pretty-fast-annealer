@@ -326,19 +326,19 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     t0 = time.process_time()
     n, R = len(times), int(np.asarray(travel).shape[0])
 
-    # Check before narrowing: the walk and final check share the penalty arrays.
-    def objective(a, name):
+    # Check before narrowing: the walk and final check share these arrays.
+    def checked(a, name):
         return _native(_whole(a, name), name)
 
     def options(rows, width, name):
         # A floating penalty must not round an integer week mask in the same row.
         parts = [np.asarray(row, dtype=object).reshape(-1, width) for row in rows]
-        penalties = objective(np.concatenate([p[:, -1] for p in parts]), name)
+        penalties = checked(np.concatenate([p[:, -1] for p in parts]), name)
         return [p.astype(np.int64, copy=False) for p in parts], penalties
 
     T, tpen = options(times, 5, "time penalties")
     Rm, rpen = options(rooms, 2, "room penalties")
-    weights = objective(weights, "course weights").reshape(4)
+    weights = checked(weights, "course weights").reshape(4)
     expected = _native(weights.astype(np.int64) * ([CS_EXPECT] * 3 + [1]), "scaled course weights")
     U = [np.asarray(u, dtype=np.int64).reshape(-1, 4) for u in unavailable]
     # Both the placement and the final check read 32-bit day masks.
@@ -394,13 +394,13 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     cat = lambda parts, col, dt=np.int32: np.ascontiguousarray(np.concatenate([p[:, col] for p in parts] + [np.zeros(0, np.int64)]).astype(dt))
     kinds = {k: i for i, k in enumerate(_CS_KINDS)}
     dist = [d for d in distributions if len(d[3]) > 1 or kinds[d[0]] >= kinds["MaxDays"]]
-    p1 = [int(d[4][0]) if len(d[4]) else 0 for d in dist]
-    p2 = [int(d[4][1]) if d[0] in ("MaxBreaks", "MaxBlock") else 0 for d in dist]
+    p1 = checked([d[4][0] if len(d[4]) else 0 for d in dist], "distribution parameters")
+    p2 = checked([d[4][1] if d[0] in ("MaxBreaks", "MaxBlock") else 0 for d in dist], "distribution parameters")
     i32 = lambda v: np.ascontiguousarray(np.asarray(v, dtype=np.int64).astype(np.int32).reshape(-1))
     fixed = (n, R, int(nr_weeks), int(nr_days), off(T), cat(T, 0, np.uint64), cat(T, 1), cat(T, 2), cat(T, 3), tpen,
              off(Rm), cat(Rm, 0), rpen, off(U), cat(U, 0, np.uint64), cat(U, 1), cat(U, 2), cat(U, 3),
              i32(travel), len(dist), i32([kinds[d[0]] for d in dist]), i32([bool(d[1]) for d in dist]),
-             objective([d[2] or 0 for d in dist], "distribution penalties"), i32(p1), i32(p2), off([d[3] for d in dist]),
+             checked([d[2] or 0 for d in dist], "distribution penalties"), p1, p2, off([d[3] for d in dist]),
              i32(np.concatenate([np.asarray(d[3], dtype=np.int64) for d in dist] + [np.zeros(0, np.int64)])))
     Tall, Rall = np.concatenate(T), np.concatenate(Rm + [np.zeros((0, 2), np.int64)])
     trav = np.asarray(travel, dtype=np.int64)

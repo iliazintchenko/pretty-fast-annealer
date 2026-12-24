@@ -78,7 +78,7 @@ static inline int cs_ovl(const CS *S, int a, int b) { return cs_meet(S, a, b) &&
 static inline int lowbit64(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }
 
 // the pair (i at time a, room ra; j at b, rb) violates constraint kind k; pi, pj: their places in its list
-static int cs_viol(const CS *S, int k, int a, int ra, int b, int rb, int pi, int pj, int p1) {
+static int cs_viol(const CS *S, int k, int a, int ra, int b, int rb, int pi, int pj, long p1) {
     int ea = cs_end(S, a), eb = cs_end(S, b), sa = S->ts[a], sb = S->ts[b];
     switch (k) {
     case D_SAMESTART: return sa != sb;
@@ -111,13 +111,14 @@ static int cs_icmp(const void *x, const void *y) { const int *a = x, *b = y; ret
 
 // a non-pairwise constraint's violations on its assigned classes
 static long cs_group(CS *S, int c) {
-    int k = S->dtype[c], p1 = S->dp1[c], p2 = S->dp2[c];
+    int k = S->dtype[c];
+    long p1 = S->dp1[c], p2 = S->dp2[c];
     const int *M = S->dmem + S->doff[c]; int nm = S->doff[c + 1] - S->doff[c];
     S->c.work += nm;
     if (k == D_MAXDAYS) {
         int o = 0;
         for (int x = 0; x < nm; x++) if (S->ct[M[x]] >= 0) o |= S->td[S->ct[M[x]]];
-        int d = __builtin_popcount(o) - p1;
+        long d = __builtin_popcount(o) - p1;
         return d > 0 ? d : 0;
     }
     long v = 0;
