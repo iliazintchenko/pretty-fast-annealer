@@ -300,9 +300,20 @@ static void el_replace(EL *E, int32_t p, int32_t r) {
     E->occ[p].n = 0;
     assert(E->cnt[p] == 0);
 }
-// One round: the classes of the live two-literal clauses' implication graph found, every variable that is not its
-// class's representative replaced. Called with nothing left to propagate. Returns the variables replaced; the reads
-// are charged whether the round replaces any or not.
+static int el_scc_stop(void *ctx, uint64_t step) { return ms_poll(((EL *)ctx)->deadline, step); }
+
+// Prefer a frozen literal, then the least literal in the component.
+static int el_representative(void *ctx, const int *vertices, int n) {
+    EL *E = ctx;
+    Choice rep = CHOICE_EMPTY;
+    for (int i = n - 1; i >= 0; i--) {
+        int w = vertices[i];
+        choice_rank(&rep, w, 0, E->frozen[w >> 1] ? w : 2L * E->n + w);
+    }
+    return rep.value;
+}
+
+// Replace equivalent literals after propagation and charge the reads even when no variable changes.
 static int64_t el_equiv(EL *E, int64_t den) {
     int n2 = 2 * E->n; uint64_t nb = 0, heads = 0;
     int64_t done = 0, can = 0;
@@ -331,36 +342,10 @@ static int64_t el_equiv(EL *E, int64_t den) {
         if (k == 2 && !(h[0] & EL_DEAD)) { to[fill[h[2] ^ 1]++] = (int32_t)h[3]; to[fill[h[3] ^ 1]++] = (int32_t)h[2]; }
         at += 2 + k;
     }
-    // Tarjan's components, iteratively: idx 0 unvisited; comp the component's representative literal once closed
-    int32_t *idx = (int32_t *)(fill + n2), *low = idx + n2, *comp = low + n2, *st = comp + n2, *cs = st + n2;
-    uint32_t *ce = fill; memset(idx, 0, (size_t)n2 * sizeof *idx);
-    int nst = 0, ncs = 0, next = 0;
-    uint64_t steps = 0;
-    for (int s = 0; s < n2; s++) {
-        if (idx[s] || deg[s] == deg[s + 1]) continue;
-        cs[ncs++] = s; idx[s] = low[s] = ++next; st[nst++] = s; comp[s] = -1; ce[s] = deg[s];
-        while (ncs) {
-            if (ms_poll(E->deadline, steps++)) goto close;
-            int v = cs[ncs - 1];
-            if (ce[v] < deg[v + 1]) {
-                int w = to[ce[v]++];
-                if (!idx[w]) { idx[w] = low[w] = ++next; st[nst++] = w; comp[w] = -1; ce[w] = deg[w]; cs[ncs++] = w; }
-                else if (comp[w] < 0 && idx[w] < low[v]) low[v] = idx[w];
-                continue;
-            }
-            ncs--;
-            if (ncs && low[v] < low[cs[ncs - 1]]) low[cs[ncs - 1]] = low[v];
-            if (low[v] != idx[v]) continue;
-            int at = nst;
-            Choice rep = CHOICE_EMPTY;
-            do {   // frozen literals first, then the least literal in the component
-                int w = st[--at];
-                choice_rank(&rep, w, 0, E->frozen[w >> 1] ? w : (long)n2 + w);
-            } while (st[at] != v);
-            for (int j = at; j < nst; j++) comp[st[j]] = rep.value;
-            nst = at;
-        }
-    }
+    int *idx = (int *)fill, *comp = idx + 5L * n2;
+    SccGraph graph = {.off = (const int *)deg, .adj = to, .skip_empty_roots = 1,
+                      .ctx = E, .stop = el_scc_stop, .label = el_representative};
+    if (red_scc(n2, graph, comp, idx) < 0) goto close;
     // Substitute only if at least one variable in den would be replaced.
     for (int v = 0; v < E->n; v++) can += idx[2 * v] && el_can(E, v) && (comp[2 * v] >> 1) != v;
     for (int v = 0; can * den >= E->n && v < E->n && E->ok; v++) {

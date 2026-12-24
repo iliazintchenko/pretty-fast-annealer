@@ -52,6 +52,60 @@ static void red_fixpoint(void *state, RedQueue *q, RedRule rule, RedPass pass, i
     red_free(q);
 }
 
+// A view of directed rows, either CSR or separate lists with the same edge numbering.
+// Restrict vertices by mark, and arcs by a skip mask or positive residual capacity.
+typedef struct {
+    const int *off, *adj, *mark;
+    const RedList *rows;
+    const char *skip;
+    const int64_t *cap;
+    int live, skip_empty_roots;
+    void *ctx;
+    int (*stop)(void *, uint64_t);
+    int (*label)(void *, const int *, int);
+} SccGraph;
+
+// Iterative Tarjan in row order. The first n of the 5n scratch entries retain discovery
+// numbers (zero if unseen). Components close in reverse topological order. Return -1 on expiry.
+static inline int red_scc(int n, SccGraph g, int *comp, int *idx) {
+    int *low = idx + n, *stack = low + n, *call = stack + n, *it = call + n;
+    int next = 0, sp = 0, nc = 0;
+    uint64_t steps = 0;
+    memset(idx, 0, (size_t)n * sizeof(int));
+    for (int r = 0; r < n; r++) {
+        if (idx[r] || (g.mark && g.mark[r] != g.live)) continue;
+        if (g.skip_empty_roots && g.off[r] == g.off[r + 1]) continue;
+        int depth = 1;
+        call[0] = r;
+        while (depth) {
+            if (g.stop && g.stop(g.ctx, steps++)) return -1;
+            int v = call[depth - 1];
+            if (!idx[v]) {
+                idx[v] = low[v] = ++next;
+                it[v] = g.off[v]; stack[sp++] = v; comp[v] = -1;
+            }
+            if (it[v] < g.off[v + 1]) {
+                int e = it[v]++;
+                if ((g.skip && g.skip[e]) || (g.cap && g.cap[e] <= 0)) continue;
+                int w = g.rows ? g.rows[v].a[e - g.off[v]] : g.adj[e];
+                if (g.mark && g.mark[w] != g.live) continue;
+                if (!idx[w]) call[depth++] = w;
+                else if (comp[w] < 0 && idx[w] < low[v]) low[v] = idx[w];
+                continue;
+            }
+            depth--;
+            if (depth && low[v] < low[call[depth - 1]]) low[call[depth - 1]] = low[v];
+            if (low[v] != idx[v]) continue;
+            int end = sp;
+            do sp--; while (stack[sp] != v);
+            int label = g.label ? g.label(g.ctx, stack + sp, end - sp) : nc;
+            for (int i = sp; i < end; i++) comp[stack[i]] = label;
+            nc++;
+        }
+    }
+    return nc;
+}
+
 // Each rule stores just the ids needed to undo a change. A trailing length lets the same log hold variable
 // sized records. Replay is read-only so more than one solution of the kernel can be lifted.
 typedef struct { int *a; size_t len, cap; } RedUndo;

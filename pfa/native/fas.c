@@ -428,36 +428,9 @@ long pfa_fas_listed(int n, const int64_t *nxt, int64_t *out) {
 // strongly connected components of the graph (CSR), numbered in a topological order of the condensation; returns
 // their count (Tarjan's, iterative)
 int pfa_fas_scc(int n, const int *off, const int *adj, int *comp) {
-    int *idx = malloc(sizeof(int) * n), *low = malloc(sizeof(int) * n), *st = malloc(sizeof(int) * n);
-    int *cs = malloc(sizeof(int) * n), *ce = malloc(sizeof(int) * n);
-    unsigned char *on = calloc(n, 1);
-    int t = 0, sp = 0, nc = 0;
-    for (int v = 0; v < n; v++) idx[v] = -1;
-    for (int r = 0; r < n; r++) {
-        if (idx[r] >= 0) continue;
-        int d = 0;
-        cs[0] = r; ce[0] = off[r]; idx[r] = low[r] = t++; st[sp++] = r; on[r] = 1;
-        while (d >= 0) {
-            int v = cs[d];
-            if (ce[d] < off[v + 1]) {
-                int u = adj[ce[d]++];
-                if (idx[u] < 0) {
-                    d++; cs[d] = u; ce[d] = off[u]; idx[u] = low[u] = t++; st[sp++] = u; on[u] = 1;
-                } else if (on[u] && idx[u] < low[v]) {
-                    low[v] = idx[u];
-                }
-            } else {
-                if (low[v] == idx[v]) {
-                    int u;
-                    do { u = st[--sp]; on[u] = 0; comp[u] = nc; } while (u != v);
-                    nc++;
-                }
-                d--;
-                if (d >= 0 && low[v] < low[cs[d]]) low[cs[d]] = low[v];
-            }
-        }
-    }
-    for (int v = 0; v < n; v++) comp[v] = nc - 1 - comp[v];   // Tarjan's order is a reverse topological one
-    free(idx); free(low); free(st); free(cs); free(ce); free(on);
+    int *work = malloc(5L * n * sizeof(int));
+    int nc = red_scc(n, (SccGraph){.off = off, .adj = adj}, comp, work);
+    for (int v = 0; v < n; v++) comp[v] = nc - 1 - comp[v];
+    free(work);
     return nc;
 }

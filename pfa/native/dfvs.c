@@ -159,6 +159,11 @@ static long dfred_dome(FvRed *R, int cap) {
     return dropped;
 }
 
+static int dfred_stop(void *ctx, uint64_t step) {
+    (void)step;
+    return dfred_late(ctx, 1 << 16);
+}
+
 // arcs between strongly connected components dropped (pie: of the graph without its 2-cycles, 2-cycle arcs kept);
 // returns the arcs dropped (none when the deadline cuts the search of components)
 static long dfred_scc(FvRed *R, int pie) {
@@ -177,34 +182,10 @@ static long dfred_scc(FvRed *R, int pie) {
             for (int i = 0; i < R->in[v].len; i++) R->stamp[R->in[v].a[i]] = R->st;
             for (int i = 0; i < R->out[v].len; i++) bi[off[v] + i] = R->stamp[R->out[v].a[i]] == R->st;
         }
-    int *idx = malloc(sizeof(int) * n), *low = malloc(sizeof(int) * n), *it = malloc(sizeof(int) * n);
-    int *stk = malloc(sizeof(int) * n), *call = malloc(sizeof(int) * n), *comp = malloc(sizeof(int) * n);
-    char *on = calloc(n, 1);
-    for (int v = 0; v < n; v++) idx[v] = -1;
-    int cnt = 0, nc = 0, sp = 0, cut = 0;
-    for (int s = 0; s < n && !cut; s++) {
-        if (R->mark[s] != FV_LIVE || idx[s] >= 0) continue;
-        int cs = 0;
-        idx[s] = low[s] = cnt++; stk[sp++] = s; on[s] = 1; it[s] = 0; call[cs++] = s;
-        while (cs && !(cut = dfred_late(R, 1 << 16))) {
-            int v = call[cs - 1];
-            if (it[v] < R->out[v].len) {
-                int e = it[v]++;
-                if (bi[off[v] + e]) continue;
-                int w = R->out[v].a[e];
-                if (idx[w] < 0) { idx[w] = low[w] = cnt++; stk[sp++] = w; on[w] = 1; it[w] = 0; call[cs++] = w; }
-                else if (on[w] && idx[w] < low[v]) low[v] = idx[w];
-            } else {
-                cs--;
-                if (low[v] == idx[v]) {
-                    int w;
-                    do { w = stk[--sp]; on[w] = 0; comp[w] = nc; } while (w != v);
-                    nc++;
-                }
-                if (cs && low[v] < low[call[cs - 1]]) low[call[cs - 1]] = low[v];
-            }
-        }
-    }
+    int *work = malloc(6L * n * sizeof(int)), *comp = work + 5L * n;
+    SccGraph g = {.off = off, .rows = R->out, .skip = bi, .mark = R->mark, .live = FV_LIVE,
+                  .ctx = R, .stop = dfred_stop};
+    int cut = red_scc(n, g, comp, work) < 0;
     long dropped = 0;
     for (int v = 0; v < n && !cut; v++) {
         if (R->mark[v] != FV_LIVE) continue;
@@ -220,7 +201,7 @@ static long dfred_scc(FvRed *R, int pie) {
         for (int v = 0; v < n; v++) R->in[v].len = 0;
         for (int v = 0; v < n; v++) for (int i = 0; i < R->out[v].len; i++) red_append(&R->in[R->out[v].a[i]], v);
     }
-    free(off); free(bi); free(idx); free(low); free(it); free(stk); free(call); free(comp); free(on);
+    free(off); free(bi); free(work);
     return dropped;
 }
 

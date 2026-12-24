@@ -1246,29 +1246,12 @@ static void hp_sink(WFlow *F, int snk, int *tag) {
 static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, int a, int b) {
     if (!hp_take(H, (long)F->aoff[N] * MEM_LINE)) return 0;   // the free nodes' components
     HG *g = s->g;
-    int *tag = malloc(sizeof(int) * N * 9), *comp = tag + N, *idx = comp + N, *low = idx + N, *stk = low + N;
-    int *cs = stk + N, *cn = cs + N, *coff = cn + N, *cnt = coff + N, *it = F->it;
-    for (int x = 0; x < N; x++) { tag[x] = F->lev[x]; idx[x] = -1; }
+    int *tag = malloc(7L * N * sizeof(int)), *comp = tag + N, *work = comp + N;
+    memcpy(tag, F->lev, N * sizeof(int));
     hp_sink(F, snk, tag);
-    int ix = 0, sp = 0, nc = 0;   // Tarjan's components of the free nodes (comp -1 while on the stack)
-    for (int r = 0; r < N; r++) {
-        if (tag[r] || idx[r] >= 0) continue;
-        int csp = 0;
-        cs[csp++] = r; it[r] = F->aoff[r]; idx[r] = low[r] = ix++; stk[sp++] = r; comp[r] = -1;
-        while (csp > 0) {
-            int x = cs[csp - 1];
-            if (it[x] < F->aoff[x + 1]) {
-                int ar = it[x]++, y = F->ato[ar];
-                if (F->cap[ar] <= 0 || tag[y]) continue;
-                if (idx[y] < 0) { idx[y] = low[y] = ix++; stk[sp++] = y; comp[y] = -1; cs[csp++] = y; it[y] = F->aoff[y]; }
-                else if (comp[y] < 0 && idx[y] < low[x]) low[x] = idx[y];
-            } else {
-                csp--;
-                if (csp > 0 && low[x] < low[cs[csp - 1]]) low[cs[csp - 1]] = low[x];
-                if (low[x] == idx[x]) { int y; do { y = stk[--sp]; comp[y] = nc; } while (y != x); nc++; }
-            }
-        }
-    }
+    SccGraph graph = {.off = F->aoff, .adj = F->ato, .cap = F->cap, .mark = tag};
+    int nc = red_scc(N, graph, comp, work);
+    int *cn = work, *coff = cn + N, *cnt = coff + N + 1;
     long wa = s->bw[a], wb = s->bw[b], d0 = 0;
     for (int i = 0; i < R; i++) {
         int v = list[i], to = tag[i] == 1 ? a : b;
