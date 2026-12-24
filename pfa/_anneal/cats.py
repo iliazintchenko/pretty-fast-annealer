@@ -169,6 +169,8 @@ def _reduced(form, fields, alive):
     else:
         to_row = np.arange(m)
         out = np.zeros((n, n))
+    # A rounded subtotal can erase the interaction when the two baselines cancel.
+    rebase = np.frompyfunc(lambda x, y, z, w: math.fsum((x, -y, -z, w)), 4, 1)
     for r in np.flatnonzero(count > 1):
         lo, hi = starts[r], starts[r + 1]
         a = np.flatnonzero(keep[lo:hi])
@@ -187,7 +189,7 @@ def _reduced(form, fields, alive):
         if k[r] >= 0:
             own = table[k[r] - lo]                                   # T(k_r, .)
             rest = np.flatnonzero(k_of[cols[c]] < 0)
-            T[:, h] = T[:, h] - (table[np.ix_(a, at_k)] + own[c[h]]) + own[at_k]
+            T[:, h] = rebase(T[:, h], table[np.ix_(a, at_k)], own[c[h]], own[at_k])
             T[:, rest] -= own[c[rest]]
         else:
             T[:, h] -= table[np.ix_(a, at_k)]
