@@ -121,14 +121,7 @@ static inline double tree_max(const Tree *t) { return max8(t->mx[t->s.top]); }
 static inline long tree_walk(const Tree *t, int l, long c, double r) {
     for (; l > 0; l--) {
         const double *w = t->s.w[l - 1] + 8 * c;
-        int k = 0, last = 0;
-        for (; k < 8; k++) {
-            if (w[k] > 0.0) last = k;
-            if (r < w[k]) break;
-            r -= w[k];
-        }
-        if (k == 8) { k = last; r = 0.0; }   // rounding took r past the end
-        c = 8 * c + k;
+        c = 8 * c + rng_interval(w, 8, &r);
     }
     return c;
 }
@@ -193,14 +186,7 @@ static long ss_walk(const SS *S, int c, double r) {   // the leaf of class c tha
     long j = 0;
     for (int l = shape->levels; l > 0; l--) {   // as tree_walk, within the class's block
         const double *w = S->L.w + S->off[c] + lv[l - 1] + 8 * j;
-        int k = 0, last = 0;
-        for (; k < 8; k++) {
-            if (w[k] > 0.0) last = k;
-            if (r < w[k]) break;
-            r -= w[k];
-        }
-        if (k == 8) { k = last; r = 0.0; }   // rounding took r past the end
-        j = 8 * j + k;
+        j = 8 * j + rng_interval(w, 8, &r);
     }
     return S->off[c] + j;
 }
