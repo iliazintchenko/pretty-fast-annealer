@@ -425,37 +425,33 @@ double pfa_tour_kicks(int n, const double *x, const double *y, int round_mode, i
     return best;
 }
 
-
-// A tour by a random walk along the candidate edges: from a random city, its unvisited twin (pairs > 0: i and
-// i + pairs), else an unvisited candidate on the given tour's edge (best: the city at each position, or NULL) with
-// probability share when there is one, else a random unvisited candidate, else the nearest unvisited city. tour_out:
-// the city at each position.
-void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const int *best,
-                   double share, int pairs, uint64_t seed, int *tour_out) {
-    int *bn = malloc(sizeof(int) * 2 * n), *left = malloc(sizeof(int) * n), *at = malloc(sizeof(int) * n);
-    unsigned char *seen = calloc(n, 1);
-    if (best) for (int p = 0; p < n; p++) { int c = best[p]; bn[2 * c] = best[p == 0 ? n - 1 : p - 1]; bn[2 * c + 1] = best[p + 1 == n ? 0 : p + 1]; }
-    for (int c = 0; c < n; c++) { left[c] = c; at[c] = c; }   // the unvisited cities, swap-removed
+// Walk the candidate lists in their given order. Prefer a free twin, then a parent edge
+// with probability share. When the list runs out, ties go to the first remaining vertex.
+static void candidate_walk(int n, const double *x, const double *y, int round_mode, int K, const int *nn,
+                           const int *bn, double share, int pairs, int (*late)(void), uint64_t seed, int *order) {
+    int *left = malloc(sizeof(int) * n), *at = malloc(sizeof(int) * n);
+    int *free_ = malloc(sizeof(int) * K), *kept = malloc(sizeof(int) * K);
+    for (int c = 0; c < n; c++) left[c] = at[c] = c;
     int nleft = n;
     uint64_t rng = seed | 1;
     int cur = (int)((rng_next(&rng) >> 32) % (uint64_t)n);
     for (int p = 0; p < n; p++) {
-        tour_out[p] = cur; seen[cur] = 1;
-        int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l;
+        order[p] = cur;
+        int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l; at[cur] = -1;
         if (p == n - 1) break;
-        if (pairs) { int z = cur < pairs ? cur + pairs : cur - pairs; if (!seen[z]) { cur = z; continue; } }
-        if (!(p % 64) && tour_late() && !pairs) {
-            memcpy(tour_out + p + 1, left, sizeof(int) * nleft);
+        if (pairs) { int z = cur < pairs ? cur + pairs : cur - pairs; if (at[z] >= 0) { cur = z; continue; } }
+        if (late && !(p % 64) && late() && !pairs) {
+            memcpy(order + p + 1, left, sizeof(int) * nleft);
             break;
         }
-        int free_[16], kept[16], nf = 0, nk = 0;
+        int nf = 0, nk = 0;
         for (int k = 0; k < K; k++) {
             int c = nn[cur * K + k];
-            if (seen[c]) continue;
+            if (c >= n || at[c] < 0) continue;
             free_[nf++] = c;
-            if (best && (bn[2 * cur] == c || bn[2 * cur + 1] == c)) kept[nk++] = c;
+            if (bn && (bn[2 * cur] == c || bn[2 * cur + 1] == c)) kept[nk++] = c;
         }
-        if (nk && (double)(rng_next(&rng) >> 11) * 0x1p-53 < share) cur = kept[(rng_next(&rng) >> 32) % (uint64_t)nk];
+        if (nk && rng_unit(&rng) < share) cur = kept[(rng_next(&rng) >> 32) % (uint64_t)nk];
         else if (nf) cur = free_[(rng_next(&rng) >> 32) % (uint64_t)nf];
         else {
             int bestc = left[0];
@@ -468,5 +464,16 @@ void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int 
             cur = bestc;
         }
     }
-    free(bn); free(left); free(at); free(seen);
+    free(free_); free(kept); free(left); free(at);
+}
+
+void pfa_tour_walk(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const int *best,
+                   double share, int pairs, uint64_t seed, int *tour_out) {
+    int *bn = best ? malloc(sizeof(int) * 2 * n) : NULL;
+    if (best) for (int p = 0; p < n; p++) {
+        int c = best[p];
+        bn[2 * c] = best[p == 0 ? n - 1 : p - 1]; bn[2 * c + 1] = best[p + 1 == n ? 0 : p + 1];
+    }
+    candidate_walk(n, x, y, round_mode, K, nn, bn, share, pairs, tour_late, seed, tour_out);
+    free(bn);
 }

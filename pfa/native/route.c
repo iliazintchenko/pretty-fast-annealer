@@ -1619,38 +1619,7 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
     return R;
 }
 
-// A walk over the customers along the candidate edges (K nearest customers per customer): from a random customer, an
-// unvisited candidate that is a neighbour in bn (2 per customer, -1 for none: the best cycle's route edges) with
-// probability share when there is one, else a random unvisited candidate, else the nearest unvisited customer.
+// Only customers participate. Depot entries in the candidate lists are skipped.
 void pfa_route_walk(int nc, const double *x, const double *y, int K, const int *nn, const int *bn, double share, uint64_t seed, int *order) {
-    int *left = malloc(sizeof(int) * nc), *at = malloc(sizeof(int) * nc), *free_ = malloc(sizeof(int) * K), *kept = malloc(sizeof(int) * K);
-    unsigned char *seen = calloc(nc, 1);
-    for (int c = 0; c < nc; c++) { left[c] = c; at[c] = c; }
-    int nleft = nc;
-    uint64_t rng = seed | 1;
-    int cur = (int)((rng_next(&rng) >> 32) % (uint64_t)nc);
-    for (int p = 0; p < nc; p++) {
-        order[p] = cur; seen[cur] = 1;
-        int l = at[cur]; nleft--; left[l] = left[nleft]; at[left[l]] = l;
-        if (p == nc - 1) break;
-        int nf = 0, nk = 0;
-        for (int k = 0; k < K; k++) {
-            int c = nn[cur * K + k];
-            if (c >= nc || seen[c]) continue;
-            free_[nf++] = c;
-            if (bn && (bn[2 * cur] == c || bn[2 * cur + 1] == c)) kept[nk++] = c;
-        }
-        if (nk && (double)(rng_next(&rng) >> 11) * 0x1p-53 < share) cur = kept[(rng_next(&rng) >> 32) % (uint64_t)nk];
-        else if (nf) cur = free_[(rng_next(&rng) >> 32) % (uint64_t)nf];
-        else {
-            int bestc = left[0];
-            double bd = INFINITY;
-            for (int i = 0; i < nleft; i++) {
-                double dx = x[cur] - x[left[i]], dy = y[cur] - y[left[i]], d = dx * dx + dy * dy;
-                if (d < bd) { bd = d; bestc = left[i]; }
-            }
-            cur = bestc;
-        }
-    }
-    free(free_); free(kept); free(left); free(at); free(seen);
+    candidate_walk(nc, x, y, 0, K, nn, bn, share, 0, NULL, seed, order);
 }
