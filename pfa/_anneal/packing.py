@@ -51,16 +51,14 @@ def _bp2_grid(w, h, W, H, lb):
             return pl
 
 
-def _bp2_columns(w, h, W, H, lb, steps, seed, seconds):
+def _bp2_columns(w, h, W, H, goals, steps, seed, seconds):
     """Pack the projections of rectangles spanning more than half a bin, then fill the gaps above them."""
     n = len(w)
-    for axis in range(2):
+    for axis, goal in enumerate(goals):
         if axis:
             w, h, W, H = h, w, H, W
         tall = h > H // 2
-        # Every pair overlaps in height, so the sum of their widths gives a bound.
-        goal = -(-int(w[tall].sum()) // W)
-        if goal <= lb or n - tall.sum() > goal or goal * W >= 2**31:
+        if goal < max(goals) or n - tall.sum() > goal or goal * W >= 2**31:
             continue
         w, h = w.tolist(), h.tolist()
         cols = sorted(np.flatnonzero(tall).tolist(), key=w.__getitem__, reverse=True)
@@ -133,8 +131,8 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
     bin that holds it (the bin's maximal free rectangles), the first packing by decreasing height in as many bins as
     needed. A packing found is kept and K drops by one. A lane whose packing takes more bins than the run's best
     takes the run's count (K one below it, its weights reset) and goes on from its own order. The run ends at the
-    bound (the area bound ceil(sum of areas / (W H)); for the skyline decode also the count of items over half the
-    bin in both sides), num_steps of counted work over all lanes, or cpu_limit seconds of process CPU. Returns
+    bound (area, also both projections without rotation and the count of items over half the bin in both sides
+    for the skyline decode), num_steps of counted work over all lanes, or cpu_limit seconds of process CPU. Returns
     (bins, placement): placement one row per item (bin, x, y, turned), (x, y) its lower left corner, checked for
     overlap and bounds. books gets "spent", "log", "lanes", "walks".
     """
@@ -150,8 +148,14 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
     wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
     ffr = -1.0 if rotation or n > BP2_SKY_N else BP2_FF
-    if ffr >= 0:   # the items over half the bin in both sides, a bin each
-        lb = max(lb, int(((2 * w > int(W)) & (2 * h > int(H))).sum()))
+    if not rotation:
+        # Tall items overlap in height, so their widths must fit side by side. Likewise for wide items.
+        tall, wide = hi > int(H) // 2, wi > int(W) // 2
+        goals = -(-int(wi[tall].sum()) // int(W)), -(-int(hi[wide].sum()) // int(H))
+        if ffr >= 0:
+            lb = max(lb, int((wide & tall).sum()))
+        columns = max(goals) > lb
+        lb = max(lb, *goals)
     c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb, ffr)
     exact = None
     if rotation:
@@ -159,9 +163,9 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
         grid = _bp2_grid(wi, hi, int(W), int(H), lb)
         if grid is not None:
             exact = lb, grid
-    elif ffr >= 0 and num_steps >= 20 * n * n and (not cpu_limit or cpu_limit >= 1):
+    elif columns and ffr >= 0 and num_steps >= 20 * n * n and (not cpu_limit or cpu_limit >= 1):
         _check_budget(num_steps, seed, cpu_limit)
-        exact, c.setup = _bp2_columns(wi, hi, int(W), int(H), lb, int(num_steps) // 10, seed, cpu_limit / 10)
+        exact, c.setup = _bp2_columns(wi, hi, int(W), int(H), goals, int(num_steps) // 10, seed, cpu_limit / 10)
     if exact is None:
         _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
         bins, pl = c.result
