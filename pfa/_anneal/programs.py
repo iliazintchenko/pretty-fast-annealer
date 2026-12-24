@@ -177,10 +177,13 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
         for q in range(SETPART_DIVES if goal is not None else 0):
             until = stop if q else end   # the first dive may use the rest of the run
             if until and time.process_time() >= until: break
-            if _lib.pfa_splp_dive(hl, SETPART_DIVE_TOP if q else 1, int(seed) * 7919 + q, until, xd):
+            status = _lib.pfa_splp_dive(hl, SETPART_DIVE_TOP if q else 1, int(seed) * 7919 + q, until, xd)
+            if status:
                 e = _cover_weight(kc[xd != 0])
                 if dive is None or e < dive[0]: dive = (e, xd.copy())
-                if e <= goal: break
+                if e == dual.get("partition"):
+                    goal = e
+                if e <= goal or status == 2: break
         if goal is None:
             _lib.pfa_splp_close(hl); hl = None
     if dive is not None and dive[0] > goal and not expired():
@@ -190,7 +193,7 @@ def _solve_partition(rows, costs, columns, num_steps, seed, cpu_limit, books, du
         coff, crow, roff, rcol, kc = csr(K)
         kn = len(K)
         lpv += (kn,)
-    proven, tree_own = [False], [np.inf]
+    proven, tree_own = [dive is not None and dive[0] == dual.get("partition")], [np.inf]
 
     def tree():   # the LP-guided tree over the dives (_lp_tree): column dichotomies chosen by strong branching
         ban, cut, ids, pre, par = [np.zeros(0, dtype=np.int32)], [np.inf], {}, {}, {}

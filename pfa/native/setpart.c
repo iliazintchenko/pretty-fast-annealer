@@ -187,7 +187,7 @@ typedef struct {
     MtPick *cand;
     double *rdse;
     uint8_t *fixr, *fix;
-    int tag, rtag, infeasible;
+    int tag, rtag, infeasible, fractional;
     int64_t last;
     __int128 root, *loss;   // exact bound and extra cost of including each column
 } SpLP;
@@ -367,13 +367,14 @@ static void spl_fix(SpLP *S, int j) {   // x_j = 1: the other columns through it
 static int spl_take(void *ctx, int j, int whole) {
     SpLP *S = ctx;
     if (S->tree.L->ban[j]) return 0;
+    if (!whole) S->fractional = 1;
     spl_fix(S, j);
     return 1;
 }
 
 // a dive from the root LP: the columns at 1 fixed, else one drawn among the `top` largest (top 1: the largest),
 // the LP solved again from its basis until every row is fixed or the CPU deadline is reached. Returns 1 with
-// the partition in x (1 on its columns), 0 when a dive's LP is infeasible or out of time.
+// the partition in x (2 if no randomized choice was possible), 0 on failure.
 int pfa_splp_dive(void *p, int top, uint64_t seed, double end, int32_t *x) {
     SpLP *S = p;
     Mt *L = S->tree.L;
@@ -381,6 +382,7 @@ int pfa_splp_dive(void *p, int top, uint64_t seed, double end, int32_t *x) {
     if (end && cpu_now() >= end) return 0;
     memset(L->ban, 0, n); memset(S->fix, 0, n); memset(S->fixr, 0, m);
     if (!spl_back(S)) return 0;
+    S->fractional = 0;
     uint64_t s = seed;
     double *tv = L->xb;
     for (;;) {
@@ -406,7 +408,7 @@ int pfa_splp_dive(void *p, int top, uint64_t seed, double end, int32_t *x) {
         }
     for (int r = 0; r < L->m0; r++) ok &= cov[r] == 1;
     free(cov);
-    return ok;
+    return ok ? 2 - S->fractional : 0;
 }
 
 // the LP's work so far (the tree's clock)
