@@ -46,9 +46,9 @@
 //       replaces the state if lower.
 //   - the steered penalty (par[0] > 0, PFA's routes' rule): a share 1 - par[5] of KICKs replaced by a descent under a penalty on
 //     excess load that is adapted towards a target share of feasible ends, from the best, a member of a pool of
-//     infeasible results, or their child (mp_pkick); the start the cheapest agents descended under it. On packing
+//     infeasible results, or their child (mp_penalty_kick); the start the cheapest agents descended under it. On packing
 //     structure (every row <=, nonnegative coefficients, costs at most 0) the same over flips and swaps once the lifts
-//     find nothing (mp_gkick).
+//     find nothing.
 //   - the ejection chains (pfa_mip01_ec_new, pfa_mip01_ec; ec_*): PREC's path relinking with ejection chains, a share of the
 //     search's work on the same best, the walk's point and capacities left alone (see the block above ec_pen).
 // IHEA's, a quadratic objective of some coupling on packing structure of one row holding every variable: its
@@ -150,7 +150,7 @@ typedef struct {
     int *lcap, dk_done, dk_n, ndive; double lbest, *prices; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
                                             // non-integral model) the rows touched recomputed every `period` moves
-    double par[11]; double omag, *rmag; size_t rs;   // rs: the step of the last restart   // omag: the mean |cost|, the objective term's unit in the score (0: Local-MIP's sign alone)                          // the steered penalty (mp_pkick, mp_gkick): target share, infeasible pool, repaired share, crossover share, the penalty's rate, KICKs kept
+    double par[11]; double omag, *rmag; size_t rs;   // last restart step. omag is the mean |cost|, the objective unit in the score
     int *pc, *pw, *pa, *pl; double lam, lam0; Population infeasible;   // assignment and packing restart pool
     double *lo, *up; unsigned char *cont; int gen; double *jq;   // the variables' bounds; gen: some variable not 0-1 (the general moves on); the jump's scratch
     int pack; unsigned char *gx; double *gact;   // packing state and activities
@@ -928,13 +928,8 @@ static int mp_kick(MpS *s) {
     return made;
 }
 
-// The steered penalty (par[0] > 0), on assignment structure in place of a share 1 - par[5] of KICKs: a descent over shifts (a job to another
-// agent) and exchanges (two jobs' agents) of cost plus lam times the excess load, from the best or a member of the
-// infeasible pool after three random exchanges, or (a share par[3] of the starts from the pool) from the child of the
-// best and the member, each job's agent from one of them at random; after each descent lam is multiplied by exp(par[4] (par[0] - 1)) if it
-// ended within every capacity, by exp(par[4] par[0]) if not (at rest at a share par[0] of feasible ends). A result over a capacity
-// enters the infeasible pool (par[1] members, by cost) and a share par[2] of them is repaired (the descent at 10 lam,
-// then 100 lam). A result within every capacity becomes the state.
+// Assignment descent over shifts (a job to another agent) and exchanges (two jobs' agents).
+// Price a move by its cost plus lam times the change in excess load.
 #define PK_COUNT 2   // counted work per move priced in the descent (two loads and two costs read)
 static long pk_ex(const MpS *s, size_t i, long l) { long e = l - s->lcap[i]; return e > 0 ? e : 0; }
 static void pk_descent(MpS *s, int *asg, int *load, double lam) {   // ends at the CPU deadline too
@@ -967,7 +962,8 @@ static void pk_descent(MpS *s, int *asg, int *load, double lam) {   // ends at t
 static long pk_excess(const MpS *s, const int *load) { long e = 0; for (size_t i = 0; i < s->na; i++) e += pk_ex(s, i, load[i]); return e; }
 static long pk_cost(const MpS *s, const int *asg) { long c = 0; for (size_t j = 0; j < s->nj; j++) c += s->pc[j * s->na + asg[j]]; return c; }
 static void pk_loads(const MpS *s, const int *asg, int *load) { memset(load, 0, s->na * sizeof(int)); for (size_t j = 0; j < s->nj; j++) load[asg[j]] += s->pw[j * s->na + asg[j]]; }
-static void mp_pool(MpS *s, size_t width) {
+static void mp_penalty_init(MpS *s, size_t width, double sc, double sw) {
+    s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
     int n = (int)s->par[1];
     Population *p = &s->infeasible;
     if (n > 0) {
@@ -975,56 +971,30 @@ static void mp_pool(MpS *s, size_t width) {
         for (int i = 0; i < n; i++) p->cost[i] = INFINITY;
     }
 }
-static const void *mp_parent(MpS *s, int *cross) {
-    int n = s->infeasible.held, from = n && (mp_next(&s->rng) & 1u);
-    *cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
-    return from ? pop_member(&s->infeasible, mp_next(&s->rng) % n) : NULL;
-}
 static void pk_build(MpS *s) {
     size_t nj = s->nj, na = s->na;
     s->pc = malloc(nj * na * sizeof(int)); s->pw = malloc(nj * na * sizeof(int)); s->pa = malloc(nj * sizeof(int)); s->pl = malloc(na * sizeof(int));
-    mp_pool(s, nj * sizeof(int));
     double sc = 0, sw = 0;
     for (size_t j = 0; j < nj; j++) for (size_t i = 0; i < na; i++) { size_t v = s->jag[j * na + i];
         s->pc[j * na + i] = (int)s->cost[v]; s->pw[j * na + i] = (int)s->acoef[v]; sc += fabs(s->cost[v]); sw += s->acoef[v]; }
-    s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
+    mp_penalty_init(s, nj * sizeof(int), sc, sw);
 }
 static void pk_agents(const MpS *s, int *asg) {
     for (size_t j = 0; j < s->nj; j++) for (size_t i = 0; i < s->na; i++)
         if (s->bx[s->jag[j * s->na + i]] > 0.5) { asg[j] = (int)i; break; }
 }
-static int mp_pkick(MpS *s) {
-    mp_bx(s);
-    size_t nj = s->nj, na = s->na; int *asg = s->pa, *load = s->pl;
-    int cross; const int *mem = mp_parent(s, &cross);
+static void mp_pkick(MpS *s, const int *mem, int cross) {
+    size_t nj = s->nj; int *asg = s->pa;
     if (mem && !cross) memcpy(asg, mem, nj * sizeof(int));
     else pk_agents(s, asg);
     s->work += s->cb[s->nc] + nj;
     if (cross) for (size_t j = 0; j < nj; j++) { if (mp_next(&s->rng) & 1u) asg[j] = mem[j]; }   // the child: each job's agent from the best or the member
     else for (int t = 0; t < 3; t++) { size_t j = mp_below(&s->rng, nj - 1), k = mp_below(&s->rng, nj - 1); int x = asg[j]; asg[j] = asg[k]; asg[k] = x; }
-    pk_loads(s, asg, load);
-    pk_descent(s, asg, load, s->lam);
-    long ex = pk_excess(s, load);
-    s->lam *= exp(s->par[4] * (s->par[0] - (ex == 0)));   // steered: at rest when a share par[0] of the descents ends feasible
-    if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
-    if (ex && s->infeasible.cap) {
-        s->work += s->infeasible.held + nj;
-        pop_offer(&s->infeasible, asg, (double)pk_cost(s, asg));
-    }
-    PENALTY_REPAIRS(f, 1, ex, (double)mp_next(&s->rng) / 4294967296.0 < s->par[2]) {
-        pk_descent(s, asg, load, s->lam * f); ex = pk_excess(s, load);
-    }
-    if (ex) return 1;
-    for (size_t v = 0; v < s->nv; v++) s->x[v] = 0;
-    for (size_t j = 0; j < nj; j++) s->x[s->jag[j * na + asg[j]]] = 1;
-    mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
-    return 1;
+    pk_loads(s, asg, s->pl);
 }
 
-// The same on packing structure (every row <= with nonnegative coefficients, every cost at most 0; par[0] > 0), in
-// Local-MIP's place once feasible and the lifts find nothing: a descent over flips (one variable in or out) and swaps
-// (one out, one in) of cost plus lam times the rows' summed excess, from the best or a member of the infeasible pool
-// after three random flips, or from their child; lam, the pool and the repair as in mp_pkick. Rows 1 .. m of the kernel are the caller's.
+// Packing descent over flips (one variable in or out) and swaps (one out, one in).
+// Excess is summed over the caller's rows, 1 .. m of the kernel.
 static double pg_ex(const MpS *s, size_t c, double a) { double e = a - s->cst[c]; return e > 0 ? e : 0; }
 static double pg_flip(MpS *s, const unsigned char *xb, const double *act, size_t v, double lam) {
     double d = xb[v] ? -1.0 : 1.0, de = 0;
@@ -1110,13 +1080,11 @@ static int pg_tabu(MpS *s, unsigned char *xb, double *act, double lam) {
     return over;
 }
 static void pg_build(MpS *s, double sc) {
-    mp_pool(s, s->nv);
     if (s->par[9] > 0) { s->tb = malloc(s->nv * sizeof *s->tb); s->tbx = malloc(s->nv); }
     s->gx = malloc(s->nv); s->gact = calloc(s->nc, sizeof(double));
     double sw = 0;
     for (size_t q = s->cb[1]; q < s->cb[s->nc]; q++) sw += s->cc[q];
-    sc /= (double)s->nv; sw /= (double)(s->cb[s->nc] - s->cb[1]);
-    s->lam = s->lam0 = sw > 0 && sc > 0 ? sc / sw : 1.0;
+    mp_penalty_init(s, s->nv, sc / (double)s->nv, sw / (double)(s->cb[s->nc] - s->cb[1]));
 }
 static long pg_excess_n(const MpS *s, const double *act) { long e = 0; for (size_t c = 1; c < s->nc; c++) e += act[c] - s->cst[c] > MP_FEAS; return e; }
 static void pg_acts(MpS *s, const unsigned char *xb, double *act) {
@@ -1128,33 +1096,53 @@ static void pg_acts(MpS *s, const unsigned char *xb, double *act) {
         s->work += s->nv + s->qb[s->nv];
     }
 }
-static int mp_gkick(MpS *s) {
-    mp_bx(s);
-    size_t n = s->nv; unsigned char *xb = s->gx; double *act = s->gact;
-    int cross; const unsigned char *mem = mp_parent(s, &cross);
+static void mp_gkick(MpS *s, const unsigned char *mem, int cross) {
+    size_t n = s->nv; unsigned char *xb = s->gx;
     if (mem && !cross) memcpy(xb, mem, n);
     else for (size_t v = 0; v < n; v++) xb[v] = s->bx[v] > 0.5;
     if (cross) for (size_t v = 0; v < n; v++) { if (mp_next(&s->rng) & 1u) xb[v] = mem[v]; }   // the child: each variable from the best or the member
     else for (int t = 0; t < 3; t++) { size_t v = mp_below(&s->rng, n - 1); xb[v] ^= 1; }
-    pg_acts(s, xb, act);
-    int tabu = s->par[9] > 0 && s->quad, over = tabu ? pg_tabu(s, xb, act, s->lam) : 0;
-    if (!tabu) pg_descent(s, xb, act, s->lam);
-    long ex = pg_excess_n(s, act);
-    s->lam *= exp(s->par[4] * (s->par[0] - (tabu ? !over : ex == 0)));
-    if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0; else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
-    if (ex && s->infeasible.cap) {
-        double c = 0; for (size_t v = 0; v < n; v++) c += (s->quad ? (s->c0[v] + s->gg[v]) / 2 : s->cost[v]) * xb[v];
-        s->work += s->infeasible.held + n;
-        pop_offer(&s->infeasible, xb, c);
+    pg_acts(s, xb, s->gact);
+}
+
+// The tabu walk steers by its last state but returns its best feasible state when it has one.
+static int mp_descend(MpS *s, double lam, int *feedback) {
+    int tabu = !s->scope && s->quad && s->par[9] > 0, over = 0;
+    if (s->scope) pk_descent(s, s->pa, s->pl, lam);
+    else if (tabu) over = pg_tabu(s, s->gx, s->gact, lam);
+    else pg_descent(s, s->gx, s->gact, lam);
+    int feasible = s->scope ? !pk_excess(s, s->pl) : !pg_excess_n(s, s->gact);
+    *feedback = tabu ? !over : feasible;
+    return feasible;
+}
+// Start from the best, an infeasible parent or their child. Steer towards par[0] feasible
+// ends before repairing a share par[2] of the failures at ten and a hundred times the new penalty.
+static void mp_penalty_kick(MpS *s) {
+    mp_bx(s);
+    Population *pool = &s->infeasible;
+    int from = pool->held && (mp_next(&s->rng) & 1u);
+    int cross = from && s->par[3] > 0 && (double)mp_next(&s->rng) / 4294967296.0 < s->par[3];
+    const void *mem = from ? pop_member(pool, mp_next(&s->rng) % pool->held) : NULL;
+    if (s->scope) mp_pkick(s, mem, cross); else mp_gkick(s, mem, cross);
+    int feedback, feasible = mp_descend(s, s->lam, &feedback);
+    s->lam *= exp(s->par[4] * (s->par[0] - feedback));
+    if (s->lam > 1e4 * s->lam0) s->lam = 1e4 * s->lam0;
+    else if (s->lam < 1e-3 * s->lam0) s->lam = 1e-3 * s->lam0;
+    if (!feasible && pool->cap) {
+        double c = 0;
+        if (s->scope) c = (double)pk_cost(s, s->pa);
+        else for (size_t v = 0; v < s->nv; v++) c += (s->quad ? (s->c0[v] + s->gg[v]) / 2 : s->cost[v]) * s->gx[v];
+        s->work += pool->held + (s->scope ? s->nj : s->nv);
+        pop_offer(pool, s->scope ? (const void *)s->pa : s->gx, c);
     }
-    PENALTY_REPAIRS(f, 1, ex, (double)mp_next(&s->rng) / 4294967296.0 < s->par[2]) {
-        if (tabu) pg_tabu(s, xb, act, s->lam * f); else pg_descent(s, xb, act, s->lam * f);
-        ex = pg_excess_n(s, act);
-    }
-    if (ex) return 1;
-    for (size_t v = 0; v < n; v++) s->x[v] = xb[v];
-    mp_refresh(s); s->work += s->cb[s->nc] + n;
-    return 1;
+    PENALTY_REPAIRS(f, 1, !feasible, (double)mp_next(&s->rng) / 4294967296.0 < s->par[2])
+        feasible = mp_descend(s, s->lam * f, &feedback);
+    if (!feasible) return;
+    if (s->scope) {
+        for (size_t v = 0; v < s->nv; v++) s->x[v] = 0;
+        for (size_t j = 0; j < s->nj; j++) s->x[s->jag[j * s->na + s->pa[j]]] = 1;
+    } else for (size_t v = 0; v < s->nv; v++) s->x[v] = s->gx[v];
+    mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
 }
 
 // ---- the pool dive: m agents, n jobs, costs c[i n + j], weights a[i n + j], capacities b[i]; its own count in work ----
@@ -2215,7 +2203,7 @@ static int mp_iterate(MpS *s) {
         if (mp_pair_lift(s)) { s->step++; return 1; }
         if (s->fb && mp_carry_lift(s)) { s->step++; return 1; }
         if (!s->scope && !s->gen && !s->quad && mp_exchange_lift(s)) { s->step++; return 1; }
-        if (s->pack && mp_gkick(s)) { s->step++; return 1; }
+        int penalty = s->pack;
         if (s->scope) {
             if (mp_swap_lift(s)) { s->step++; return 1; }
             if (!s->dk_done && mp_walk_tenth(s)) {   // the dives, at the first descent's end past a tenth of the run
@@ -2223,8 +2211,10 @@ static int mp_iterate(MpS *s) {
                 if (s->best_obj <= s->stop_at) return 0;
                 if (s->ndive) { s->step++; return 1; }
             }
-            if (s->par[0] > 0 && (s->par[5] <= 0 || (double)mp_next(&s->rng) / 4294967296.0 >= s->par[5]) ? mp_pkick(s) : mp_kick(s)) { s->step++; return 1; }
+            penalty = s->par[0] > 0 && (s->par[5] <= 0 || (double)mp_next(&s->rng) / 4294967296.0 >= s->par[5]);
         }
+        if (penalty) { mp_penalty_kick(s); s->step++; return 1; }
+        if (s->scope && mp_kick(s)) { s->step++; return 1; }
     }
     mp_explore(s);
     mp_apply(s, s->best_var, s->best_delta); if (s->best_carry) mp_carry_apply(s, s->best_var);
@@ -2263,7 +2253,7 @@ void pfa_mip01_stats(int n, const double *cost, int nz, const double *qv, double
 // The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
 // (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
 // row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
-// crossover share, rate (mp_pkick, mp_gkick), the share of KICKs kept, the stall, the ejections, the dependent variables'
+// crossover share, rate (mp_penalty_kick), the share of KICKs kept, the stall, the ejections, the dependent variables'
 // row limit, the tabu walk, the carry's cap. lo, up: the
 // variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). quad: a quadratic objective, cost x + x P x / 2, P's row v
 // qb[v]..qb[v+1) of qc (variables) and qv (couplings), symmetric, no diagonal (0-1 variables only). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
