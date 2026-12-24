@@ -1325,7 +1325,8 @@ def rcmax(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float =
     if sum(map(int, P.max(axis=1))) >= 2**31 // max(1, m):
         raise ValueError("the times are too large")
     _check_budget(num_steps, seed, cpu_limit)
-    pf = np.ascontiguousarray(P.T.ravel(), dtype=np.int32)
+    P = np.asfortranarray(P, dtype=np.int32)
+    pf = P.T.ravel()
     least = P.min(axis=1).astype(np.int64)
     bound = max(int(least.max()), -(-int(least.sum()) // m))
     L = n + m - 1
@@ -1351,7 +1352,7 @@ def rcmax(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float =
     for i in range(m):
         a0[x0[c[i] + 1:c[i + 1]]] = i
     out[np.arange(n), a0] = False   # the start's pairs kept
-    pk = np.ascontiguousarray(np.where(out, np.maximum(P, ub), P).T.ravel(), dtype=np.int32)   # pairs left out cost >= the start's makespan
+    pk = np.where(out, np.maximum(P, ub), P).T.ravel()   # pairs left out cost >= the start's makespan
 
     c = _RcmaxOrder(P, pk)
     _run(order=L, cost=c, start=x0, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
