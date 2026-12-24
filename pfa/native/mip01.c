@@ -1376,13 +1376,16 @@ static void hx_new(MpHx *H, HxS *a) { a->x = calloc(H->n, 1); a->g = malloc(H->n
 static void hx_copy(MpS *s, HxS *d, const HxS *a) {
     memcpy(d->x, a->x, s->nv); memcpy(d->g, a->g, s->nv * sizeof(double)); d->f = a->f; d->W = a->W; d->k = a->k; s->work += s->nv;
 }
+static int hx_best(MpS *s, const HxS *a);
 static void hx_flip(MpS *s, HxS *a, size_t v) {
     double d = a->x[v] ? -1.0 : 1.0;
     a->f += d * a->g[v]; a->W += d * s->hx->wt[v]; a->x[v] ^= 1; if (d > 0) a->k++; else a->k--;
     for (size_t q = s->qb[v]; q < s->qb[v + 1]; q++) a->g[s->qc[q]] += d * s->qv[q];
     s->work += s->qb[v + 1] - s->qb[v] + 1;
+    // Keep feasible prefixes even when the next addition rounds down to the capacity.
+    if (!s->exact && a->W <= s->hx->cap && !hx_best(s, a)) s->done = 1;
 }
-static int hx_fits(const MpHx *H, const HxS *a, size_t v) { return a->W + H->wt[v] - H->cap <= MP_FEAS; }
+static int hx_fits(const MpHx *H, const HxS *a, size_t v) { return a->W + H->wt[v] <= H->cap; }
 static double hx_dens(const MpHx *H, const HxS *a, size_t v) { return -a->g[v] / H->wt[v]; }
 static int hx_kcmp(const void *p, const void *q) {   // by density, highest first; ties by index
     const HxK *a = p, *b = q; return a->d != b->d ? (a->d < b->d) - (a->d > b->d) : (a->v > b->v) - (a->v < b->v);
@@ -1436,7 +1439,7 @@ static void hx_descent(MpS *s, HxS *a) {
                 if (H->ban[i] > H->it) continue;
                 for (size_t q = s->qb[i]; q < s->qb[i + 1]; q++) H->buf[s->qc[q]] = s->qv[q];
                 for (size_t r = 0; r < H->n1; r++) { size_t u = H->l1[r];
-                    if (a->W + H->wt[i] - H->wt[u] - H->cap > MP_FEAS) continue;
+                    if (a->W - H->wt[u] + H->wt[i] > H->cap) continue;
                     if (a->g[i] - a->g[u] - H->buf[u] < -MP_OPT) { j = u; s->work += r; break; } }
                 for (size_t q = s->qb[i]; q < s->qb[i + 1]; q++) H->buf[s->qc[q]] = 0;
                 s->work += 2 * (s->qb[i + 1] - s->qb[i]) + (j == SIZE_MAX ? H->n1 : 0);
@@ -1468,12 +1471,12 @@ static void hx_tabu(MpS *s, HxS *a, HxS *bk) {
         TabuMove move = TABU_EMPTY;
         for (size_t r = 0; r < H->n1; r++) {
             if (!(r & 31) && mp_past(s)) { s->work += r * H->n0; return; }
-            size_t j = H->l1[r]; const double *rj = H->row + r * n; double base = a->f - a->g[j], wb = a->W - H->wt[j] - H->cap;
+            size_t j = H->l1[r]; const double *rj = H->row + r * n; double base = a->f - a->g[j], wb = a->W - H->wt[j];
             for (size_t p = 0; p < H->n0; p++) {
                 size_t i = H->l0[p]; double fr = base + a->g[i] - rj[i];
                 if (fr >= fmin - MP_OPT) continue;
-                double v = wb + H->wt[i]; int64_t key = 0;
-                if (v >= MP_FEAS) memcpy(&key, &v, sizeof key);   // positive binary64 bits preserve fractional excess order
+                double v = wb + H->wt[i] - H->cap; int64_t key = 0;
+                if (v > 0) memcpy(&key, &v, sizeof key);   // positive binary64 bits preserve fractional excess order
                 int blocked = tabu_active(&walk, j, 0) && tabu_active(&walk, i, 0);
                 tabu_offer(&move, p, r, 0, (TabuPrice){key, fr, blocked, !key}, NULL, NULL);
             }
@@ -1494,10 +1497,19 @@ static void hx_tabu(MpS *s, HxS *a, HxS *bk) {
         }
     }
 }
-static int hx_best(MpS *s, const HxS *a) {   // a feasible point as the run's best when below it; 0 once the stop is reached
-    if (s->found && a->f >= s->best_obj - MP_OPT) return 1;
+static int hx_best(MpS *s, const HxS *a) {   // keep only feasible improvements, even at a rounded tie
+    if (s->found && a->f >= s->best_obj) return 1;
+    if (!s->exact) {
+        ExactSum slack = {0};
+        exact_add(slack, s->hx->cap);
+        for (size_t v = 0; v < s->nv; v++) if (a->x[v]) exact_add(slack, -s->hx->wt[v]);
+        s->work += s->nv;
+        if (exact_negative(slack)) return 1;
+    }
     double f = 0;
-    for (size_t v = 0; v < s->nv; v++) { s->bx[v] = a->x[v]; if (a->x[v]) f += (s->c0[v] + a->g[v]) / 2; }
+    for (size_t v = 0; v < s->nv; v++) if (a->x[v]) f += (s->c0[v] + a->g[v]) / 2;
+    if (s->found && f >= s->best_obj) return 1;
+    for (size_t v = 0; v < s->nv; v++) s->bx[v] = a->x[v];
     s->work += s->nv; s->bxl = 0; s->nbx = 0; s->found = 1; s->best_obj = f; s->last_improve = s->step;
     return f > s->stop_at;
 }
@@ -1535,7 +1547,7 @@ static int hx_repack(MpS *s, HxS *y) {
     }
     // A pair flipped on the same side adds its coupling, one across sides subtracts it. The latter
     // corrections are nonnegative, so only check them for promising pairs of sets.
-    double best = -MP_OPT, room = H->cap - y->W + MP_FEAS; HxSet *out = NULL, *in = NULL;
+    double best = -MP_OPT, room = H->cap - y->W; HxSet *out = NULL, *in = NULL;
     for (HxSet *a = sets[0]; a < sets[0] + HX_SETS; a++) {
         if (s->work >= s->end || (!((a - sets[0]) & 31) && mp_past(s))) break;
         s->work += HX_SETS;
@@ -1556,7 +1568,7 @@ static void hx_build(MpS *s) {
     H->n = n; H->cap = s->cst[1]; H->wt = malloc(n * sizeof(double));
     for (size_t q = s->cb[1]; q < s->cb[2]; q++) H->wt[s->cv[q]] = s->cc[q];
     double *ws = malloc(n * sizeof(double)); memcpy(ws, H->wt, n * sizeof(double)); qsort(ws, n, sizeof(double), mp_dcmp);
-    double t = 0; for (size_t i = n; i-- > 0 && t + ws[i] - H->cap <= MP_FEAS;) { t += ws[i]; H->kLB++; }
+    double t = 0; for (size_t i = n; i-- > 0 && t + ws[i] <= H->cap;) { t += ws[i]; H->kLB++; }
     free(ws);
     hx_new(H, &H->xp); hx_new(H, &H->xb); hx_new(H, &H->bk); hx_new(H, &H->y);
     H->ban = calloc(n, sizeof(size_t)); H->l0 = malloc(n * sizeof(size_t)); H->l1 = malloc(n * sizeof(size_t));
