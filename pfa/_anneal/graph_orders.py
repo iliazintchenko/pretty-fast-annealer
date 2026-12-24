@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
 from .reduction import _kernel_index, _lift_vertices, _spans
@@ -128,7 +128,7 @@ def twinwidth_of(n: int, edges, sequence, *, bound: int | None = None) -> int:
     contract the graph to one vertex, MemoryError when the replay's trigraph does not fit (no width is truncated).
     bound: the replay stops once the width exceeds it, returning the width then."""
     _, off, adj = _order_graph(int(n), edges, twin=True)
-    x = np.ascontiguousarray(np.asarray(sequence, dtype=np.int64).reshape(-1, 2), dtype=np.int32)
+    x = _native(sequence, "contraction vertices").reshape(-1, 2)
     w = _twin_eval(int(n), off, adj, x, n if bound is None else int(bound))
     if w < 0:
         raise ValueError("the sequence does not contract the graph to one vertex")
