@@ -1610,7 +1610,8 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int 
     The prize-collecting Steiner tree problem (unrooted, as DIMACS 11's PCSPG): n vertices; edges an m x 2 array of
     vertex pairs, weights m non-negative integers below 2^40; prizes n non-negative integers below 2^40. Finds a
     tree (one vertex at least) of least weight of its edges plus the prizes of the vertices it leaves out. Loops are
-    dropped and of parallel edges the lightest is kept.
+    dropped and of parallel edges the lightest is kept. For the native search the sum of prizes and
+    retained edge weights must be below 2^59 - 1.
     steiner()'s machinery with prizes: the presolve also joins a prized vertex of degree 1 to its neighbour when its
     edge is lighter than its prize (the neighbour takes the prize less the edge). Each state's tree is Prim's forest
     over its vertices strongly pruned (the subtree of most prize less weight kept); key-path exchange and key-vertex
@@ -1704,12 +1705,16 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
         raise ValueError("prizes must be n non-negative integers below 2^40")
     _check_budget(num_steps, seed, cpu_limit)
     P = P.astype(np.int64)
-    total, top = int(P.sum()), int(np.argmax(P))
+    total, top = _cover_weight(P), int(np.argmax(P))
     single = (total - int(P[top]), np.zeros(0, dtype=np.int64), np.array([top], dtype=np.int64))   # one vertex alone
     if total == 0:
         return single
-    from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
     u0, v0, kept = _simple_edges(E, W)
+    if not len(kept):
+        return single
+    if total + _cover_weight(W[kept]) >= 2**59 - 1:   # ST_DA_OUT must exceed every finite cost
+        raise ValueError("total prizes and edge weights exceed the native range")
+    from scipy.sparse.csgraph import connected_components   # _one_tree's, loaded inside the limit, not after the search
 
     def proves(cost, chosen, vs, ids=kept):
         # Replay the integer cut dual on the original graph. Below 2^18
