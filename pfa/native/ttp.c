@@ -225,7 +225,7 @@ static void ttp_start(Ttp *P) {
 
 void *pfa_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, long cyc, double target, const double *p) {
     Ttp *P = calloc(1, sizeof(Ttp));
-    P->n = n; P->R = 2 * (n - 1); P->D = D; P->rng = seed | 1;
+    P->n = n; P->R = 2 * (n - 1); P->D = D; P->rng = (seed << 1) | 1;
     const int R = P->R;
     P->S = malloc(sizeof(int) * n * R); P->bS = malloc(sizeof(int) * n * R);
     P->pos = malloc(sizeof(int) * (2 * n + 1)); P->rl = malloc(sizeof(int) * R);
@@ -382,7 +382,7 @@ double pfa_ttp_beam(void *h, long width, double noise, uint64_t seed, int *out, 
     const int n = T->n, R = T->R;
     void *x = calloc(1, T->B.size), *b = calloc(1, T->B.size);
     const double hsum = n <= 16 ? tb_root16(T, x) : tb_root18(T, x);
-    uint64_t rng = seed | 1;
+    uint64_t rng = (seed << 1) | 1;
     const double c = pop_grow(&T->B, T, x, width, noise * hsum, &rng, b, work);
     const int8_t *S = (const int8_t *)b + T->so;
     if (c < INFINITY) for (long q = 0; q < (long)n * R; q++) out[q] = S[q];

@@ -3,13 +3,14 @@ consecutive home or away games and no repeater, whose travel is the optimum foun
 (each of the three matchings in two rounds, the second meeting of a pair at the other venue); a seed gives the same
 schedule.
 Usage: PYTHONPATH=. python tests/test_ttp.py"""
+import ctypes
 import itertools
 import os
 
 import numpy as np
 
 import pfa
-from pfa.anneal import _ttp_cost
+from pfa.anneal import _lib, _ttp_cost
 
 print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 NL4 = np.array([[0, 745, 665, 929], [745, 0, 80, 337], [665, 80, 0, 380], [929, 337, 380, 0]], dtype=float)
@@ -48,4 +49,20 @@ for name, D in cases:
     assert np.array_equal(S, pfa.ttp(D, num_steps=2 * 10**6, seed=1)[1]), f"{name}: not reproducible"
     print(f"{name}: travel {travel:.0f} = optimum")
 assert optimum(NL4) == 8276
+
+# Consecutive seeds at the same width must give separate draws, as must the walk without a beam.
+D = abs(np.subtract.outer(np.arange(8.), np.arange(8.))).ravel()
+h = _lib.pfa_ttp_beam_new(8, D, 0.)
+try:
+    beams = set()
+    for seed in (1000018, 1000019):
+        x = np.empty(112, np.int32)
+        cost = _lib.pfa_ttp_beam(h, 1024, 0.001, seed, x, ctypes.byref(ctypes.c_long()))
+        assert np.isfinite(cost)
+        beams.add(x.tobytes())
+finally:
+    _lib.pfa_ttp_beam_free(h)
+assert len(beams) == 2
+D = abs(np.subtract.outer(np.arange(20.), np.arange(20.)))
+assert len({pfa.ttp(D, seed=s, num_steps=100_000)[1].tobytes() for s in range(4)}) == 4
 print("ok")
