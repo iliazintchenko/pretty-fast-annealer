@@ -534,10 +534,14 @@ int pfa_pms_take(void *h, const int *x, long s) {
     Pms *M = h;
     Perm *P = &M->P;
     if (s >= M->goal.best) return 0;
+    // Load and check the sequence, then reprice both orders at the new target.
+    if (!pfa_cap_fits(4L * P->n)) return 0;
+    perm_open(P);
     memcpy(P->cur, x, sizeof(int) * P->n);
     P->cc = pms_cost(P, P->cur, P->n);
     pms_check(M);
     perm_keep(P);
+    perm_shut(P);
     return 1;
 }
 

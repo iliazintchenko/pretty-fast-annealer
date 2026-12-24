@@ -1362,7 +1362,7 @@ def pmsetup(p, s, *, first=None, num_steps: int | None = None, seed: int = 42, c
 
 class _PmsOrder(_Order):
     """pmsetup()'s pricer (run()'s order form): pmsetup.c's walk on the jobs and m - 1 separators, fixed and in order."""
-    pre, keys = "pms", ("kicks", "folds", "fold_falls", "bests", "work")
+    pre, take, keys = "pms", "replay", ("kicks", "folds", "fold_falls", "bests", "work")
 
     def __init__(self, n, m, P, S, F):
         self.unit = PMS_UNIT
