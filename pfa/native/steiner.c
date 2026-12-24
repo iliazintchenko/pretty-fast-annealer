@@ -1593,6 +1593,14 @@ int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int6
     for (int v = 0; v < n; v++) if (fixed[v] && (r < 0 || pz[v] > pz[r])) r = v;
     return st_da(n, m, eu, ev, w, pz, fixed, r, NULL, ub, work, vkeep, ekeep, NULL, NULL, NULL, NULL);
 }
+
+static int st_roots(int n, const int64_t *pz, int *ord) {
+    int no = 0;
+    for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
+    order_rank(ord, no, (OrderKeys){pz});   // decreasing prize, retaining vertex order on ties
+    return no;
+}
+
 // With no vertex fixed, every tree by its root (an import of dapcstp's root enumeration): the prized vertices by
 // falling prize (then index), the tree rooted at the first of them it holds; root k's trees hold none of the vertices
 // before it (left out, their prizes paid). The ascent rooted at each k in turn (as pfa_steiner_da_pc, at most `work`
@@ -1604,14 +1612,8 @@ int64_t pfa_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int6
 int64_t pfa_steiner_da_roots(int n, int m, const int *eu, const int *ev, const int64_t *w, const int64_t *pz,
                              int64_t ub, int64_t work, uint8_t *vkeep, uint8_t *ekeep, int most, uint8_t *pv,
                              uint8_t *pe, int *np) {
-    int *ord = malloc(sizeof(int) * (n + 1)), no = 0;
+    int *ord = malloc(sizeof(int) * (n + 1)), no = st_roots(n, pz, ord);
     uint8_t *excl = calloc(n + 1, 1), *fixed = calloc(n + 1, 1), *vk = malloc(n + 1), *ek = malloc(m + 1);
-    for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
-    for (int i = 1; i < no; i++) {   // by falling prize, then index (insertion: stable)
-        int v = ord[i], j = i - 1;
-        while (j >= 0 && pz[ord[j]] < pz[v]) { ord[j + 1] = ord[j]; j--; }
-        ord[j + 1] = v;
-    }
     memset(vkeep, 0, (size_t)n); memset(ekeep, 0, (size_t)m);
     if (pv) *np = 0;
     int64_t lb = INT64_MAX, paid = 0, read = 0; int i = 0;
@@ -1950,22 +1952,16 @@ int64_t pfa_steiner_bb_pc(int n, int m, const int *eu, const int *ev, const int6
         for (int i = 0; i < k; i++) B.gm[te[i]] = 1;
         free(te);
     }
-    int *ord = malloc(sizeof(int) * N), no = 0, nr = 0, nf = 0, cap = 64, sp = 0;
+    int *ord = malloc(sizeof(int) * N), nr = 0, nf = 0, cap = 64, sp = 0;
     StBN *stk = malloc(sizeof(StBN) * cap);
     int64_t nodes = 0, paid = 0; int stopped = 0;
     for (int v = 0; v < n; v++) nf += fixed0[v] != 0;
-    for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
-    for (int i = 1; i < no; i++) {   // by falling prize, then index
-        int v = ord[i], j = i - 1;
-        while (j >= 0 && pz[ord[j]] < pz[v]) { ord[j + 1] = ord[j]; j--; }
-        ord[j + 1] = v;
-    }
+    int no = nf ? 0 : st_roots(n, pz, ord);
     StBN base = {-1, calloc(N, 1), calloc(N, 1), malloc(M)};
     memset(base.eon, 1, m);
     if (nf) {
         memcpy(base.fx, fixed0, n);
         stk[sp++] = st_bn_copy(&base, n, m);
-        nr = no;   // no roots to enumerate
     }
     while (1) {
         if (!sp) {   // the next root
