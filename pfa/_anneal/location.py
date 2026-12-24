@@ -87,7 +87,7 @@ def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, c
     """
     t0 = time.process_time()
     problem = _Locate(open_costs, costs, factor=True)
-    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
+    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else int(target),
                                 p=0, t0=t0)
     if books is not None:
         books.update(info)
@@ -121,7 +121,7 @@ def pmedian(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     if not isinstance(p, (int, np.integer)) or isinstance(p, bool) or not 1 <= p < c.shape[0]:
         raise ValueError(f"p must be an integer in 1 .. n - 1 = {c.shape[0] - 1}")
     problem = _Locate(np.zeros(c.shape[0], dtype=np.int64), c)
-    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else float(int(target)),
+    cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else int(target),
                                 p=int(p), t0=t0)
     if int(x.sum()) != int(p):
         raise RuntimeError(f"the best set has {int(x.sum())} open, not p = {p}")
@@ -295,7 +295,7 @@ class _Locate:
             ng, nt = ctypes.c_int(), ctypes.c_int()
 
             def got():
-                s = np.zeros(n, dtype=np.uint8); v = float(_lib.pfa_uflp_best(h, s.ctypes.data)); return v, s
+                s = np.zeros(n, dtype=np.uint8); return _lib.pfa_uflp_best(h, s.ctypes.data), s
 
             it, now = [None], {}   # the iteration under way (resumed in the next slice where a descent was cut); this slice's limit and best
 
@@ -381,7 +381,7 @@ class _Locate:
                     v = _lib.pfa_uflp_descend(h, UFLP_STALL, UFLP_CAP) if live() else np.inf
                     kb[0] += 1
                     if v < be:
-                        bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, bx.ctypes.data); be = float(v); kb[1] += 1
+                        bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, bx.ctypes.data); be = v; kb[1] += 1
                     if _lib.pfa_uflp_work(h) - w0 >= left or not live():
                         return bx, be
 
@@ -400,7 +400,7 @@ class _Locate:
                     if v < ref[1]:
                         ref[1], ref[2] = v, _lib.pfa_uflp_work(hw)
                     if v < be:
-                        bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_state(hw, bx, S); be = float(v); kb[2] += 1
+                        bx = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_state(hw, bx, S); be = v; kb[2] += 1
                 return bx, be
 
             def go(e, x, rng, left):
@@ -421,10 +421,10 @@ class _Locate:
                 w0 = _lib.pfa_uflp_work(h)
                 b = (_lib.pfa_pmed_slice if p else _lib.pfa_uflp_slice)(h, max(1, int(left)))
                 work = int(_lib.pfa_uflp_work(h) - w0)
-                owns[i] = min(owns[i], float(b))
+                owns[i] = min(owns[i], b)
                 if b < e:
                     x = np.zeros(n, dtype=np.uint8); _lib.pfa_uflp_best(h, x.ctypes.data)
-                    return float(b), x, work
+                    return b, x, work
                 return e, x, work
 
             return [_Move(go, cut=True, own=lambda: owns[i])]
@@ -439,7 +439,7 @@ class _Locate:
             for g in hs:
                 _lib.pfa_uflp_free(g)
         cost = self.cost(x)
-        if cost != int(e):
+        if cost != e:
             raise RuntimeError(f"the best open set costs {cost}, the search's best {e}")
         out = dict(spent=books["spent"], log=books["log"], lanes=books.get("lanes"), walks=walks)
         if not p:
