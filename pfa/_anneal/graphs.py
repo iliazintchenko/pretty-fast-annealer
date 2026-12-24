@@ -1943,7 +1943,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     Maximum common induced subgraph of two undirected graphs, G on vertices 0 .. n1 - 1 and H on 0 .. n2 - 1 (edges1,
     edges2: m x 2 integer arrays): the largest injective map f from vertices of G to vertices of H with u ~ u' in G
     exactly when f(u) ~ f(u') in H; with labels1 and labels2 (one integer per vertex) a vertex maps only to one of its
-    label. If every shared label occurs at most twice per side, cover() solves the conflicts between pairs, with
+    label. When the compatible pairs and their expanded adjacencies stay small, cover() solves their conflicts, with
     num_steps and spent in exchange steps. Otherwise the walk (mcs.c) seeks a maximum clique of the modular
     product without building it. An n1 x n2 table counts each pair's conflicts with the mapped pairs.
     Its zeros and ones give the add and swap sets. An add or drop updates the table in
@@ -1967,8 +1967,14 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
         labels, li = np.unique(np.concatenate([l1, l2]), return_inverse=True)
         c1, c2 = np.bincount(li[:n1], minlength=len(labels)), np.bincount(li[n1:], minlength=len(labels))
         top = int(np.minimum(c1, c2).sum())
-        shared = (c1 > 0) & (c2 > 0)
-        if (np.maximum(c1, c2)[shared] <= 2).all():   # each edge expands to at most four edges
+
+        def small(ids, E, other):
+            # A vertex expands to d partners. Bound the two directions of an edge by 2xy <= x² + y².
+            d = other[ids].astype(float)
+            degree = np.bincount(E.ravel(), minlength=len(ids))
+            return (d * d) @ (degree + 1) <= 4 * (len(ids) + 2 * len(E))
+
+        if c1 @ c2 <= 2 * min(n1, n2) and small(li[:n1], E1, c2) and small(li[n1:], E2, c1):
             return _mcs_cover(li[:n1], E1, li[n1:], E2, len(labels), num_steps, seed, cpu_limit, books)
         i1, i2 = li[:n1].astype(np.int32), li[n1:].astype(np.int32)
     if min(n1, n2) > 16000 or n1 * n2 > 2**25:

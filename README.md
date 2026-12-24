@@ -694,8 +694,9 @@ one past the largest index. Set masks have one 0/1 entry per vertex. `colour` co
   defaulting to one.
 - `pfa.mcs(n1, edges1, n2, edges2, *, labels1=None, labels2=None)` returns `(size, f)` for a common
   induced subgraph. `f[u]` maps u into the second graph or is −1. Supply both integer label arrays to
-  require matching labels. When each shared label occurs at most twice per graph, `cover()` handles
-  conflicts between compatible pairs and `num_steps` counts exchange steps. Otherwise the smaller graph
+  require matching labels. For at most twice the smaller vertex count in compatible pairs and at most
+  fourfold estimated adjacency expansion per graph, `cover()` handles conflicts between pairs and
+  `num_steps` counts exchange steps. Otherwise the smaller graph
   may have at most 16,000 vertices and n₁n₂ ≤ 2²⁵.
 - `pfa.cluster_edit(edges, n)` returns the number of edges added or removed to obtain disjoint cliques
   and a cluster per vertex. Supply at least one step per vertex.
