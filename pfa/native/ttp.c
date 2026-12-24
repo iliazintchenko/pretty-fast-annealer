@@ -200,20 +200,21 @@ static void ttp_step(Ttp *P, double T) {
     }
 }
 
-// the polygon (circle) method's single round robin, mirrored for the second half, homes drawn per pair
-static void ttp_start(Ttp *P) {
+// Without a beam schedule, keep circle order and alternate hosts by offset and pivot round.
+// Each cyclic half has one repeated venue pair per team. Mirroring allows at most three in a row.
+static void ttp_start(Ttp *P, int fallback) {
     const int n = P->n, R = P->R, h = n - 1;
     int *lab = malloc(sizeof(int) * n);
     for (int t = 0; t < n; t++) lab[t] = t;
     rng_shuffle(&P->rng, lab, n);
     int *rd = malloc(sizeof(int) * h);
     for (int r = 0; r < h; r++) rd[r] = r;
-    rng_shuffle(&P->rng, rd, h);
+    if (!fallback) rng_shuffle(&P->rng, rd, h);
     for (int r = 0; r < h; r++) {
         for (int q = 0; q < n / 2; q++) {
             int x = q == 0 ? n - 1 : (r + q) % h, y = (r + h - q) % h;
             if (q == 0) y = r;
-            const int a = lab[x], b = lab[y], home = rng_below(&P->rng, 2);
+            const int a = lab[x], b = lab[y], home = fallback ? (q ? q % 2 : 1 - r % 2) : rng_below(&P->rng, 2);
             const int ra = rd[r], rb = rd[r] + h;
             P->S[(long)a * R + ra] = home ? b + 1 : -(b + 1); P->S[(long)b * R + ra] = home ? -(a + 1) : a + 1;
             P->S[(long)a * R + rb] = -P->S[(long)a * R + ra]; P->S[(long)b * R + rb] = -P->S[(long)b * R + ra];
@@ -223,7 +224,7 @@ static void ttp_start(Ttp *P) {
     ttp_sums(P);
 }
 
-void *pfa_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, long cyc, double target, const double *p) {
+void *pfa_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, long cyc, double target, const double *p, int fallback) {
     Ttp *P = calloc(1, sizeof(Ttp));
     P->n = n; P->R = 2 * (n - 1); P->D = D; P->rng = (seed << 1) | 1;
     const int R = P->R;
@@ -238,7 +239,7 @@ void *pfa_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, l
     P->big = 2.0 * mx * n * R + 1.0;
     P->lam = P->unit; P->target = target; P->cyc = cyc;
     memcpy(P->p, p, sizeof(double) * 5);
-    ttp_start(P);
+    ttp_start(P, fallback);
     ttp_save(P);
     // the mean rise of drawn moves sets the temperatures
     double rise = 0.0; int nr = 0;

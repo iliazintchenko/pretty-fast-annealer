@@ -570,8 +570,8 @@ uses Euclidean distances, `"nint"` rounds to nearest (EUC_2D) and `"ceil"` round
   `books["record"]["feasible"]` because the search may return a tour that misses a window.
 - `pfa.ttp(dist)` minimises travel for an even number of teams (at least four) playing a double round robin.
   It returns travel and a team × round schedule, +(j + 1) at home against j or −(j + 1) away. No repeat
-  opponents in successive rounds and at most three straight home or away games. `books["violations"]` counts
-  breaches if the search found no schedule meeting both rules. The budget counts work.
+  opponents in successive rounds and at most three straight home or away games. A mirrored round robin
+  supplies a feasible start when the beam has no schedule. The budget counts work.
 
 ### Vehicle routing
 

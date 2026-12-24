@@ -1,0 +1,10 @@
+"""A single work unit leaves the constructor responsible for feasibility."""
+import numpy as np
+
+import pfa
+
+for n in (4, 8, 20, 22, 40):
+    b = {}
+    D = abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    _, schedule = pfa.ttp(D, num_steps=1, books=b)
+    assert b["violations"] == 0 and b["record"]["feasible"], (n, schedule)

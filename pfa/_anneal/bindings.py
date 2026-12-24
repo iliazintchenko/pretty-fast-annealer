@@ -374,7 +374,7 @@ _TwVerify = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_int))
 _lib.pfa_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, _f64, ctypes.c_uint64,
                                ctypes.c_double, _f64, ctypes.POINTER(ctypes.c_long), _TwVerify, ctypes.c_double]
 _lib.pfa_tsptw_ils.restype = None
-_lib.pfa_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_long, ctypes.c_double, _f64]
+_lib.pfa_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_long, ctypes.c_double, _f64, ctypes.c_int]
 _lib.pfa_ttp_new.restype = ctypes.c_void_p
 _lib.pfa_ttp_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_ttp_free.restype = None

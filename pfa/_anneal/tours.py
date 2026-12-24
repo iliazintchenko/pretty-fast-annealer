@@ -671,7 +671,8 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     when it is given, else counted work against num_steps), from where the beam left it.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU.
     Returns (travel, schedule): schedule[t, r] = o + 1 when t hosts o in round r, -(o + 1) when t plays at o; it breaks
-    a constraint only when the run met no schedule without (books["violations"]). books, a dict when given, also gets
+    no constraints. Without a beam solution the walk starts from a feasible mirrored round robin.
+    books, a dict when given, gets "violations" and
     "spent", "log", "lanes" and "walks" (moves, accepted, cycles, folds, fold_falls, work, lam).
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
@@ -701,7 +702,7 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
         if bx is not None:
             first = (float(c), bx, int(spent * TTP_UNIT) if cpu_limit > 0 else int(spent))
 
-    h = _lib.pfa_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p)
+    h = _lib.pfa_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p, first[1] is None)
     log, spent, buf = {}, first[2], np.empty(n * R, dtype=np.int32)
 
     def step(rng, left):
