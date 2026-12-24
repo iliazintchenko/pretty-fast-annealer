@@ -514,15 +514,9 @@ long pfa_hfs_tabu(int nj, int s, const int *p, const int *mc, int *st, int *ma, 
                         if (T.r[y] + p[y] + T.q[y] != T.cmax || T.r[y] != T.r[x] + p[x]) break;
                     }
                     int len = e - i + 1, b0 = i - off[k];
-                    for (int c = 0; len >= 2 && c < 4 * len; c++) {
-                        // kind 0: an inner one to the front; 1: to the end; 2: the first after u; 3: the last before u
-                        int u = c / 4, kind = c % 4;
-                        if (kind == 0 && (u == 0 || u == len - 1)) continue;
-                        if (kind == 1 && (u == 0 || u == len - 1)) continue;
-                        if (kind == 2 && u == 0) continue;
-                        if (kind == 3 && u == len - 1) continue;
-                        m = (HtsMove){0, g, kind == 2 ? a[i] : kind == 3 ? a[e] : a[i + u], k,
-                                      kind == 0 ? b0 : kind == 1 ? b0 + len - 1 : b0 + u, -1};
+                    N7Pair pair = {0};
+                    while (len >= 2 && n7_next(&pair, len, 1)) {
+                        m = (HtsMove){0, g, a[i + pair.from], k, b0 + pair.to, -1};
                         if (T.work > scan) goto select_move;
                         int pv, pw, val = hts_value(&T, &m, &pv, &pw);
                         if (hts_tabu(&T, m.v * s + g, k, pv) && val >= best) continue;

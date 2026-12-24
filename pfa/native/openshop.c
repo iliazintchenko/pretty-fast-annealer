@@ -163,23 +163,6 @@ static inline uint64_t osp_tab(const OspSearch *X, int t, int x, int a, int k) {
     return (uint64_t)x * (O->N + O->m + O->n) + (a >= 0 ? a : O->N + (t ? O->m : 0) + k);
 }
 
-// A critical path drawn: its last operation among those ending at the makespan, each step back to a predecessor that
-// attains the head, ties drawn (an open shop's schedules tie often, and a fixed choice keeps returning one path).
-static int osp_critical(const Fj *F, int *path, uint64_t *rng) {
-    int x = -1, seen = 0;
-    for (int j = 0; j < F->n; j++) { int o = F->last[j]; if (F->r[o] + F->dur[o] == F->cmax && rng_below(rng, ++seen) == 0) x = o; }
-    *F->work += SHOP_C_CRITJOB * (uint64_t)F->n;
-    int len = 0;
-    while (x >= 0) {
-        path[len++] = x;
-        int mp = F->mp[x], jp = F->jp[x], a = mp >= 0 && fj_end(F, mp) == F->r[x], b = jp >= 0 && fj_end(F, jp) == F->r[x];
-        x = a && b ? (rng_below(rng, 2) ? mp : jp) : a ? mp : b ? jp : -1;
-    }
-    for (int i = 0; i < len / 2; i++) { int t = path[i]; path[i] = path[len - 1 - i]; path[len - 1 - i] = t; }
-    *F->work += SHOP_C_CRIT * (uint64_t)len;
-    return len;
-}
-
 // One operation taken out of both its orders (its links cut), or put back at position a on its machine, b in its job.
 static void osp_take(Osp *O, int x) {
     Fj *F = O->F, *T = O->T;
@@ -402,7 +385,7 @@ static int osp_search_run(OspSearch *X, uint64_t until) {
         if (X->since >= X->cutoff && !osp_escape(X)) break;
         if (*F->work >= until) return 0;
 
-        int plen = osp_critical(F, X->path, &X->rng);
+        int plen = n7_critical(fj_n7(F), F->cmax, X->path, &X->rng);
         int n1 = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
         int nt = n1 + fj_moves(O->T, X->path, plen, X->moves + n1, X->work, X->runs);
         int nr = osp_reinsert(O, X->path, plen, X->moves + nt, X->two, &X->rng);

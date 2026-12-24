@@ -104,30 +104,10 @@ static void fj_store(const Fj *F, int *state) {
     for (int k = 0; k < F->m; k++) { memcpy(s, F->seq[k], sizeof(int) * F->cnt[k]); s += F->cnt[k]; }
 }
 
-static inline ShopN7 fj_n7(const Fj *F) { return (ShopN7){F->r, F->q, F->dur, F->jp, F->js, F->mp, F->ms, F->work}; }
-static int fj_eval(Fj *F) { return shop_times(fj_n7(F), F->N, F->topo, &F->cmax); }
-
-// The critical path from a last operation ending at the makespan back along the predecessors attaining each head
-// (the machine predecessor preferred); in order from the source, returns its length.
-static int fj_critical(const Fj *F, int *path) {
-    int x = -1, j = 0;
-    for (; j < F->n && x < 0; j++) { int o = F->last[j]; if (F->r[o] + F->dur[o] == F->cmax) x = o; }
-    *F->work += SHOP_C_CRITJOB * (uint64_t)j;
-    int len = 0;
-    while (x >= 0) {
-        path[len++] = x;
-        int mp = F->mp[x], jp = F->jp[x];
-        if (mp >= 0 && fj_end(F, mp) == F->r[x]) x = mp;
-        else if (jp >= 0 && fj_end(F, jp) == F->r[x]) x = jp;
-        else x = -1;
-    }
-    for (int i = 0; i < len / 2; i++) { int t = path[i]; path[i] = path[len - 1 - i]; path[len - 1 - i] = t; }
-    *F->work += SHOP_C_CRIT * (uint64_t)len;
-    return len;
+static inline ShopN7 fj_n7(const Fj *F) {
+    return (ShopN7){F->r, F->q, F->dur, F->jp, F->js, F->mp, F->ms, F->work, F->mach, F->pos, F->last, F->n, F->m};
 }
-
-// A move: operation x taken off its machine and put on machine k so that it stands at position p there.
-typedef struct { int x, k, p, est; } FjMove;
+static int fj_eval(Fj *F) { return shop_times(fj_n7(F), F->N, F->topo, &F->cmax); }
 
 // Mastrolilli and Gambardella's range for x on machine k != its own: with r- = the end of x's job predecessor and q-
 // the tail of its successor, an operation y with r_y + p_y <= r- and q_y + p_y > q- must precede x, one with
@@ -161,28 +141,7 @@ static void fj_places(void *ctx, int x, int k, Choice *best) {
 
 // N7 within critical blocks, plus reassignments when operations have machine choices.
 static int fj_moves(const Fj *F, const int *path, int plen, FjMove *moves, int *work, ShopRun *runs) {
-    int nm = 0, i = 0;
-    const ShopN7 V = fj_n7(F);
-    while (i < plen) {
-        int j = i, k = F->mach[path[i]];
-        while (j + 1 < plen && F->mach[path[j + 1]] == k && F->pos[path[j + 1]] == F->pos[path[j]] + 1) j++;
-        int len = j - i + 1;
-        if (len >= 2) {
-            const int *blk = path + i, pb = F->pos[blk[0]];
-            if (len >= SHOP_PRICED) n7_price_block(&V, blk, len, runs, work);
-            const int front = i > 0 || j == plen - 1, back = j < plen - 1 || i == 0;
-            for (int t = 1; t < len - 1; t++) {
-                if (front && n7_ok_before(&V, blk[0], blk[t])) moves[nm++] = (FjMove){blk[t], k, pb, n7_est(&V, blk, len, t, 0, work, runs)};
-                if (back && n7_ok_after(&V, blk[t], blk[len - 1])) moves[nm++] = (FjMove){blk[t], k, pb + len - 1, n7_est(&V, blk, len, t, len - 1, work, runs)};
-            }
-            for (int t = 1; t < len; t++) if (front && n7_ok_after(&V, blk[0], blk[t]))
-                moves[nm++] = (FjMove){blk[0], k, pb + t, n7_est(&V, blk, len, 0, t, work, runs)};
-            for (int t = 0; t < len - 1; t++)
-                if (back && !(len == 2 && front) && n7_ok_before(&V, blk[t], blk[len - 1]))
-                    moves[nm++] = (FjMove){blk[len - 1], k, pb + t, n7_est(&V, blk, len, len - 1, t, work, runs)};
-        }
-        i = j + 1;
-    }
+    int nm = n7_moves(fj_n7(F), path, plen, runs, work, NULL, moves, 0);
     if (F->pd) for (int t = 0; t < plen; t++)
         for (int k = 0; k < F->m;) {
             Choice c = choice_complete((void *)F, path[t], k, F->m, fj_places, NULL);
@@ -283,7 +242,7 @@ static int fj_search_run(FjSearch *X, uint64_t until) {
     Fj *F = X->F;
     for (; X->since < X->cutoff; X->it++) {
         if (*F->work >= until) return 0;
-        int plen = fj_critical(F, X->path);
+        int plen = n7_critical(fj_n7(F), F->cmax, X->path, NULL);
         int nm = fj_moves(F, X->path, plen, X->moves, X->work, X->runs);
         if (nm == 0) return 1;   // no move: every critical operation alone on its block with one machine
         TabuWalk w = {X->tab->exp, *X->itg};

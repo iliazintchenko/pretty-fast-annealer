@@ -71,8 +71,16 @@ static inline int shop_end(const Shop *S, int o) { return o < 0 ? 0 : S->r[o] + 
 static inline int shop_tail(const Shop *S, int o) { return o < 0 ? 0 : S->q[o] + S->dur[o]; }         // q + p, 0 for none
 
 // All three shops share the same graph of job and machine neighbours (-1 at the ends).
-typedef struct { int *r, *q; const int *dur, *jp, *js, *mp, *ms; uint64_t *work; } ShopN7;
-static inline ShopN7 shop_n7(const Shop *S) { return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work}; }
+typedef struct {
+    int *r, *q;
+    const int *dur, *jp, *js, *mp, *ms;
+    uint64_t *work;
+    const int *mach, *pos, *last;
+    int n, m;
+} ShopN7;
+static inline ShopN7 shop_n7(const Shop *S) {
+    return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work, S->mach, S->pos, NULL, S->n, S->m};
+}
 
 // A negative head means both predecessors are outstanding. The first leaves its finish in r,
 // the last (or only) makes the successor ready and advances the queue by one.
@@ -233,32 +241,35 @@ int pfa_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed,
     return best;
 }
 
-// Trace a critical path from a random sink, breaking ties between tight arcs at random.
-static int shop_critical(Shop *S, int *path_out) {
-    int x = -1, ties = 0;
-    for (int j = 0; j < S->n; j++) {
-        int o = j * S->m + S->m - 1;
-        if (shop_end(S, o) == S->cmax && rng_below(&S->rng, ++ties) == 0) x = o;
+static inline int n7_end(const ShopN7 *V, int o) { return o < 0 ? 0 : V->r[o] + V->dur[o]; }
+static inline int n7_tail(const ShopN7 *V, int o) { return o < 0 ? 0 : V->q[o] + V->dur[o]; }
+
+// Trace tight arcs from a last operation finishing at the makespan. Without a draw,
+// take the first such job and prefer machine arcs. Charge only the jobs examined.
+static int n7_critical(ShopN7 V, int cmax, int *path, uint64_t *rng) {
+    int x = -1, seen = 0, j = 0, len = 0;
+    while (j < V.n && (rng || x < 0)) {
+        int o = V.last ? V.last[j] : (j + 1) * V.m - 1;
+        if (n7_end(&V, o) == cmax && (!rng || !rng_below(rng, ++seen))) x = o;
+        j++;
     }
-    *S->work += SHOP_C_CRITJOB * (uint64_t)S->n;
-    int len = 0;
     while (x >= 0) {
-        path_out[len++] = x;
-        int mp = shop_mp(S, x), jp = shop_jp(S, x);
-        int a = shop_end(S, mp), b = shop_end(S, jp);
-        x = a > b || (a == b && rng_below(&S->rng, 2)) ? mp : jp;
+        path[len++] = x;
+        int mp = V.mp[x], jp = V.jp[x];
+        // Fixed routes count the two zero-length arcs from the source as a tie.
+        int a = (!V.last || mp >= 0) && n7_end(&V, mp) == V.r[x];
+        int b = (!V.last || jp >= 0) && n7_end(&V, jp) == V.r[x];
+        x = a && (!b || !rng || rng_below(rng, 2)) ? mp : b ? jp : -1;
     }
-    for (int i = 0; i < len / 2; i++) { int t = path_out[i]; path_out[i] = path_out[len - 1 - i]; path_out[len - 1 - i] = t; }
-    *S->work += SHOP_C_CRIT * (uint64_t)len;
+    for (int i = 0; i < len / 2; i++) { int t = path[i]; path[i] = path[len - 1 - i]; path[len - 1 - i] = t; }
+    *V.work += SHOP_C_CRITJOB * (uint64_t)j + SHOP_C_CRIT * (uint64_t)len;
     return len;
 }
 
-// A move: the operation at block position `from` (0-based within the block) moved to block position `to` (the others
-// shifting), on one machine's block of positions pb .. pb + k - 1.
+// Fixed moves retain the block bounds for window updates. A flexible move names
+// the operation and destination directly so it can also switch machines.
 typedef struct { int k, pb, len, from, to, est; } ShopMove;
-
-static inline int n7_end(const ShopN7 *V, int o) { return o < 0 ? 0 : V->r[o] + V->dur[o]; }    // r + p, 0 for none
-static inline int n7_tail(const ShopN7 *V, int o) { return o < 0 ? 0 : V->q[o] + V->dur[o]; }   // q + p, 0 for none
+typedef struct { int x, k, p, est; } FjMove;
 
 // A path leaves the reordered block through a job successor or the final machine successor.
 // Check each exit as its operation finishes. Longer blocks use shop_price.
@@ -446,11 +457,11 @@ static void shop_apply(Shop *S, ShopTabu *T, const ShopMove *M, long until, long
     shop_reindex(S, k, lo < 0 ? 0 : lo, hi >= n ? n - 1 : hi);
 }
 
-// Score paths through just the changed stretch. An untouched part of the block can mask
-// the difference between insertions. Windows need the estimate over the whole local block.
+// On fixed routes an untouched part of the block can mask the difference between
+// insertions. Score just the changed stretch there and the whole block elsewhere.
 static inline int shop_est(const ShopN7 *V, const int *blk, int len, int from, int to,
-                           int *work, const ShopRun *runs, int window) {
-    if (window) return n7_est(V, blk, len, from, to, work, runs);
+                           int *work, const ShopRun *runs, int stretch) {
+    if (!stretch) return n7_est(V, blk, len, from, to, work, runs);
     int lo = from < to ? from : to, hi = from > to ? from : to;
     if (len < SHOP_PRICED) return n7_estimate(V, blk + lo, hi - lo + 1, from - lo, to - lo, work);
     const ShopRun *a = runs + len + 2, *b = a + len + 2, *z = b + len + 2, *y = z + len + 2;
@@ -463,34 +474,51 @@ static inline int shop_est(const ShopN7 *V, const int *blk, int len, int from, i
     return shop_lmax(shop_lmax(x.b, r + x.g), shop_lmax(x.f, r + x.p) + q);
 }
 
-// The N7 moves of the critical path's blocks, evaluated; returns the count. moves has room for 4 * path length.
-static int shop_moves(const Shop *S, const int *path, int plen, ShopMove *moves, int *work, int truncated) {
-    int nm = 0, i = 0;
-    const ShopN7 V = shop_n7(S);
-    while (i < plen) {
-        int j = i, k = S->mach[path[i]];
-        while (j + 1 < plen && S->mach[path[j + 1]] == k && S->pos[path[j + 1]] == S->pos[path[j]] + 1) j++;
-        int len = j - i + 1;
-        if (len >= 2) {
-            const int *blk = path + i, pb = S->pos[blk[0]];
-            // Nowicki and Smutnicki: a change at the front of the path's first block or at the back of its last block
-            // cannot shorten the path, so those are left out (both allowed when the path is one block)
-            const int front = truncated || i > 0 || j == plen - 1, back = truncated || j < plen - 1 || i == 0;
-            if (len >= SHOP_PRICED) n7_price_block(&V, blk, len, S->runs, S->apc);
-            for (int t = 1; t < len - 1; t++) {   // inner operations to the front and to the back
-                // On a full path, count a boundary swap only once, as an end moving inward.
-                if (front && (truncated || t > 1) && n7_ok_before(&V, blk[0], blk[t]))
-                    moves[nm++] = (ShopMove){k, pb, len, t, 0, shop_est(&V, blk, len, t, 0, work, S->runs, truncated)};
-                if (back && (truncated || t < len - 2) && n7_ok_after(&V, blk[t], blk[len - 1]))
-                    moves[nm++] = (ShopMove){k, pb, len, t, len - 1, shop_est(&V, blk, len, t, len - 1, work, S->runs, truncated)};
-            }
-            for (int t = 1; t < len; t++) if ((front || t == len - 1) && n7_ok_after(&V, blk[0], blk[t]))
-                moves[nm++] = (ShopMove){k, pb, len, 0, t, shop_est(&V, blk, len, 0, t, work, S->runs, truncated)};
-            for (int t = 0; t < len - 1; t++)   // the last operation before an inner one or the first (for a block of two, the one swap once)
-                if ((back || !t) && len > 2 && n7_ok_before(&V, blk[t], blk[len - 1]))
-                    moves[nm++] = (ShopMove){k, pb, len, len - 1, t, shop_est(&V, blk, len, len - 1, t, work, S->runs, truncated)};
+// Visit inner operations moving to either end, then each end moving inward.
+// Stage scans interleave those four choices at each position. Order matters for ties.
+typedef struct { int cursor, from, to; } N7Pair;
+static inline int n7_next(N7Pair *p, int len, int interleave) {
+    while (p->cursor < 4 * len) {
+        int c = p->cursor++, t, kind;
+        if (interleave) { t = c / 4; kind = c % 4; }
+        else if (c < 2 * len) { t = c / 2; kind = c % 2; }
+        else { kind = c < 3 * len ? 2 : 3; t = c - kind * len; }
+        int end = kind % 2 ? len - 1 : 0;
+        if (kind < 2 ? t == 0 || t == len - 1 : t == end) continue;
+        p->from = kind < 2 ? t : end;
+        p->to = kind < 2 ? end : t;
+        return 1;
+    }
+    return 0;
+}
+
+// Split at each non-machine arc. Nowicki and Smutnicki omit changes confined
+// to the front of the first block or the back of the last on a multi-block path.
+static int n7_moves(ShopN7 V, const int *path, int plen, ShopRun *runs, int *work,
+                    ShopMove *fixed, FjMove *flex, int truncated) {
+    int nm = 0, stretch = fixed && !truncated;
+    for (int i = 0, j; i < plen; i = j + 1) {
+        j = i;
+        while (j + 1 < plen && V.ms[path[j]] == path[j + 1]) j++;
+        if (i == j) continue;
+        const int *blk = path + i, len = j - i + 1, k = V.mach[blk[0]], pb = V.pos[blk[0]];
+        int front = truncated || i > 0 || j == plen - 1, back = truncated || j < plen - 1 || i == 0;
+        if (len >= SHOP_PRICED) n7_price_block(&V, blk, len, runs, work);
+        N7Pair pair = {0};
+        while (n7_next(&pair, len, 0)) {
+            int from = pair.from, to = pair.to;
+            int inward = from == 0 || from == len - 1;
+            int end = inward ? from : to, span = abs(from - to);
+            // Fixed routes keep both directions across a block but count a swap
+            // only once on a full path. Flexible orders distinguish the moved operation.
+            if (!(end ? back : front) && !(fixed && span == len - 1)) continue;
+            if (len == 2 && from && (fixed || front)) continue;
+            if (stretch && !inward && span == 1) continue;
+            if (from < to ? !n7_ok_after(&V, blk[from], blk[to]) : !n7_ok_before(&V, blk[to], blk[from])) continue;
+            int est = shop_est(&V, blk, len, from, to, work, runs, stretch);
+            if (fixed) fixed[nm++] = (ShopMove){k, pb, len, from, to, est};
+            else flex[nm++] = (FjMove){blk[from], k, pb + to, est};
         }
-        i = j + 1;
     }
     return nm;
 }
@@ -753,7 +781,7 @@ int pfa_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_io
             for (; wi < win_iters && widle < win_idle; wi++, it++) {
                 if (it >= iters || ((it & 255) == 0 && deadline && cpu_now() >= deadline)) break;
                 int plen = shop_segment_in(S, W.tree.op[1], stamp, path);
-                int nm = shop_moves(S, path, plen, moves, work, 1);
+                int nm = n7_moves(shop_n7(S), path, plen, S->runs, S->apc, moves, NULL, 1);
                 if (nm == 0) break;
                 int pick = -1, bestest = 0, ties = 0, admissible = 0;
                 for (int i = 0; i < nm; i++) {
@@ -810,7 +838,7 @@ cleanup:
 // Resumable tabu search. Stop after cutoff iterations without a new best.
 typedef struct {
     Shop *S; ShopTabu *T;
-    int *path, *work, *best_seq; ShopMove *moves; ShopZView V;
+    int *path, *best_seq; ShopMove *moves; ShopZView V;
     int best; long since, it, cutoff;
 } ShopSearch;
 
@@ -823,7 +851,7 @@ static ShopSearch *shop_search_new(int n, int m, const int *mach, const int *dur
     ShopSearch *X = calloc(1, sizeof(ShopSearch));
     X->S = S;
     X->T = shop_tabu_new(n, 14, 1);
-    X->path = malloc(sizeof(int) * S->N); X->work = malloc(sizeof(int) * S->N);
+    X->path = malloc(sizeof(int) * S->N);
     X->moves = malloc(sizeof(ShopMove) * 4 * S->N);
     const int cap = X->T->Z->cap;
     X->V.head = malloc(sizeof(int) * m); X->V.stamp = calloc(m, sizeof(long)); X->V.next = malloc(sizeof(int) * cap); X->V.rank = malloc(sizeof(int) * cap);
@@ -848,12 +876,13 @@ static int shop_improves(Shop *S, ShopMove move, int best) {
 // move left the orders cyclic (the acyclicity condition failed: a bug).
 static int shop_search_run(ShopSearch *X, uint64_t until) {
     Shop *S = X->S; ShopTabu *T = X->T;
-    int *path = X->path, *work = X->work, *best_seq = X->best_seq; ShopMove *moves = X->moves;
+    int *path = X->path, *best_seq = X->best_seq; ShopMove *moves = X->moves;
     int best = X->best, ended = 1; long since = X->since, it = X->it;
     for (; since < X->cutoff; it++) {
         if (*S->work >= until) { ended = 0; break; }
-        int plen = shop_critical(S, path);
-        int nm = shop_moves(S, path, plen, moves, work, 0);
+        ShopN7 V = shop_n7(S);
+        int plen = n7_critical(V, S->cmax, path, &S->rng);
+        int nm = n7_moves(V, path, plen, S->runs, S->apc, moves, NULL, 0);
         if (nm == 0) break;
         int pick = -1, bestest = 0, ties = 0, admissible = 0;
         shop_z_view(T->Z, it, &X->V);
@@ -880,6 +909,6 @@ static int shop_search_run(ShopSearch *X, uint64_t until) {
 }
 
 static void shop_search_free(ShopSearch *X) {
-    shop_free(X->S); shop_tabu_free(X->T); free(X->path); free(X->work); free(X->moves);
+    shop_free(X->S); shop_tabu_free(X->T); free(X->path); free(X->moves);
     free(X->V.head); free(X->V.stamp); free(X->V.next); free(X->V.rank); free(X);
 }
