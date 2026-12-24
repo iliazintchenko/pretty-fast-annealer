@@ -1,0 +1,1 @@
+Correction: the cause was piece lengths sharing a large common unit (200 million). Dividing that unit out restores pricing on item types; a 6,000-piece order now reaches the 2,000-roll bound instead of stopping at 2,100 with no search.
