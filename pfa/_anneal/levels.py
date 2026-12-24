@@ -773,39 +773,17 @@ def _balanced(problem, x, until=0.0):
             break
         W, B = np.empty((q, q)), np.empty((q, q), dtype=np.int64)
         _lib.pfa_balance_best(n, q, R.F, np.ascontiguousarray(R.x, dtype=np.int32), W, B)
-        path = _cheapest_path(W, over, under)
-        if path is None:   # a negative cycle on the way: the cheapest direct move
+        dist, prev = np.empty((2, q))
+        pred, path = np.empty((2, q), dtype=np.int32)
+        length = _lib.pfa_balance_path(q, W, have - problem.counts, under.argmax(), dist, prev, pred, path)
+        if length == 1:   # a negative cycle on the way: the cheapest direct move
             D = np.where(over[:, None] & under[None, :], W, np.inf)
-            path = list(np.unravel_index(np.argmin(D), D.shape))
-        for a, b in zip(path[:-1], path[1:]):
+            path[1], path[0] = divmod(int(D.argmin()), q)
+            length = 2
+        for i in range(length - 1, 0, -1):
+            a, b = path[i], path[i - 1]
             R.move(int(B[a, b]), int(b))
     return R.x
-
-
-def _cheapest_path(W, over, under):
-    """The cheapest path over the q x q gains W from a value in over to one in under (Bellman-Ford), as a list of
-    values, or None when none is found or a negative cycle lies on it."""
-    q = len(W)
-    dist, pred = np.where(over, 0.0, np.inf), np.full(q, -1)
-    for _ in range(q - 1):
-        cand = dist[:, None] + W
-        frm = cand.argmin(axis=0)
-        d = cand[frm, np.arange(q)]
-        better = d < dist - 1e-12
-        if not better.any():
-            break
-        dist[better], pred[better] = d[better], frm[better]
-    t = int(np.argmin(np.where(under, dist, np.inf)))
-    if not np.isfinite(dist[t]):
-        return None
-    path, seen = [t], {t}
-    while not over[path[-1]]:
-        a = int(pred[path[-1]])
-        if a < 0 or a in seen:
-            return None
-        path.append(a)
-        seen.add(a)
-    return path[::-1]
 
 
 def _whole_rise(problem):

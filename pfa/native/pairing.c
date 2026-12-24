@@ -199,18 +199,41 @@ void pfa_balance_best(int64_t n, int q, const double *F, const int *x, double *W
         const int a = x[r];
         const double *Fr = F + r * q, fa = Fr[a];
         double *Wa = W + (int64_t)a * q; int64_t *Ba = B + (int64_t)a * q;
-        if (!seen[a]) {
-            seen[a] = 1;
-            for (int b = 0; b < q; b++) { Wa[b] = b == a ? __builtin_inf() : Fr[b] - fa; Ba[b] = r; }
-            continue;
-        }
         for (int b = 0; b < q; b++) {
-            if (b == a) continue;
-            const double g = Fr[b] - fa;
-            if (g < Wa[b]) { Wa[b] = g; Ba[b] = r; }
+            const double g = b == a ? INFINITY : Fr[b] - fa;
+            if (!seen[a] || g < Wa[b]) { Wa[b] = g; Ba[b] = r; }
         }
+        seen[a] = 1;
     }
     free(seen);
+}
+
+// Bellman-Ford from all excesses. Field costs read a snapshot per pass and must improve it by
+// more than the tolerance. Integral cuts relax in place (prev == dist). Start with the preferred
+// shortage b for ties. Return the path in reverse, just the shortage on a cycle or missing path.
+int pfa_balance_path(int q, const double *W, const int64_t *excess, int b,
+                     double *dist, double *prev, int *from, int *path) {
+    for (int i = 0; i < q; i++) { dist[i] = excess[i] > 0 ? 0 : INFINITY; from[i] = -1; }
+    for (int t = 1; t < q; t++) {
+        int changed = 0;
+        if (prev != dist) memcpy(prev, dist, q * sizeof(double));
+        for (int i = 0; i < q; i++) if (prev[i] < INFINITY) {
+            for (int j = 0; j < q; j++) {
+                double d = prev[i] + W[(size_t)i * q + j];
+                if (d < dist[j] && (prev == dist || d < prev[j] - 1e-12)) {
+                    dist[j] = d; from[j] = i; changed = 1;
+                }
+            }
+        }
+        if (!changed) break;
+    }
+    for (int j = 0; j < q; j++) if (excess[j] < 0 && dist[j] < dist[b]) b = j;
+    if (!isfinite(dist[b])) { path[0] = b; return 1; }
+    for (int t = 0; t < q && b >= 0; t++, b = from[b]) {
+        path[t] = b;
+        if (excess[b] > 0) return t + 1;
+    }
+    return 1;
 }
 
 // First minimizer of the cost of reaching t via m, given the costs d of reaching each m.

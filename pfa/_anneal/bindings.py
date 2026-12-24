@@ -290,6 +290,8 @@ _lib.pfa_mend_take.restype = ctypes.c_int64
 # the best single move between each two values (pairing.c): n, q, F (n x q), x, W and B (q x q each, out)
 _lib.pfa_balance_best.argtypes = [ctypes.c_int64, ctypes.c_int, _f64_2d, _i32, _f64_2d, _i64_2d]
 _lib.pfa_balance_best.restype = None
+_lib.pfa_balance_path.argtypes = [ctypes.c_int, _f64_2d, _i64, ctypes.c_int, _f64, _f64, _i32, _i32]
+_lib.pfa_balance_path.restype = ctypes.c_int
 _lib.pfa_ring_walk.argtypes = [ctypes.c_int, _f64_2d, ctypes.c_int, _f64_2d, _i32]
 _lib.pfa_ring_walk.restype = ctypes.c_int
 # a pair run of the cyclic exchanges (pairing.c): q, row starts, columns, couplings, table (q x q), x and F (in place,

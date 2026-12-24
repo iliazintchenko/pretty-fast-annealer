@@ -206,7 +206,9 @@ static void gp_pair(GPState *s, int a, int b, int lim, int idle) {
 // Assign the larger counts to the heavier blocks. Send one unit at a time along a cheapest
 // path from any excess to any shortage. Use a direct move if gains form a negative cycle.
 static void gp_balance(GPState *s, int n, double end) {
-    int k = s->k, target[GP_K];
+    int k = s->k, target[GP_K], move[GP_K][GP_K], from[GP_K], path[GP_K];
+    int64_t excess[GP_K];
+    double cost[GP_K * GP_K], dist[GP_K];
     for (int a = 0; a < k; a++) {
         int rank = 0;
         for (int b = 0; b < k; b++) rank += s->load[b] > s->load[a] || (s->load[b] == s->load[a] && b < a);
@@ -215,34 +217,24 @@ static void gp_balance(GPState *s, int n, double end) {
     for (;;) {
         int a = -1, b = -1;
         for (int i = 0; i < k; i++) {
-            if (s->load[i] > target[i]) a = i;
-            if (s->load[i] < target[i]) b = i;
+            excess[i] = s->load[i] - target[i];
+            if (excess[i] > 0) a = i;
+            if (excess[i] < 0) b = i;
         }
         if (a < 0 || cpu_now() >= end) return;
-        int cost[GP_K][GP_K], move[GP_K][GP_K], from[GP_K];
-        long dist[GP_K];
-        for (int i = 0; i < k; i++) {
-            dist[i] = s->load[i] > target[i] ? 0 : LONG_MAX; from[i] = -1;
-            for (int j = 0; j < k; j++) cost[i][j] = INT_MAX;
-        }
+        for (int i = 0; i < k * k; i++) cost[i] = INFINITY;
         for (int i = 0; i < s->count; i++) {
             int v = s->active[i], c = s->g.x[v];
             for (int d = 0; d < k; d++) if (c != d) {
                 int w = -gp_gain(s, v, d);
-                if (w < cost[c][d]) { cost[c][d] = w; move[c][d] = v; }
+                if (w < cost[c * k + d]) { cost[c * k + d] = w; move[c][d] = v; }
             }
         }
-        for (int t = 1; t < k; t++)
-            for (int i = 0; i < k; i++) if (dist[i] < LONG_MAX)
-                for (int j = 0; j < k; j++) if (cost[i][j] < INT_MAX && dist[j] > dist[i] + cost[i][j]) {
-                    dist[j] = dist[i] + cost[i][j]; from[j] = i;
-                }
-        for (int j = 0; j < k; j++) if (s->load[j] < target[j] && dist[j] < dist[b]) b = j;
-        int u = b;
-        for (int t = 0; t < k && s->load[u] <= target[u] && from[u] >= 0; t++) u = from[u];
-        if (s->load[u] > target[u]) {
-            while (b != u) { gp_move(s, move[from[b]][b], b); b = from[b]; }
+        int len = pfa_balance_path(k, cost, excess, b, dist, dist, from, path);
+        if (len > 1) {
+            for (int i = 1; i < len; i++) gp_move(s, move[path[i]][path[i - 1]], path[i - 1]);
         } else {
+            b = path[0];
             int v = -1;
             for (int i = 0; i < n; i++) if (s->g.x[i] == a && (v < 0 || gp_gain(s, i, b) > gp_gain(s, v, b))) v = i;
             gp_move(s, v, b);
