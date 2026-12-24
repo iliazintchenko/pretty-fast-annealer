@@ -106,6 +106,48 @@ static inline int red_scc(int n, SccGraph g, int *comp, int *idx) {
     return nc;
 }
 
+// Undirected DFS on the selected vertices, using parent links to unwind. Removing a parent
+// cuts off each child subtree reaching no higher. The root is a cut only with two or more children.
+typedef struct { int *disc, *low, *par, *pre, *sub, *sum, *big; char *cut; } LowLink;
+#define LOW_LINK(name, Offset, Mark) \
+static inline long name(const Offset *off, const int *adj, const Mark *in, int live, Offset *it, \
+                        const int *v, int n, int root, LowLink d, int *reached) { \
+    long work = 0; int t = 0, children = 0; \
+    for (int i = 0; i < n; i++) { d.disc[v[i]] = -1; if (d.cut) d.cut[v[i]] = 0; } \
+    d.par[root] = -1; \
+    for (int u = root; u >= 0;) { \
+        int p = d.par[u]; \
+        if (d.disc[u] < 0) { \
+            if (d.pre) d.pre[t] = u; \
+            if (d.sub) d.sub[u] = 1; \
+            if (d.sum) d.sum[u] = d.big[u] = 0; \
+            d.disc[u] = d.low[u] = t++; it[u] = off[u]; \
+        } \
+        if (it[u] < off[u + 1]) { \
+            int w = adj[it[u]++]; \
+            if (in[w] != live) continue; \
+            if (d.disc[w] < 0) { children += u == root; d.par[w] = u; u = w; } \
+            else if (w != p && d.disc[w] < d.low[u]) d.low[u] = d.disc[w]; \
+            continue; \
+        } \
+        work += off[u + 1] - off[u]; \
+        if (p < 0) break; \
+        if (d.sub) d.sub[p] += d.sub[u]; \
+        if (d.low[u] < d.low[p]) d.low[p] = d.low[u]; \
+        if (d.low[u] >= d.disc[p]) { \
+            if (d.cut) d.cut[p] = 1; \
+            if (d.sum) { d.sum[p] += d.sub[u]; if (d.sub[u] > d.big[p]) d.big[p] = d.sub[u]; } \
+        } \
+        u = p; \
+    } \
+    if (d.cut) d.cut[root] = children > 1; \
+    if (reached) *reached = t; \
+    return work; \
+}
+LOW_LINK(red_low32, int, int)
+LOW_LINK(red_low64, int64_t, char)
+#undef LOW_LINK
+
 // Each rule stores just the ids needed to undo a change. A trailing length lets the same log hold variable
 // sized records. Replay is read-only so more than one solution of the kernel can be lifted.
 typedef struct { int *a; size_t len, cap; } RedUndo;

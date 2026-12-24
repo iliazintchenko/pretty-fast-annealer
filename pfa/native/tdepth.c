@@ -169,26 +169,9 @@ static double dp_price(const Dp *D, int k, int l, int c) {
 // the vertex whose removal leaves the smallest largest part (a DFS's low points: a child's subtree is cut off when it
 // reaches no higher than the vertex); returns that part's size, *best the vertex (ties at random)
 static int dp_cut_vertex(Dp *D, const int *v, int c, int *best) {
-    int st = ++D->sst, sp = 0, t = 0, r = v[0], bl = c, ties = 0;
-    int *disc = D->dist, *low = D->ad, *sub = D->as, *sum = D->am, *big = D->ax, *it = D->ait, *stk = D->q;
-    D->seen[r] = st; disc[r] = low[r] = t++; sub[r] = 1; sum[r] = big[r] = 0; it[r] = D->off[r]; stk[sp++] = r;
-    while (sp) {
-        int u = stk[sp - 1];
-        if (it[u] < D->off[u + 1]) {
-            int w = D->adj[it[u]++];
-            if (D->in[w] != D->ist) continue;
-            if (D->seen[w] != st) {
-                D->seen[w] = st; disc[w] = low[w] = t++; sub[w] = 1; sum[w] = big[w] = 0; it[w] = D->off[w]; stk[sp++] = w;
-            } else if (disc[w] < low[u]) low[u] = disc[w];
-            continue;
-        }
-        D->work += D->off[u + 1] - D->off[u];
-        if (--sp == 0) break;
-        int p = stk[sp - 1];
-        sub[p] += sub[u];
-        if (low[u] < low[p]) low[p] = low[u];
-        if (low[u] >= disc[p]) { sum[p] += sub[u]; if (sub[u] > big[p]) big[p] = sub[u]; }
-    }
+    int bl = c, ties = 0, *sum = D->am, *big = D->ax;
+    LowLink d = {D->dist, D->ad, D->q, .sub = D->as, .sum = sum, .big = big};
+    D->work += red_low32(D->off, D->adj, D->in, D->ist, D->ait, v, c, v[0], d, NULL);
     for (int i = 0; i < c; i++) {
         int u = v[i], l = c - 1 - sum[u] > big[u] ? c - 1 - sum[u] : big[u];
         if (l < bl) { bl = l; *best = u; ties = 1; }
@@ -456,26 +439,10 @@ static int dp_liu(Dp *D, int k, int p, int pl) {
 static int dp_pieces(Dp *D, int *v, int c, int *core) {
     int r = 0;
     for (int i = 1; i < c; i++) if (D->off[v[i] + 1] - D->off[v[i]] > D->off[v[r] + 1] - D->off[v[r]]) r = i;
-    int st = ++D->sst, sp = 0, t = 0, *disc = D->dist, *low = D->ad, *sub = D->as, *pa = D->am, *it = D->ait;
-    int *stk = D->q, *ord = D->kc, *mark = D->sd, *roots = D->lc;
+    int *disc = D->dist, *low = D->ad, *sub = D->as, *pa = D->am, *ord = D->kc, *mark = D->sd, *roots = D->lc;
     r = v[r];
-    D->seen[r] = st; disc[r] = low[r] = t; ord[t++] = r; sub[r] = 1; pa[r] = -1; it[r] = D->off[r]; stk[sp++] = r;
-    while (sp) {
-        int u = stk[sp - 1];
-        if (it[u] < D->off[u + 1]) {
-            int w = D->adj[it[u]++];
-            if (D->in[w] != D->ist) continue;
-            if (D->seen[w] != st) {
-                D->seen[w] = st; disc[w] = low[w] = t; ord[t++] = w; sub[w] = 1; pa[w] = u; it[w] = D->off[w]; stk[sp++] = w;
-            } else if (disc[w] < low[u]) low[u] = disc[w];
-            continue;
-        }
-        D->work += D->off[u + 1] - D->off[u];
-        if (--sp == 0) break;
-        int p = stk[sp - 1];
-        sub[p] += sub[u];
-        if (low[u] < low[p]) low[p] = low[u];
-    }
+    LowLink d = {disc, low, pa, .pre = ord, .sub = sub};
+    D->work += red_low32(D->off, D->adj, D->in, D->ist, D->ait, v, c, r, d, NULL);
     int lim = (int)(TDP_PIECE * c), np = 0, k = 0;
     mark[r] = -1;
     for (int i = 1; i < c; i++) {   // in preorder: a piece's vertices follow its root

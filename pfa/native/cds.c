@@ -44,7 +44,7 @@ typedef struct {
     int64_t *tin, *tout, *age;   // step from which a vertex may enter, may leave; its last move
     Decision goal;
     double wd;
-    int *disc, *low, *par, *stk;   // Tarjan over D; the BFS queue reuses stk
+    int *disc, *low, *par;   // Tarjan over D; the BFS queue reuses par
     int64_t *it;
     uint32_t *mark, stamp;
     uint64_t rng, work, step, last, restarts;
@@ -112,30 +112,10 @@ static void cds_rescore(CDS *R) {   // gain and loss from the failure weights; s
 
 // cut[] on D's members: the cut vertices of D's subgraph (iterative Tarjan); returns the members reached
 static int cds_cuts(CDS *R) {
-    for (int i = 0; i < R->nd; i++) { int v = R->D[i]; R->disc[v] = -1; R->cut[v] = 0; }
     if (R->nd == 0) return 0;
-    int root = R->D[0], sp = 0, t = 0, rch = 0;
-    R->disc[root] = R->low[root] = t++; R->par[root] = -1; R->it[root] = R->off[root]; R->stk[sp++] = root;
-    while (sp > 0) {
-        int v = R->stk[sp - 1];
-        if (R->it[v] < R->off[v + 1]) {
-            int x = R->adj[R->it[v]++];
-            R->work++;
-            if (!R->in[x]) continue;
-            if (R->disc[x] < 0) {
-                R->par[x] = v; R->disc[x] = R->low[x] = t++; R->it[x] = R->off[x]; R->stk[sp++] = x;
-                if (v == root) rch++;
-            } else if (x != R->par[v] && R->disc[x] < R->low[v]) R->low[v] = R->disc[x];
-        } else {
-            sp--;
-            int p = R->par[v];
-            if (p >= 0) {
-                if (R->low[v] < R->low[p]) R->low[p] = R->low[v];
-                if (R->par[p] >= 0 && R->low[v] >= R->disc[p]) R->cut[p] = 1;
-            }
-        }
-    }
-    R->cut[root] = rch > 1;
+    int t;
+    LowLink d = {R->disc, R->low, R->par, .cut = R->cut};
+    R->work += red_low64(R->off, R->adj, R->in, 1, R->it, R->D, R->nd, R->D[0], d, &t);
     return t;
 }
 
@@ -160,14 +140,15 @@ static int cds_pick_out(CDS *R, int any) {
 static int cds_bfs(CDS *R, int u) {   // the nearest vertex outside D next to it, from u; -1: none (or capped)
     if (++R->stamp == 0) { memset(R->mark, 0, sizeof(uint32_t) * R->V); R->stamp = 1; }
     int h = 0, t = 0;
-    R->stk[t++] = u; R->mark[u] = R->stamp;
+    int *queue = R->par;
+    queue[t++] = u; R->mark[u] = R->stamp;
     while (h < t) {
-        int v = R->stk[h++];
+        int v = queue[h++];
         if (!R->in[v] && R->ad[v] > 0) return v;
         if (!cds_fits(R, R->off[v + 1] - R->off[v] + 1)) return -1;
         for (int64_t q = R->off[v]; q < R->off[v + 1]; q++) {
             int x = R->adj[q];
-            if (R->mark[x] != R->stamp) { R->mark[x] = R->stamp; R->stk[t++] = x; }
+            if (R->mark[x] != R->stamp) { R->mark[x] = R->stamp; queue[t++] = x; }
         }
         R->work += (uint64_t)(R->off[v + 1] - R->off[v]) + 1;
     }
@@ -261,7 +242,7 @@ void *pfa_cds_open(int V, const int64_t *off, const int32_t *adj, const double *
     R->tin = calloc(V, sizeof(int64_t)); R->tout = calloc(V, sizeof(int64_t));
     R->age = calloc(V, sizeof(int64_t));
     R->disc = malloc(sizeof(int) * V); R->low = malloc(sizeof(int) * V); R->par = malloc(sizeof(int) * V);
-    R->stk = malloc(sizeof(int) * V); R->it = malloc(sizeof(int64_t) * V); R->mark = calloc(V, sizeof(uint32_t));
+    R->it = malloc(sizeof(int64_t) * V); R->mark = calloc(V, sizeof(uint32_t));
     for (int v = 0; v < V; v++) { R->pos[v] = R->fpos[v] = -1; R->upos[v] = v; R->U[v] = v; }
     R->setw = malloc(sizeof(int64_t) * V); R->cend = LONG_MAX;   // v's own list, and a spread or a search of each list in its closed neighbourhood
     for (int v = 0; v < V; v++) {
@@ -281,7 +262,7 @@ void pfa_cds_close(void *p) {
     free(R->in); free(R->cut); free(R->D); free(R->pos); free(R->U); free(R->upos); free(R->F); free(R->fpos);
     free(R->dc); free(R->ad); free(R->pw); free(R->gain); free(R->loss); free(R->tin); free(R->tout); free(R->age);
     free(R->goal.saved);
-    free(R->disc); free(R->low); free(R->par); free(R->stk); free(R->it); free(R->mark); free(R->setw); free(R);
+    free(R->disc); free(R->low); free(R->par); free(R->it); free(R->mark); free(R->setw); free(R);
 }
 
 uint64_t pfa_cds_work(void *p) { return ((CDS *)p)->work; }
@@ -369,12 +350,12 @@ int pfa_cds_cuts(int V, const int64_t *off, const int32_t *adj, int32_t *cut) {
     R.V = V; R.off = off; R.adj = adj;
     R.in = malloc(V); R.cut = calloc(V, 1); R.D = malloc(sizeof(int) * V);
     R.disc = malloc(sizeof(int) * V); R.low = malloc(sizeof(int) * V); R.par = malloc(sizeof(int) * V);
-    R.stk = malloc(sizeof(int) * V); R.it = malloc(sizeof(int64_t) * V);
+    R.it = malloc(sizeof(int64_t) * V);
     memset(R.in, 1, V);
     for (int v = 0; v < V; v++) R.D[v] = v;
     R.nd = V;
     int t = cds_cuts(&R);
     for (int v = 0; v < V; v++) cut[v] = R.cut[v];
-    free(R.in); free(R.cut); free(R.D); free(R.disc); free(R.low); free(R.par); free(R.stk); free(R.it);
+    free(R.in); free(R.cut); free(R.D); free(R.disc); free(R.low); free(R.par); free(R.it);
     return t;
 }
