@@ -124,15 +124,13 @@ for n, seed, width, rounding in ((80, 7, 200.0, "nint"), (150, 8, 120.0, "floor"
     free = anneal.route(pts, dem, cap, num_steps=40, seed=3, rounding=rounding)
     print(f"  n {n}: {len(routes)} routes, length {L:.0f} (recounted = pool's); without windows {len(free)} routes")
 print("C4 ok: routes with time windows feasible when recounted, lengths the pool's, deterministic")
-# a budget too small to reach routes within the capacity (demands near it): a RuntimeError naming the cause
+# A free fleet has a feasible packing even when the penalty cannot find it.
 rng = np.random.default_rng(5)
 pts = rng.uniform(0, 100, (30, 2)); dem = rng.integers(25, 31, 30); dem[0] = 0
-try:
-    anneal.route(pts, dem, 30, num_steps=3, seed=1)
-    raise AssertionError("route() returned routes over the capacity")
-except RuntimeError as e:
-    assert "no routes within the capacity" in str(e), e
-print("C5 ok: no routes within the capacity in the budget raises RuntimeError")
+assert sorted(anneal.route(pts, dem, 30, num_steps=3, seed=1)) == [[i] for i in range(1, 30)]
+r = anneal.route([[0, 0]] + [[100_000_000, 0]] * 3, [0, 1, 1, 1], 2, num_steps=10_000)
+assert sorted(map(len, r)) == [1, 2] and sorted(sum(r, [])) == [1, 2, 3]
+print("C5 ok: plain routes fall back to a feasible packing")
 # every pull fits what is left of num_steps, the restarts' and the iterated local search's: a run spends at most
 # num_steps (every routing entry point at several budgets: tests/test_budget.py)
 drive, spent = anneal._drive, []

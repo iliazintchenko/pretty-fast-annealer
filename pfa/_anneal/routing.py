@@ -77,7 +77,8 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
     Without pickups, each customer needs 1 .. capacity units. Each customer appears exactly once.
     Returns lists of customer indices (1 .. n - 1), omitting the depot. To score a route r, sum the
     distances between successive points in [0] + r + [0], applying rounding to each leg.
-    Raises RuntimeError if the search finds no feasible routes within budget.
+    Plain CVRP falls back to first fit decreasing if the search finds no feasible routes within budget.
+    With windows or pickups this can raise RuntimeError.
 
     Kernel: local search with relocate, swap, 2-opt,
     2-opt* and SWAP* over each customer's nearest customers, at zero temperature, excess load penalised, the penalty
@@ -134,6 +135,14 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
     first = make(None)   # lane 0's problem: a later lane takes its distances and candidates (like)
     first.plan, first.answer = _lanes(first, make, plain), lambda x, rng: x   # the loop's state: the lanes' best routes
     routes = _run(routes=first.nc, cost=first, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None and plain:   # recover the packing behind _fleet_floor only if the penalty never sufficed
+        n = first.nc
+        order = np.argsort(-demands[1:], kind="stable").astype(np.int32)
+        bins = np.full(n, -1, np.int32)
+        k = _lib.pfa_bin_fill(n, first.demand, first.Q, order, bins, np.empty_like(bins))
+        routes = [[] for _ in range(k)]
+        for i, b in enumerate(bins, 1):
+            routes[b].append(i)
     if routes is not None and original_windows is not None:
         routes = _split_late_routes(routes, original_windows, original_points, rounding=rounding)
     if routes is None:
