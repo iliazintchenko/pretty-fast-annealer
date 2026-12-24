@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree as _cKDTree
 from .bindings import _lib, _native
 from .choice import _check_choices
 from .drive import _Move
-from .location import _NoAssignment, cflp
+from .location import _NoAssignment, _exact_distances, cflp
 from .loop import (_check_budget, _check_cpu, _clocked, _cpu_end, _end, _entry_t0, _exact_time, _pool_out, _report,
     _stop_of, _top_leg, _whole, _within)
 from .packing import _ffd_types
@@ -437,8 +437,12 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     """
     _check_budget(num_steps, seed, cpu_limit)
     t0 = _entry_t0()   # the construction's offer reads the kernel's deadline
+    original = points, stations
     points = np.ascontiguousarray(points, dtype=np.float64)
     stations = np.ascontiguousarray(stations, dtype=np.float64).reshape(-1, 2)
+    for raw, xy in zip(original, (points, stations)):
+        if np.abs(xy).max(initial=0) >= 2**53 and not _exact_distances(raw, xy):
+            raise ValueError("large coordinates must be exactly representable as doubles")
     demands = _whole(demands)
     n, ns = len(points), len(stations)
     if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or ns < 1:
