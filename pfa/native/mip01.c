@@ -200,8 +200,7 @@ static double mp_act(MpS *s, size_t c) {
 }
 // A quadratic objective (quad): c x + x P x / 2, P symmetric with a zero diagonal. Row 0's coefficient of v, and cost[v], is
 // v's field c_v + (P x)_v, so a flip's change of objective is read as in the linear program; the field is moved along v's
-// couplings when v moves (mp_field) and recomputed when x is replaced (mp_refresh). A move of two variables read as the sum
-// of their changes (the pair lift) leaves out their coupling; the objective is applied exactly, move by move.
+// couplings when v moves (mp_field) and recomputed when x is replaced (mp_refresh).
 static void mp_field(MpS *s, size_t v, double d) {
     for (size_t k = s->qb[v]; k < s->qb[v + 1]; k++) {
         size_t u = s->qc[k], t = s->obj_term[u]; double g = s->qv[k] * d;
@@ -772,7 +771,7 @@ static int mp_lift(MpS *s) {
     return 1;
 }
 // the pair lift: for every equality row e, u in e at 1 and v in e at 0 with the same coefficient; kept if every other
-// row of u and v stays satisfied; the largest objective gain cost_u - cost_v above the optimality tolerance, ties to
+// row of u and v stays satisfied; the largest objective gain cost_u - cost_v + P_uv above the optimality tolerance, ties to
 // the older pair; applied as two of the reference's moves
 static void mp_rd_add(MpS *s, size_t v, double sign) {
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
@@ -789,9 +788,15 @@ static int mp_pair_lift(MpS *s) {
         s->work += s->cb[e + 1] - s->cb[e];
         for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) {
             size_t u = s->cv[k]; if (s->x[u] < 0.5 || (s->gen && !MP_BIN(s, u))) continue;
+            int p = s->quad ? s->qb[u] : 0, end = s->quad ? s->qb[u + 1] : 0;
             for (size_t q = s->cb[e]; q < s->cb[e + 1]; q++) {
                 size_t v = s->cv[q]; if (s->x[v] > 0.5 || s->cc[q] != s->cc[k] || (s->gen && !MP_BIN(s, v))) continue;
                 double gain = s->cost[u] - s->cost[v];
+                // Both rows are sorted. Remove u's contribution to the entering field.
+                while (p < end && (size_t)s->qc[p] <= v) {
+                    if ((size_t)s->qc[p] == v) gain += s->qv[p];
+                    p++; s->work++;
+                }
                 size_t au = mp_age(s, u), av = mp_age(s, v), age = au > av ? au : av;
                 if (!(gain > bg + 1e-12 || (bu != SIZE_MAX && fabs(gain - bg) <= 1e-12 && age < bage))) continue;
                 s->nrl = 0; mp_rd_add(s, u, -1.0); mp_rd_add(s, v, +1.0);

@@ -9,6 +9,12 @@ from scipy.sparse import csr_matrix
 import pfa
 
 
+# Below the counts scan budget, the pair lift must price the entering field without the departing bit.
+cost, x, _ = pfa.binary_program([2, 3, 1], [([0, 1, 2], [1, 1, 1], "=", 1)],
+                                Q=[[0, -100, 0], [0, 0, 0], [0, 0, 0]], num_steps=190)
+assert cost == 1 and x.tolist() == [0, 0, 1], (cost, x)
+
+
 def brute(c, rows, Q):
     best = None
     for bits in itertools.product((0, 1), repeat=len(c)):
