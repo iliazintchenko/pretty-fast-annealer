@@ -442,14 +442,20 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     favours schedules with slack spread over many activities. With at least 500 repair slots
     per activity the compact search follows wide joins with a mixture of shorter joins and
     fixed-start block repairs around a core activity. The first search uses 30% of the budget
-    up to 75,000 schedules. With the full reserve and at least 500 slots per activity, a mean
-    workload above the critical path can transfer more schedules from the GA to a second
-    search from the best list. It often releases two groups at different times so that whole
-    blocks can exchange activities. When mean workload exceeds the target by over a quarter,
+    up to 75,000 schedules. With the full reserve and at least 500 slots per activity,
+    the GA can fund a second search from the best list. It often releases two groups
+    at different times so whole blocks can exchange activities. When mean workload exceeds the target by over a quarter,
     the search can shift the intervening activities together, giving one window time from the
     other. It skips the serial replay of placements that stay within the current left and
-    right starts. The total repair allowance is then 30% up to 150,000 schedules,
-    or 40% up to 200,000 for projects eligible for larger reversed populations.
+    right starts. Below 300,000 schedules the second search requires mean workload
+    above the critical path. The two searches then share 30% of the budget, or 40%
+    for projects eligible for larger reversed populations.
+    From 300,000 schedules the finish reserves 200,000
+    schedules plus 25,000 per extra population. There is one extra population
+    per 25,000 schedules above 250,000, up to ten. Each runs for 15,000 schedules.
+    Their best lists and the best across lanes get 8,000 schedules of paired
+    repair apiece. The best three get another 20,000 each before the winner
+    enters the two final searches.
     Restart sizes use the original reserve. When at least two thirds of the interior requests
     are nonzero and the handoff exceeds 1.5 times the target, wide joins get four attempts per
     five slots up to 60,000 attempts. Otherwise each failed wide join reserves a slot for the mixture.
@@ -824,15 +830,20 @@ class _Project:
         staged = reserve == 75_000 and reserve >= 500 * n
         # No schedule can use more than capacity times makespan. Use this only
         # for stopping, since the block search also uses target to choose moves.
-        stop, heavy, workload = target, False, None
+        stop, heavy, workload, rivals = target, False, None, 0
         if alt is None:
             if modes is None:
                 work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
                 if blocks and gr > 1 and PROJECT_FIT and num_steps - blocks > PROJECT_FIT:
                     load = (work / self.cap).mean()
                     heavy = load > 1.25 * self.cp
-                    if staged and load > self.cp:
-                        blocks = min(200_000, 2 * num_steps // 5) if heavy else min(150_000, 3 * num_steps // 10)
+                    if staged and num_steps >= 300_000:
+                        # Leave the lanes at least 50k. Each extra start
+                        # pays for its first repair and adds 2k to the finish.
+                        rivals = min(10, (num_steps - 250_000) // 25_000)
+                        blocks = 200_000 + 25_000 * rivals
+                    elif staged and load > self.cp:
+                        blocks = (4 if heavy else 3) * num_steps // 10
             else:
                 area = md[1].astype(np.int64)[:, None] * md[2].reshape(-1, self.K)
                 work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
@@ -849,6 +860,46 @@ class _Project:
                 n_ = min(n_, total() * max(end - time.process_time(), 0.0) / max(time.process_time() - t0, 1e-9))
             return n_
 
+        def population(u, p):
+            h = _lib.pfa_project_new(*a, u, p, PROJECT_PMUT, PROJECT_PEAK, slack,
+                                     PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
+            if heavy and p > pop:
+                _lib.pfa_project_reverse(h)
+            _lib.pfa_project_deadline(h, end)
+            if modes is not None:
+                _lib.pfa_project_cut(h, PROJECT_CUT)
+            hs.append(h); owns.append(np.inf); pops.append(p)
+            return h
+
+        def done(m):
+            return (stop is not None and m <= stop) or (end and time.process_time() >= end)
+
+        def compete(m, bl, i):
+            # A slightly worse list can have more room for repair. Compare
+            # independent populations after a short walk, then extend three.
+            pool = [(int(seed) + (1 << 48), i, bl)]
+            pool.extend((int(seed) + (j << 48), None, None) for j in range(2, rivals + 2))
+            for count in (8000, 20_000):
+                scores = []
+                for u, slot, y in pool:
+                    if slot is None:
+                        slot, y = len(hs), np.empty_like(bl)
+                        v = _lib.pfa_project_slice(population(u, pop), 10**18, 15_000, y)
+                        if v >= 1 << 30:   # deadline before the first list
+                            return m, bl
+                        owns[slot] = v
+                        if done(v):
+                            return (v, y) if v < m else (m, bl)
+                    v = _lib.pfa_project_pair(hs[slot], count, u, int(target or 0), y)
+                    owns[slot] = v
+                    if v < m:
+                        m, bl = v, y
+                    if done(m):
+                        return m, bl
+                    scores.append((v, u + 1, slot, y))
+                pool = [item[1:] for item in sorted(scores)[:3]]
+            return m, bl
+
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32, its population grown with k
             left = rest()
             fit = int(PROJECT_POP * left / (_LOOP_SLOTS * PROJECT_FIT)) if PROJECT_FIT else PROJECT_MAXPOP
@@ -857,14 +908,7 @@ class _Project:
             if heavy and left > blocks:
                 fit = max(fit, int(pop * ((left - reserve) / PROJECT_FIT) ** 0.5))
             p = max(pop, min(pop * gr ** min(k, 32), PROJECT_MAXPOP, fit))
-            h = _lib.pfa_project_new(*a, int(seed) + (int(k) << 32), p, PROJECT_PMUT, PROJECT_PEAK, slack,
-                                     PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
-            if heavy and p > pop:
-                _lib.pfa_project_reverse(h)
-            _lib.pfa_project_deadline(h, end)
-            if modes is not None:
-                _lib.pfa_project_cut(h, PROJECT_CUT)
-            hs.append(h); owns.append(np.inf); pops.append(p)
+            h = population(int(seed) + (int(k) << 32), p)
             i = len(hs) - 1
 
             def go(e, x, rng, left):   # a slice of this lane's GA, cut at `left` counted work or at the last schedule of the total
@@ -874,14 +918,22 @@ class _Project:
                 cap = before + max(0, remaining - blocks)
                 m = _lib.pfa_project_slice(h, max(1, int(left)), cap, bl)
                 remaining -= int(_lib.pfa_project_count(h)) - before
-                if 0 < remaining <= blocks and (stop is None or min(m, e) > stop):
+                extra = 0
+                if 0 < remaining <= blocks and not done(min(m, e)):
                     if e <= m:
                         bl[:] = x
-                    first_pass = min(remaining, reserve)
-                    m = _lib.pfa_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
-                    if remaining > first_pass and (stop is None or m > stop) and (not end or time.process_time() < end):
-                        m = _lib.pfa_project_pair(h, remaining - first_pass, int(seed), int(target or 0), bl)
-                work = int(_lib.pfa_project_work(h) - w0)
+                        m = e
+                    if rivals:
+                        start = len(hs)
+                        m, bl = compete(m, bl, i)
+                        extra = sum(_lib.pfa_project_work(g) for g in hs[start:])
+                        remaining = num_steps - 1 - total()
+                    if not done(m):
+                        first_pass = min(remaining, reserve)
+                        m = _lib.pfa_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
+                        if remaining > first_pass and not done(m):
+                            m = _lib.pfa_project_pair(h, remaining - first_pass, int(seed), int(target or 0), bl)
+                work = int(_lib.pfa_project_work(h) - w0) + extra
                 if m < (1 << 30) and m < owns[i]:   # 2^30: the GA's best before its population exists
                     owns[i] = float(m)
                 return (float(m), bl, work) if m < e else (e, x, work)
