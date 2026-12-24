@@ -1,0 +1,1 @@
+Correction: the reader now restores every nonzero term of a linear binary row when dropping a tiny term (e.g. -2^-32) could make the row easier to satisfy, so the exact tree solves the model instead of the cover path returning no answer.
