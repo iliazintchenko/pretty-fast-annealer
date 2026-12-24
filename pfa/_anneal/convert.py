@@ -40,6 +40,8 @@ def from_one_hot(couplings, fields, groups):
     out_fields = np.empty(m)
     offset = _lib.pfa_from_one_hot(couplings, fields, n, len(sizes), ref, m, rest.astype(np.int32),
                                           gid[rest].astype(np.int32), out_couplings, out_fields)
+    if not np.isfinite(offset):
+        raise OverflowError("one-hot conversion produced a nonfinite sum")
     return out_couplings, out_fields, sizes, offset
 
 

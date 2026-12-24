@@ -1,4 +1,6 @@
 """Fixed-count exchanges must never return a state above the supplied start."""
+from unittest.mock import patch
+
 import numpy as np
 from scipy.sparse import csr_matrix
 
@@ -15,7 +17,11 @@ assert x.tolist() == [0, 1], x
 A = np.array([[0., 1., 1.], [1., 0., 0.], [1., 0., 0.]])
 for couplings in (A, csr_matrix(A)):
     for gap in (2.**-54, 0., -2.**-54):
-        x = pfa.run(couplings, fields=[[0, gap], [4, 0], [2 * H, H]], counts=[1, 2], table=[[H, 0], [0, -4]],
-                    start=[0, 1, 1], num_steps=48)
+        options = dict(fields=[[0, gap], [4, 0], [2 * H, H]], counts=[1, 2], table=[[H, 0], [0, -4]],
+                       start=[0, 1, 1], num_steps=48)
+        # The cold walk retains its start on rounded ties. Supply the exchange to test the final guard separately.
+        assert pfa.run(couplings, **options).tolist() == [0, 1, 1]
+        with patch.object(pfa.anneal, "_swap_search", return_value=np.array([1, 0, 1])):
+            x = pfa.run(couplings, **options)
         assert x.tolist() == ([0, 1, 1] if gap > 0 else [1, 0, 1]), (gap, x)
 print("fixed-count exchanges keep a better start and preserve ties and improvements")
