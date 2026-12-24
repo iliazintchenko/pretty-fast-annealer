@@ -10,7 +10,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _Move, _cap_count
 from .core import FIT_UNDER, K, SWAP_PERIOD, SWAP_TENURE, SWAP_WALK, W, _Halves, _Slicer, _anneal_args, _solve
-from .loop import UNBOUNDED, _drive
+from .loop import UNBOUNDED, _drive, _report
 from .run import _array, _count, _entries, _memory
 
 
@@ -132,16 +132,25 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
     end = (lambda: time.process_time() >= until) if until else None
     if np.count_nonzero(counts) < 2:                            # one value: nothing moves
         return np.full(n, np.flatnonzero(counts)[0], dtype=np.int64)
-    # Every permutation has the same pair cost. Only the assignment of fields matters.
-    if len(counts) == n and np.all((table == table[0, 1]) | np.eye(n, dtype=bool)):
+    # Constant pair terms leave a linear assignment. A permutation never uses the diagonal.
+    different = table != table[0, 1]
+    if len(counts) == n:
+        np.fill_diagonal(different, False)
+    if not different.any() or not _count(couplings):
         x = fields.argmin(axis=1)
         if np.array_equal(np.bincount(x), counts):
+            _report(0)
             return x
         # A constant row can swamp the difference between two assignments.
         fields = np.where((fields == fields[:, :1]).all(1, keepdims=True), 0., fields)
-        if not until:
+        if not until and (len(counts) == n or 16 * n * n <= _memory()):
             from scipy.optimize import linear_sum_assignment
-            return linear_sum_assignment(fields)[1]
+            _report(0)
+            if len(counts) == n:
+                return linear_sum_assignment(fields)[1]
+            # Interchangeable copies of a label fill exactly its prescribed number of slots.
+            slots = np.repeat(np.arange(len(counts)), counts)
+            return slots[linear_sum_assignment(fields.take(slots, axis=1))[1]]
         table = np.zeros_like(table)   # the interruptible walk honours a CPU limit
     # Coarsening sums submatrices before the native kernels see them. Match the sparse path's precision.
     A = couplings.astype(np.float64, copy=False) if isinstance(couplings, np.ndarray) else couplings.tocsr()

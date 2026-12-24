@@ -20,7 +20,8 @@ def measured(self, *args, **kwargs):
 c = np.zeros(2000, dtype=np.int64)
 c[:2] = 64
 with patch.object(anneal._Swap, "__init__", measured):
-    x = pfa.run(sp.csr_matrix((128, 128)), counts=c, table=1.0 - np.eye(2000), num_steps=128 * 64, seed=1)
+    edges = sp.diags([np.ones(127)] * 2, [-1, 1], format="csr")
+    x = pfa.run(edges, counts=c, table=1.0 - np.eye(2000), num_steps=128 * 64, seed=1)
 assert np.array_equal(np.bincount(x, minlength=len(c)), c)
 assert sizes and all((q, k, f) == (2, 4, 2 * n) for n, q, k, f in sizes), sizes
 

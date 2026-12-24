@@ -15,3 +15,9 @@ with patch.object(pfa.anneal._Swap, "__init__", side_effect=AssertionError("quad
         fields[1, 0] = cost
         x = pfa.run(table, fields, counts=np.ones(n, int), table=table, num_steps=1024)
         assert fields[i, x].sum() == 0 and np.array_equal(np.sort(x), i)
+
+    # The competing rows require an assignment even when several slots have the same value.
+    for J, T in ((table, np.ones((2, 2))), (np.zeros_like(table), np.eye(2))):
+        costs = np.column_stack((np.zeros(n), i + 1))
+        x = pfa.run(J, costs, counts=[32, 32], table=T, num_steps=1024)
+        assert x.tolist() == [1] * 32 + [0] * 32
