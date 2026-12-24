@@ -825,7 +825,9 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     budget = min(int(num_steps) * sw, 2**62) if budget is None else int(budget)
     g = np.random.default_rng(seed)
     exchange_seed = int(g.integers(1, 2**63))
-    if not lead:   # keep the opening charge and the region's seed without building the exchange
+    if target > 0 and int(vw[first != 0].sum()) <= target:
+        best, spent = first, 0
+    elif not lead:   # keep the opening charge and the region's seed without building the exchange
         best, spent = first, _lib.pfa_wcover_opening(V, E)
     else:
         inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
@@ -842,6 +844,13 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
             spent = int(_lib.pfa_wcover_counted(run))
         finally:
             _lib.pfa_wcover_close(run)
+
+    size = int(vw[best != 0].sum())
+    if target > 0 and size <= target:
+        if books is not None:
+            books.update(first=(spent, size), spent=spent, log=[], moves=[])
+        _report(spent, why="target")
+        return size, best
 
     def kernel(pre, h):   # a resumable kernel (pfa_<pre>_*) as a move of the loop
         out = np.empty(V, dtype=np.int32)
@@ -873,7 +882,7 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
         counted = lambda: spent + sum(getattr(_lib, f"pfa_{pre}_counted")(h) for pre, h in kernels)
         end, _, cut = _deadline(until, counted, sw)
         clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
-        c = _KernelSubset(V, (int(vw[best != 0].sum()), best, counted()),
+        c = _KernelSubset(V, (size, best, counted()),
                           [kernel(pre, h) for pre, h in kernels] + list(extra), clock)
         c.close = lambda: [opened.pop(0)() for _ in range(len(opened))]
         x = _run(subset=V, cost=c, num_steps=budget, seed=0, target=int(target) if target > 0 else None, books=books)
