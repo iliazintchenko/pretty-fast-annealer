@@ -1356,12 +1356,6 @@ long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none
 void pfa_project_cut(void *h, double share) { ((PjGA *)h)->cut = share; }   // with modes: the share of lists walked by pj_cut
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
-int pfa_project_worst(void *h) { return ((PjGA *)h)->worst; }   // the drop's reference
-
-// the population's makespans in its order into mk; their number returned
-int pfa_project_makespans(void *h, int *mk) {
-    PjGA *g = h; memcpy(mk, g->mk, sizeof(int) * g->np); return g->np;
-}
 
 static void pj_worst(PjGA *g) {   // the largest makespan of the population (ranked or not)
     g->worst = 0;
