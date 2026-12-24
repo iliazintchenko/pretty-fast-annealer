@@ -576,9 +576,9 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
     if not isinstance(m, (int, np.integer)) or isinstance(m, bool) or not 2 <= m <= n:
         raise ValueError(f"m must be an integer in 2 .. n = {n}")
     _check_budget(num_steps, seed, cpu_limit)
-    ints = d.dtype.kind in "iu" and np.abs(d).max() < 2**31   # integers are their own ranks, other values ranks of their distinct values
-    wide = d.dtype.kind == "u" and d.itemsize == 8 and not ints
-    if wide:   # Rank before reserving a negative diagonal. Unsigned distances can exceed INT64_MAX.
+    ints = d.dtype.kind in "iu" and int(d.min()) > -2**31 and int(d.max()) < 2**31
+    wide = d.dtype.kind in "iu" and d.itemsize == 8 and not ints
+    if wide:   # Rank before reserving INT64_MIN for the diagonal.
         from bisect import bisect_left
         values, inv = np.unique(d, return_inverse=True)
         W = inv.reshape(d.shape)
