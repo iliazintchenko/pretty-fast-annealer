@@ -463,11 +463,12 @@ def _feedback(n, edges, num_steps, seed, cpu_limit, target, books, directed):
         idx = _kernel_index(n, keep)
         u, v = idx[rs[:k]], idx[rd[:k]]
         kt = None if target is None else max(0, int(target) - forced)
-        # Compaction leaves at most one arc per direction. A pair occurring twice forces an endpoint.
-        pairs = _edges(np.column_stack((u, v)), N) if directed and k % 2 == 0 else ()
+        # Compaction leaves at most one arc per direction or two undirected copies.
+        # When each pair occurs twice, its two-cycle forces an endpoint into the set.
+        pairs = _edges(np.column_stack((u, v)), N) if k % 2 == 0 else ()
         if k and len(pairs) * 2 == k:
             from .graphs import COVER_UNIT, _cover_reduced
-            rate = int(COVER_UNIT / DFVS_UNIT)
+            rate = int(COVER_UNIT / (DFVS_UNIT if directed else FVS_UNIT))
             a, b = np.ascontiguousarray(pairs.T, np.int32)
             _, x = _cover_reduced(N, a, b, None, num_steps, seed, kt or 0, log,
                                   t0 + cpu_limit if cpu_limit else 0.0, budget=int(num_steps) * rate)
