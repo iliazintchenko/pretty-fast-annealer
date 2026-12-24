@@ -8,8 +8,8 @@ import numpy as np
 
 from .bindings import _lib
 from .certificates import checked as _checked
-from .drive import _Move, _fits, _opening
-from .loop import (_check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
+from .drive import _CALL, _Move, _fits, _opening
+from .loop import (UNBOUNDED, _check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
 from .reduction import _edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans, _split_csr
 from .run import _Subset, _deadline, _ends, _planned, _run
@@ -1324,11 +1324,17 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
         elite.append((c, s)); elite.sort(key=lambda q: q[0])
         del elite[STEINER_ELITE:]
 
+    def start(h):
+        # In a timed union round the inner allocation sizes slices. Only the outer run can cut a move short.
+        if _CALL.current and _CALL.current.cpu_only:
+            _lib.pfa_cap(UNBOUNDED, _lib.pfa_cap_bare())
+        return _lib.pfa_steiner_work(h)
+
     def walk(k):
         h, i = handle(k)
 
         def go(e, x, rng, left):
-            w0 = _lib.pfa_steiner_work(h)
+            w0 = start(h)
             b = _lib.pfa_steiner_slice(h, max(1, int(left)), int(k > 0), t0 + cpu_limit if cpu_limit > 0 else 0.0)
             work = int(_lib.pfa_steiner_work(h) - w0)
             cut[0] = cut[0] or bool(_lib.pfa_steiner_late(h))
@@ -1346,7 +1352,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
         h, i = handle(k)
 
         def go(e, x, rng, left):
-            w0 = _lib.pfa_steiner_work(h); bx, be = x, e
+            w0 = start(h); bx, be = x, e
             while _lib.pfa_steiner_work(h) - w0 < left:
                 if len(elite) < 2:   # its own walk until the elite has two
                     b = _lib.pfa_steiner_slice(h, max(1, int(left - (_lib.pfa_steiner_work(h) - w0))), 1, 0.0)

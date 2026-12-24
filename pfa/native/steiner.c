@@ -217,7 +217,7 @@ static void st_frame(StW *W, int r) {
     W->ecost = W->cost;
     if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
     // A hard stop can interrupt the next candidate. Keep only complete, true-weight spanning trees.
-    if (W->limit.end && !W->force && !W->stale && W->wt == W->w &&
+    if (W->limit.end && !W->pz && !W->force && !W->stale && W->wt == W->w &&
         (!W->has || W->cost < W->bcost - st_margin(W, W->bcost))) {
         W->bcost = W->cost;
         memcpy(W->bin, W->in, W->n);
@@ -240,8 +240,9 @@ static void st_rebuild_pc(StW *W) {
             StH h = st_pop(W); int v = h.v;
             if (W->st[v] != s || h.d > W->dist[v]) continue;
             W->st[v] = -s; W->vl[k++] = v;
+            WORK_ADD(W, W->off[v + 1] - W->off[v]);
             for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-                int u = W->to[a]; W->work++;
+                int u = W->to[a];
                 if (!W->in[u] || W->st[u] == -s) continue;
                 double c = W->wat[a];
                 if (W->st[u] != s || c < W->dist[u]) {
@@ -253,7 +254,7 @@ static void st_rebuild_pc(StW *W) {
         if (scan == n) break;
         v0 = scan;
     }
-    W->work += n;
+    WORK_ADD(W, (uint64_t)n + 3 * (uint64_t)k);
     double *sub = W->sub, *tot = W->tot; uint8_t *kp = W->kp;
     for (int i = 0; i < k; i++) { int v = W->vl[i]; sub[v] = W->pzt[v]; kp[v] = 0; }
     for (int i = k - 1; i >= 0; i--) {
@@ -282,7 +283,6 @@ static void st_rebuild_pc(StW *W) {
         if (!kp[v] && e >= 0 && kp[W->eu[e] ^ W->ev[e] ^ v] && sub[v] - W->wt[e] > 0) kp[v] = 1;
         if (kp[v]) W->vl[kk++] = v; else W->in[v] = 0;
     }
-    W->work += 3 * (uint64_t)k;
     W->k = kk; W->root = top;
     st_shape(W, top);
 }
@@ -618,11 +618,12 @@ static void st_mehlhorn(StW *W) {
 // With prizes, the first state's terminals: the prized vertices, on noisy lanes those above a random share of the
 // largest prize (never none); the root the most prized.
 static void st_seeds(StW *W, int noise) {
+    WORK_ADD(W, W->n);
     double thr = 0; if (noise) { double u = rng_unit(&W->rng); thr = u * u * W->pz[W->pbest]; }
     W->nt = 0;
     for (int v = 0; v < W->n; v++) if (W->pz[v] > thr) W->terms[W->nt++] = v;
     if (!W->nt) W->terms[W->nt++] = W->pbest;
-    W->root = W->pbest; W->work += W->n;
+    W->root = W->pbest;
 }
 
 // The shortest-path construction (with prizes; Takahashi and Matsuyama's heuristic as SCIP-Jack builds it for
@@ -630,9 +631,10 @@ static void st_seeds(StW *W, int noise) {
 // tree is joined by its path, until none does.
 static void st_tm(StW *W) {
     int n = W->n, *tl = W->uf, k = 0, r = W->terms[rng_below(&W->rng, W->nt)];
+    WORK_ADD(W, n);
     double pmax = 0;
     for (int v = 0; v < n; v++) if (W->pzt[v] > pmax) pmax = W->pzt[v];
-    memset(W->in, 0, n); W->in[r] = 1; tl[k++] = r; W->work += n;
+    memset(W->in, 0, n); W->in[r] = 1; tl[k++] = r;
     while (1) {
         int s = ++W->stamp, hit = -1; W->hn = 0;
         for (int i = 0; i < k; i++) { int v = tl[i]; W->st[v] = s; W->dist[v] = 0; W->pred[v] = -1; st_push(W, 0, v); }
@@ -641,8 +643,9 @@ static void st_tm(StW *W) {
             if (h.d > W->dist[v]) continue;
             if (h.d >= pmax) break;
             if (!W->in[v] && W->pzt[v] > h.d) { hit = v; break; }
+            WORK_ADD(W, W->off[v + 1] - W->off[v]);
             for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-                int u = W->to[a]; double d = h.d + W->wat[a]; W->work++;
+                int u = W->to[a]; double d = h.d + W->wat[a];
                 if (d < pmax && (W->st[u] != s || d < W->dist[u])) { W->st[u] = s; W->dist[u] = d; W->pred[u] = v; st_push(W, d, u); }
             }
         }
@@ -652,13 +655,13 @@ static void st_tm(StW *W) {
 }
 
 static void st_noise(StW *W, double sigma) {
-    WORK_ADD(W, W->m);
+    WORK_ADD(W, (uint64_t)W->m + (W->pz ? W->n : 0));
     for (int e = 0; e < W->m; e++) W->noisy[e] = W->w[e] * (1.0 + sigma * rng_unit(&W->rng));
     for (int a = 0; a < 2 * W->m; a++) W->wan[a] = W->noisy[W->eid[a]];
     W->wt = W->noisy; W->wat = W->wan;
     if (W->pz) {   // the prizes too
         for (int v = 0; v < W->n; v++) W->pzn[v] = W->pz[v] * (1.0 + sigma * rng_unit(&W->rng));
-        W->work += W->n; W->pzt = W->pzn;
+        W->pzt = W->pzn;
     }
 }
 static inline void st_true(StW *W) { W->wt = W->w; W->wat = W->wa; W->pzt = W->pz; }
@@ -1082,6 +1085,8 @@ StW *pfa_steiner_new(int n, int m, const int *eu, const int *ev, const double *w
 StW *pfa_steiner_new_pc(int n, int m, const int *eu, const int *ev, const double *w, const double *pz, uint64_t seed,
                         double sigma) {
     uint8_t *term = calloc(n + 1, 1); StW *W = st_new(n, m, eu, ev, w, term, pz, seed, sigma); free(term);
+    // The most prized vertex alone is feasible even if the first forest is interrupted.
+    W->bin[W->pbest] = 1; W->bcost = W->ptot - pz[W->pbest];
     return W;
 }
 
@@ -1102,14 +1107,15 @@ void pfa_steiner_free(StW *W) {
     free(W);
 }
 
-double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end);
+static double st_slice(StW *W, long left, int noise, double cpu_end);
 // The region kick (with prizes): a ball of `ball` vertices about a random vertex of the walk's best (breadth first),
 // the best's tree outside it contracted to one vertex per part, joined to each ball vertex by its lightest edge into
 // the part and prized above any tree of the sub-graph; a walk on the sub-graph from the best's
 // restriction for rwork work per sub-graph edge; its best put back, then the descent near the changes.
 static void st_kick_region(StW *W) {
     memcpy(W->in, W->bin, W->n); st_tie(W); st_rebuild(W); st_clean(W);
-    int n = W->n, *id = malloc(sizeof(int) * n), *q = W->cand, qt = 0;
+    int n = W->n, *id = W->ord, *q = W->cand, qt = 0;
+    WORK_ADD(W, n);
     for (int v = 0; v < n; v++) id[v] = -1;
     int c = W->vl[rng_below(&W->rng, W->k)];
     id[c] = qt; q[qt++] = c;
@@ -1126,6 +1132,8 @@ static void st_kick_region(StW *W) {
         nb++;
     }
     int cap = 1; for (int i = 0; i < b; i++) cap += W->off[q[i] + 1] - W->off[q[i]];
+    WORK_ADD(W, cap);
+    work_check(&W->limit, W->work, 1);   // the child must have a positive allowance
     int *su = malloc(sizeof(int) * cap), *sv = malloc(sizeof(int) * cap), *at = malloc(sizeof(int) * (nb + 1)), ms = 0;
     double *sw = malloc(sizeof(double) * cap), *spz = calloc(nb + 1, sizeof(double)), big = 1;
     for (int j = b; j < nb; j++) at[j] = -1;
@@ -1139,18 +1147,26 @@ static void st_kick_region(StW *W) {
             su[ms] = i; sv[ms] = j; sw[ms++] = x; big += x;
         }
     }
-    W->work += (uint64_t)n + cap;
     for (int j = b; j < nb; j++) spz[j] = big;
     StW *S = pfa_steiner_new_pc(nb, ms, su, sv, sw, spz, W->rng ^ 0x5bd1e995u, W->sigma);
+    free(su); free(sv); free(at); free(sw); free(spz);
     rng_below(&W->rng, 2);
     S->local = W->local;
     for (int i = 0; i < b; i++) S->in[i] = W->in[q[i]];
     for (int j = b; j < nb; j++) S->in[j] = 1;
+    // Both the initial tree and the region walk draw on the parent. Only the parent debits the cap.
+    S->limit.end = W->limit.end - W->work;
+    if (setjmp(S->limit.stop)) {
+        W->work += S->work;
+        pfa_steiner_free(S);
+        longjmp(W->limit.stop, 1);
+    }
     st_rebuild(S); st_keep(S); S->phase = 2; st_descent_new(S);
-    pfa_steiner_slice(S, (long)(W->rwork * ms) + 1, 0, 0);
-    for (int i = 0; i < b; i++) if (W->in[q[i]] != S->bin[i]) { W->in[q[i]] = S->bin[i]; st_touch(W, q[i]); }
+    st_slice(S, (long)(W->rwork * ms) + 1, 0, 0);
     W->work += S->work;
-    pfa_steiner_free(S); free(id); free(su); free(sv); free(at); free(sw); free(spz);
+    memcpy(W->kp, S->bin, b);   // release the child before touching the parent's neighbours can stop
+    pfa_steiner_free(S);
+    for (int i = 0; i < b; i++) if (W->in[q[i]] != W->kp[i]) { W->in[q[i]] = W->kp[i]; st_touch(W, q[i]); }
     st_rebuild(W);
 }
 
@@ -1217,31 +1233,28 @@ static double st_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
 }
 
 // Walks and folds share the run's remaining work. A refusal ends the run with the last saved tree.
-// All scratch storage of the plain tree belongs to the walk, including a partially filled heap.
+// A child releases its own storage before propagating a refusal.
 static double st_bounded(StW *W, long left, int noise, double cpu_end, const uint8_t *a, const uint8_t *b) {
-    const uint64_t start = W->work;
-    if (!cap_left) { pfa_cap_refuse(); W->slate = 1; return W->bcost; }
-    W->limit.end = cap_open(start);
-    double cost;
-    if (setjmp(W->limit.stop)) {
-        pfa_cap_refuse();
-        W->slate = 1;
-        W->has = isfinite(W->bcost);
-        cost = W->bcost;
-    } else {
-        cost = a ? st_fold(W, a, b, left) : st_slice(W, left, noise, cpu_end);
-    }
+    const long refused = pfa_cap_refused();
+    double cost = W->bcost;
+    if (!cap_left) pfa_cap_refuse();
+    else WORK_SLICE(W, cost = a ? st_fold(W, a, b, left) : st_slice(W, left, noise, cpu_end));
     W->limit.end = 0;
-    cap_close(W->work - start);
+    if (pfa_cap_refused() != refused) {
+        W->slate = 1;
+        W->force = W->dl = 0; W->send = 0;
+        W->has = isfinite(W->bcost);
+        return W->bcost;
+    }
     return cost;
 }
 
 double pfa_steiner_slice(StW *W, long left, int noise, double cpu_end) {
-    return W->pz ? st_slice(W, left, noise, cpu_end) : st_bounded(W, left, noise, cpu_end, NULL, NULL);
+    return st_bounded(W, left, noise, cpu_end, NULL, NULL);
 }
 
 double pfa_steiner_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
-    return W->pz ? st_fold(W, a, b, left) : st_bounded(W, left, 0, 0, a, b);
+    return st_bounded(W, left, 0, 0, a, b);
 }
 
 // The polish (with prizes): a vertex set's tree under the true weights, the descent, then the hub pass and the descent
