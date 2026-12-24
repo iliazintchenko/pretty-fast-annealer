@@ -29,6 +29,7 @@ typedef struct {
     int nj, m, lex;          // jobs, machines; lex: the cost read lexicographically (a start)
     const int *p, *s, *s0;   // p[i n + j]; s[(i n + a) n + b] after a; s0[i n + b] first on machine i; s NULL: none
     long W, T;               // the overflow's weight; the target
+    int unit;                // common unit of processing times without setups
     long *L;                 // m loads
     long *w, wsum;           // per machine its overflow's weight (1 with setups); their sum
     int *mach;               // per position its machine
@@ -289,20 +290,23 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
     uint64_t *slot = M->memo + (key & (PMS_MEMO - 1));
     if (*slot == key) return 0;
     for (int t = 0; t < n; t++) if (seq[t] < nj && (M->mach[t] == i || M->mach[t] == k)) M->pj[cnt++] = seq[t];
+    // Compress the load index only. The second load, target and score stay in input units.
+    long inf = cap + 1, unit = M->unit > 1 ? M->unit : 1;
+    cap /= unit;
     if ((long)cnt * (cap + 1) > PMS_PAIR_CELLS) return 0;
     if (cap + 1 > M->fcap) { M->fcap = 2 * (cap + 1); M->f = realloc(M->f, sizeof(long) * M->fcap); }
     if ((long)cnt * (cap + 1) > M->chcap) { M->chcap = (long)cnt * (cap + 1); M->ch = realloc(M->ch, M->chcap); }
-    long *f = M->f, inf = cap + 1;
+    long *f = M->f;
     if (!perm_fits(P, (long)cnt * (cap + 1))) return 0;
     for (long a = 0; a <= cap; a++) f[a] = inf;
     f[0] = 0;
     for (int q = 0; q < cnt; q++) {
         int x = M->pj[q];
-        long pa = M->p[(long)i * nj + x], pb = M->p[(long)k * nj + x];
+        long pa = M->p[(long)i * nj + x] / unit, pb = M->p[(long)k * nj + x];
         unsigned char *ch = M->ch + (long)q * (cap + 1);
         for (long a = cap; a >= 0; a--) {
             long v = f[a] + pb, w = a >= pa ? f[a - pa] : inf;
-            if (v > cap) v = inf;
+            if (v > inf) v = inf;
             ch[a] = w < v;
             f[a] = w < v ? w : v;
         }
@@ -313,14 +317,15 @@ static int pms_pair(Pms *M, int *seq, long *c, int i, int k) {
     now = now * M->W + M->L[i] + M->L[k];
     for (long a = 0; a <= cap; a++) {
         if (f[a] >= inf) continue;
-        long v = ((a > M->T ? a - M->T : 0) * M->w[i] + (f[a] > M->T ? f[a] - M->T : 0) * M->w[k]) * M->W + a + f[a];
+        long load = a * unit;
+        long v = ((load > M->T ? load - M->T : 0) * M->w[i] + (f[a] > M->T ? f[a] - M->T : 0) * M->w[k]) * M->W + load + f[a];
         if (v - now < bd) { bd = v - now; ba = a; }
     }
     if (ba < 0) { *slot = key; return 0; }
     if (!perm_fits(P, n)) return 0;
     for (int q = cnt - 1; q >= 0; q--) {   // the split: a job's machine i coded as -1 - x in pj
         int x = M->pj[q];
-        if (M->ch[(long)q * (cap + 1) + ba]) { ba -= M->p[(long)i * nj + x]; M->pj[q] = -1 - x; }
+        if (M->ch[(long)q * (cap + 1) + ba]) { ba -= M->p[(long)i * nj + x] / unit; M->pj[q] = -1 - x; }
     }
     int t = 0;
     for (int r = 0; r < M->m; r++) {   // the sequence rebuilt machine by machine
@@ -440,7 +445,10 @@ void *pfa_pms_new(int nj, int m, const int *p, const int *s, const int *s0, uint
             int v = p[(long)i * nj + j];
             if (v > pm) pm = v;
             if (v < pl) pl = v;
-            if (!s) continue;
+            if (!s) {
+                while (v && M->unit != 1) { int t = M->unit % v; M->unit = v; v = t; }
+                continue;
+            }
             if (s0[(long)i * nj + j] > sm) sm = s0[(long)i * nj + j];
             for (int a = 0; a < nj; a++) if (s[((long)i * nj + a) * nj + j] > sm) sm = s[((long)i * nj + a) * nj + j];
         }
