@@ -50,7 +50,7 @@ ROUTE_SREX = 0.5        # with time windows the share of children made by route 
 ROUTE_REGION = 200      # > 0: a further loop move: a region of the best (routes adjacent by the angle of their centres about
                         # the depot, min(this, a third of the customers) customers) solved as an instance of its own from its
                         # present routes, spliced back when lower; on long routes beside the iterated local search
-ROUTE_REGION_MIN = 100  # the region move from a third of the customers this many
+ROUTE_REGION_MIN = 100  # regions from three times this many customers, twice on short capacitated routes
 ROUTE_REGION_MIN_TW = 30   # ... with time windows
 ROUTE_REGION_STEPS = 300  # the region's restarts a pull
 ROUTE_CILS = 1600       # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
@@ -989,8 +989,12 @@ def _route_moves(problem, restarts, region=False, fixed=False):
             moves.append(_Move(lambda energy, state, rng, left: out(energy, state, problem.region(rng, left)), rest=True))
         return moves
     big = not cum and problem.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
+    big = big or getattr(problem, "small_region", False)
     near = region and ROUTE_REGION and big and not md and problem.region_move and problem.adapt is not None \
         and problem.Q >= ROUTE_CILS_LOAD * problem.demand[:problem.nc].mean()   # the adaptive search beside the region move, long routes
+    # A depot on the rim puts all bearings in a half-plane. A wrapped sector then mixes distant routes.
+    rim = near and any(a[problem.nc] <= a[:problem.nc].min() or a[problem.nc] >= a[:problem.nc].max()
+                       for a in (problem.x, problem.y))
     cils = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and problem.nc > 5
     priced = md and problem.nc <= ROUTE_MD_ILS
     clusters = md and region and ROUTE_REGION and big and problem.region_move
@@ -1040,6 +1044,8 @@ def _route_moves(problem, restarts, region=False, fixed=False):
                     iters = int(min(4 * ROUTE_CILS, max(1, problem.split * restarts * made[1] / made[0] / per_it[0])))
                 if problem.adapt is not None:
                     problem.adapt[0] = problem.share(left)
+                    if rim:   # Leave the wide exchanges to sectors and intensify the local search earlier.
+                        problem.adapt[0] **= 0.5
                 t0 = _lib.pfa_route_tries()
                 problem.ils(iters, rng)
                 per_it[0] = (_lib.pfa_route_tries() - t0) / iters
@@ -1183,7 +1189,15 @@ class _Routes:
         candidates are taken as they are: read only, as every user of them reads them. cand: candidates per customer
         (0: ROUTE_CANDIDATES), a region's sub-instance's too."""
         self.nc = len(points) - 1
-        self.cand = cand
+        # Short routes give a smaller sector enough vehicles to exchange customers.
+        # Keep these solves cheap with the standard, narrower candidate lists.
+        plain = greedy and windows is None
+        short = plain and ils and capacity < ROUTE_CILS_LOAD * demands[1:].mean()
+        self.small_region = short and 2 * ROUTE_REGION_MIN <= self.nc < 3 * ROUTE_REGION_MIN
+        if self.small_region:
+            cand = ROUTE_CANDIDATES
+        # At the sector size cap, narrow only the regional lists to cover more sectors per pull budget.
+        self.cand = ROUTE_CANDIDATES if short and self.nc // 3 >= ROUTE_REGION else cand
         self.cum = cum   # the cumulative objective (the kernel's _cc copy)
         self.Q, self.round_mode = capacity, round_mode
         _native(capacity, "the capacity")
@@ -1192,7 +1206,8 @@ class _Routes:
         else:
             for k in ("pick", "m", "tw", "x", "y", "demand", "D", "D16", "long", "K", "nn", "lam", "trip"):
                 setattr(self, k, getattr(like, k))
-        self._pool(restarts, ROUTE_SREX)
+        # A free fleet can mix distant routes. Cross in slot order even inside an angular region.
+        self._pool(restarts, -1.0 if plain else ROUTE_SREX)
 
     def _pool(self, restarts, exchange):
         n = self.nc + self.m
@@ -3103,10 +3118,11 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num
     random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
     routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point and
     there are no windows, a route's order kicked by a double bridge and descended by tour()'s chains), each at its
-    cheapest place (with windows, its time warp priced at the search's penalty), a descent from what changed (an
-    unvisited customer inserted only beside a visited candidate; its prize moves taken by prize, largest first) under
-    a penalty of its own (ROUTE_ILS_TARGET), SISR's annealed acceptance (a temperature from TOP_T0 to TOP_TF mean
-    prizes over the run), in TOP_LANES lanes of their own current solutions, a stalled lane of highest cost replaced by
+    cheapest place (with windows, its time warp priced at the search's penalty). On closed tours with tour kicks,
+    except when regrowing a route, the detour plus priced overrun must beat the prize plus one temperature.
+    Descent starts at the changed visits and inserts unvisited customers beside visited candidates in decreasing
+    prize order. The search uses its own penalty (ROUTE_ILS_TARGET) and SISR's annealed acceptance (a temperature
+    from TOP_T0 to TOP_TF mean prizes over the run) in TOP_LANES lanes, a stalled lane of highest cost replaced by
     a child of whole routes of the lowest and its own (SREX's idea). The strings, the prize order (SISR's recreate by
     prize) and the acceptance are imports of method. With windows the moves' candidates are route()'s by windows (the
     least wait and time warp between two customers), else the nearest.

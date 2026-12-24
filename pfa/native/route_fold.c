@@ -569,6 +569,7 @@ static void route_steer(double *st, double target, int period, int mode, double 
 // floor 0.01 or its value when that is lower (a penalty that starts below the floor is never raised to it). With
 // vehicles (pfa_route_vehicles, no windows) their overtime is that time warp, and Split's trips go to them (vt_assign).
 // full, when given, records groups with every slot in use for expansion between pulls.
+// Without windows, negative par[3] selects plain capacitated routing in both search loops.
 // The diversity distance ignores depots and direction. Keep the cheapest full cycle
 // across both searches when those choices affect cost, even if it is no new parent.
 int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
@@ -598,6 +599,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
     long mv;
     LS S;   // one kernel for every descent of the call (ls_solve resets it)
     ls_open(&S, nc, m, x, y, round_mode, demand, Q, lam, K, nn, dist, d16, tw, mu, arcs, md);
+    S.plain = !tw && par[3] < 0;
     ls_keep(&S);
     for (int r = 0; r < restarts && !route_late(); r++) {
         int j, j2, filled = pop_start(&V, &I, lam, mu, &rng, &j, &j2);
@@ -611,7 +613,7 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
         if (mix) route_mix(&S, pop_child(nc, order, taken), a, b, t, &rng, lam, mu);
         else if (el || rx) route_exchange(pop_child(nc, order, taken), m, x, y, round_mode, dist, el ? NULL : a, el ? a : b,
                                           t, &rng, tw, mu, demand, Q, lam);
-        else if (crossed && !tw && !md && !arcs && filled == P) {
+        else if (crossed && !tw && !md && !arcs && filled == P && !S.plain) {
             route_sweep(nc, m, x, y, a, order);
             route_sweep(nc, m, x, y, b, child);
             pool_ox(nc, 0, order, child, order, &rng, taken);
@@ -798,6 +800,7 @@ int pfa_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *p
     RIls *I = h;
     LS *S = &I->S;
     S->ntr = &route_tries;   // (this call's thread)
+    S->plain = !S->tw && par[3] < 0;
     const int nc = S->nc, m = S->m, n = nc + m;
     if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
     if (!(I->cur < INFINITY)) {   // the pool's best, read into the routes

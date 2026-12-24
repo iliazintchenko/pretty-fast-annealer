@@ -153,6 +153,7 @@ typedef struct {
     PairSt *kpair;         // a kernel kept across descents (ls_solve): ls_run's pair stamps and scratch, or NULL
     int *kmark;
     Ins3 *kI1, *kI2;
+    int plain;             // free fleet, symmetric costs and capacity alone
 } LS;
 // What the setters below set for the next calls is held per thread.
 // vehicle types, set by pfa_route_types() for the next calls (with depots): per copy its capacity, fixed cost and cost per
@@ -414,7 +415,7 @@ static inline int ls_flat(const LS *S, const Route *R, double g, double dl, doub
 
 // u (route ru, index i) against the place after index j of route rv (j = -1 the start; v the city there, 0 at the
 // start). Returns 1 when a move was applied.
-static int ls_try_(LS *S, int u, int rv, int j) {
+static inline __attribute__((always_inline)) int ls_move(LS *S, int u, int rv, int j) {
     const int ru = S->rof[u], i = S->pof[u];
     Route *RU = &S->R[ru], *RV = &S->R[rv];
     const int inter = ru != rv;
@@ -494,6 +495,14 @@ static int ls_try_(LS *S, int u, int rv, int j) {
         if (g1 < -S->eps || g2 < -S->eps) { ls_relocate(S, ru, i, 2, rv, j, g2 < g1); return 1; }
     }
     if (j < 0) {   // v is the depot: the 2-opt* with the route's whole tail
+        // Customer pairs miss the 2-opt cut on the first edge. Reverse the prefix through u.
+        if (S->plain && !inter && i >= 2 && i + 1 < RU->len) {
+            g = ls_d(S, v, u) + ls_d(S, Nv, N) - EU[0] - EU[i + 1];
+            if (g < -S->eps && SHORTER(g, 4, ls_d(S, v, u), ls_d(S, Nv, N), -EU[0], -EU[i + 1])) {
+                for (int l = 0, h = i; l < h; l++, h--) { int t = RU->seq[l]; RU->seq[l] = RU->seq[h]; RU->seq[h] = t; }
+                ls_update(S, ru); S->moves++; return 1;
+            }
+        }
 #ifdef ROUTE_CC
         // Closing the route at its other end can improve the arrival sum.
         if (!inter && i == RU->len - 1 && i > 0 &&
@@ -685,6 +694,14 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 }
 #undef VT2
 #undef VTG
+
+static __attribute__((noinline)) int ls_general(LS *S, int u, int rv, int j) { return ls_move(S, u, rv, j); }
+static int ls_try_(LS *S, int u, int rv, int j) {
+    // Specialise the common compact distance lookup and capacity-only prices once per pair.
+    if (S->D16 && !S->tw && !S->vof && !S->md && !S->rq && !S->rf && !S->ra)
+        return ls_move(S, u, rv, j);
+    return ls_general(S, u, rv, j);
+}
 
 #include "route_arcs.c"
 
@@ -947,15 +964,19 @@ static int ls_swapstar(LS *S, PairSt *pair_tested, Ins3 *I1, Ins3 *I2, int *mark
         for (;;) {
             if (marked != S->moves) {   // the routes after the last read that r1's candidates reach, ascending
                 const int from = last + 1;
+                const int scan = S->plain && S->m - from <= S->R[r1].len * (long)S->K;
                 tag++; marked = S->moves; nn = 0; at = 0;
                 for (int i = 0; i < S->R[r1].len; i++) {
                     const int *c = S->nn + (long)(S->R[r1].seq[i] - 1) * S->K;
                     for (int k = 0; k < S->K; k++) {
                         const int r = S->rof[c[k]];
-                        if (r >= from && mark[r] != tag) { mark[r] = tag; near[nn++] = r; }
+                        if (scan) mark[r] = tag;
+                        else if (r >= from && mark[r] != tag) { mark[r] = tag; near[nn++] = r; }
                     }
                 }
-                qsort(near, nn, sizeof(int), ls_icmp);
+                if (scan) {   // All customers are served. Read the marked routes in order without sorting.
+                    for (int r = from; r < S->m; r++) if (mark[r] == tag) near[nn++] = r;
+                } else qsort(near, nn, sizeof(int), ls_icmp);
             }
             if (at >= nn) break;
             const int r2 = near[at++];

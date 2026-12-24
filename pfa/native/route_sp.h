@@ -85,6 +85,8 @@
 #define ls_total RS_(ls_total)
 #define ls_try RS_(ls_try)
 #define ls_try_ RS_(ls_try_)
+#define ls_move RS_(ls_move)
+#define ls_general RS_(ls_general)
 #define ls_update RS_(ls_update)
 #define ls_via RS_(ls_via)
 #define MdSplit RS_(MdSplit)

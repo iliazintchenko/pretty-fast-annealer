@@ -357,11 +357,11 @@ out:
 // An iterated local search beside the pool (route()'s pfa_route_ils for prizes; few long routes, where a restart's
 // whole descent is costly), from the current solution cur (the pool's best when cur[0] < 0): an iteration takes k
 // (1 .. kmax) visited customers near a random one out and puts as many unvisited among its candidates in at their
-// cheapest places whatever the limit (par[8] > 0, with windows: their time warp priced at mu) (or, with probability
+// cheapest places (price window violations at mu and bound overruns on closed tours), or, with probability
 // par[4] when the random one is unvisited, empties a random
 // route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
 // probability par[6] takes strings out in place of the k customers: SISR's string removal, an import; or, with
-// probability par[7], 0 unless the routes' distances are symmetric, kicks a random route's order: pz_retour), then
+// probability par[7], 0 unless the routes' distances are symmetric, kicks a random route's order (pz_retour), then
 // descends (only the customers the changes touched retested; the prize moves taken by prize, largest first: SISR's
 // recreate order, an import) at its own mu (ist: from a thousand times the loop's, steered
 // towards par[3] of the descents within the limit), again at ten, a hundred, ... times it (par[1] more) while over
@@ -445,20 +445,24 @@ int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const in
             }
         }
         for (int q = ni - 1; q > (only >= 0); q--) { const int j = (only >= 0) + rng_mod(&rng, q + 1 - (only >= 0)), w = in[q]; in[q] = in[j]; in[j] = w; }
+        // With tour kicks for diversification, spare the descent long detours it will have to undo.
+        // Charge each forced visit for the route's overrun, allowing one temperature beyond its prize.
+        const int bounded = par[7] > 0 && S.flat > 0 && only < 0;
         for (int q = 0; q < ni; q++) {   // at its cheapest place (one empty route, as any; the emptied route's only)
             const int c = in[q];
-            double best = INFINITY;
+            double best = bounded ? pzl[c] + par[5] : INFINITY;
             int br = -1, bp = 0, empty = 0;
             for (int r = 0; r < m; r++) {
                 Route *R = &S.R[r];
                 if ((only >= 0 && r != only) || (R->len == 0 && empty++)) continue;
                 for (int p = -1; p < R->len; p++) {
                     double g = ls_d(&S, ls_city(R, p), c) + ls_d(&S, c, ls_city(R, p + 1)) - R->e[p + 1];
+                    if (bounded && g < best && R->dist + g > S.flat) g += mu * (R->dist + g - S.flat);
                     if (par[8] > 0 && g < best) g += mu * (sg_movein(&S, R, -1, p, c) - R->warp);
                     if (g < best) { best = g; br = r; bp = p; }
                 }
             }
-            if (br < 0) continue;   // leave the customer unvisited when no insertion has a finite price
+            if (br < 0) continue;   // leave the customer unvisited when no price beats the bound
             ls_insert(&S.R[br], bp + 1, &c, 1); ls_update(&S, br); ls_promote(&S, c);
         }
         do ls_run_(&S, pair, mark, I1, I2); while (pz_pass(&S, ck, cm, ord));
