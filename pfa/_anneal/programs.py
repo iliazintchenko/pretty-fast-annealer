@@ -6,10 +6,10 @@ import time
 import numpy as np
 
 from .bindings import _BranchPair, _lib
-from .certificates import certify as _certify
+from .certificates import certify as _certify, exact as _exact_number
 from .drive import _Move
 from .graphs import CLIQUE_DENSE, _cover_weight, cover
-from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _tree_move
+from .loop import _check_budget, _clock, _clocked, _cpu_end, _end, _entry_t0, _idle, _report, _tree_move
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices, _spans, _twins
 from .run import _Subset, _planned, _run
 from .sat import setcover
@@ -628,6 +628,9 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
         claims.append(cost if x is not None else np.inf)
     if not rejected and (not claims or Q is None and (x is not None or bound is None)
                          and _certify(c, rows, cost, x, claims, bounds, continuous, dual)):
+        if books is not None and claims:
+            proof = np.inf in claims if x is None else _exact_number(cost) in map(_exact_number, claims)
+            _report(proven=proof)
         return result
     if "bound_raw" in b:
         b["bound_raw"] = -np.inf

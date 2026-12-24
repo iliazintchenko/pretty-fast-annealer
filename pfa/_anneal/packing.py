@@ -171,6 +171,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
             books.update(spent=c.setup, log=[], walks=[], lanes=None)
         _report(c.setup, why="target")
     _bp2_check(pl, w.astype(np.int64), h.astype(np.int64), int(W), int(H), bool(rotation))
+    _report(proven=exact is not None or bins == lb)
     return bins, pl
 
 

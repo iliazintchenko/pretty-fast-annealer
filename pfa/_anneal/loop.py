@@ -2,6 +2,7 @@
 import ctypes
 import functools
 import inspect
+import math
 import threading
 import time
 
@@ -27,7 +28,7 @@ class _Solve:
         self.t0, self.deadline = t0, deadline
         self.slots, self.yield_after = LOOP_TABLE, LOOP_YIELD
         self.callback, self.keep = stop, keep
-        self.stopped = False
+        self.stopped = self.proven = False
         self.depth = 0
         self.spent = self.reported = self.per = self.why = None
         self.label_log = None
@@ -203,7 +204,6 @@ def _exact_time(t):
 
 def _top_leg(a, b):
     """Subtract before rounding large coordinates and keep integral distances exact."""
-    import math
     dx, dy = (_exact_time(x) - _exact_time(y) for x, y in zip(a, b))
     d2 = dx * dx + dy * dy
     if isinstance(d2, int):
@@ -253,12 +253,13 @@ def _stop_of():
     return call.stop if call else None
 
 
-def _report(spent=None, per=None, loops=True, why=None):
+def _report(spent=None, per=None, loops=True, why=None, proven=False):
     """For the record of the entry call under way (_record), where its loop (_drive) counts another unit than num_steps:
     the entry point's own count of its work in that unit (spent), or the loop's work per unit (per); loops False: its
-    loops are parts of a run of its own. A native search may also supply its own termination reason."""
+    loops are parts of a run of its own. A search can also report its stop reason or a proof of the result."""
     call = _CALL.current
     if call and call.keep:
+        call.proven = call.proven or proven
         if spent is not None:
             call.reported = int(spent)
         if per is not None:
@@ -292,8 +293,19 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
         else:
             why = "num_steps" if spent is not None and spent >= num_steps else "done"
     test = _FEASIBLE.get(name)
+    feasible = bool(test(out, books, a)) if test else out is not None
+    proven = call.proven or books.get("proven") or books.get("optimal")
+    if feasible:
+        # Published bounds refer to the first return value. Scalar LP bounds count whole bins or rolls.
+        bound = books.get("bound", books.get("lower"))
+        lp = books.get("lp")
+        if np.isscalar(lp):
+            bound = max(bound or 0, math.ceil(lp))
+        status = "proven_optimal" if proven or (bound is not None and bound == out[0]) else "feasible"
+    else:
+        status = "proven_infeasible" if proven else "no_solution_found"
     return dict(unit=_unit(name, a), num_steps=int(num_steps), spent=None if spent is None else int(spent),
-                why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=bool(test(out, books, a)) if test else True)
+                why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=feasible, status=status)
 
 
 def _clocked(f):

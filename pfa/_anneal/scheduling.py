@@ -387,6 +387,7 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     if books is not None:
         books.update(restarts=int(tot[0]), iterations=int(tot[1]), steps=int(tot[2]), lanes=len(rls),
                      proven=proven[0] and p.dtype.kind in "biuf" and _checked(_openshop_proven, p, mk, start))
+    _report(proven=mk == lb)
     return mk, start.reshape(n, m)
 
 
@@ -473,6 +474,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     problem = _Project(durations, requests, capacities, successors)
     t = problem.cp if target is None else max(problem.cp, int(target))
     mk, starts, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, t0=t0 if cpu_limit > 0 else None)
+    _report(proven=mk == problem.cp)
     return mk, problem.starts(starts)
 
 
@@ -538,6 +540,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int | None = N
         o = on[np.argsort(starts[on], kind="stable")]
         if (starts[o][1:] < starts[o][:-1] + d[o][:-1]).any():
             raise RuntimeError(f"worker {w} runs two activities at once")
+    _report(proven=mk == lb)
     return mk, starts, workers
 
 
@@ -624,6 +627,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     modes = np.concatenate(keep)[off[:-1] + local]
     if (sum(c[i] for c, i in zip(C, modes)) > stk).any():
         raise RuntimeError("the modes exceed the stock")
+    _report(proven=mk == lb)
     return mk, problem.starts(start), modes
 
 
@@ -699,6 +703,7 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int | None =
         raise RuntimeError("no schedule within the lags and capacities found")
     if mk != T:
         raise RuntimeError(f"the best decodes to {mk}, its schedule ends at {T}")
+    _report(proven=T == lb)
     return T, st
 
 
@@ -822,7 +827,7 @@ class _Project:
         staged = reserve == 75_000 and reserve >= 500 * n
         # No schedule can use more than capacity times makespan. Use this only
         # for stopping, since the block search also uses target to choose moves.
-        stop, heavy = target, False
+        stop, heavy, workload = target, False, None
         if alt is None:
             if modes is None:
                 work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
@@ -835,7 +840,8 @@ class _Project:
                 area = md[1].astype(np.int64)[:, None] * md[2].reshape(-1, self.K)
                 work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
             if target is not None:
-                stop = max(target, int(((work + self.cap - 1) // self.cap).max()))
+                workload = int(((work + self.cap - 1) // self.cap).max())
+                stop = max(target, workload)
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.pfa_project_count(g)) for g in hs)
@@ -913,7 +919,7 @@ class _Project:
             c = _Plan(n, plan)
             x = _run(plan=n, cost=c, num_steps=num_steps, seed=seed)
             e = c.energy
-            _report(total() + 1)
+            _report(total() + 1, proven=e == workload)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o), pop=q)
                                for g, o, q in zip(hs, owns, pops)])
@@ -1456,6 +1462,7 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     cum = np.cumsum(P, axis=1)
     head, tail = cum - P, tot[:, None] - cum
     lb = max(int(tot.max()), max(int(head[:, g].min()) - (-int(P[:, g].sum()) // int(mc[g])) + int(tail[:, g].min()) for g in range(s)))
+    bound = lb
     if target is not None:
         lb = max(lb, int(target))
     c = _HfsOrder(P, mc)
@@ -1477,6 +1484,7 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
             st, ma = st32.reshape(n, s).astype(np.int64), ma32.reshape(n, s).astype(np.int64)
             _hfs_check(P.astype(np.int64), mc, st, ma, m2)
             mk = m2
+    _report(proven=mk == bound)
     return mk, st, ma
 
 

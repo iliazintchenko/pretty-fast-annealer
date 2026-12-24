@@ -441,6 +441,10 @@ on entry. If it raises, the dict may contain work from that call but has no resu
 | `cpu`, `cpu_limit` | Process CPU seconds used and requested limit (0 means unlimited) |
 | `why` | `"target"` (goal or bound), `"num_steps"`, `"cpu_limit"`, `"stop"`, `"stalled"` or `"done"` |
 | `feasible` | Whether the solver returned a result satisfying the hard constraints |
+| `status` | `feasible`, `proven_optimal`, `no_solution_found` or `proven_infeasible` |
+
+A feasible result gets `proven_optimal` when the solver proves optimality or matches a certified bound.
+Without a feasible result, `no_solution_found` leaves the question open and `proven_infeasible` rules out a solution.
 
 **Check the objective separately.** For example, `colour` treats conflicts as a cost. A result can
 have `feasible=True` and still contain conflicts. To schedule without clashes, require zero conflicts.

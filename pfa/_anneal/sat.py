@@ -97,7 +97,7 @@ def maxsat(hard, soft, *, weights=None, num_steps: int | None = None, seed: int 
     sec = max(deadline - time.process_time(), 1e-9) if deadline else 0.0
     cost = _lib.pfa_maxsat_solve(n, len(w), nh, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(num_steps), sec, int(target), rng, 0,
                                  best, None, 0, st)
-    _report(st[5], why="target" if cost >= 0 and (cost <= target or st[3]) else None)
+    _report(st[5], why="target" if cost >= 0 and (cost <= target or st[3]) else None, proven=st[3] and cost >= -1)
     return int(cost), best
 
 
@@ -323,6 +323,7 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
                 bx, _ = _dom_walk(len(orow), len(ocol), rmap[kr], cmap[kcj[live]], seed, hx, cpu_limit, t0, log,
                                   target=kt // unit - int((done == 1).sum()) if kt > 0 else None, reset=SETCOVER_RESET)
                 x[cols[ocol[np.asarray(bx).astype(bool)]]] = True
+            _report(proven=not len(kr))
             return finish(exchange=log["spent"])
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \
             and int(num_steps) - nl >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, len(kri))   # the weighted exchange follows
@@ -346,6 +347,7 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
         if cost < 0 and not swap and not wswap:
             swap = bool(np.all(kc == unit))
             wswap = not swap
+        _report(proven=st[3] and cost >= 0)
         if swap and st[3]:
             SETCOVER_SWAP_SKIPPED[0] += 1
         # A SAT search without a reserved exchange share can use the entire allowance.
@@ -371,4 +373,5 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
                 return finish(st[5], exchange)
         x[cols] = best[:kn] if cost >= 0 else True
         return finish(st[5], exchange)
+    _report(proven=True)
     return finish()

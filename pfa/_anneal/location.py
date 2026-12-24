@@ -10,7 +10,7 @@ import numpy as np
 from .bindings import _lib
 from .certificates import checked as _checked, exact as _exact_number
 from .drive import _Move, _cap_count, _cap_fits, _decision_search
-from .loop import _Elite, _check_budget, _clock, _clocked, _cpu_end, _entry_t0, _walk_books
+from .loop import _Elite, _check_budget, _clock, _clocked, _cpu_end, _entry_t0, _report, _walk_books
 from .run import _Assign, _planned, _run
 
 UFLP_TMIN, UFLP_TMAX = 5, 15   # the flip tabu's tenure, uniform in [UFLP_TMIN, UFLP_TMAX] steps
@@ -1362,6 +1362,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     if books is not None:
         if not _checked(_cflp_proof, f, s, d, c, prices, lb, *result):
             lb = None
+        _report(proven=lb == result[0])
         books.update(spent=bk.get("spent", 0), log=bk.get("log", []), lanes=bk.get("lanes"), lp=(lb, start[0], len(keep)))
     return result
 

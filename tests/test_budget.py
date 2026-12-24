@@ -582,7 +582,7 @@ def recorded(name):
                 raise
             continue
         r = b["record"]
-        assert set(r) == {"unit", "num_steps", "spent", "why", "cpu", "cpu_limit", "feasible"}, (name, r)
+        assert set(r) == {"unit", "num_steps", "spent", "why", "cpu", "cpu_limit", "feasible", "status"}, (name, r)
         assert r["unit"] in UNITS and r["num_steps"] == N and r["why"] in WHY and r["cpu_limit"] == 0.0, (name, r)
         assert stop is None or r["why"] in ("stop", "target", "done") and r["cpu"] < STOP + 1.0, (name, r)
         rows.append(r)

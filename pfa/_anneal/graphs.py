@@ -248,8 +248,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
             _, kx = _search(k, ke, num_steps, weighted, until)(k, ku, kv, num_steps, seed, kt, books, vw=kw)
         else:
             kx = np.zeros(k, dtype=np.int32)
-            if not weighted:
-                _report(0)
+            _report(None if weighted else 0, proven=True)
         x = np.empty(V, dtype=np.int32)
         _lib.pfa_mis_lift(run, np.ascontiguousarray(kx, dtype=np.int32), x)
         return (_cover_weight(vw[x != 0]) if weighted else int(x.sum())), x
@@ -304,6 +303,7 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     if books is not None:
         books["clique"] = (V, k, L)
     if k == 0:
+        _report(proven=True)
         return L, x
     pu, pv = _induced_edges(V, e, K)
     wk = w[K]
@@ -319,6 +319,7 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
         cu, cv = np.nonzero(np.triu(~A, 1))
         del A
         if len(cu) == 0:   # the kernel is a clique
+            _report(proven=True)
             indep = np.ones(k, dtype=bool)
         else:   # the walk beside the complement's cover moves, in one loop
             cu, cv = cu.astype(np.int32), cv.astype(np.int32)
@@ -466,6 +467,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
     if plex and int(limit) >= V:
         if books is not None:
             books[name] = (V, 0, V)
+        _report(proven=True)
         return V, np.ones(V, dtype=np.int32)
     e = _edges(edges)
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
@@ -518,6 +520,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             raise RuntimeError("the best set misses more than k edges")
         if name == "qclique" and possible and actual / possible < float(limit):
             raise RuntimeError("the best set is below gamma")
+    _report(proven=L >= upper)
     return L, x
 
 
@@ -1686,8 +1689,11 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
     def result(cost, chosen, vs):
         if len(vs) < 1 or len(chosen) != len(vs) - 1 or (len(chosen) and not _one_tree(E[chosen], vs)):
             raise RuntimeError("the best edge set is not a tree")
-        if books is not None and da and not _checked(proves, cost, chosen, vs):
-            books["da"] = [(r[0], None, None, *r[3:]) for r in da]
+        if books is not None and da:
+            if _checked(proves, cost, chosen, vs):
+                _report(proven=any(r[1] == cost for r in da))
+            else:
+                books["da"] = [(r[0], None, None, *r[3:]) for r in da]
         return cost, chosen, vs.astype(np.int64)
 
     def presolve(kept, Pw):
@@ -1937,6 +1943,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     if books is not None:
         books.update(spent=log["spent"], log=[(w, n1 - c) for w, c in log["log"]], lanes=log.get("lanes"),
                      walks=log["walks"])
+    _report(proven=len(u) == top)
     return len(u), f
 
 
