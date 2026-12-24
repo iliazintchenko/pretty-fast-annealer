@@ -99,7 +99,7 @@ typedef struct {
 typedef struct {
     int n, m, N, width, P, filled, busy;   // width: ints per schedule (N fixed, 2N flexible or open)
     int *pool, *pcost, *t, *best, *posB;
-    int capacity, idle, refine;
+    int capacity, idle, refine, bound, solved;
     const int *B;
     long cutoff, st[4];
     uint64_t rng, clock, arc;
@@ -250,6 +250,7 @@ static int shop_search_run(ShopRelink *R, uint64_t until) {
     const int *cmax = S ? &S->cmax : &F->cmax;
     ShopN7 V = S ? shop_n7(S) : fj_n7(F);
     for (;; X->it++) {
+        if (X->best == R->bound) return 1;
         if (O && osp_late(O)) return 0;
         if (X->since >= X->cutoff && !(O && osp_escape(R))) return 1;
         if (R->clock >= until) return 0;
@@ -315,6 +316,7 @@ ShopRelink *pfa_openshop_relink_new(int n, int m, const int *p, long cutoff, int
 }
 
 void pfa_shop_relink_seed(ShopRelink *R, uint64_t seed) { R->rng = shop_seed(seed); }
+void pfa_shop_relink_bound(ShopRelink *R, int bound) { R->bound = bound; }
 uint64_t pfa_shop_relink_work(const ShopRelink *R) { return R->clock; }
 int pfa_shop_relink_busy(const ShopRelink *R) { return R->busy; }
 void pfa_shop_relink_stats(const ShopRelink *R, long *out) { memcpy(out, R->st, sizeof(R->st)); }
@@ -480,6 +482,10 @@ static int rl_descend(void *model, uint64_t until, long *cost) {
         R->refine = 0;
         if (!shop_search_new(R, R->best, R->cutoff)) return -1;
     }
+    if (*cost == R->bound) {   // publish a proven optimum even at a short path sample
+        R->link.phase = LINK_LONG;
+        R->solved = 1;
+    }
     if (R->link.phase == LINK_LONG) rl_offer(R, *cost);
     return 1;
 }
@@ -487,7 +493,7 @@ static int rl_descend(void *model, uint64_t until, long *cost) {
 // One construction or one path per restart. relink_run keeps the descent and walk resumable.
 long pfa_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
     long ended = 0;
-    while (ended < restarts && rl_ready(R, until)) {
+    while (ended < restarts && !R->solved && rl_ready(R, until)) {
         if (!R->busy) {
             if (R->mach && R->P > 1 && R->idle >= (long)R->P * (R->P - 1) / 2) rl_renew(R);
             if (R->filled < R->P || R->filled < 2) {

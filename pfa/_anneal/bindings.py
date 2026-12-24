@@ -711,7 +711,7 @@ _relink_new = [_I, _I, _i32, _i32, _L, _I, _i32, _i32]
 _bind("fjsp", ("relink_new", _relink_new, _V), ("makespan", [_I, _I, _i32, _i32, _i32], _I))
 _RELINK = (("seed", [_V, ctypes.c_uint64], None), ("work", [_V], ctypes.c_uint64), ("run", [_V, _L, ctypes.c_uint64], _L),
            ("free", [_V], None), ("busy", [_V], _I), ("stats", [_V, _i64], None))
-_bind("shop_relink", *_RELINK, ("new", _relink_new, _V), ("flush", [_V], None))
+_bind("shop_relink", *_RELINK, ("new", _relink_new, _V), ("flush", [_V], None), ("bound", [_V, _I], None))
 _lib.pfa_shop_relink_run.errcheck = _restarts
 _bind("openshop_relink", *_RELINK, ("new", [_I, _I, _i32, _L, _I, _i32, _i32], _V), ("offer", [_V, _i32, _I], _I),
       ("best", [_V, _i32], _I), ("adopt", [_V, _i32, _I], _I))

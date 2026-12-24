@@ -73,6 +73,7 @@ class _Relink:
     """Path relinking over a native pool (pfa_<pre>_relink_*) as a cut move of the loop: R the restart
     object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
     pre, R, cost, restarts, budget, pull, seeded = "shop", None, None, 0, 0, 10, -1
+    bound = 0
 
     def _f(self, nm):
         return getattr(_lib, f"pfa_{self.pre}_relink_{nm}")
@@ -91,6 +92,8 @@ class _Relink:
             if finished < 0:
                 raise RuntimeError("cyclic schedule in path relinking")
             self.restarts += finished
+            if self.bound and self.own() == self.bound:
+                self.budget = self.restarts
             if finished < k:   # the work or CPU limit cut this pull
                 break
         return int(work(self.R) - w0)
@@ -106,9 +109,9 @@ class _Relink:
             clk = _clock(SHOP_UNIT, cpu_limit, t0)
             cpu = clk.pop("end")
             plan = dict(moves=[_resume(self.advance, self.own, cut=True)], budget=2**63,
-                        end=lambda: self.restarts >= num_steps or cpu(), **clk)
+                        end=lambda: self.restarts >= self.budget or cpu(), **clk)
             _run(plan=n, cost=_Plan(n, plan), num_steps=num_steps, seed=rng)
-            _report(self.restarts)
+            _report(self.restarts, proven=self.own() == self.bound)
             _lib.pfa_shop_relink_flush(R)
             if books is not None:
                 st = np.empty(4, dtype=np.int64)
@@ -203,6 +206,8 @@ def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float
     R = _lib.pfa_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost)
     rl = _Relink()
     rl.cost = cost
+    rl.bound = max(sum(min(int(p) for _, p in op) for op in job) for job in jobs)
+    _lib.pfa_shop_relink_bound(R, rl.bound)
     rl.relink(R, n, np.random.default_rng(seed), num_steps, cpu_limit, t0, books)
     i = int(np.argmin(cost))
     state = pool.reshape(P, 2 * N)[i]
