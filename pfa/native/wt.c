@@ -533,22 +533,10 @@ long pfa_wt_best(void *h, int *out) {
 
 // kicks, each followed by the descent and the acceptance, until `left` more counted work, no step past the run's end
 // (common.c's cap); the best cost
-long pfa_wt_slice(void *h, long left) {
-    Perm *P = &((Wt *)h)->P;
-    perm_open(P);
-    long b = perm_slice(P, left);
-    perm_shut(P);
-    return b;
-}
+long pfa_wt_slice(void *h, long left) { return perm_run_slice(&((Wt *)h)->P, left); }
 
 // the fold of the walk's order with other, no step past the run's end; the jobs taken out (0: nothing done)
-int pfa_wt_fold(void *h, const int *other) {
-    Perm *P = &((Wt *)h)->P;
-    perm_open(P);
-    int r = perm_fold(P, other);
-    perm_shut(P);
-    return r;
-}
+int pfa_wt_fold(void *h, const int *other) { return perm_run_fold(&((Wt *)h)->P, other); }
 
 int pfa_wt_take(void *h, const int *x, long s) { return perm_take(&((Wt *)h)->P, x, s); }
 

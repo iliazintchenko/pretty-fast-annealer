@@ -865,38 +865,39 @@ static int bp2_attempt(void *h, double target, long until, double *value) {
     return 1;
 }
 
-long pfa_bp2_slice(void *h, long left) {
-    Bp2 *B = h; Perm *P = &B->P;
-    if (B->ffr >= 0 && (B->goal.best == B->goal.bound || P->late)) return B->goal.best;
-    perm_open(P);
+static long bp2_slice(Bp2 *B, long left) {
+    Perm *P = &B->P;
     if (setjmp(B->stop)) P->late = 1;
     else {
         long until = P->work + (left > 0 ? left : 1);
         if (perm_fits(P, 1)) P->work++;
         decision_search(&B->goal, B, until, bp2_attempt, bp2_kept, bp2_finish);
     }
-    perm_shut(P);
     return B->goal.best;
+}
+
+long pfa_bp2_slice(void *h, long left) {
+    Bp2 *B = h;
+    if (B->ffr >= 0 && (B->goal.best == B->goal.bound || B->P.late)) return B->goal.best;
+    return PERM_CALL(&B->P, bp2_slice(B, left));
 }
 
 // a walk whose own packing takes more bins than the run's best (other: its order, then its placement, in kother bins)
 // joins the run's count: its best packing becomes other, K one below kother, the weights back to 1; its order stays
 // its own; not past the run's end. Returns whether it joined
-int pfa_bp2_join(void *h, const int *other, int kother) {
-    Bp2 *B = h;
-    if (kother >= B->goal.best || kother <= B->goal.bound) return 0;
-    perm_open(&B->P);
-    if (setjmp(B->stop)) {
-        B->P.late = 1;
-        perm_shut(&B->P);
-        return 0;
-    }
+static int bp2_join(Bp2 *B, const int *other, int kother) {
+    if (setjmp(B->stop)) { B->P.late = 1; return 0; }
     int fits = perm_fits(&B->P, B->mv);   // its two decodes take less than a move
     if (fits) {
         decision_record(&B->goal, kother, other);
         memcpy(B->solpl, other + B->P.n, sizeof(int) * 4 * B->P.n);
         bp2_rebuild(B, decision_target(&B->goal));
     }
-    perm_shut(&B->P);
     return fits;
+}
+
+int pfa_bp2_join(void *h, const int *other, int kother) {
+    Bp2 *B = h;
+    if (kother >= B->goal.best || kother <= B->goal.bound) return 0;
+    return PERM_CALL(&B->P, bp2_join(B, other, kother));
 }

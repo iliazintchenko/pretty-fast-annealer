@@ -174,8 +174,9 @@ static void lop_gen(Lop *L) {
 }
 
 // generations until `left` more counted work or the deadline, the walk's best offered to the pool first; the best cost
-static long lop_gens(Lop *L, long left) {
+static long lop_gens(Lop *L, long left, const int *x, long s) {
     Perm *P = &L->P;
+    if (x) lop_offer(L, x, s);
     long until = P->work + (left > 0 ? left : 1);
     lop_offer(L, P->best, P->bc);
     while (P->work < until && !perm_late(P) && !P->capped) lop_gen(L);
@@ -240,29 +241,17 @@ long pfa_lop_best(void *h, int *out) {
 // the best cost
 long pfa_lop_slice(void *h, long left) {
     Lop *L = h;
-    perm_open(&L->P);
-    long b = L->np ? lop_gens(L, left) : perm_slice(&L->P, left);
-    perm_shut(&L->P);
-    return b;
+    if (!L->np) return perm_run_slice(&L->P, left);
+    return PERM_CALL(&L->P, lop_gens(L, left, NULL, 0));
 }
 
 // the pool's generations with x (cost s) offered first, no step past the run's end; the best cost
 long pfa_lop_gens(void *h, const int *x, long s, long left) {
     Lop *L = h;
-    perm_open(&L->P);
-    lop_offer(L, x, s);
-    long b = lop_gens(L, left);
-    perm_shut(&L->P);
-    return b;
+    return PERM_CALL(&L->P, lop_gens(L, left, x, s));
 }
 
 // the fold of the walk's order with other, no step past the run's end; the items taken out (0: nothing done)
-int pfa_lop_fold(void *h, const int *other) {
-    Perm *P = &((Lop *)h)->P;
-    perm_open(P);
-    int r = perm_fold(P, other);
-    perm_shut(P);
-    return r;
-}
+int pfa_lop_fold(void *h, const int *other) { return perm_run_fold(&((Lop *)h)->P, other); }
 
 int pfa_lop_take(void *h, const int *x, long s) { return perm_take(&((Lop *)h)->P, x, s); }

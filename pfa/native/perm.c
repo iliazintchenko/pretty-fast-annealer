@@ -103,6 +103,11 @@ static inline void perm_open(Perm *P) { P->w0 = P->work; P->end = cap_open(P->wo
 // a kernel call's end: its work taken off what is left; no end outside a call
 static inline void perm_shut(Perm *P) { cap_close(P->work - P->w0); P->end = LONG_MAX; P->capped = 0; }
 
+// Keep the whole operation under one cap, including any incumbent update.
+// P must be a stable pointer. The operation runs once and may return early.
+static inline long perm_result(Perm *P, long result) { perm_shut(P); return result; }
+#define PERM_CALL(P, operation) (perm_open(P), perm_result(P, (operation)))
+
 static void perm_init(Perm *P, int n, int d, uint64_t seed) {
     P->n = n; P->mov = n; P->d = d < n ? d : n - 1; P->rng = seed * 2 + 1; P->tick = 0; P->late = 0;
     P->end = LONG_MAX; P->capped = 0;
@@ -400,6 +405,9 @@ static int perm_fold(Perm *P, const int *other) {
     perm_accept(P, s);
     return r;
 }
+
+static long perm_run_slice(Perm *P, long left) { return PERM_CALL(P, perm_slice(P, left)); }
+static int perm_run_fold(Perm *P, const int *other) { return PERM_CALL(P, perm_fold(P, other)); }
 
 // cur <- x (cost s) when s is below cur's; returns whether taken
 static int perm_take(Perm *P, const int *x, long s) {

@@ -445,23 +445,11 @@ long pfa_flow_best(void *h, int *out) {
 
 // kicks, each followed by the descent and the acceptance, until `left` more counted work, no step past the run's end
 // (common.c's cap); returns the best cost
-long pfa_flow_slice(void *h, long left) {
-    Perm *P = &((Flow *)h)->P;
-    perm_open(P);
-    long b = perm_slice(P, left);
-    perm_shut(P);
-    return b;
-}
+long pfa_flow_slice(void *h, long left) { return perm_run_slice(&((Flow *)h)->P, left); }
 
 // the fold of the current permutation with other, no step past the run's end; returns the jobs taken out (0: nothing
 // done)
-int pfa_flow_fold(void *h, const int *other) {
-    Perm *P = &((Flow *)h)->P;
-    perm_open(P);
-    int r = perm_fold(P, other);
-    perm_shut(P);
-    return r;
-}
+int pfa_flow_fold(void *h, const int *other) { return perm_run_fold(&((Flow *)h)->P, other); }
 
 // cur <- x (cost s) when s is below cur's; returns whether taken
 int pfa_flow_take(void *h, const int *x, long s) { return perm_take(&((Flow *)h)->P, x, s); }

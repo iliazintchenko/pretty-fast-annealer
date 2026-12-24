@@ -269,18 +269,15 @@ static int ocm_wake(void *model, int x, int site) {
 // kicks (shuffled block or d relocations), the descent from the queue, the acceptance; no
 // step past the run's end (common.c's cap): a kick refused before its descent is dropped, one refused in it accepted as
 // it stands
-long pfa_ocm_slice(void *h, long left) {
-    Ocm *O = h;
+static long ocm_slice(Ocm *O, long left) {
     Perm *P = &O->P;
     int n = P->n, *t = P->tmp, *where = O->where;
     long until = P->work + (left > 0 ? left : 1);
-    perm_open(P);
     if (O->queue.items.len) {   // the first descent, resumed
         for (int j = 0; j < n; j++) where[P->cur[j]] = j;
         ocm_descend(O, P->cur, &P->cc, until);
         P->bc = P->cc;
         memcpy(P->best, P->cur, sizeof(int) * n);
-        perm_shut(P);
         return P->bc;
     }
     while (P->work < until && !P->capped) {
@@ -302,18 +299,16 @@ long pfa_ocm_slice(void *h, long left) {
         P->kicks++;
         perm_accept(P, s);
     }
-    perm_shut(P);
     return P->bc;
 }
 
-// the fold of the walk's order with other, no step past the run's end; the items taken out (0: nothing done)
-int pfa_ocm_fold(void *h, const int *other) {
-    Perm *P = &((Ocm *)h)->P;
-    perm_open(P);
-    int r = perm_fold(P, other);
-    perm_shut(P);
-    return r;
+long pfa_ocm_slice(void *h, long left) {
+    Ocm *O = h;
+    return PERM_CALL(&O->P, ocm_slice(O, left));
 }
+
+// the fold of the walk's order with other, no step past the run's end; the items taken out (0: nothing done)
+int pfa_ocm_fold(void *h, const int *other) { return perm_run_fold(&((Ocm *)h)->P, other); }
 
 int pfa_ocm_take(void *h, const int *x, long s) { return perm_take(&((Ocm *)h)->P, x, s); }
 

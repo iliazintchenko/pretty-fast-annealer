@@ -498,23 +498,27 @@ static int pms_attempt(void *h, double target, long until, double *value) {
     return !P->capped;
 }
 
-long pfa_pms_slice(void *h, long left) {
-    Pms *M = h;
-    perm_open(&M->P);
+static long pms_slice(Pms *M, long left) {
     decision_search(&M->goal, M, M->P.work + (left > 0 ? left : 1), pms_attempt, pms_rebuild, M->s ? NULL : pms_weigh);
-    perm_shut(&M->P);
     return M->goal.best;
 }
 
-// the fold of the walk's sequence with other, no step past the run's end; the jobs taken out (0: nothing done)
-int pfa_pms_fold(void *h, const int *other) {
+long pfa_pms_slice(void *h, long left) {
     Pms *M = h;
-    perm_open(&M->P);
+    return PERM_CALL(&M->P, pms_slice(M, left));
+}
+
+// the fold of the walk's sequence with other, no step past the run's end; the jobs taken out (0: nothing done)
+static int pms_fold(Pms *M, const int *other) {
     int r = perm_fold(&M->P, other);
     // An expired fold must leave work unchanged so the caller stops the slice.
     if (r || !M->P.late) pms_check(M);
-    perm_shut(&M->P);
     return r;
+}
+
+int pfa_pms_fold(void *h, const int *other) {
+    Pms *M = h;
+    return PERM_CALL(&M->P, pms_fold(M, other));
 }
 
 // cur <- x when its makespan s is below the walk's best; returns whether taken
