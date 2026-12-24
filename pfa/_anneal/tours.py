@@ -54,7 +54,7 @@ def _tour_clock(end):
 
 
 @_clocked
-def tour(points: np.ndarray, num_steps: int | None = None, seed: int = 42, rounding: str | None = None,
+def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through points (n x 2 coordinates). Candidate edges: each city's CANDIDATES alpha-nearest
@@ -83,7 +83,7 @@ def tour(points: np.ndarray, num_steps: int | None = None, seed: int = 42, round
 
 
 @_clocked
-def atsp(matrix: np.ndarray, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
+def atsp(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length
     from i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each
@@ -352,7 +352,7 @@ SOP_BEAM_STATES = 1 << 21  # the beam's store of prefix states at most this many
 
 
 @_clocked
-def sop(matrix: np.ndarray, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
+def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The sequential ordering problem: the shortest path from city 0 to city n - 1 through all n cities on an asymmetric
     matrix, with precedences in TSPLIB's form (matrix[i, j] = -1: city j must come before city i). Kernel: atsp()'s
@@ -385,7 +385,7 @@ def sop(matrix: np.ndarray, num_steps: int | None = None, seed: int = 42, cpu_li
     A[1:, 0] = False; A[n - 1, :] = False
     if n > 4 and not A.any():   # no precedence but the ends': a tour of n - 1 cities, city n - 1 merged into city 0
         D = C[:n - 1, :n - 1].copy(); D[1:, 0] = C[1:n - 1, n - 1]
-        q = atsp(D, num_steps, seed, cpu_limit)
+        q = atsp(D, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
         return np.append(np.roll(q, -int(np.flatnonzero(q == 0)[0])), n - 1).astype(np.int64)
     A[1:, 0] = True; A[n - 1, :n - 1] = True
     imm = A.astype(np.uint8)   # in place: the immediate predecessors
@@ -499,7 +499,7 @@ TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of desce
 
 
 @_clocked
-def tsptw(matrix: np.ndarray, windows: np.ndarray, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
+def tsptw(matrix: np.ndarray, windows: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The TSP with time windows: the shortest cycle from city 0 (the depot) through all n cities back to it on an
     asymmetric matrix (n x n, matrix[i, j] >= 0 both the travel time and the length from i to j, service at i
@@ -813,7 +813,7 @@ GTSP_DENSE = 4 * 10**8  # the clusters' distances and their tour's ascent dense 
 
 
 @_clocked
-def gtsp(points: np.ndarray, clusters, num_steps: int | None = None, seed: int = 42, rounding: str | None = None,
+def gtsp(points: np.ndarray, clusters, *, num_steps: int | None = None, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through exactly one city of each cluster (the generalized TSP): points (n x 2

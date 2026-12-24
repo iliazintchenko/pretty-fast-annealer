@@ -16,6 +16,7 @@ from .loop import (_check_budget, _check_cpu, _clock, _clocked, _drive, _entry_t
 def run(
     couplings: np.ndarray | None = None,
     fields: np.ndarray | None = None,
+    *,
     sizes: np.ndarray | None = None,
     counts: np.ndarray | None = None,
     table: np.ndarray | None = None,
@@ -265,7 +266,7 @@ def run(
         if fields is not None and np.shape(fields) != (n, q):
             raise ValueError("fields must be n x q with counts")
     else:
-        validate(couplings, fields)
+        validate(couplings, fields=fields)
     sparse = hasattr(couplings, "tocsr")
     if sparse:
         couplings = couplings.tocsr().astype(np.float64)

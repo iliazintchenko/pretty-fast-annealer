@@ -305,20 +305,15 @@ def _clocked(f):
     sig = inspect.signature(f)
     ps = list(sig.parameters.values())
     own = "books" in sig.parameters
-    books_pos = next((i for i, p in enumerate(ps) if p.name == "books" and p.kind == p.POSITIONAL_OR_KEYWORD), None)
     routing = f.__name__ in _ROUTING
 
     @functools.wraps(f)
     def g(*args, **kwargs):
         t0 = time.process_time()
-        # Clear both forms before binding, which can itself fail.
+        # Clear before binding, which can itself fail.
         books = kwargs.get("books") if own else kwargs.pop("books", None)
         if books is not None:
             books.clear()
-        if books_pos is not None and books_pos < len(args):
-            books = args[books_pos]
-            if books is not None:
-                books.clear()
         try:
             return solve(args, kwargs, books, t0)
         except BaseException:

@@ -25,6 +25,6 @@ d, parent = pfa.treedepth(10, edges, num_steps=10000, books=books)
 assert d >= books["lower"] == 4
 
 for work in (1, 1000):
-    b, order = pfa.bandwidth([(0, 1), (1, 0), (1, 2), (2, 2)], 3, num_steps=work, books=books)
+    b, order = pfa.bandwidth([(0, 1), (1, 0), (1, 2), (2, 2)], n=3, num_steps=work, books=books)
     assert b == 1 and books["optimal"]
 print("degree certificates checked")

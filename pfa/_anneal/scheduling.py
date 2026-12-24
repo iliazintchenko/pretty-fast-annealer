@@ -25,7 +25,7 @@ SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL
 
 
 @_clocked
-def shop(machines: np.ndarray, durations: np.ndarray, num_steps: int | None = None, seed: int = 42,
+def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None = None, seed: int = 42,
          cpu_limit: float = 0.0) -> tuple[int, list[list[int]]]:
     """
     Minimise makespan for n jobs on m machines (both at least two). Both arrays have shape (n, m).
@@ -165,7 +165,7 @@ class _Shop(_Relink):
 
 
 @_clocked
-def fjsp(jobs, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
+def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
     The flexible job shop: jobs[j] the operations of job j in order, each a list of (machine, duration) pairs, the
     machines (0 .. m - 1, each at most once per operation) that can process it and its positive integer duration
@@ -405,7 +405,7 @@ PROJECT_CUT = 0.1       # mmproject(): the share of lists whose modes are walked
 
 
 @_clocked
-def project(durations, requests, capacities, successors, num_steps: int | None = None, seed: int = 42,
+def project(durations, requests, capacities, successors, *, num_steps: int | None = None, seed: int = 42,
             target: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     The resource-constrained project scheduling problem: minimise the makespan. n activities, durations[a] >= 0; K

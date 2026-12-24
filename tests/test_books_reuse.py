@@ -23,7 +23,7 @@ assert set(books) == {"record"} and books["record"]["feasible"], books
 
 # Binding and budget checks can fail before the solver sees its inputs.
 with np.testing.assert_raises(TypeError):
-    pfa.clique([], None, 1, 42, None, books, unexpected=True)
+    pfa.clique([], weights=None, num_steps=1, seed=42, vertices=None, books=books, unexpected=True)
 assert not books, books
 
 for name, solve in inspect.getmembers(pfa, inspect.isfunction):

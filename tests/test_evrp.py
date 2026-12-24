@@ -99,7 +99,7 @@ for seed in range(4):
     pts, q, st = instance(seed, 6, 3)
     reach = 130.0
     B, h = 1.5 * reach, 1.5
-    r = pfa.evrp(pts, q, Q, st, B, h, num_steps=200, seed=seed)
+    r = pfa.evrp(pts, q, Q, st, B, consumption=h, num_steps=200, seed=seed)
     L = check(r, pts, q, Q, st, reach)
     opt = optimum(pts, q, Q, st, reach)
     assert abs(L - opt) < 1e-6, (seed, L, opt)
@@ -107,7 +107,7 @@ for seed in range(4):
     r2 = pfa.evrp(pts, q, Q, st, 1e9, num_steps=200, seed=seed)
     assert abs(check(r2, pts, q, Q, st, 1e9) - free) < 1e-6, (seed, free)
     changed += opt > free + 1e-6
-    assert pfa.evrp(pts, q, Q, st, B, h, num_steps=200, seed=seed) == r
+    assert pfa.evrp(pts, q, Q, st, B, consumption=h, num_steps=200, seed=seed) == r
     print(f"seed {seed}: {L:.3f} = optimum {opt:.3f} (without stations {free:.3f})")
 assert changed >= 2, "the battery must bind"
 

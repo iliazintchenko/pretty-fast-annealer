@@ -44,7 +44,7 @@ while cases < 30:
         continue
     e = np.argwhere(np.triu(A, 1))
     w = np.ones(n) if cases % 2 == 0 else rng.integers(1, 20, n).astype(float)
-    W, x = pfa.cds(e, None if cases % 2 == 0 else w, vertices=n, num_steps=2_000_000, seed=cases)
+    W, x = pfa.cds(e, weights=None if cases % 2 == 0 else w, vertices=n, num_steps=2_000_000, seed=cases)
     S = np.flatnonzero(x).tolist()
     assert is_cds(A, S) and abs(W - w[S].sum()) < 1e-9, (cases, W)
     assert abs(W - brute(A, w)) < 1e-9, (cases, n, W, brute(A, w))
@@ -59,7 +59,7 @@ star = np.array([(0, i) for i in range(1, 20)])
 assert pfa.cds(star, num_steps=1_000_000)[0] == 1
 K = np.argwhere(np.triu(np.ones((8, 8)), 1))
 wk = np.arange(8, 0, -1).astype(float)
-W, x = pfa.cds(K, wk, num_steps=1_000_000)
+W, x = pfa.cds(K, weights=wk, num_steps=1_000_000)
 assert W == 1.0 and x[7] == 1   # one vertex, the lightest
 W, x = pfa.cds(np.zeros((0, 2), dtype=np.int64), vertices=1, num_steps=1000)
 assert W == 1.0 and x.tolist() == [1]
@@ -71,8 +71,8 @@ assert a[0] == b[0] and (a[1] == b[1]).all()
 print("the same seed, the same set")
 
 for bad in (lambda: pfa.cds(np.array([(0, 1), (2, 3)]), num_steps=10**14),                    # disconnected
-            lambda: pfa.cds(path, np.ones(29), num_steps=10**14),                              # weights' length
-            lambda: pfa.cds(path, np.r_[np.ones(29), 0.0], num_steps=10**14),                  # a zero weight
+            lambda: pfa.cds(path, weights=np.ones(29), num_steps=10**14),                              # weights' length
+            lambda: pfa.cds(path, weights=np.r_[np.ones(29), 0.0], num_steps=10**14),                  # a zero weight
             lambda: pfa.cds(path, vertices=10, num_steps=10**14),                              # an index past vertices
             lambda: pfa.cds(np.array([(0.5, 1.0)]), num_steps=10**14)):                        # non-integer edges
     try:

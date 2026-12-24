@@ -24,7 +24,7 @@ W = np.full(k, int(q.sum() * 0.6))
 O = rng.uniform(20, 80, k)
 t = time.process_time()
 try:
-    routes = pfa.lrp(points, q, 40, k, W, O, 10., seed=1, cpu_limit=0.25)
+    routes = pfa.lrp(points, q, 40, k, W, O, vehicle_cost=10., seed=1, cpu_limit=0.25)
 except RuntimeError as error:
     if str(error) != "no routes within the capacities were found in num_steps restarts":
         raise
@@ -61,7 +61,7 @@ assert np.isnan(value) and (flows == -1).all()
 
 # With time for several trials, check both the initial location and the reassignment of whole routes.
 with patch.object(pfa.anneal, "cflp", wraps=pfa.cflp) as locate:
-    pfa.lrp(points[:k + 20], q[:k + 20], 40, k, W, O, 10., num_steps=100, seed=1, cpu_limit=5)
+    pfa.lrp(points[:k + 20], q[:k + 20], 40, k, W, O, vehicle_cost=10., num_steps=100, seed=1, cpu_limit=5)
 limits = [call.kwargs["cpu_limit"] for call in locate.call_args_list]
 assert len(limits) > 1 and 5 > limits[0] > limits[-1] > 0, limits
 print("ok")

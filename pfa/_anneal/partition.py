@@ -86,7 +86,7 @@ def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
     coarse = _hp_loads(nc, group, vw)
     book = {}
     try:
-        _, x = hypart(group[pins[mask]], np.r_[0, sizes[keep].cumsum()], k, epsilon,
+        _, x = hypart(group[pins[mask]], np.r_[0, sizes[keep].cumsum()], k, epsilon=epsilon,
                       vertex_weights=coarse, net_weights=ew[keep], seed=seed, num_steps=steps,
                       cpu_limit=limit, books=book)
     except RuntimeError as exc:
@@ -101,7 +101,7 @@ def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
 
 
 @_clocked
-def hypart(pins, offsets, k: int, epsilon: float = 0.03, *, vertex_weights=None, net_weights=None, num_steps: int | None = None,
+def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None, net_weights=None, num_steps: int | None = None,
            seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Hypergraph partitioning under the connectivity metric: net e holds the vertices pins[offsets[e]:offsets[e + 1]]

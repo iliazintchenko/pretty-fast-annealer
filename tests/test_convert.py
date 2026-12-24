@@ -34,7 +34,7 @@ for t in range(10):
     for s in (rng.choice([-1, 1], n), rng.integers(0, 2, n)):
         pairs = sum(J[i, j] * s[i] * s[j] for i in range(n) for j in range(i + 1, n))
         assert np.isclose(pfa.energy(s, J), pairs)
-        assert np.isclose(pfa.energy(s, J, h, c), pairs + h @ s + c)
+        assert np.isclose(pfa.energy(s, J, fields=h, offset=c), pairs + h @ s + c)
 print("energy(): the double sum")
 
 # from_binary(): every 0/1 state's energy kept by its spins; run() on the spins finds the 0/1 minimum
@@ -42,39 +42,39 @@ for t in range(10):
     n = int(rng.integers(2, 11))
     Q, f, c = symmetric(rng, n), rng.normal(size=n), float(rng.normal())
     Q0, f0 = Q.copy(), f.copy()
-    J, h, off = pfa.from_binary(Q, f, c)
+    J, h, off = pfa.from_binary(Q, fields=f, offset=c)
     assert np.array_equal(Q, Q0) and np.array_equal(f, f0), "from_binary() changed its input"
     X = np.array(list(itertools.product((0, 1), repeat=n)))
-    E = np.array([pfa.energy(x, Q, f, c) for x in X])
-    assert np.allclose(E, [pfa.energy(2 * x - 1, J, h, off) for x in X])
+    E = np.array([pfa.energy(x, Q, fields=f, offset=c) for x in X])
+    assert np.allclose(E, [pfa.energy(2 * x - 1, J, fields=h, offset=off) for x in X])
     s = pfa.run(J, h, num_steps=20_000, seed=t)
-    assert np.isclose(pfa.energy((s + 1) // 2, Q, f, c), E.min()), t
+    assert np.isclose(pfa.energy((s + 1) // 2, Q, fields=f, offset=c), E.min()), t
 J, h, off = pfa.from_binary(Q)
-assert np.allclose([pfa.energy(x, Q) for x in X], [pfa.energy(2 * x - 1, J, h, off) for x in X])
+assert np.allclose([pfa.energy(x, Q) for x in X], [pfa.energy(2 * x - 1, J, fields=h, offset=off) for x in X])
 Qi = np.round(4 * Q).astype(np.int64)   # integer couplings and fields
 Q0, fi = Qi.copy(), np.arange(n)
-J, h, off = pfa.from_binary(Qi, fi)
+J, h, off = pfa.from_binary(Qi, fields=fi)
 assert np.array_equal(Qi, Q0)
-assert np.allclose([pfa.energy(x, Qi, fi) for x in X], [pfa.energy(2 * x - 1, J, h, off) for x in X])
+assert np.allclose([pfa.energy(x, Qi, fields=fi) for x in X], [pfa.energy(2 * x - 1, J, fields=h, offset=off) for x in X])
 print("from_binary(): every state's energy (integer input too), inputs unchanged; run() on the spins at the 0/1 min")
 
 # Summing the first row in float16 loses the unit coupling, reversing the first flip's cost.
 small = np.array([[0, 2048, 1], [2048, 0, 0], [1, 0, 0]], dtype=np.float16)
 linear = np.array([0.25, 1., 1.])
-J, h, off = pfa.from_binary(small, linear)
+J, h, off = pfa.from_binary(small, fields=linear)
 assert h[0] == 512.375, h
 for x in np.array(list(itertools.product((0, 1), repeat=3))):
-    assert pfa.energy(2 * x - 1, J, h, off) == pfa.energy(x, small, linear)
+    assert pfa.energy(2 * x - 1, J, fields=h, offset=off) == pfa.energy(x, small, fields=linear)
 
 # Both totals in the offset exceed the signed int64 range.
 large = 2**62
-_, _, off = pfa.from_binary(np.array([[0, large], [large, 0]]), np.array([large, large]))
+_, _, off = pfa.from_binary(np.array([[0, large], [large, 0]]), fields=np.array([large, large]))
 assert off == large + large // 4, off
 
 # Summing in float64 would lose the unit between the two large integers.
 mixed = np.zeros((4, 4), dtype=np.int64)
 mixed[0] = mixed[:, 0] = [0, large, 1, -large]
-_, h, off = pfa.from_binary(mixed, mixed[0])
+_, h, off = pfa.from_binary(mixed, fields=mixed[0])
 assert h[0] == 0.25 and off == 0.75, (h, off)
 
 # from_one_hot() and to_one_hot(): labels unsorted and sparse, slots shuffled, couplings within a variable ignored
@@ -109,7 +109,7 @@ print("from_one_hot(), to_one_hot(): every state's energy and slot, inputs uncha
 
 for label, call in (("couplings not symmetric", lambda: pfa.from_binary(Q + np.triu(np.ones_like(Q), 1))),
                     ("a diagonal", lambda: pfa.from_binary(Q + np.eye(len(Q)))),
-                    ("fields too short", lambda: pfa.from_binary(Q, np.zeros(1))),
+                    ("fields too short", lambda: pfa.from_binary(Q, fields=np.zeros(1))),
                     ("groups too short", lambda: pfa.from_one_hot(C, f, groups[:-1]))):
     try:
         call()

@@ -3,9 +3,9 @@ import pfa
 
 
 for price in (2**55, 2**57, 2**63 - 1):
-    cost, x = pfa.setpartition([[0]] * 2001, [price], num_steps=20_000)
+    cost, x = pfa.setpartition([[0]] * 2001, costs=[price], num_steps=20_000)
     assert cost == price and x.tolist() == [1], (cost, x)
 
-cost, x = pfa.setpartition([[0], [1]] * 1001, [2**62, 2**62 + 1], num_steps=20_000)
+cost, x = pfa.setpartition([[0], [1]] * 1001, costs=[2**62, 2**62 + 1], num_steps=20_000)
 assert cost == 2**63 + 1 and x.tolist() == [1, 1], (cost, x)
 print("large partition cost", cost)

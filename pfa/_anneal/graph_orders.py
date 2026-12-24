@@ -123,7 +123,7 @@ def _twin_eval(n, off, adj, x, cap):   # the replay's width (pfa_twin_eval), -1 
     return w
 
 
-def twinwidth_of(n: int, edges, sequence, bound: int | None = None) -> int:
+def twinwidth_of(n: int, edges, sequence, *, bound: int | None = None) -> int:
     """The width of a contraction sequence ((n - 1) x 2: survivor, removed) of the graph; ValueError when it does not
     contract the graph to one vertex, MemoryError when the replay's trigraph does not fit (no width is truncated).
     bound: the replay stops once the width exceeds it, returning the width then."""
@@ -587,7 +587,7 @@ def _fas_reduce(n, out, inn, const, m, late):
 
 
 @_clocked
-def fas(n: int, arcs, weights=None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
+def fas(n: int, arcs, *, weights=None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum (weighted) feedback arc set: the arcs of least total weight whose removal leaves the directed graph on

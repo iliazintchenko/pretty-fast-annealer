@@ -65,7 +65,7 @@ for k, n in ((2, 12), (3, 9), (4, 8)):
         pins, offs, ew, vw = random_hg(rng, n, 2 * n, weighted=t >= 2)
         eps = 0.1
         best = optimum(pins, offs, ew, vw, k, eps)
-        c, part = pfa.hypart(pins, offs, k, eps, vertex_weights=vw, net_weights=ew, num_steps=20_000_000, seed=t)
+        c, part = pfa.hypart(pins, offs, k, epsilon=eps, vertex_weights=vw, net_weights=ew, num_steps=20_000_000, seed=t)
         check(pins, offs, ew, vw, k, eps, c, part)
         assert c == best, f"k {k} n {n} case {t}: {c}, the optimum {best}"
     print(f"k {k}, n {n}: the optimum on 4 of 4")
@@ -79,14 +79,14 @@ for _ in range(1200):
     offs.append(len(pins))
 pins, offs = np.array(pins), np.array(offs)
 ones = np.ones(len(offs) - 1, dtype=np.int64)
-c, part = pfa.hypart(pins, offs, k, 0.03, num_steps=200_000_000, seed=1)
+c, part = pfa.hypart(pins, offs, k, epsilon=0.03, num_steps=200_000_000, seed=1)
 check(pins, offs, ones, np.ones(k * size, dtype=np.int64), k, 0.03, c, part)
 assert c == 0, f"planted: {c}"
 print("planted k 8: cost 0")
 
 # the same seed and budget twice; validation
-x = pfa.hypart(pins, offs, 4, 0.03, num_steps=50_000_000, seed=3)
-y = pfa.hypart(pins, offs, 4, 0.03, num_steps=50_000_000, seed=3)
+x = pfa.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
+y = pfa.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 for bad in ((pins, offs, 1), (pins, offs, 65), (pins, offs[:-1], 2), (pins, offs + 1, 2)):
     try:

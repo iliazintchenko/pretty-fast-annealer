@@ -66,7 +66,7 @@ ROUTE_MD_ILS = 370      # mdvrp(), hfvrp(): up to this many customers price a se
 
 
 @_clocked
-def route(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int | None = None, seed: int = 42,
+def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: int | None = None, seed: int = 42,
           rounding: str | None = None, windows: np.ndarray | None = None, cpu_limit: float = 0.0,
           pickups: np.ndarray | None = None) -> list[list[int]]:
     """
@@ -201,7 +201,7 @@ def _lanes(first, make, adapt):
 
 @_clocked
 def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, duration: float,
-          num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
+          *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
           service: np.ndarray | None = None) -> list[list[list[int]]]:
     """
     Multi-trip vehicle routes: points (n x 2, the depot first), demands (n, zero at the depot), the capacity of a
@@ -357,7 +357,7 @@ def _trip_pack(routes, durations, vehicles, limit):
 
 
 @_clocked
-def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, num_steps: int | None = None,
+def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, *, num_steps: int | None = None,
           seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
     Cumulative capacitated vehicle routes: points (n x 2, the depot first), demands (n, zero at the depot), the
@@ -397,7 +397,7 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
 
 @_clocked
 def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.ndarray, battery: float,
-         consumption: float = 1.0, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
+         *, consumption: float = 1.0, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
     Electric vehicle routes: points (n x 2, the depot first), demands (n, zero at the depot), the capacity of a
     vehicle, stations (s x 2, charging stations) and the battery, its energy, used at consumption per unit of travel
@@ -757,7 +757,7 @@ def _charge_candidates(points, nc, stations, k, K):
 
 
 @_clocked
-def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, num_steps: int | None = None, seed: int = 42,
+def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: int | None = None, seed: int = 42,
           rounding: str | None = None, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
     Split-delivery vehicle routes: as route() (points with the depot first, demands zero at the depot, the capacity
@@ -1527,7 +1527,7 @@ class _Trips(_Routes):
 
 
 @_clocked
-def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, num_steps: int | None = None, seed: int = 42,
+def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, *, num_steps: int | None = None, seed: int = 42,
           duration: float | None = None, service: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """
@@ -1659,7 +1659,7 @@ class _Depots(_Routes):
 
 
 @_clocked
-def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, num_steps: int | None = None, seed: int = 42, end=None,
+def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, *, num_steps: int | None = None, seed: int = 42, end=None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """
     Vehicle routes with a heterogeneous fleet: points (n x 2, the depot first), demands (n, zero at the depot) and fleet,
@@ -1752,7 +1752,7 @@ LRP_NEAR = 4            # lrp(): half the tried sets drawn from this many near t
 
 @_clocked
 def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, depot_capacities, open_costs,
-        vehicle_cost: float = 0.0, rounding: str | None = None, num_steps: int | None = None, seed: int = 42,
+        *, vehicle_cost: float = 0.0, rounding: str | None = None, num_steps: int | None = None, seed: int = 42,
         cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """
     Capacitated location-routing: points (n x 2), the first `depots` rows the candidate depots, demands (n, zero at the
@@ -1994,7 +1994,7 @@ IRP_BEST = 0.1      # irp(): the share of moves that give a customer its cheapes
 
 @_clocked
 def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.ndarray, holding: np.ndarray,
-        production: float, capacity: int, vehicles: int, days: int, rounding: str | None = None,
+        production: float, capacity: int, vehicles: int, days: int, *, rounding: str | None = None,
         num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[list[tuple[int, float]]]]:
     """
     Inventory routing (vendor-managed, maximum-level policy): points (n x 2, the supplier first), each customer's
@@ -2497,7 +2497,7 @@ PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: it
 
 
 @_clocked
-def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, windows: np.ndarray | None = None,
+def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, *, windows: np.ndarray | None = None,
           num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
     Pickup and delivery with time windows: points (n x 2, the depot first), demands (n: a pickup's positive, its
@@ -2922,7 +2922,7 @@ class _Backhauls(_Routes):
 
 
 @_clocked
-def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, vehicles: int | None = None,
+def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, *, vehicles: int | None = None,
          num_steps: int | None = None, seed: int = 42, rounding: str | None = None, end=None,
          cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -2998,7 +2998,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
 
 
 @_clocked
-def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, depot: int = 0, num_steps: int | None = None,
+def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, *, depot: int = 0, num_steps: int | None = None,
          seed: int = 42, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
     Capacitated arc routing: an undirected graph's edges (E x 3: end, end, cost; nodes 0 .. max), a demand per edge
@@ -3097,7 +3097,7 @@ class _Arcs(_Routes):
 
 
 @_clocked
-def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, num_steps: int | None = None, seed: int = 42,
+def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, num_steps: int | None = None, seed: int = 42,
         end: int = 0, cpu_limit: float = 0.0, windows: np.ndarray | None = None,
         service: np.ndarray | None = None) -> tuple[float, list[list[int]]]:
     """

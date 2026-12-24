@@ -92,7 +92,7 @@ TT_TIMED = (5.394, 0.069)   # under cpu_limit: one walk, one cycle cooling from 
 
 @_clocked
 def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, min_days, students, curricula,
-              unavailable=None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
+              *, unavailable=None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
               books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
     Curriculum-based course timetabling (ITC2007 track 3): course c has lectures[c] lectures, taught by teachers[c] (an
@@ -729,9 +729,9 @@ def _ro_parts(nsk):
 
 @_clocked
 def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
-           min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests=None,
+           min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, *, requests=None,
            hist_last_shift=None, hist_consec_shift=None, hist_consec_work=None, hist_consec_off=None, hist_total=None,
-           hist_weekends=None, *, weights=(30, 30, 30, 15, 10, 30, 20, 30), end_min: bool = False, num_steps: int | None = None,
+           hist_weekends=None, weights=(30, 30, 30, 15, 10, 30, 20, 30), end_min: bool = False, num_steps: int | None = None,
            seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
     """
     Nurse rostering (INRC-II, the static form over D days, D a multiple of 7, day 0 a Monday): N nurses, S shift types,

@@ -51,10 +51,11 @@ budgets and check the returned plans. Run them like `python3 -m examples.bakery`
 - Minimise cost under linear constraints: [`binary_program`](#satisfiability-set-systems-and-programs),
   [staffing](examples/staffing.py). Check for a point, then compare cost and lower bound if available.
 
-Every search needs an explicit budget. For a first look, try `cpu_limit=1` for roughly one second of
-process CPU. For repeatable comparisons on the same build, choose a fixed `num_steps` and `seed` without
-a time limit. Pass a dictionary as `books` to inspect the [termination record](#budgets-and-results).
-A good feasible plan may still have room for improvement.
+Every search needs an explicit budget. You can pass model inputs positionally, including the optional
+couplings and fields in `pfa.run(J, h, cpu_limit=1)`. Pass all options by keyword. For a first look, try
+one second of process CPU. For repeatable comparisons on the same build, choose a fixed `num_steps` and
+`seed` without a time limit. Pass a dictionary as `books` to inspect the
+[termination record](#budgets-and-results). A good feasible plan may still have room for improvement.
 
 ### Pairwise costs
 
@@ -465,7 +466,7 @@ Some searches finish a phase past `num_steps`. The record includes the full cost
 The signature shows both budget options. Supply at least one.
 
 ```text
-pfa.run(couplings=None, fields=None, sizes=None, counts=None, table=None, num_steps=None, seed=42,
+pfa.run(couplings=None, fields=None, *, sizes=None, counts=None, table=None, num_steps=None, seed=42,
         tabu_lambda=3.0, tabu_tenure=0.25, start=None, labels=None, factors=None, cpu_limit=0,
         order=None, routes=None, subset=None, assign=None, cycle=False, plan=None, cost=None, target=None, books=None)
 ```
@@ -517,9 +518,9 @@ Class wrappers also call `run` with a size and a class-specific `cost` object, o
 
 ### Conversions
 
-- `pfa.energy(state, couplings, fields=None, offset=None)` gives ½ xᵀ C x + fᵀ x + offset for ±1 or 0/1 states.
+- `pfa.energy(state, couplings, *, fields=None, offset=None)` gives ½ xᵀ C x + fᵀ x + offset for ±1 or 0/1 states.
   Omitted fields and offset are zero.
-- `pfa.from_binary(couplings, fields=None, offset=None)` returns spin couplings, fields and offset for s = 2x − 1.
+- `pfa.from_binary(couplings, *, fields=None, offset=None)` returns spin couplings, fields and offset for s = 2x − 1.
 - `pfa.from_one_hot(couplings, fields, groups)` returns categorical couplings, fields, sizes and the offset to add
   to the categorical energy. `groups[i]` identifies slot i's variable. Groups sort by label, slots keep input
   order and the first slot is value 0. `pfa.to_one_hot(x, groups)` converts the result back to indicators.
@@ -527,8 +528,8 @@ Class wrappers also call `run` with a size and a class-specific `cost` object, o
 ## Class solvers
 
 The abbreviated signatures below omit common parameters. **Add `num_steps=` or `cpu_limit=` to every
-solver call.** Pass options by keyword. For example, the third positional argument to `colour` sets
-`num_steps`. To include n vertices use `pfa.colour(edges, k, vertices=n, cpu_limit=1)`.
+solver call.** Parameters after `*` are keyword-only. For example, `colour` raises `TypeError` on a third
+positional argument. To include n vertices use `pfa.colour(edges, k, vertices=n, cpu_limit=1)`.
 Use `help(pfa.colour)` or `inspect.signature(pfa.colour)` to see its full signature.
 
 ### Timetabling and rostering
@@ -536,7 +537,7 @@ Use `help(pfa.colour)` or `inspect.signature(pfa.colour)` to see its full signat
 These solvers count work and raise `RuntimeError` if no feasible schedule is found.
 
 - `pfa.timetable(days, periods_per_day, capacities, teachers, lectures, min_days, students, curricula,
-  unavailable=None, *, target=None)` returns the ITC2007 curriculum penalty, period and room per lecture.
+  *, unavailable=None, target=None)` returns the ITC2007 curriculum penalty, period and room per lecture.
   Unavailable pairs use (course, period), with period = day × periods per day + slot. A timed run cools
   once over its CPU budget.
 - `pfa.exams(students, durations, period_days, period_durations, room_capacities, *, ..., target=None)`
@@ -548,7 +549,7 @@ These solvers count work and raise `RuntimeError` if no feasible schedule is fou
   limit, enrolment)` returns ITC2019 cost, time and room option indices per class (−1 for no room) and each
   student's classes. Times are (week bits, day bits, start, length, penalty), rooms (room, penalty).
   Required distributions must hold. Soft distributions and student conflicts contribute to cost.
-- `pfa.roster(..., target=None)` solves static INRC-II nurse rosters for whole weeks starting Monday.
+- `pfa.roster(..., *, target=None)` solves static INRC-II nurse rosters for whole weeks starting Monday.
   It returns the penalty and a nurse × day array of shift × skill count + skill, or −1 off. Minimum coverage
   is mandatory. When independent skill groups are solved separately, `target` is unused.
 
@@ -557,13 +558,13 @@ These solvers count work and raise `RuntimeError` if no feasible schedule is fou
 Tours return city indices in visit order (`int64`). Coordinates are n × 2. Where accepted, `rounding=None`
 uses Euclidean distances, `"nint"` rounds to nearest (EUC_2D) and `"ceil"` rounds up (CEIL_2D).
 
-- `pfa.tour(points, rounding=None)` visits all n ≥ 8 cities. Both `tour` and `atsp` count chains.
+- `pfa.tour(points, *, rounding=None)` visits all n ≥ 8 cities. Both `tour` and `atsp` count chains.
 - `pfa.atsp(matrix)` takes an n × n distance matrix (n ≥ 4), possibly asymmetric. It uses eight candidates
   per city through 400 cities and five above. Timed runs may split the budget or
   restart after a stall of twice the time to the last improvement and at least 10% of the limit. Above
   400 cities, unless the budget is split, a restart pull makes three restarts and a fourth move kicks
   the best tour (iterated LK).
-- `pfa.gtsp(points, clusters, rounding=None)` visits one city from each cluster. Supply n cluster labels
+- `pfa.gtsp(points, clusters, *, rounding=None)` visits one city from each cluster. Supply n cluster labels
   covering 0 through m − 1 for m ≥ 3. The budget counts slices.
 - `pfa.sop(matrix)` returns a path from 0 to n − 1. A −1 at (i, j) requires j before i. The budget
   counts pulls, or chains if reduced to `atsp`.
@@ -585,49 +586,49 @@ Use n × 2 `points` with the depot first and one demand per point, zero at depot
 solvers minimise total travel, respect vehicle capacity and return lists of customer indices omitting depots.
 Rounding follows `tour` where available. `route`, `sdvrp` and `vrpb` also take `"floor"` for truncated distances.
 
-- `pfa.route(points, demands, capacity, rounding=None, windows=None, pickups=None)` needs at least three
+- `pfa.route(points, demands, capacity, *, rounding=None, windows=None, pickups=None)` needs at least three
   customers plus depot 0. It serves each customer once with a free fleet. With deliveries alone,
   use whole demands from 1 to capacity per customer. With `pickups` (length n, zero at depot),
   `demands` are deliveries. The load must fit at every point. Use n × 3 `windows` (ready, due, service),
   including the depot. Travel time equals distance. Waiting is allowed. Service must **start** by the
   customer's due time, and the vehicle must return by the depot's due time. For each returned route r,
   sum travel on `[0] + r + [0]`, rounding each leg separately. Failure to find routes raises `RuntimeError`.
-- `pfa.sdvrp(points, demands, capacity, rounding=None)` permits split deliveries and demands above capacity.
+- `pfa.sdvrp(points, demands, capacity, *, rounding=None)` permits split deliveries and demands above capacity.
   Routes list (customer, amount) pairs. Each step covers 20 iterations. A positive CPU limit
   replaces the step budget for the walk.
-- `pfa.mtvrp(points, demands, capacity, vehicles, duration, service=None)` returns trips grouped by vehicle.
+- `pfa.mtvrp(points, demands, capacity, vehicles, duration, *, service=None)` returns trips grouped by vehicle.
   Each trip respects capacity. Each vehicle's total travel plus service must fit `duration`. The search uses
   up to `ROUTE_CANDIDATES` (20) candidates per customer.
-- `pfa.evrp(points, demands, capacity, stations, battery, consumption=1.0)` includes station j as n + j.
+- `pfa.evrp(points, demands, capacity, stations, battery, *, consumption=1.0)` includes station j as n + j.
   Give station coordinates separately. Each charge at a station or depot allows `battery / consumption` travel.
 - `pfa.ccvrp(points, demands, capacity, vehicles)` minimises the sum of customer arrival times, excluding
   returns to the depot, with at most `vehicles` routes.
-- `pfa.mdvrp(points, demands, capacity, depots, fleet, duration=None, service=None)` returns (depot, customers)
+- `pfa.mdvrp(points, demands, capacity, depots, fleet, *, duration=None, service=None)` returns (depot, customers)
   pairs. The first `depots` points are depots. Give a fleet size per depot or a common size. The optional
   duration limits travel plus service per route. For 6–370 customers the loop prices iterated local search
   by the number of move evaluations.
-- `pfa.lrp(points, demands, capacity, depots, depot_capacities, open_costs, vehicle_cost=0, rounding=None)`
+- `pfa.lrp(points, demands, capacity, depots, depot_capacities, open_costs, *, vehicle_cost=0, rounding=None)`
   also returns (depot, customers) pairs, choosing which depots to open and respecting each depot's total
   capacity. Cost includes opening, vehicles used and travel.
-- `pfa.irp(points, demands, start, maximum, holding, production, capacity, vehicles, days, rounding=None)`
+- `pfa.irp(points, demands, start, maximum, holding, production, capacity, vehicles, days, *, rounding=None)`
   returns daily routes of (customer, quantity) pairs for 1–12 days. Point 0 produces `production` per day.
   Up to `vehicles` routes per day must keep deliveries within customer storage and all end-of-day stocks
   nonnegative. Cost adds daily holding to travel. The budget counts moves.
-- `pfa.vrpb(points, demands, capacity, backhauls, vehicles=None, rounding=None, end=None)` uses a Boolean
+- `pfa.vrpb(points, demands, capacity, backhauls, *, vehicles=None, rounding=None, end=None)` uses a Boolean
   pickup flag per point. Every route has at least one delivery. All deliveries precede pickups. Each load must fit.
   Give an exact route count or leave it free.
-- `pfa.hfvrp(points, demands, fleet, end=None)` returns (type, customers) pairs. Each fleet row gives
+- `pfa.hfvrp(points, demands, fleet, *, end=None)` returns (type, customers) pairs. Each fleet row gives
   capacity, fixed cost, number available (0 for unlimited) and optionally cost per unit distance (default 1).
   With a limited fleet, iterated local search runs only above 370 customers.
-- `pfa.top(points, scores, vehicles, limit, end=0, windows=None, service=None)` maximises the score of
+- `pfa.top(points, scores, vehicles, limit, *, end=0, windows=None, service=None)` maximises the score of
   customers visited at most once and returns score and routes. Each route goes from 0 to `end` within `limit`.
   With n × 2 windows and n service times, travel time equals distance and routes must finish by `limit`.
   Iterated local search uses three lanes for two or more vehicles and one otherwise.
-- `pfa.pdptw(points, demands, capacity, pairs, windows=None)` minimises vehicles then distance. Each
+- `pfa.pdptw(points, demands, capacity, pairs, *, windows=None)` minimises vehicles then distance. Each
   (pickup, delivery) pair shares a route in that order with opposite demands, pickup nonnegative. Every
   customer belongs to one pair. Windows follow `route`. Large neighbourhood search gets the final quarter
   of the budget. From 150 pairs it gets half and route minimisation starts with the first routes.
-- `pfa.carp(edges, demands, capacity, depot=0)` takes undirected (u, v, cost) edges and one demand per edge.
+- `pfa.carp(edges, demands, capacity, *, depot=0)` takes undirected (u, v, cost) edges and one demand per edge.
   Positive demand requires service once. Each route lists the serviced (from, to) pairs in order and
   direction, with shortest paths between them and a free fleet.
 
@@ -673,25 +674,25 @@ Edges and directed arcs are pairs of zero-based vertex indices. Where optional, 
 one past the largest index. Set masks have one 0/1 entry per vertex. `colour` counts iterations,
 `cover` exchange steps, `clique` steps and `cluster_edit` label steps. Other graph solvers count work.
 
-- `pfa.colour(edges, k, vertices=None)` needs at least one edge. Duplicate edges count once and
+- `pfa.colour(edges, k, *, vertices=None)` needs at least one edge. Duplicate edges count once and
   self-loops are dropped. It returns the conflict count and a colour in 0 … k − 1 per vertex.
   Zero conflicts establish a legal colouring. A positive count leaves k-colourability undecided.
-- `pfa.cover(edges, vertices=None, target=0, weights=None)` returns the size and mask of a vertex cover.
+- `pfa.cover(edges, *, vertices=None, target=0, weights=None)` returns the size and mask of a vertex cover.
   A cover of size at most `target` ends the search. With positive integer weights it minimises total
   weight, returns weight in place of size and reads `target` as a weight. The complement is an
   independent set. `num_steps` scales the work of an exchange at the greedy cover, with `COVER_UNIT`
   (2 × 10⁹ work units) per nominal second.
-- `pfa.clique(edges, weights=None, vertices=None)` maximises size or total positive integer weight
+- `pfa.clique(edges, *, weights=None, vertices=None)` maximises size or total positive integer weight
   and returns that value and a mask. Above `CLIQUE_DENSE` (16 million) complement edges after reduction,
   the clique walk runs alone.
 - `pfa.kplex(edges, k, *, vertices=None)`, `pfa.kdc(edges, k, *, vertices=None)` and
   `pfa.qclique(edges, gamma, *, vertices=None)` maximise set size and return size and mask. A k-plex
   allows k − 1 missing neighbours per member. A k-defective clique allows k missing edges overall.
   A quasi-clique requires a fraction `gamma` of possible edges, 0 < γ ≤ 1.
-- `pfa.dom(edges, vertices=None)` minimises the number of vertices needed to include or neighbour
+- `pfa.dom(edges, *, vertices=None)` minimises the number of vertices needed to include or neighbour
   every vertex and returns size and mask. The exchange budget starts after the greedy cover. The walk's
   total work is `books["setup"] + books["spent"]`.
-  `pfa.cds(edges, weights=None, *, vertices=None)` also requires
+  `pfa.cds(edges, *, weights=None, vertices=None)` also requires
   connectivity of the graph and the set. It returns weight and mask, with finite positive weights
   defaulting to one.
 - `pfa.mcs(n1, edges1, n2, edges2, *, labels1=None, labels2=None)` returns `(size, f)` for a common
@@ -699,7 +700,7 @@ one past the largest index. Set masks have one 0/1 entry per vertex. `colour` co
   require matching labels. The smaller graph may have at most 16,000 vertices and n₁n₂ ≤ 2²⁵.
 - `pfa.cluster_edit(edges, n)` returns the number of edges added or removed to obtain disjoint cliques
   and a cluster per vertex. Supply at least one step per vertex.
-- `pfa.hypart(pins, offsets, k, epsilon=0.03, *, vertex_weights=None, net_weights=None, target=None)`
+- `pfa.hypart(pins, offsets, k, *, epsilon=0.03, vertex_weights=None, net_weights=None, target=None)`
   returns the connectivity cost and a block per vertex for 2 ≤ k ≤ 64. Net e spans
   `pins[offsets[e]:offsets[e+1]]`. A net touching λ blocks costs (λ − 1) times its weight.
   Both weight arrays default to ones. For total vertex weight W, each block can weigh
@@ -717,10 +718,10 @@ one past the largest index. Set masks have one 0/1 entry per vertex. `colour` co
   indices of vertices removed to leave a directed acyclic graph or an undirected forest, respectively.
   The undirected version accepts multigraphs. Its odd lanes start each annealing cycle from
   belief-propagation-guided decimation (Zhou 2013) at re-weighting `FVS_X` (12).
-- `pfa.fas(n, arcs, weights=None, *, target=None)` returns the weight and sorted indices of arcs removed
+- `pfa.fas(n, arcs, *, weights=None, target=None)` returns the weight and sorted indices of arcs removed
   to break all cycles. Positive integer weights default to one. Reduction and search both check the
   CPU limit. Kicks move up to `FAS_D` (8) items and region moves reorder `FAS_W` (60) consecutive items.
-- `pfa.bandwidth(edges, n=None, *, target=None)` returns the longest edge span and the vertices in
+- `pfa.bandwidth(edges, *, n=None, target=None)` returns the longest edge span and the vertices in
   position order. The walk stops at the degree bound ⌈max degree / 2⌉.
 - `pfa.treewidth(n, edges)` returns the elimination width and order. Both budgets apply inside each pass.
   If a budget interrupts the pass, the elimination forest gives the width of the complete order.
@@ -728,7 +729,7 @@ one past the largest index. Set masks have one 0/1 entry per vertex. `colour` co
 - `pfa.treedepth(n, edges)` returns an upper bound and a forest as parent indices, −1 at each root.
   Reaching degeneracy plus one ends the run.
 - `pfa.twinwidth(n, edges)` returns an upper bound and n − 1 contractions as `(survivor, removed)` pairs.
-  `pfa.twinwidth_of(n, edges, sequence, bound=None)` replays a sequence and returns its width, stopping
+  `pfa.twinwidth_of(n, edges, sequence, *, bound=None)` replays a sequence and returns its width, stopping
   at the first width above `bound` if supplied.
 
 ### Packing and cutting
@@ -767,15 +768,15 @@ steepest-edge pivots and smoothed prices with up to `BIN_LP_MORE` (5) extra patt
 
 All four solvers count work.
 
-- `pfa.maxsat(hard, soft, weights=None, variables=None, target=0)` minimises falsified soft weight
+- `pfa.maxsat(hard, soft, *, weights=None, variables=None, target=0)` minimises falsified soft weight
   subject to all hard clauses. Use nonempty clauses of signed, nonzero DIMACS literals, variables
   numbered from one. Set `variables` explicitly to include unused variables. Soft weights are positive
   integers, default one. The result is the cost and a 0/1 assignment. Cost −1 means no feasible
   assignment was found. A feasible cost at most `target` or proof of optimality ends the run.
-- `pfa.setcover(rows, costs=None, columns=None, target=0)` returns the cost and a 0/1 mask of columns
+- `pfa.setcover(rows, *, costs=None, columns=None, target=0)` returns the cost and a 0/1 mask of columns
   covering every row, stopping at a cost at most `target`. Rows are nonempty lists of zero-based column
   indices. `columns` defaults to the largest index plus one. Costs are positive integers, default one.
-- `pfa.setpartition(rows, costs=None, *, columns=None)` uses the same format, allows zero costs and
+- `pfa.setpartition(rows, *, costs=None, columns=None)` uses the same format, allows zero costs and
   requires every row to be covered exactly once. It returns `(-1, None)` if no partition was found.
   Check `books.get("proven")` for verified optimality (with a point) or infeasibility (without one).
 - `pfa.binary_program(c, rows, *, target=None, bounds=None, continuous=None, Q=None)` minimises cᵀx
@@ -798,7 +799,7 @@ the larger of this and its own lower bound. For renewable resources the bound in
 total workload divided by capacity, rounded up. With modes, each activity contributes its least
 duration times request over the available modes, separately for each resource.
 
-- `pfa.project(durations, requests, capacities, successors, target=None)` takes n durations, an n × K
+- `pfa.project(durations, requests, capacities, successors, *, target=None)` takes n durations, an n × K
   array of renewable resource requests, K capacities and n lists of successors that must wait for
   completion. The critical path bounds the makespan.
 - `pfa.msproject(durations, needs, levels, successors, *, target=None)` additionally returns the worker

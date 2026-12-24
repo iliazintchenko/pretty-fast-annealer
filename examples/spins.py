@@ -21,9 +21,9 @@ q = np.array([0.1, -0.2, 0.3, -0.1])
 c = 2.5
 
 # the same energies over spins s = 2 x - 1
-J, h, offset = pfa.from_binary(Q, q, c)
+J, h, offset = pfa.from_binary(Q, fields=q, offset=c)
 x = np.array([0, 0, 0, 1])
-np.testing.assert_almost_equal(pfa.energy(2 * x - 1, J, h, offset), pfa.energy(x, Q, q, c))
+np.testing.assert_almost_equal(pfa.energy(2 * x - 1, J, fields=h, offset=offset), pfa.energy(x, Q, fields=q, offset=c))
 
 s = pfa.run(J, h, num_steps=10000)
-print("lowest state:", (s + 1) // 2, "energy:", pfa.energy(s, J, h, offset))
+print("lowest state:", (s + 1) // 2, "energy:", pfa.energy(s, J, fields=h, offset=offset))

@@ -4,6 +4,7 @@ import numpy as np
 def energy(
     state: np.ndarray,
     couplings: np.ndarray,
+    *,
     fields: np.ndarray | None = None,
     offset: float | None = None,
 ) -> float:
@@ -50,7 +51,7 @@ def is_symmetric(matrix: np.ndarray) -> bool:
 
 
 def validate(
-    couplings: np.ndarray, fields: np.ndarray | None = None
+    couplings: np.ndarray, *, fields: np.ndarray | None = None
 ) -> None:
     """
     Checks the couplings and fields: square, symmetric, zero diagonal, matching lengths.
@@ -81,6 +82,7 @@ def validate(
 
 def from_binary(
     couplings: np.ndarray,
+    *,
     fields: np.ndarray | None = None,
     offset: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float]:
@@ -106,7 +108,7 @@ def from_binary(
         The constant.
     """
 
-    validate(couplings, fields)
+    validate(couplings, fields=fields)
 
     fields = np.zeros(len(couplings)) if fields is None else np.asarray(fields)
     dtype = np.result_type(couplings.dtype, fields.dtype, np.float64)

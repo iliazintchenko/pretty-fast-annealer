@@ -37,7 +37,7 @@ cases = 0
 for t in range(20):
     m, n = int(rng.integers(5, 9)), int(rng.integers(8, 15))
     rows, cost, cols = inst(m, n)
-    c, x = pfa.setpartition(rows, cost, num_steps=2_000_000, seed=t)
+    c, x = pfa.setpartition(rows, costs=cost, num_steps=2_000_000, seed=t)
     cov = np.zeros(m, dtype=int)
     for j in np.flatnonzero(x):
         cov[list(cols[j])] += 1
@@ -46,8 +46,8 @@ for t in range(20):
     cases += 1
 print(f"{cases} random instances (5-8 rows, 8-14 columns): the brute-force optimum, checked partitions")
 rows, cost, _ = inst(200, 3000)
-a = pfa.setpartition(rows, cost, num_steps=20_000_000, seed=9)
-b = pfa.setpartition(rows, cost, num_steps=20_000_000, seed=9)
+a = pfa.setpartition(rows, costs=cost, num_steps=20_000_000, seed=9)
+b = pfa.setpartition(rows, costs=cost, num_steps=20_000_000, seed=9)
 assert a[0] > 0 and a[0] == b[0] and np.array_equal(a[1], b[1])
 print("200 rows: a partition; a run is a function of the seed and the budget")
 # the same run whatever the C heap held: fresh processes with malloc's memory filled (glibc MALLOC_PERTURB_, macOS
@@ -59,7 +59,7 @@ while i < m:
     s = int(r.integers(1, 5)); cols.append(perm[i:i + s]); i += s
 cols += [r.choice(m, int(r.integers(1, 6)), replace=False) for _ in range(600 - len(cols))]
 rows = [[j for j, c in enumerate(cols) if q in c] for q in range(m)]
-b = {}; c, x = pfa.setpartition(rows, r.integers(1, 100, len(cols)), num_steps=2_000_000, seed=60, books=b)
+b = {}; c, x = pfa.setpartition(rows, costs=r.integers(1, 100, len(cols)), num_steps=2_000_000, seed=60, books=b)
 assert b["lp"][2] > 0
 print(c, x.tolist(), b["lp"], b["dive"], b["spent"], b["log"], b["lanes"], b["proven"])
 """
@@ -86,7 +86,7 @@ def late_root(*a):
 A._lib.pfa_splp_root = late_root
 try:
     b = {}
-    c, x = pfa.setpartition(rows, cost, seed=5, cpu_limit=1.0, books=b)
+    c, x = pfa.setpartition(rows, costs=cost, seed=5, cpu_limit=1.0, books=b)
 finally:
     A._lib.pfa_splp_root = lp_root
 assert b["dive"] is not None and c > 0 and c <= b["dive"], (b["dive"], c)
@@ -123,22 +123,22 @@ g = np.random.default_rng(12)
 rows = [g.choice(10000, size=100, replace=False).tolist() for _ in range(800)]
 cost = g.integers(1, 500, 10000)
 t = time.process_time()
-c, x = pfa.setpartition(rows, cost, cpu_limit=.05, seed=1)
+c, x = pfa.setpartition(rows, costs=cost, cpu_limit=.05, seed=1)
 elapsed = time.process_time() - t
 print("setpartition limit 0.05 cpu", elapsed)
 assert elapsed <= 1.01 * .05 + .02, elapsed
 assert x is None or all(x[r].sum() == 1 for r in rows), c
 
-assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], [1, 1, 1], num_steps=100_000) == (-1, None)   # an odd cycle
-c, x = pfa.setpartition([[0], [0, 1], [2]], [4, 1, 2], num_steps=100_000)
+assert pfa.setpartition([[0, 2], [0, 1], [1, 2]], costs=[1, 1, 1], num_steps=100_000) == (-1, None)   # an odd cycle
+c, x = pfa.setpartition([[0], [0, 1], [2]], costs=[4, 1, 2], num_steps=100_000)
 assert c == 6 and x.tolist() == [1, 0, 1]
 print("a forced partition; none where none exists")
-assert pfa.setpartition([[0, 1], [0]], [3, 2], num_steps=100_000)[0] == 3
-c, _ = pfa.setpartition([[1], [0]], [3, 2], num_steps=100_000)
+assert pfa.setpartition([[0, 1], [0]], costs=[3, 2], num_steps=100_000)[0] == 3
+c, _ = pfa.setpartition([[1], [0]], costs=[3, 2], num_steps=100_000)
 assert c == 5
 for label, args in (("empty row", ([[0], []], None)), ("negative cost", ([[0]], [-1])), ("negative id", ([[-1]], None))):
     try:
-        pfa.setpartition(*args, num_steps=1000)
+        pfa.setpartition(args[0], costs=args[1], num_steps=1000)
         raise AssertionError(("not refused", label))
     except ValueError:
         pass
@@ -149,7 +149,7 @@ g = np.random.default_rng(11)
 cr = np.argsort(g.random((200_000, 60)), axis=1)[:, :10]
 rows = [np.flatnonzero((cr == r).any(axis=1)).tolist() for r in range(60)]
 t = time.process_time()
-c, x = pfa.setpartition(rows, g.integers(1, 101, 200_000), seed=1, cpu_limit=1.0)
+c, x = pfa.setpartition(rows, costs=g.integers(1, 101, 200_000), seed=1, cpu_limit=1.0)
 spent = time.process_time() - t
 assert x is None or all(x[r].sum() == 1 for r in rows), c
 assert spent < 1.0 + 0.6, spent

@@ -68,7 +68,7 @@ assert cost == .5 and books["lp"][0] is None, books
 triangle = [[6*q+j for q in range(301) for j in r] for r in [[0,2,3], [0,1,4], [1,2,5]]]
 with patch.object(pfa.anneal, "SETPART_CUT_ROUNDS", 0):
     info = {}
-    cost, x = pfa.setpartition(triangle, [1,1,1,5,5,5]*301, num_steps=2_000_000, books=info)
+    cost, x = pfa.setpartition(triangle, costs=[1,1,1,5,5,5]*301, num_steps=2_000_000, books=info)
     assert cost == 6 and info["lp"][0] < 2 and info["proven"]
     # The proof lifts through an exact decimal scale, but the scaled LP value does not.
     rows = [(r, [1]*len(r), "=", 1) for r in triangle]
@@ -78,7 +78,7 @@ with patch.object(pfa.anneal, "SETPART_CUT_ROUNDS", 0):
 # A solver status or an arbitrary vector of prices is never a proof on its own.
 books = {}
 with patch.object(pfa.anneal._lib, "pfa_splp_root", return_value=np.inf):
-    assert pfa.setpartition([[0, 1]], [3, 1], books=books, num_steps=10**14) == (-1, None)
+    assert pfa.setpartition([[0, 1]], costs=[3, 1], books=books, num_steps=10**14) == (-1, None)
 assert not books["proven"] and books["lp"][0] is None
 pfa.binary_program([1, 1], [([0, 1], [1, 1], ">=", 1)], books=books, num_steps=10000000000)
 assert "proven" not in books and "lp" not in books

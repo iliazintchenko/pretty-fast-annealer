@@ -16,11 +16,11 @@ from .sat import _setcover_presolve, _setcover_unfold
 
 
 @_clocked
-def colour(edges: np.ndarray, k: int, num_steps: int | None = None, seed: int = 42,
+def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Minimise conflicts on a nonempty E x 2 list of zero-based edges. Pass vertices=n by keyword to
-    include isolated vertices beyond the largest index. The third positional argument is num_steps.
+    include isolated vertices beyond the largest index.
     Returns (conflicts, colours), one colour in 0 .. k - 1 per vertex. A legal colouring has zero
     conflicts. A positive count leaves k-colourability undecided, even if the record says feasible.
 
@@ -160,7 +160,7 @@ def _cover_weight(w):
 
 
 @_clocked
-def cover(edges: np.ndarray, num_steps: int | None = None, seed: int = 42, vertices: int | None = None,
+def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, vertices: int | None = None,
           target: int = 0, books: dict | None = None, weights: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -263,7 +263,7 @@ CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: SCCWalk's dense 
 
 
 @_clocked
-def clique(edges: np.ndarray, weights: np.ndarray | None = None, num_steps: int | None = None, seed: int = 42,
+def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Maximum (weight) clique: edges is E x 2 (0-based; vertices defaults to one more than the largest index); weights,
@@ -525,7 +525,7 @@ CDS_UNIT = 2e8   # counted work (adjacency entries read) in the loop's nominal s
 
 
 @_clocked
-def cds(edges: np.ndarray, weights: np.ndarray | None = None, *, vertices: int | None = None, num_steps: int | None = None,
+def cds(edges: np.ndarray, *, weights: np.ndarray | None = None, vertices: int | None = None, num_steps: int | None = None,
         seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
     """
     Minimum (weighted) connected dominating set: the lightest vertex set D with every vertex in D or next to a member
@@ -1113,7 +1113,7 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None, r
 
 
 @_clocked
-def dom(edges, vertices: int | None = None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
+def dom(edges, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Minimum dominating set: edges an (m, 2) integer array of undirected edges over vertices 0 .. vertices - 1 (default

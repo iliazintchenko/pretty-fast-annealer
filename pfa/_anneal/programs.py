@@ -41,7 +41,7 @@ SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop'
 
 
 @_clocked
-def setpartition(rows, costs=None, *, columns: int | None = None, num_steps: int | None = None, seed: int = 42,
+def setpartition(rows, *, costs=None, columns: int | None = None, num_steps: int | None = None, seed: int = 42,
                  cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray | None]:
     """
     Set partitioning: rows a sequence of rows, each a non-empty sequence of column ids from 0 (columns defaults to the
@@ -745,7 +745,7 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
             parts = [at[r] for r in rows]
             if expired():
                 return late_setup()
-            c, y = setcover(parts, problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed,
+            c, y = setcover(parts, costs=problem.cost[free].astype(np.int64), num_steps=int(num_steps), seed=seed,
                             columns=len(free), cpu_limit=cpu_limit)
             if c < 0:
                 return None, None, None

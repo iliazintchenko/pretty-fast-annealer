@@ -27,10 +27,10 @@ for k in range(16):
     n = int(rng.integers(4, 9))
     E = np.array([(a, b) for a in range(n) for b in range(a + 1, n) if rng.random() < 0.4], dtype=np.int64).reshape(-1, 2)
     books = {}
-    b, order = pfa.bandwidth(E, n, num_steps=500_000, seed=k, books=books)
+    b, order = pfa.bandwidth(E, n=n, num_steps=500_000, seed=k, books=books)
     assert sorted(order.tolist()) == list(range(n)) and b == width(E, order), k
     assert b == optimum(n, E), (k, b, optimum(n, E))
-    b2, order2 = pfa.bandwidth(E, n, num_steps=500_000, seed=k)
+    b2, order2 = pfa.bandwidth(E, n=n, num_steps=500_000, seed=k)
     assert b2 == b and (order2 == order).all(), k
 print("16 random graphs at the enumerated optimum")
 
@@ -40,7 +40,7 @@ known = [("path", 50, np.array([(i, i + 1) for i in range(49)]), 1), ("cycle", 4
          ("grid 5x12", 60, grid(5, 12), 5), ("complete 12", 12, np.array(list(itertools.combinations(range(12), 2))), 11)]
 for name, n, E, opt in known:
     perm = rng.permutation(n)
-    b, order = pfa.bandwidth(perm[E], n, num_steps=20_000_000, seed=1)
+    b, order = pfa.bandwidth(perm[E], n=n, num_steps=20_000_000, seed=1)
     assert b == opt == width(perm[E], order), (name, b, opt)
 print("path, cycle, grid, complete graph at their bandwidths")
 
@@ -61,7 +61,7 @@ assert width(expanded, order) == b == 11
 edges = np.vstack([grid(4, 7), 28 + grid(3, 6)])
 labels = np.random.default_rng(3).permutation(53)
 for seed in range(4):
-    b, order = pfa.bandwidth(labels[edges], 53, num_steps=5_000_000, seed=seed)
+    b, order = pfa.bandwidth(labels[edges], n=53, num_steps=5_000_000, seed=seed)
     assert b == width(labels[edges], order) == 4
     pos = np.argsort(order)[labels]
     assert np.ptp(pos[:28]) == 27 and np.ptp(pos[28:46]) == 17
@@ -70,14 +70,14 @@ n = 400
 E = np.array([(i, j) for i in range(n) for j in range(i + 1, min(n, i + 6)) if rng.random() < 0.7], dtype=np.int64)
 perm = rng.permutation(n); E = perm[E]
 b = {}
-w, order = pfa.bandwidth(E, n, num_steps=10**12, seed=3, target=8, books=b)
+w, order = pfa.bandwidth(E, n=n, num_steps=10**12, seed=3, target=8, books=b)
 assert w <= 8 and w == width(E, order) and b["spent"] < 10**12, w
 print("target: bandwidth", w, "at", b["spent"], "work")
 
-assert pfa.bandwidth(np.zeros((0, 2), dtype=np.int64), 5, num_steps=1000)[0] == 0
+assert pfa.bandwidth(np.zeros((0, 2), dtype=np.int64), n=5, num_steps=1000)[0] == 0
 for bad in ((np.array([[0, -1]]), None), (np.array([[0, 5]]), 3)):
     try:
-        pfa.bandwidth(*bad, num_steps=1000)
+        pfa.bandwidth(bad[0], n=bad[1], num_steps=1000)
     except ValueError:
         continue
     raise AssertionError(("accepted", bad))

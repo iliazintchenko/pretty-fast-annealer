@@ -22,7 +22,7 @@ pairs = np.column_stack((p, p + k))
 demands = np.r_[0, np.ones(k, int), -np.ones(k, int)]
 if sys.platform == "linux":
     start = peak_kib()
-routes = pfa.pdptw(points, demands, 1, pairs, windows, num_steps=1, seed=1)
+routes = pfa.pdptw(points, demands, 1, pairs, windows=windows, num_steps=1, seed=1)
 assert sorted(routes) == pairs.tolist()
 if sys.platform == "linux":
     # Include the dense distance and candidate setup. Count reserved space even for untouched route slots.

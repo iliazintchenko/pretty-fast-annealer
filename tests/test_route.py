@@ -184,13 +184,13 @@ P = np.concatenate([[[0.0, 0.0]], np.c_[np.cos(ang), np.sin(ang)] * g.uniform(5,
 d = np.r_[0, np.full(50, 51)]
 assert len(pfa.route(P, d, 100, num_steps=200, seed=1)) == 50
 E = np.array([[0, i, 1 + i % 7] for i in range(1, 51)], dtype=float)
-assert len(pfa.carp(E, np.full(50, 51), 100, 0, num_steps=200, seed=1)) == 50
+assert len(pfa.carp(E, np.full(50, 51), 100, depot=0, num_steps=200, seed=1)) == 50
 assert len(pfa.hfvrp(P, d, np.array([[100, 0, 0]]), num_steps=200, seed=1)) == 50
 assert len(pfa.lrp(P, d, 100, 1, np.array([2550]), np.array([0.0]), num_steps=200, seed=1)) == 50
 P4 = np.array([[0.0, 0.0]] + [[1.0, 0.0]] * 10 + [[2.0, 0.0]] * 10)
 W = np.zeros((21, 3)); W[:, 1] = 1000.0; W[1:11, :2] = 1.0; W[1:11, 2] = 1.0
 pairs = np.c_[np.arange(1, 11), np.arange(11, 21)]
-assert len(pfa.pdptw(P4, np.r_[0, np.ones(10), -np.ones(10)].astype(int), 100, pairs, W, num_steps=200, seed=1)) == 10
+assert len(pfa.pdptw(P4, np.r_[0, np.ones(10), -np.ones(10)].astype(int), 100, pairs, windows=W, num_steps=200, seed=1)) == 10
 bk = np.r_[False, np.zeros(10, bool), np.ones(10, bool)]
 assert len(pfa.vrpb(P[:21], np.r_[0, np.ones(10), np.full(10, 100)].astype(int), 100, bk, num_steps=200, seed=1)) == 10
 print("a free fleet with a route a customer: route, carp, hfvrp, lrp (50 routes), pdptw, vrpb (10)")

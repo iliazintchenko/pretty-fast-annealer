@@ -6,9 +6,9 @@ import numpy as np
 from pfa import anneal
 
 
-def measured(f, *args):
+def measured(f, *args, **kw):
     tracemalloc.start()
-    obj = f(*args)
+    obj = f(*args, **kw)
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     return obj, peak
@@ -22,7 +22,7 @@ tw = np.column_stack([ready, ready + 6, rng.integers(0, 4, n + 1)]).astype(float
 tw[0] = (0., 60., 0.)
 route, routing = measured(anneal._Routes, points, np.r_[0, np.ones(n, int)], 20, 0, tw)
 top, timed = measured(anneal._Top, points, np.ones(n + 1), 1, 60., 0, 1, tw)
-empty, filtered = measured(anneal.top, np.column_stack([np.arange(n), np.zeros(n)]), np.ones(n), 1, 1., 1)
+empty, filtered = measured(anneal.top, np.column_stack([np.arange(n), np.zeros(n)]), np.ones(n), 1, 1., num_steps=1)
 print(f"Peak bytes for {n} customers, route {routing}, top {timed}, no reachable customers {filtered}")
 assert empty == (0., [[]])
 assert np.array_equal(top.cust, np.arange(1, n + 1))

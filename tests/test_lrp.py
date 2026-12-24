@@ -82,13 +82,13 @@ assert cost(r, pts, q, 100, 2, W, O, 0, np.abs(pts[:, None, 0] - pts[None, :, 0]
 
 for seed in range(3):
     a = instance(seed, 3, 7, 15)
-    r = pfa.lrp(*a[:7], num_steps=400, seed=seed)
+    r = pfa.lrp(*a[:6], vehicle_cost=a[6], num_steps=400, seed=seed)
     got, want = cost(r, *a), optimum(*a)
     assert abs(got - want) < 1e-6, (seed, got, want)
-    assert r == pfa.lrp(*a[:7], num_steps=400, seed=seed)
+    assert r == pfa.lrp(*a[:6], vehicle_cost=a[6], num_steps=400, seed=seed)
 
 a = instance(7, 5, 60, 40)
-r = pfa.lrp(*a[:7], num_steps=300, seed=1)
+r = pfa.lrp(*a[:6], vehicle_cost=a[6], num_steps=300, seed=1)
 cost(r, *a)
 
 pts, q, Q, k, W, O, F, D = instance(9, 3, 10, 15)

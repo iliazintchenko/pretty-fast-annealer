@@ -256,7 +256,7 @@ def _cuthill_mckee(st, adj, deg, root, n):
 
 
 @_clocked
-def bandwidth(edges, n: int | None = None, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
+def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
     Graph bandwidth: edges an (m, 2) integer array of vertex pairs (self-loops and repeats dropped), n vertices (default:

@@ -40,7 +40,7 @@ def optimum(n, arcs, w):
 
 def solve(n, arcs, w=None, **kw):
     kw.setdefault("num_steps", 300_000)
-    c, out = pfa.fas(n, arcs, w, **kw)
+    c, out = pfa.fas(n, arcs, weights=w, **kw)
     wt = np.ones(len(arcs), dtype=np.int64) if w is None else np.asarray(w)
     assert acyclic(n, arcs, out), "a cycle left"
     assert c == int(wt[out].sum()), "the weight returned is not the set's"
@@ -85,8 +85,8 @@ c, out = pfa.fas(n, E, cpu_limit=0.5)
 cpu = time.process_time() - t0
 assert cpu <= 0.6 and acyclic(n, E, out) and c == len(out), (cpu, c)
 
-for bad in (lambda: pfa.fas(0, [(0, 0)], num_steps=10**12), lambda: pfa.fas(3, [(0, 3)], num_steps=10**12), lambda: pfa.fas(3, [(0, 1)], [0], num_steps=10**12),
-            lambda: pfa.fas(3, [(0, 1)], [1, 1], num_steps=10**12), lambda: pfa.fas(3, [(0.5, 1)], num_steps=10**12)):
+for bad in (lambda: pfa.fas(0, [(0, 0)], num_steps=10**12), lambda: pfa.fas(3, [(0, 3)], num_steps=10**12), lambda: pfa.fas(3, [(0, 1)], weights=[0], num_steps=10**12),
+            lambda: pfa.fas(3, [(0, 1)], weights=[1, 1], num_steps=10**12), lambda: pfa.fas(3, [(0.5, 1)], num_steps=10**12)):
     try:
         bad()
     except ValueError:
