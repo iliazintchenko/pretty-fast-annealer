@@ -330,7 +330,7 @@ typedef struct {
     int worst;                                  // the population's largest makespan (the drop's reference)
     double *weight;                             // each activity's resource price in the block search
     int *M, *D, *R, *bestM, *multi, *last, nmulti; long *nu;   // modes: each list's, its durations and requests
-    double cut; int *hd, *tl, *cheap, *m2, *fh, *fn, *ft, *fq, *seen; long *fc, *u2; unsigned char *fx;   // pj_cut's
+    double cut; int *hd, *tl, *cheap, *m2; WFlow F; long *u2; unsigned char *fx;   // pj_cut's
     int cbest, cbound, walked, cfail; long copp, cnext;   // pj_bound's cache; pj_cut_due's and pj_cut_kept's count
 } PjGA;
 
@@ -1086,32 +1086,6 @@ static int pj_bound(PjGA *g) {
     return g->cbound;
 }
 
-static void pj_edge(PjGA *g, int *ne, int a, int b, long c) {   // the arc a -> b of capacity c and its reverse (e ^ 1)
-    int e = (*ne)++; g->ft[e] = b; g->fc[e] = c; g->fn[e] = g->fh[a]; g->fh[a] = e;
-    e = (*ne)++; g->ft[e] = a; g->fc[e] = 0; g->fn[e] = g->fh[b]; g->fh[b] = e;
-}
-
-// The maximum flow from s to t over the arcs (fh, fn, ft, fc: residual capacities), by shortest augmenting paths,
-// stopped once it reaches lim; seen[v] != -2 then marks the nodes the last search reached (below lim: the source's
-// side of a minimum cut).
-static long pj_flow(PjGA *g, int nv, int s, int t, long lim) {
-    long f = 0; int *q = g->fq, *pe = g->seen;
-    for (;;) {
-        for (int v = 0; v < nv; v++) pe[v] = -2;
-        int qh = 0, qt = 0; q[qt++] = s; pe[s] = -1;
-        while (qh < qt && pe[t] == -2) {
-            int v = q[qh++];
-            for (int e = g->fh[v]; e >= 0; e = g->fn[e]) if (g->fc[e] > 0 && pe[g->ft[e]] == -2) { pe[g->ft[e]] = e; q[qt++] = g->ft[e]; }
-        }
-        g->p.work += nv + qt;
-        if (pe[t] == -2 || f >= lim) return f;
-        long b = lim;
-        for (int v = t; v != s; v = g->ft[pe[v] ^ 1]) if (g->fc[pe[v]] < b) b = g->fc[pe[v]];
-        for (int v = t; v != s; v = g->ft[pe[v] ^ 1]) { g->fc[pe[v]] -= b; g->fc[pe[v] ^ 1] += b; }
-        f += b;
-    }
-}
-
 #define PJ_CUT_INF (1L << 40)
 #define PJ_CUT_TRIES 4     // a descent ends after this many failed moves in a row (the first undrawn, then drawn)
 #define PJ_CUT_NOISE 200   // the drawn part of a capacity, in units of 1e-4 of a stock
@@ -1125,33 +1099,42 @@ static long pj_flow(PjGA *g, int nv, int s, int t, long lim) {
 // renewable resource's work (durations times requests) fits its capacity over the new critical path; else 0, m and u
 // as they were.
 static int pj_cut_move(PjGA *g, int *m, long *u, int noise) {
-    PjP *p = &g->p; int n = p->n, Kn = p->Kn, cp = pj_heads(g, m), *h = g->hd, *t = g->tl, ne = 0, s = 2 * n, z = 2 * n + 1;
-    for (int v = 0; v < 2 * n + 2; v++) g->fh[v] = -1;
-    for (int a = 0; a < n; a++) {
-        int d = p->mdur[m[a]];
-        g->cheap[a] = -1;
-        if (h[a] + d + t[a] != cp) continue;
-        double bc = 1e300;
-        for (int q = p->ms[a]; q < p->ms[a + 1]; q++) {
-            if (p->mdur[q] >= d) continue;
-            double c = 0;
-            for (int k = 0; k < Kn; k++) c += (double)(p->mnr[(long)q * Kn + k] - p->mnr[(long)m[a] * Kn + k]) / (p->stock[k] > 0 ? p->stock[k] : 1);
-            if (c < bc) { bc = c; g->cheap[a] = q; }
+    PjP *p = &g->p; int n = p->n, Kn = p->Kn, cp = pj_heads(g, m), *h = g->hd, *t = g->tl, s = 2 * n, z = s + 1;
+    WFlow *F = &g->F;
+    for (int pass = 0; pass < 2; pass++) {
+        wflow_pass(F, z + 1, pass);
+        for (int a = 0; a < n; a++) {
+            int d = p->mdur[m[a]];
+            g->cheap[a] = -1;
+            if (h[a] + d + t[a] != cp) continue;
+            int64_t cap = PJ_CUT_INF;
+            if (pass) {
+                double bc = 1e300;
+                for (int q = p->ms[a]; q < p->ms[a + 1]; q++) {
+                    if (p->mdur[q] >= d) continue;
+                    double c = 0;
+                    for (int k = 0; k < Kn; k++) c += (double)(p->mnr[(long)q * Kn + k] - p->mnr[(long)m[a] * Kn + k]) / (p->stock[k] > 0 ? p->stock[k] : 1);
+                    if (c < bc) { bc = c; g->cheap[a] = q; }
+                }
+                if (g->cheap[a] >= 0) cap = (long)(1e4 * (bc > 0 ? bc : 0)) + 1 + (noise ? pj_below(p, noise) : 0);
+                p->work += 1 + (long)(p->ms[a + 1] - p->ms[a]) * Kn + (p->ss[a + 1] - p->ss[a]);
+            }
+            wflow_edge(F, pass, 2 * a, 2 * a + 1, cap, 0);
+            if (h[a] == 0) wflow_edge(F, pass, s, 2 * a, PJ_CUT_INF * 64, 0);
+            if (h[a] + d == cp) wflow_edge(F, pass, 2 * a + 1, z, PJ_CUT_INF * 64, 0);
+            for (int e = p->ss[a]; e < p->ss[a + 1]; e++) {
+                int b = p->sl[e];
+                if (h[b] == h[a] + d && h[b] + p->mdur[m[b]] + t[b] == cp)
+                    wflow_edge(F, pass, 2 * a + 1, 2 * b, PJ_CUT_INF * 64, 0);
+            }
         }
-        pj_edge(g, &ne, 2 * a, 2 * a + 1, g->cheap[a] < 0 ? PJ_CUT_INF : (long)(1e4 * (bc > 0 ? bc : 0)) + 1 + (noise ? pj_below(p, noise) : 0));
-        if (h[a] == 0) pj_edge(g, &ne, s, 2 * a, PJ_CUT_INF * 64);
-        if (h[a] + d == cp) pj_edge(g, &ne, 2 * a + 1, z, PJ_CUT_INF * 64);
-        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) {
-            int b = p->sl[e];
-            if (h[b] == h[a] + d && h[b] + p->mdur[m[b]] + t[b] == cp) pj_edge(g, &ne, 2 * a + 1, 2 * b, PJ_CUT_INF * 64);
-        }
-        p->work += 1 + (long)(p->ms[a + 1] - p->ms[a]) * Kn + (p->ss[a + 1] - p->ss[a]);
     }
-    if (pj_flow(g, 2 * n + 2, s, z, PJ_CUT_INF) >= PJ_CUT_INF) return 0;
+    p->work += wflow_search(F, z + 1, s, z, PJ_CUT_INF);
+    if (!F->cut) return 0;
     memcpy(g->m2, m, sizeof(int) * n); memcpy(g->u2, u, sizeof(long) * Kn);
     for (int a = 0; a < n; a++) {
         g->fx[a] = 0;
-        if (g->cheap[a] >= 0 && g->seen[2 * a] != -2 && g->seen[2 * a + 1] == -2) {
+        if (g->cheap[a] >= 0 && F->lev[2 * a] && !F->lev[2 * a + 1]) {
             for (int k = 0; k < Kn; k++) u[k] += p->mnr[(long)g->cheap[a] * Kn + k] - p->mnr[(long)m[a] * Kn + k];
             m[a] = g->cheap[a]; g->fx[a] = 1;
         }
@@ -1280,8 +1263,7 @@ void *pfa_project_new(int n, int K, const int *dur, const int *req, const int *c
         long ne = 2L * (3 * n + ss[n]);   // the cut's network: each activity in and out, the source and the sink
         g->hd = malloc(sizeof(int) * n); g->tl = malloc(sizeof(int) * n); g->cheap = malloc(sizeof(int) * n);
         g->m2 = malloc(sizeof(int) * n); g->fx = malloc(n); g->u2 = malloc(sizeof(long) * (Kn + 1));
-        g->fh = malloc(sizeof(int) * (2 * n + 2)); g->fq = malloc(sizeof(int) * (2 * n + 2)); g->seen = malloc(sizeof(int) * (2 * n + 2));
-        g->fn = malloc(sizeof(int) * ne); g->ft = malloc(sizeof(int) * ne); g->fc = malloc(sizeof(long) * ne);
+        wflow_room(&g->F, 2 * n + 2, ne);
     }
     g->p.use = calloc((size_t)K * (g->p.H + 1), sizeof(int));
     g->pop = pop; g->pmut = pmut; g->peak = peak; g->best = 1 << 30;
@@ -1316,7 +1298,7 @@ void pfa_project_free(void *h) {
     free(g->tmp); free(g->bestL); free(g->used); free(g->S); free(g->S2); free(g->ru); free(g->cw);
     free(g->lf); free(g->M); free(g->D); free(g->R); free(g->bestM); free(g->multi);
     free(g->last); free(g->nu); free(g->p.lb); free(g->hd); free(g->tl); free(g->cheap); free(g->m2);
-    free(g->fx); free(g->u2); free(g->fh); free(g->fq); free(g->seen); free(g->fn); free(g->ft); free(g->fc); free(g);
+    free(g->fx); free(g->u2); wflow_free(&g->F); free(g);
 }
 long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none

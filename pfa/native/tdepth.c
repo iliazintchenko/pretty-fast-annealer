@@ -119,31 +119,22 @@ static int dp_flow(Dp *D, const int *v, int c, int *a) {
     if (!dp_fits(D, f * (2L * M + 2L * N) + 2L * M)) return 0;
     WFlow *F = &D->F;
     wflow_room(F, N, M);
-    int *deg = F->lev, *fill = F->it;
-    for (int x = 0; x < N; x++) deg[x] = 0;
     for (int pass = 0; pass < 2; pass++) {
-        if (pass) {
-            F->aoff[0] = 0;
-            for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
-            for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
-        }
-        #define DP_ARC(x, y, cp) do { if (!pass) { deg[x]++; deg[y]++; } else { int p_ = fill[x]++, r_ = fill[y]++; \
-            F->ato[p_] = y; F->cap[p_] = cp; F->ato[r_] = x; F->cap[r_] = 0; F->rev[p_] = r_; F->rev[r_] = p_; } } while (0)
+        wflow_pass(F, N, pass);
         for (int i = 0; i < c; i++) {
             int u = v[i], du = D->sd[u];
             if (du != 1) continue;
             int x = 2 * D->mid[u], hs = 0, ht = 0;
-            DP_ARC(x, x + 1, 1);
+            wflow_edge(F, pass, x, x + 1, 1, 0);
             for (int j = D->off[u]; j < D->off[u + 1]; j++) {
                 int w = D->adj[j];
                 if (D->in[w] != D->ist) continue;
                 int dw = D->sd[w];
-                if (dw == 0) hs = 1; else if (dw == 2) ht = 1; else DP_ARC(x + 1, 2 * D->mid[w], INT64_MAX / 4);
+                if (dw == 0) hs = 1; else if (dw == 2) ht = 1; else wflow_edge(F, pass, x + 1, 2 * D->mid[w], INT64_MAX / 4, 0);
             }
-            if (hs) DP_ARC(s, x, INT64_MAX / 4);
-            if (ht) DP_ARC(x + 1, t, INT64_MAX / 4);
+            if (hs) wflow_edge(F, pass, s, x, INT64_MAX / 4, 0);
+            if (ht) wflow_edge(F, pass, x + 1, t, INT64_MAX / 4, 0);
         }
-        #undef DP_ARC
     }
     F->end = D->cpu_end;
     D->work += (long)wflow_cut(F, N, s, t);

@@ -1324,11 +1324,10 @@ static int pierce_copy(Hyp *H, const WFlow *F, int N, int src, int snk, int R) {
     for (int x = 0; x < N; x++) for (int ar = F->aoff[x]; ar < F->aoff[x + 1]; ar++) om[ar] = P->aoff[x] + ar - F->aoff[x];
     for (int ar = 0; ar < M0; ar++) { P->ato[om[ar]] = F->ato[ar]; P->cap[om[ar]] = F->cap[ar]; P->rev[om[ar]] = om[F->rev[ar]]; }
     free(om);
-    int es = P->aoff[src + 1] - R, et = P->aoff[snk + 1] - R;
-    for (int x = 0; x < R; x++) {   // x's terminal arcs (its last two): to the source (the reverse of src -> x), to the sink
-        int xs = P->aoff[x + 1] - 2, sx = es + x, tx = et + x;
-        P->ato[xs] = src; P->cap[xs] = 0; P->rev[xs] = sx; P->ato[sx] = x; P->cap[sx] = 0; P->rev[sx] = xs;
-        P->ato[xs + 1] = snk; P->cap[xs + 1] = 0; P->rev[xs + 1] = tx; P->ato[tx] = x; P->cap[tx] = 0; P->rev[tx] = xs + 1;
+    P->it[src] = P->aoff[src + 1] - R; P->it[snk] = P->aoff[snk + 1] - R;
+    for (int x = 0; x < R; x++) {
+        P->it[x] = P->aoff[x + 1] - 2;
+        wflow_arc(P, src, x, 0, 0); wflow_arc(P, x, snk, 0, 0);
     }
     return 1;
 }
@@ -1527,50 +1526,30 @@ static int flow_halves(Hyp *H, St *s, int a, int b, const int *seeds, int ns, FB
         N += 2;
         WFlow *F = &H->F;
         wflow_room(F, N, M);
-        int *deg = F->lev, *fill = F->it;
-        for (int x = 0; x < N; x++) deg[x] = 0;
-        for (int i = 0; i < nn; i++) {
-            int e = nets[i], x = nid[e];
-            if (x == -3) {   // a net of two or three pins: an arc pair between each two of its ends
-                int nd[3], ne = hp_ends(g, s, e, a, b, rid, src, snk, nd);
-                for (int i0 = 0; i0 < ne; i0++) for (int j0 = i0 + 1; j0 < ne; j0++) if (nd[i0] != nd[j0]) { deg[nd[i0]]++; deg[nd[j0]]++; }
-                continue;
-            }
-            if (x < 0) continue;
-            int in = ro[i + 1] - ro[i];
-            deg[x] += 1 + in; deg[x + 1] += 1 + in;
-            for (int r = ro[i]; r < ro[i + 1]; r++) deg[rp[r]] += 2;
-            if (hf[i] & 1) { deg[src]++; deg[x]++; }
-            if (hf[i] & 2) { deg[snk]++; deg[x + 1]++; }
-        }
-        F->aoff[0] = 0;
-        for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
-        for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
-        #define HP_ARC(x, y, c) do { int p_ = fill[x]++, r_ = fill[y]++; F->ato[p_] = y; F->cap[p_] = c; F->ato[r_] = x; F->cap[r_] = 0; F->rev[p_] = r_; F->rev[r_] = p_; } while (0)
         const int64_t INF = INT64_MAX / 4;
-        for (int i = 0; i < nn; i++) {
-            int e = nets[i], x = nid[e];
-            if (x == -3) {
-                int nd[3], ne = hp_ends(g, s, e, a, b, rid, src, snk, nd);
-                int64_t w = (ne == 3 ? 1 : sc) * g->ew[e];
-                for (int i0 = 0; i0 < ne; i0++)
-                    for (int j0 = i0 + 1; j0 < ne; j0++) {
-                        int nu = nd[i0], nv = nd[j0];
-                        if (nu == nv) continue;
-                        if (nu == snk || nv == src) { int t_ = nu; nu = nv; nv = t_; }
-                        int p_ = fill[nu]++, r_ = fill[nv]++;
-                        F->ato[p_] = nv; F->cap[p_] = w; F->rev[p_] = r_;
-                        F->ato[r_] = nu; F->cap[r_] = nu == src || nv == snk ? 0 : w; F->rev[r_] = p_;
+        for (int pass = 0; pass < 2; pass++) {
+            wflow_pass(F, N, pass);
+            for (int i = 0; i < nn; i++) {
+                int e = nets[i], x = nid[e];
+                if (x == -3) {   // one pair per pair of distinct ends, directed at the terminals
+                    int nd[3], ne = hp_ends(g, s, e, a, b, rid, src, snk, nd);
+                    int64_t w = (ne == 3 ? 1 : sc) * g->ew[e];
+                    for (int j = 0; j < ne; j++) for (int k = j + 1; k < ne; k++) {
+                        int u = nd[j], v = nd[k];
+                        if (u == v) continue;
+                        if (u == snk || v == src) { int tmp = u; u = v; v = tmp; }
+                        wflow_edge(F, pass, u, v, w, u == src || v == snk ? 0 : w);
                     }
-                continue;
+                } else if (x >= 0) {
+                    wflow_edge(F, pass, x, x + 1, sc * g->ew[e], 0);
+                    for (int r = ro[i]; r < ro[i + 1]; r++) {
+                        wflow_edge(F, pass, rp[r], x, INF, 0); wflow_edge(F, pass, x + 1, rp[r], INF, 0);
+                    }
+                    if (hf[i] & 1) wflow_edge(F, pass, src, x, INF, 0);
+                    if (hf[i] & 2) wflow_edge(F, pass, x + 1, snk, INF, 0);
+                }
             }
-            if (x < 0) continue;
-            HP_ARC(x, x + 1, sc * g->ew[e]);
-            for (int r = ro[i]; r < ro[i + 1]; r++) { HP_ARC(rp[r], x, INF); HP_ARC(x + 1, rp[r], INF); }
-            if (hf[i] & 1) HP_ARC(src, x, INF);
-            if (hf[i] & 2) HP_ARC(x + 1, snk, INF);
         }
-        #undef HP_ARC
         // the cut's traversals checked as they are made: wflow_cut stops below tend, before the first that would pass
         // the end (tstop); those made fit and are counted, that one is refused and the cut not made
         F->tend = (H->end > H->work ? (uint64_t)(H->end - H->work) / MEM_LINE : 0) + 1;

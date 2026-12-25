@@ -289,56 +289,88 @@ static void wflow_room(WFlow *F, int N, int M) {
 
 static void wflow_free(WFlow *F) { free(F->aoff); free(F->ato); free(F->rev); free(F->lev); free(F->it); free(F->qu); free(F->stk); free(F->arc); free(F->cap); }
 
-// Dinic on F (arcs aoff/ato/cap/rev over N nodes) from s to t, then F->lev[x] = 1 for the nodes the source reaches in
-// the residual graph (the minimum cut's source side); with F->end, the clock read each phase and every 64th path; with
-// F->tend, each traversal compared with it first. Returns the traversals made.
-static uint64_t wflow_cut(WFlow *F, int N, int s, int t) {
+// A complete cut marks the residual source side in lev. Dinic charges each traversal.
+// With a ceiling use a single shortest path per search, newest arcs first, charging
+// the level reset and discoveries. A flow at the ceiling gives no cut.
+static inline uint64_t wflow_search(WFlow *F, int N, int s, int t, int64_t ceiling) {
     uint64_t trav = 0;
     const uint64_t tlast = F->tend ? F->tend - 1 : UINT64_MAX;   // trav == tlast: no traversal more
     #define WF_TRAV() do { if (trav == tlast) { F->tstop = 1; return trav; } trav++; } while (0)
     const int64_t INF = INT64_MAX / 4;
     F->cut = 0; F->tstop = 0;
-    for (long path = 0;;) {   // Dinic
+    int64_t flow = 0;
+    for (long path = 0;;) {
         if (F->end > 0 && cpu_now() >= F->end) return trav;
+        uint64_t before = trav;
         for (int x = 0; x < N; x++) F->lev[x] = -1;
         int qh = 0, qt = 0; F->qu[qt++] = s; F->lev[s] = 0;
-        while (qh < qt) {
+        while (qh < qt && (!ceiling || F->lev[t] < 0)) {
             int x = F->qu[qh++];
-            for (int a = F->aoff[x]; a < F->aoff[x + 1]; a++) { WF_TRAV(); int y = F->ato[a]; if (F->cap[a] > 0 && F->lev[y] < 0) { F->lev[y] = F->lev[x] + 1; F->qu[qt++] = y; } }
+            for (int i = F->aoff[x]; i < F->aoff[x + 1]; i++) {
+                if (!ceiling) WF_TRAV();
+                int a = ceiling ? F->aoff[x + 1] - 1 - (i - F->aoff[x]) : i, y = F->ato[a];
+                if (F->cap[a] <= 0 || F->lev[y] >= 0) continue;
+                F->lev[y] = F->lev[x] + 1; F->qu[qt++] = y;
+                if (ceiling) F->it[y] = a;
+            }
         }
-        if (F->lev[t] < 0) break;
-        for (int x = 0; x < N; x++) F->it[x] = F->aoff[x];
+        if (ceiling) {
+            trav += N + qt;
+            if (flow >= ceiling) return trav;
+        }
+        if (F->lev[t] < 0) {
+            // The failed level search visits exactly the source side. Reuse
+            // its marks and charge that traversal for extracting the cut.
+            if (!ceiling) {
+                if (trav - before > tlast - trav) { F->tstop = 1; return tlast; }
+                trav += trav - before;
+            }
+            for (int x = 0; x < N; x++) F->lev[x] = F->lev[x] >= 0;
+            F->cut = 1;
+            return trav;
+        }
+        if (!ceiling) memcpy(F->it, F->aoff, N * sizeof(int));
         for (;;) {
             if (F->end > 0 && !(++path & 63) && cpu_now() >= F->end) return trav;
             int sp = 0, x = s;
-            while (x != t) {
+            if (ceiling) {
+                for (x = t; x != s; x = F->ato[F->rev[F->it[x]]]) F->arc[sp++] = F->it[x];
+            } else while (x != t) {
                 int a = F->it[x], found = 0;
                 for (; a < F->aoff[x + 1]; a++) { WF_TRAV(); int y = F->ato[a]; if (F->cap[a] > 0 && F->lev[y] == F->lev[x] + 1) { found = 1; break; } }
                 F->it[x] = a;
                 if (!found) { F->lev[x] = -2; if (sp == 0) break; x = F->stk[--sp]; F->it[x]++; continue; }
                 F->stk[sp] = x; F->arc[sp++] = a; x = F->ato[a];
             }
-            if (x != t) break;
-            int64_t f = INF;
+            if (!ceiling && x != t) break;
+            int64_t f = ceiling ? ceiling : INF;
             for (int i = 0; i < sp; i++) if (F->cap[F->arc[i]] < f) f = F->cap[F->arc[i]];
             for (int i = 0; i < sp; i++) { F->cap[F->arc[i]] -= f; F->cap[F->rev[F->arc[i]]] += f; }
+            if (ceiling) { flow += f; break; }
         }
     }
-    for (int x = 0; x < N; x++) F->lev[x] = 0;
-    int qh = 0, qt = 0; F->qu[qt++] = s; F->lev[s] = 1;
-    while (qh < qt) {
-        int x = F->qu[qh++];
-        for (int a = F->aoff[x]; a < F->aoff[x + 1]; a++) { WF_TRAV(); int y = F->ato[a]; if (F->cap[a] > 0 && !F->lev[y]) { F->lev[y] = 1; F->qu[qt++] = y; } }
-    }
     #undef WF_TRAV
-    F->cut = 1;
-    return trav;
 }
+
+static uint64_t wflow_cut(WFlow *F, int N, int s, int t) { return wflow_search(F, N, s, t, 0); }
 
 static void wflow_arc(WFlow *F, int x, int y, int64_t c, int64_t back) {
     int p = F->it[x]++, r = F->it[y]++;
     F->ato[p] = y; F->cap[p] = c; F->rev[p] = r;
     F->ato[r] = x; F->cap[r] = back; F->rev[r] = p;
+}
+
+// Enumerate the same arc pairs twice, counting the rows then filling them in order.
+static void wflow_pass(WFlow *F, int N, int fill) {
+    if (!fill) { memset(F->lev, 0, N * sizeof(int)); return; }
+    F->aoff[0] = 0;
+    for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + F->lev[x];
+    memcpy(F->it, F->aoff, N * sizeof(int));
+}
+
+static inline void wflow_edge(WFlow *F, int fill, int x, int y, int64_t c, int64_t back) {
+    if (fill) wflow_arc(F, x, y, c, back);
+    else { F->lev[x]++; F->lev[y]++; }
 }
 
 // A residual bond can reach twice its capacity. Scale by an exact power of
@@ -418,20 +450,14 @@ int pfa_spin_cut(int n, const int64_t *off, const int *col, const double *J, con
 static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, const int *loff, const int *ladj, char *in) {
     int s = n, t = n + 1, N = n + 2;
     wflow_room(F, N, 2 * (n + loff[n]));
-    int *deg = F->lev, *fill = F->it;
-    for (int x = 0; x < N; x++) deg[x] = 0;
-    for (int i = 0; i < n; i++) {
-        if (side[i] == 1) { deg[s]++; deg[i]++; for (int j = loff[i]; j < loff[i + 1]; j++) { deg[i]++; deg[ladj[j]]++; } }
-        else { deg[i]++; deg[t]++; }
-    }
-    F->aoff[0] = 0;
-    for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + deg[x];
-    for (int x = 0; x < N; x++) fill[x] = F->aoff[x];
     // Cutting either whole side costs less than INT64_MAX. Each residual pair sums to its initial capacity.
-    const int64_t INF = INT64_MAX;
-    for (int i = 0; i < n; i++) {
-        if (side[i] == 1) { wflow_arc(F, s, i, w[i], 0); for (int j = loff[i]; j < loff[i + 1]; j++) wflow_arc(F, i, ladj[j], INF, 0); }
-        else wflow_arc(F, i, t, w[i], 0);
+    for (int pass = 0; pass < 2; pass++) {
+        wflow_pass(F, N, pass);
+        for (int i = 0; i < n; i++) {
+            if (side[i] != 1) { wflow_edge(F, pass, i, t, w[i], 0); continue; }
+            wflow_edge(F, pass, s, i, w[i], 0);
+            for (int j = loff[i]; j < loff[i + 1]; j++) wflow_edge(F, pass, i, ladj[j], INT64_MAX, 0);
+        }
     }
     uint64_t trav = wflow_cut(F, N, s, t);
     if (F->cut) for (int i = 0; i < n; i++) in[i] = (side[i] == 1) == (F->lev[i] == 1);
