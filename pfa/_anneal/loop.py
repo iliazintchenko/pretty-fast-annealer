@@ -107,7 +107,7 @@ def _blas_threads():
         name = next((n for n in names if hasattr(lib, n % "get")), None)
         if name is None:
             blas = mod.__config__.CONFIG["Build Dependencies"]["blas"]["name"]
-            if blas != "accelerate":
+            if blas.lower() != "accelerate":   # scipy writes "Accelerate", numpy "accelerate"
                 raise ImportError(f"{mod.__name__}'s BLAS ({blas}) is neither OpenBLAS nor Accelerate: pfa cannot hold "
                                   "it to one thread while its calls run")
             continue
