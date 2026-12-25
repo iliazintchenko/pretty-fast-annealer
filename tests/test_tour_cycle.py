@@ -15,3 +15,9 @@ p = np.array([[-7, -7], [23, 7], [25, -7], [39, 23], [32, 32], [16, 32], [0, 32]
 t = pfa.tour(p + (2**56 + 64), rounding="ceil", num_steps=100, books=b)
 length = np.ceil(np.linalg.norm(p[t] - p[np.roll(t, 1)], axis=1)).sum()
 assert length <= 155, (length, b)
+
+# Two edges of squared length 1 + 2**-56 round down to 1 before ceil.
+e = 2**-28
+p = [[0, 0], [1.875, -.375], [2.25, .5], [1.5, .75+e], [1, e], [-1, 0], [.5, .75], [-.5, .75]]
+pfa.tour(p, rounding="ceil", num_steps=1, books=b)
+assert b["record"]["status"] != "proven_optimal", b

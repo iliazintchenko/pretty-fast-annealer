@@ -86,7 +86,9 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
     points = np.ascontiguousarray(points, dtype=np.float64)
     deadline = t0 + cpu_limit if cpu_limit else 0.0
     with _tour_clock(deadline):
-        problem = _Tour(points, _rounding(rounding), schedule=-1 if np.abs(points).max() < 2**53 else 0,
+        # Integral coordinates keep squared lengths exact below the proof's 2**24 distance limit.
+        prove = np.abs(points).max() < 2**53 and np.array_equal(points, np.trunc(points))
+        problem = _Tour(points, _rounding(rounding), schedule=-1 if prove else 0,
                         end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0)
         if deadline and time.process_time() >= deadline:   # candidate rows may be incomplete
             _report(0, why="cpu_limit")
