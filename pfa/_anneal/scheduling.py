@@ -488,10 +488,18 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     _check_cpu(cpu_limit)
     t0 = time.process_time()
     problem = _Project(durations, requests, capacities, successors)
-    t = problem.cp if target is None else max(problem.cp, int(target))
+    # Every earliest start is on the grid of the durations' common divisor.
+    scale = int(np.gcd.reduce(problem.dur)) or 1
+    if scale > 1:
+        problem.dur //= scale
+        problem.cp //= scale
+    t = problem.cp if target is None else max(problem.cp, int(target) // scale)
     mk, starts, _ = problem.run(int(num_steps), seed, t, cpu_limit=cpu_limit, t0=t0 if cpu_limit > 0 else None)
     _report(proven=mk == problem.cp)
-    return mk, problem.starts(starts)
+    starts = problem.starts(starts)
+    if scale > 1:
+        starts *= scale
+    return mk * scale, starts
 
 
 @_clocked
@@ -795,7 +803,7 @@ class _Project:
     def run(self, num_steps, seed, target, cpu_limit=0.0, alt=None, slack=PROJECT_SLACK, modes=None, lag=None, grow=None, t0=None):
         """The GA under the one loop in lanes, until num_steps schedules over all lanes, cpu_limit > 0 seconds of
         process CPU since t0 (None: the call; the search ends early by the first decode's CPU, the best's decode
-        after it unless the best is the first list with lags; with lags the first decode reads the limit, RuntimeError
+        after it unless the opening starts suffice; with lags the first decode reads the limit, RuntimeError
         when it cuts it), or the best at target (None: no target). alt: (as, al), the alternatives' CSR in inner labels.
         modes: (ms, mdur, mreq, mnr, stock, m0) in inner labels, the modes' CSR and tables and the first modes, which
         self.dur and self.req hold; the loop's state is then the list followed by the modes.
@@ -1019,7 +1027,7 @@ class _Project:
             self.req = np.ascontiguousarray(md[2].reshape(-1, self.K)[m].ravel(), dtype=np.int32)
             info["modes"] = m
             a = (self.n, self.K, self.dur, self.req) + a[4:]
-        if lag is not None and (x is first or e < c.energy):
+        if alt is None and (x is first or e < c.energy):   # only alternatives need resource choices too
             mk, start = int(e), st
         else:
             mk = _lib.pfa_project_decode(*a[:7], *av, lv, np.ascontiguousarray(x[:n], dtype=np.int32), start,
