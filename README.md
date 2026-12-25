@@ -2,9 +2,9 @@
 
 <p align="center"><img src="logo.png" alt="PFA"></p>
 
-PFA solves discrete optimisation problems on one CPU core. Use a [specialised solver](#solver-guide) if one
-fits your constraints, or [`pfa.run`](#pairwise-costs) for individual and pairwise costs.
-PFA combines exact reductions with search. It can return a useful solution without proving it optimal.
+PFA is one library for many hard optimisation problems: routing, scheduling, timetabling, graph colouring,
+packing and more. It has one function per problem type (see the [solver guide](#solver-guide)), each taking the
+problem in its natural form. Ising, QUBO and maximum cut models go to [`pfa.run`](#pairwise-costs).
 
 ## Install and try it
 
