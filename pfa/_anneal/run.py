@@ -272,6 +272,8 @@ def run(
             raise ValueError("fields must be n x q with counts")
     else:
         validate(couplings, fields=fields)
+        if sizes is None and couplings.shape[0] == 0:
+            raise ValueError("at least one spin is required")
     sparse = hasattr(couplings, "tocsr")
     if sparse:
         couplings = couplings.tocsr().astype(np.float64)
