@@ -466,7 +466,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     bound is None. A feasible point with cost equal to the returned lower bound is optimal.
 
     Each row is (zero-based columns, coefficients, sense, rhs) with sense "<=", ">=" or "=".
-    Local-MIP's input threshold drops coefficients and costs below 1e-9 in magnitude. Linear 0-1 programs keep
+    Local-MIP's input threshold drops row coefficients below 1e-9 in magnitude. Linear 0-1 programs keep
     all terms of a row if dropping a term could relax it. A row left with fewer than two terms at the threshold
     is refused (ValueError). The caller must fix its variable. A variable named twice in one row is refused.
     The search starts from all zeros.
@@ -668,11 +668,10 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
         return late_setup()
     if Q is not None and not len(problem.quad[3]) and problem.Q.has_canonical_format and (
             getattr(Q, "has_canonical_format", True) or Q.dtype.kind in "iu"):
-        # Antisymmetric terms cancel. Fold the diagonal only if the sum loses no low bits
-        # (subtract the larger addend first) and linear presolve keeps every price.
+        # Antisymmetric terms cancel. Fold the diagonal only if the sum loses no low bits.
         a, d, lin = problem.cost, problem.Q.diagonal(), problem.lin
         exact = np.where(abs(a) >= abs(d), lin - a == d, lin - d == a)
-        if np.array_equal(a, c) and np.all(exact & ((lin == 0) | (abs(lin) >= 1e-9))):
+        if np.array_equal(a, c) and np.all(exact):
             dual["original"] = problem
             problem = dual["model"] = _Binary(lin, rows, bounds, continuous)
             # The unconstrained minimum can settle even a packing before the first search step.
@@ -1188,7 +1187,7 @@ class _Binary:
     The scope test determines whether the assignment moves apply."""
 
     def __init__(self, c, rows, bounds=None, continuous=None, Q=None):
-        cost = np.asarray(c, dtype=np.float64)
+        cost = np.asarray(c, dtype=np.float64, order="C")
         if cost.ndim != 1 or len(cost) == 0 or not np.isfinite(cost).all():
             raise ValueError("c must be one finite number per variable, at least one")
         n = len(cost)
@@ -1207,8 +1206,6 @@ class _Binary:
         self.lo, self.up, self.cont = lo, up, cont
         self.binary = bool(np.all(lo == 0) and np.all(up == 1) and not cont.any())
         reduced = isinstance(rows, _AggregateRows)
-        if not reduced:
-            cost = np.where(np.abs(cost) < 1e-9, 0.0, cost)
         source = rows
         rows = [(np.asarray(cols), np.asarray(coef, dtype=np.float64), sn, float(b)) for cols, coef, sn, b in rows]   # every row's checks at once
         m = len(rows)

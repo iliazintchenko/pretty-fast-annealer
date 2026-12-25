@@ -212,7 +212,7 @@ are `None`. A bound that fails verification is also `None`.
 
 - Variables default to binary. Use `bounds=(lower, upper)` for integer ranges and a `continuous` flag per
   variable for real values. Fix a variable with equal bounds. See [staffing](examples/staffing.py).
-- Each row needs at least two coefficients of magnitude ≥ 10⁻⁹. Smaller coefficients and linear costs can
+- Each row needs at least two coefficients of magnitude ≥ 10⁻⁹. Smaller row coefficients can
   drop out of the search. Linear binary rows retain small terms if dropping them could relax a constraint.
   Integer inputs must be exactly representable as doubles.
 - Optional dense or sparse `Q` adds xᵀQx and needs all variables binary with bounds [0, 1]. Both triangles

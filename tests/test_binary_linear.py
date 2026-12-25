@@ -13,3 +13,7 @@ for q in (0, 7):
 h = 2**54
 cost, _, bound = pfa.binary_program([-h, -1], [], Q=[[-1, 0], [0, 0]], num_steps=10000)
 assert cost == -h-2 and bound is None
+
+# A small price on a variable with a large range can dominate the objective.
+cost, x, _ = pfa.binary_program([-2**-30], [], bounds=([2**30], [2**50]), num_steps=1000)
+assert cost == -2**20 and x[0] == 2**50, (cost, x)

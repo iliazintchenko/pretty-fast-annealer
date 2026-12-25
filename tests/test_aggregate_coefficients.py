@@ -16,7 +16,7 @@ assert cost == -2 and list(x) == [-M, M, 2], (cost, x)
 cost, x, _ = pfa.binary_program([2, 1, 1], [eq, ([0, 1], [1, 1+d], "<=", 1)], bounds=bounds, num_steps=100_000)
 assert cost == -M // 2 and list(x) == [-M // 2, M // 2, 0], (cost, x)
 
-# The reader still drops small terms in the original input.
+# The reader keeps every price and still filters small row coefficients.
 p = pfa.anneal._Binary([-d, 1, 1], [([0, 1, 2], [-d, 1, 1], "<=", 1)])
-assert p.cost[0] == 0 and list(p.rc) == [1, 2]
+assert p.cost[0] == -d and list(p.rc) == [1, 2]
 print("substitution kept the objective, row and bound coefficients")
