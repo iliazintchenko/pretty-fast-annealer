@@ -40,10 +40,14 @@ if __name__ == "__main__":
     books = {}
     result = pfa.binary_program(cost, rows, bounds=bounds, num_steps=2_000_000, seed=42, books=books)
     total, x, lower = result
+    status = books["record"]["status"]
+    print(status)
     if x is None:
-        print("No staffing plan found")
+        if status == "proven_infeasible":
+            print("No plan can meet the requirements")
+        else:
+            print("No staffing plan found within the budget")
     else:
         check(*inputs, result)
         print(x, "staff per offer,", total, "euros")
         print("No lower bound returned" if lower is None else f"Gap at most {total - lower} euros")
-    print(books["record"])

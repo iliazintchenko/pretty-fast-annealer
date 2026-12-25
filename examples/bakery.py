@@ -1,4 +1,4 @@
-"""Morning deliveries. Run with python3 -m examples.bakery from a built checkout."""
+"""Minimise driving time with as many vans as needed. Run with python3 -m examples.bakery."""
 import numpy as np
 
 import pfa
@@ -27,7 +27,8 @@ def replay(points, crates, capacity, windows, routes):
     drive = 0
     for route in routes:
         assert crates[route].sum() <= capacity
-        t = windows[0, 0]
+        # Load at the depot, then allow waiting at each customer.
+        t = windows[0, 0] + windows[0, 2]
         for i, j in zip([0] + route, route + [0]):
             leg = int(np.ceil(np.linalg.norm(points[j] - points[i])))
             drive += leg
@@ -45,4 +46,5 @@ if __name__ == "__main__":
     print(replay(points, crates, capacity, windows, routes), "driving minutes")
     for route in routes:
         print([0] + route + [0], crates[route].sum(), "crates")
-    print(books["record"])
+    record = books["record"]
+    print(record["status"], record["spent"], record["unit"])

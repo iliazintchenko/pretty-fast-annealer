@@ -1,13 +1,5 @@
-"""Quadratic assignment as variables that exchange values: facility r at location x_r, every location taken by one
-facility, cost sum over pairs of flow[r, s] * distance[x_r, x_s]. The instance is planted: the flows are the distances
-under a hidden permutation, negated, so the lowest energy is minus the sum of the squared distances, at that
-permutation (Cauchy-Schwarz) and at whatever other permutations preserve the distances."""
-import os
-import sys
-
+"""Assign one facility to each location. Each unordered pair costs its flow times the distance."""
 import numpy as np
-
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pfa
 
@@ -16,8 +8,13 @@ n = 60
 points = rng.random((n, 2))
 distance = np.sqrt(((points[:, None] - points[None]) ** 2).sum(axis=2))
 hidden = rng.permutation(n)
-flow = -distance[np.ix_(hidden, hidden)]   # flow[r, s] = -distance[hidden[r], hidden[s]]
+# Every permutation preserves the sum of squared distances. By Cauchy-Schwarz,
+# matching the distances in -flow minimises the energy. The hidden permutation does so.
+flow = -distance[np.ix_(hidden, hidden)]
+optimum = -0.5 * (distance**2).sum()
 
-x = pfa.run(flow, counts=np.ones(n, dtype=int), table=distance, num_steps=200 * n * n)
+# counts[v] = 1 requires exactly one facility at each location v.
+x = pfa.run(flow, counts=np.ones(n, dtype=int), table=distance, num_steps=200 * n * n, seed=42)
+assert sorted(x) == list(range(n))
 energy = 0.5 * (flow * distance[np.ix_(x, x)]).sum()
-print(f"{n} facilities: energy {energy:.4f}, planted optimum {-0.5 * (distance**2).sum():.4f}")
+print(f"{n} facilities, energy found {energy:.4f}, planted optimum {optimum:.4f}")

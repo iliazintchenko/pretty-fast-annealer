@@ -1,33 +1,27 @@
-"""Find an upper bound on the chromatic number by trying successively fewer colours.
-Only a zero conflict count establishes that the requested number of colours suffices.
-Failure to find a colouring within the budget leaves the minimum unknown."""
-import os
-import sys
-
+"""Find an upper bound on the chromatic number by trying successively fewer colours."""
 import numpy as np
-
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pfa
 
 rng = np.random.default_rng(0)
-V, degree = 250, 125   # a random graph of density one half, like DSJC250.5
-edges = rng.integers(0, V, (V * degree // 2, 2))
-edges = np.unique(np.sort(edges[edges[:, 0] != edges[:, 1]], axis=1), axis=0)
+V = 100
+# Include each unordered pair independently with probability 1/2.
+edges = np.argwhere(np.triu(rng.random((V, V)) < 0.5, k=1))
 
-# a greedy colouring gives the first k; each lower k is tried with the same budget until one fails
+# Each edge lists its smaller endpoint first. Avoid colours already used by earlier neighbours.
 colours = np.full(V, -1)
 for v in range(V):
-    taken = set(colours[edges[edges[:, 0] == v, 1]]) | set(colours[edges[edges[:, 1] == v, 0]])
+    taken = set(colours[edges[edges[:, 1] == v, 0]])
     colours[v] = next(c for c in range(V) if c not in taken)
 k = int(colours.max()) + 1
-print(f"{V} vertices, {len(edges)} edges: greedy uses {k} colours")
-while True:
-    conflicts, colouring = pfa.colour(edges, k - 1, vertices=V, num_steps=20_000_000)
+print(f"Greedy colouring uses {k} colours for {V} vertices and {len(edges)} edges")
+while k > 1:
+    conflicts, colouring = pfa.colour(edges, k - 1, vertices=V, num_steps=100_000, seed=42)
+    assert conflicts == np.sum(colouring[edges[:, 0]] == colouring[edges[:, 1]])
     if conflicts > 0:
+        # This attempt failed. A different search might still find a legal colouring.
         print(f"With {k - 1} colours, {conflicts} conflicts remain after the search.")
-        print(f"A legal colouring with {k} colours gives an upper bound.")
         break
     k -= 1
-    assert np.all(colouring[edges[:, 0]] != colouring[edges[:, 1]])
-    print(f"{k} colours: a legal colouring")
+    print(f"Found a legal colouring with {k} colours")
+print(f"The chromatic number is at most {k}.")

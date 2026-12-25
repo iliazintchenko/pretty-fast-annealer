@@ -1,11 +1,5 @@
-"""Steps per second of the array spin kernel on a dense problem."""
-import os
-import sys
-import time
-
+"""Measure counted steps per process CPU second for a dense spin solve, including setup."""
 import numpy as np
-
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pfa
 
@@ -15,11 +9,8 @@ couplings = np.triu(rng.normal(0, 1, (n, n)), 1)
 couplings += couplings.T
 fields = rng.normal(0, 1, n)
 
-num_steps = 100 * n
-t = time.perf_counter()
-pfa.run(couplings, fields, num_steps=num_steps)
-dt = time.perf_counter() - t
-print(
-    f"{n} spins, {pfa.simd_path()}: {num_steps / dt / 1e6:.2f} M flips/s, "
-    f"{num_steps * n / dt / 1e9:.2f} G field updates/s"
-)
+books = {}
+pfa.run(couplings, fields, num_steps=100 * n, seed=42, books=books)
+record = books["record"]
+rate = record["spent"] / record["cpu"]
+print(f"{n} spins, {pfa.simd_path()}, {rate / 1e6:.2f} million steps per CPU second")

@@ -1,4 +1,4 @@
-"""Schedule workshops in parallel rooms. Run with python3 -m examples.workshops."""
+"""Schedule workshops with enough rooms for any slot. Run with python3 -m examples.workshops."""
 from itertools import combinations
 
 import numpy as np
@@ -32,7 +32,8 @@ if __name__ == "__main__":
         result = pfa.colour(edges, k, vertices=n, num_steps=100_000, seed=42, books=books)
         check(edges, n, k, result)
         conflicts, x = result
-        print(k, "slots,", conflicts, "conflicting pairs", books["record"])
+        # A feasible assignment can have conflicts. Only a zero count gives a timetable.
+        print(k, "slots,", conflicts, "conflicting pairs, assignment", books["record"]["status"])
         if conflicts == 0:
             for slot in range(k):
                 print("Slot", slot, "workshops", np.flatnonzero(x == slot))

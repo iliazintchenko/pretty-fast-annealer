@@ -1,19 +1,17 @@
-"""The job shop: a random 10 x 10 instance (every job visits every machine once, in a random order, durations 1 .. 99),
-solved by pfa.shop() under a budget of restarts; prints the makespan and the machine orders."""
-import os
-import sys
-
+"""Find a short job shop schedule with a budget of 50 restarts. See machining.py for start times."""
 import numpy as np
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pfa  # noqa: E402
+import pfa
 
 rng = np.random.default_rng(0)
 n, m = 10, 10
+# Input rows are jobs. The columns give each job's operations in order.
 machines = np.array([rng.permutation(m) for _ in range(n)])
 durations = rng.integers(1, 100, size=(n, m))
 
 makespan, orders = pfa.shop(machines, durations, num_steps=50, seed=1)
+assert len(orders) == m
 print(f"{n} jobs on {m} machines, makespan {makespan}")
 for k, order in enumerate(orders):
-    print(f"  machine {k}: {order}")
+    assert sorted(order) == list(range(n))
+    print(f"  machine {k} processes jobs {order}")

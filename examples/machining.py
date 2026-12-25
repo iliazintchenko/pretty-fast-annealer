@@ -47,6 +47,7 @@ if __name__ == "__main__":
     machines, durations = data()
     books = {}
     result = pfa.shop(machines, durations, num_steps=10, seed=42, books=books)
-    print(result[0], "minutes, job start times by machine")
+    print("Makespan", result[0], "minutes. Start times by job (rows) and machine (columns)")
     print(starts(machines, durations, result))
-    print(books["record"])
+    record = books["record"]
+    print(record["status"], record["spent"], record["unit"])

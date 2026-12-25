@@ -12,7 +12,7 @@ def data():
     sites, homes = xy[:18], xy[18:]
     walks = np.abs(sites[:, None] - homes).sum(axis=2)
     visits = rng.integers(1, 8, size=len(homes))
-    return walks * visits, 4  # minutes per week, one row per candidate
+    return walks * visits, 4  # one-way minutes per week, one row per candidate
 
 
 def assignments(costs, p, result):
@@ -30,7 +30,8 @@ if __name__ == "__main__":
     books = {}
     result = pfa.pmedian(costs, p, num_steps=500_000, seed=42, books=books)
     users = assignments(costs, p, result)
-    print(result[0], "walking minutes per week")
+    print(result[0], "one-way walking minutes per week")
     for i in np.flatnonzero(result[1]):
         print("Site", i, "serves", (users == i).sum(), "households")
-    print(books["record"])
+    record = books["record"]
+    print(record["status"], "stopped on", record["why"])
