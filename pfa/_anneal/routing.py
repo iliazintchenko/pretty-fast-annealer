@@ -2078,7 +2078,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     inventory (supplier's included) may fall below zero at a day's end. The least routing length (Euclidean; rounding
     "nint" or "ceil" rounds each distance) plus holding cost of every inventory at each day's end. Each customer's
     option is the outer search's state (annealed): a set of visit days and per visit its quantity, the need until
-    the next visit or up to the maximum (sets that run the customer short are never taken). A move gives a customer
+    the next visit or up to the maximum (a truckload for unbounded cheaper storage). A move gives a customer
     another option, priced by removal and cheapest insertion into each day's routes, with load over the capacity and
     supply over the supplier's stock penalised (steered towards half the states feasible); others give a customer its
     cheapest option over all (IRP_BEST), put its visits back at their cheapest places, or open a day to a customer
@@ -2138,11 +2138,11 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
             if ui > Q:   # Each later visit can bring at most one truckload. Carry the excess back.
                 for t, s in reversed(list(zip(days, days[1:]))):
                     stock[t] += max(0, stock[s] - Q)
-            for f in flags if ui != np.inf else (0,):
+            for f in flags if ui != np.inf or dflt else (0,):
                 inv, q, ok, j = I0[i], [0.0] * H, True, 0
                 for t in range(H):
                     if t in stock:
-                        need, room = stock[t] - inv, ui - inv
+                        need, room = stock[t] - inv, ui - inv if ui != np.inf else Q
                         q[t] = room if f >> j & 1 else need
                         j += 1
                         if need > min(room, Q) + 1e-9 or q[t] <= 0:
@@ -2176,8 +2176,9 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     np.array([[o >> t & 1 for t in range(H)] for o in ids], bool),
                     np.array([tab[o][1] for o in ids])))
 
-    def fresh():   # each customer its fewest visits (cheapest holding among them), cheapest insertion
-        mask = [0] + [min(sets[i], key=lambda o: (bin(o & full).count("1"), sets[i][o][1])) for i in range(1, n)]
+    def fresh():   # fewest visits, prefer need to speculative truckloads before the LP can adjust them
+        mask = [0] + [min(sets[i], key=lambda o: (bin(o & full).count("1"), U[i] == np.inf and o > full,
+                                                 sets[i][o][1])) for i in range(1, n)]
         R = [[[] for _ in range(K)] for _ in range(H)]
         load = [[0.0] * K for _ in range(H)]
         for i in rng.permutation(np.arange(1, n)).tolist():
@@ -2430,7 +2431,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
                     mask, R, load, where, day, cost, over, ex = keep
             else:
                 whole = u >= 0.7   # every visit put back at its cheapest place
-                if u < IRP_BEST:   # the customer's cheapest option at its cheapest places, from every option
+                if u < IRP_BEST or (whole and not old):   # no visits to reinsert: try the cheapest option
                     new, whole = cheapest(i, old), True
                 elif u < 0.7 and len(sets[i]) > 1:   # another option: days within two of its own
                     nm = near[i][old & full]
