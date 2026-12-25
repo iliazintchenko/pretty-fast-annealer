@@ -1133,25 +1133,39 @@ def _route_near(d, K, windows, *, stable):
     return nn
 
 
-def _tw_greedy(D, windows, demands, capacity):
-    """The routes of a time-oriented nearest neighbour: each route from the depot takes, while any fits its windows, the
-    load and the return by the depot's due time, the customer whose service can start earliest."""
-    e, l = windows[:, 0], windows[:, 1]
-    s = windows[:, 2].copy(); s[0] = 0.0
-    left = np.ones(len(e), dtype=bool); left[0] = False
+def _tw_greedy(D, windows, demands=None, capacity=None, *, pairs=None):
+    """Count routes taking the earliest feasible service start, including return by the depot's due time.
+    Each pickup goes straight to its delivery, so pairs never share a load."""
+    e, l, s = windows.T
+    if pairs is None:
+        s = s.copy(); s[0] = 0.0
+        p = d = slice(None)
+        left = np.ones(len(e), dtype=bool); left[0] = False
+    else:
+        p, d = pairs.T
+        left = np.ones(len(p), dtype=bool)
     count = 0
     while left.any():
         count += 1
         t, prev, load = e[0], 0, 0
         while True:
-            arr = np.maximum(t + s[prev] + D[prev], e)
-            ok = left & (arr <= l) & (load + demands <= capacity) & (arr + s + D[:, 0] <= l[0])
+            arr = np.maximum(t + s[prev] + D[prev, p], e[p])
+            ok = left & (arr <= l[p])
+            if pairs is None:
+                last = arr
+                ok &= load + demands <= capacity
+            else:
+                last = np.maximum(arr + s[p] + D[p, d], e[d])
+                ok &= last <= l[d]
+            ok &= last + s[d] + D[d, 0] <= l[0]
             if not ok.any():
                 break
             j = int(np.argmin(np.where(ok, arr, np.inf)))
             left[j] = False
-            t, prev, load = arr[j], j, load + demands[j]
-        if prev == 0:   # a customer no route can serve alone: the rest counted one route each
+            t, prev = last[j], j if pairs is None else d[j]
+            if pairs is None:
+                load += demands[j]
+        if prev == 0:   # no service possible from the depot, count each remaining request separately
             return count + int(left.sum())
     return count
 
@@ -2520,7 +2534,7 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
     return result
 
 
-PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3 and a greedy's routes (_pair_greedy)
+PAIR_FLEET = 4          # pdptw(): depot copies, at least customers / PAIR_FLEET + 3 and a greedy's routes (_tw_greedy)
 PAIR_SREX = 0.5         # pdptw(): the share of route exchanges among the children of two members (the rest a member's ruin)
 PAIR_RUIN = (0.1, 0.3)  # pdptw(): the least and most share of the pairs a ruin takes out and puts back
 PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in units of the longest distance
@@ -2662,33 +2676,6 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     return routes
 
 
-def _pair_greedy(D, windows, pairs):
-    """The routes of a time-oriented greedy for pairs: each route from the depot takes, while any fits, the pair (its
-    pickup, then at once its delivery, so the load is one pair's) whose pickup's service can start earliest and whose
-    delivery and return keep their windows; a pair no route serves alone is counted one route. A route set of that many
-    routes keeps every window and the capacity."""
-    e, l = windows[:, 0], windows[:, 1]
-    s = windows[:, 2]
-    p, d = pairs[:, 0], pairs[:, 1]
-    left = np.ones(len(pairs), dtype=bool)
-    count = 0
-    while left.any():
-        count += 1
-        t, prev = e[0], 0
-        while True:
-            ap = np.maximum(t + s[prev] + D[prev, p], e[p])
-            ad = np.maximum(ap + s[p] + D[p, d], e[d])
-            ok = left & (ap <= l[p]) & (ad <= l[d]) & (ad + s[d] + D[d, 0] <= l[0])
-            if not ok.any():
-                break
-            j = int(np.argmin(np.where(ok, ap, np.inf)))
-            left[j] = False
-            t, prev = ad[j], d[j]
-        if prev == 0:   # a pair no route serves alone: the rest counted one route each
-            return count + int(left.sum())
-    return count
-
-
 class _Pairs(_Routes):
     """pdptw()'s problem: route()'s, with each customer's sibling (0-based: a pickup's delivery, or minus one minus a
     delivery's pickup) and the pool's cost per route, above any solution's length."""
@@ -2696,7 +2683,7 @@ class _Pairs(_Routes):
     def __init__(self, points, demands, capacity, pairs, windows):
         nc = len(points) - 1
         D = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-        fleet = max(int(np.ceil(nc / PAIR_FLEET)) + 3, _pair_greedy(D, windows, pairs))   # holds a solution
+        fleet = max(int(np.ceil(nc / PAIR_FLEET)) + 3, _tw_greedy(D, windows, pairs=pairs))   # holds a solution
         del D
         super().__init__(points, np.maximum(demands, 0), capacity, 0, windows, fleet=fleet)
         self.demand[:nc] = _native(demands[1:], "demands")
