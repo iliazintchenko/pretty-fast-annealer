@@ -2,12 +2,12 @@
 // edge on no city's list never enters the tour, so the list is the problem's coupling graph as the kernel sees it.
 // The K nearest cities miss the long edges an optimal tour has to use; the K alpha-nearest nearly never do.
 //
-// Held and Karp's relaxation: a 1-tree is a spanning tree over all cities but one plus that city's two cheapest
+// The 1-tree relaxation: a 1-tree is a spanning tree over all cities but one plus that city's two cheapest
 // edges; every tour is a 1-tree, so the minimum 1-tree is a lower bound on the tour, and the bound stays valid under
 // a penalty pi_i added to every edge at city i (all tours change by the same 2 sum pi). Subgradient ascent on pi
 // pushes every city's degree in the tree towards 2, where the tree is nearly a tour. The alpha of an edge is the
 // increase of the minimum 1-tree's length when the edge is forced in: 0 for its edges, and otherwise the edge's
-// penalised length minus the longest edge on the tree path between its ends (Helsgaun 2000). The K edges of
+// penalised length minus the longest edge on the tree path between its ends. The K edges of
 // smallest alpha at each city are its candidates.
 //
 // Costs O(n^2) per ascent iteration. The tree path maxima are walked from one city at a time and the distance
@@ -238,7 +238,7 @@ static int alpha_upper(Alpha *T, double *bound, int timed) {
     return 1;
 }
 
-// Polyak steps on degree minus two with Helsgaun's momentum. Given penalties get one pass with no step floor.
+// Polyak steps on degree minus two with momentum. Given penalties get one pass with no step floor.
 typedef struct { int steps; double lambda; } AlphaWarm;
 static double alpha_ascent(Alpha *T, double *best, double UB, double end, int *proved, const AlphaWarm *given) {
     const int n = T->n, *deg = T->deg;
@@ -296,8 +296,7 @@ double pfa_tour_alpha(int n, const double *x, const double *y, int round_mode, i
     if (!alpha_upper(&T, &UB, 1)) goto done;
     AlphaPairs A = schedule == 2 ? alpha_pairs_new(n, x) : (AlphaPairs){0};   // schedule 2: the trees by alpha_tree_pairs
 #define ALPHA_TREE(p) (schedule == 2 ? alpha_tree_pairs(n, x, p, T.parent, T.order, T.key, deg, &A) : alpha_tree(&T, p))
-    if (schedule) {   // steps by a schedule, not by the bound's gap (Volgenant and Jonker's, as in Helsgaun's LKH: an
-        // import): the step doubles while the bound rises in the first period, then step and period halve together
+    if (schedule) {   // steps by a schedule, not by the bound's gap: the step doubles while the bound rises in the first period, then step and period halve together
         // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
         // lengths (a 1-tree node of degree ~90 moved by the whole gap) and the bound never rises past its start.
         double W = ALPHA_TREE(pi), sum = 0.0;

@@ -14,7 +14,7 @@
 // first step over the target and re-solves a window of the sequence (the rest replayed through the merges made, as
 // the region move) or the whole suffix, accepted at a temperature on the cost (drawn first: a pass stops once its
 // cost passes the most it could be accepted at). A walk whose width has not fallen for the work of its last fall and
-// its start rebuilds by a sweep (GUTHM's sweeping greedy, an import), each one more precise, kept unless above the
+// its start rebuilds by a sweep (a sweeping greedy), each one more precise, kept unless above the
 // best. Every slice is a sweep with fewer than TWIN_SWEEPN vertices left after the twins, and with fewer than
 // TWIN_SWEEPM and a first width under TWIN_SWEEPW unless the first sweep is above the best. Twins (equal open or
 // closed neighbourhoods) are contracted first. A slice makes no step past the run's end (common.c's cap): a pass that
@@ -44,7 +44,7 @@
 #define TWIN_RUSH_SPARE 0.01 // and its unpriced steps start as if the deadline were this share of the CPU left at its
                         // greedy's start earlier (the last contractions outrun their timed mean)
 #define TWIN_SMOOTH 0.5 // seconds of CPU its windows' CPU per step is averaged over (the first window 10x as long)
-#define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only (GUTHM's rule)
+#define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,
 #define TWIN_SWEEPM 100000  // sweeps only unless the first is above the best
 
@@ -371,7 +371,7 @@ static void twn_rsort(uint64_t *k, int *v, int m) {
 }
 
 // the near-twin orders over the drawable vertices, from their current lists: vertices with similar neighbourhoods
-// share min-hashes and sit side by side (GUTHM's candidate idea, an import); built once on the input, an entry read
+// share min-hashes and sit side by side; built once on the input, an entry read
 // as its vertex's survivor
 static void twn_sig(Twn *T) {
     int m = T->np;
@@ -492,7 +492,7 @@ static void twn_rush(Twn *T, double cr, double ce) {
 }
 
 // up to K live vertices sharing the most neighbours with u, counted over up to 32 of u's neighbours and up to 256
-// entries of each one's list, from drawn offsets (GUTHM's candidates, an import); returns how many (cut short when
+// entries of each one's list, from drawn offsets; returns how many (cut short when
 // capped)
 static int twn_common(Twn *T, int u, int K, int *out) {
     if (!twn_fits(T, T->len[u])) return 0;
@@ -529,7 +529,7 @@ static int twn_late(Twn *T);
 static int twn_icmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 
 // A reduction round shuffles the current vertices. After a slow round raise the
-// admissible height to the q-th least height seen (GUTHM's sweep rule).
+// admissible height to the q-th least height seen.
 typedef struct {
     Twn *T; RedQueue todo;
     int it, cut, late, round, m, threshold, done, ns;

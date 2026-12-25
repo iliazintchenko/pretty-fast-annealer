@@ -4,13 +4,13 @@
 // clocks are read only for the optional deadline (process CPU) and the times reported (wall), so a run is a function of
 // the seed and budget.
 // The first assignment is the first model of the hard clauses from either side: the flip search on the hard clauses
-// alone (probSAT's pick) and the conflict-driven search share the stage by falls (the flip side's in the count of
+// alone (the break-count pick) and the conflict-driven search share the stage by falls (the flip side's in the count of
 // false hard clauses), with a lucky assignment (cd.c) and an index-order search as fallbacks; without hard clauses it
-// is the flip kernel's own start. Then cycles of LP_CYCLE: the flip trajectory, and conflict-driven moves in the
-// order of TT-Open-WBO-Inc's SAT stage: Polosat (each soft clause the best falsifies tried satisfied) while it yields LP_POLO_RATE improving models a second, then Mrs. Beaver passes; beside
+// is the flip kernel's own start. Then cycles of LP_CYCLE: the flip trajectory, and conflict-driven moves in this
+// order: the polarity search (each soft clause the best falsifies tried satisfied) while it yields LP_POLO_RATE improving models a second, then order passes; beside
 // them the cost bound (a totalizer over the relaxation variables) where it fits. Before these, when the bound's
-// encoding is large or there are weights, the disjoint cores (Fu and Malik; MSU3; RC2's disjoint-core phase). Moves
-// share the cycle by loop.c's rule. Every conflict-driven call has its first values forced to the best (TORC's rule).
+// encoding is large or there are weights, the disjoint cores. Moves
+// share the cycle by loop.c's rule. Every conflict-driven call has its first values forced to the best.
 // The flip side is one trajectory continued across slices and moved to the best when the other side improves it;
 // a try that did not improve is followed by one from the best, the tries growing from LP_GEO to LP_TRY flips.
 // pfa_maxsat_on_best, when set, is called with every new best cost the moment it is found.
@@ -24,7 +24,7 @@
 
 #define LP_TOT 3000000             // soft clauses times cost above which no totalizer is built
 #define LP_CORES_FROM 1000000      // twice the soft clauses times (cost - 1) from which the cores' stage is entered
-#define LP_CALL 1000               // conflicts of one Polosat or pass call
+#define LP_CALL 1000               // conflicts of one polarity-search or pass call
 #define LP_BOUND 20000             // of one call under the bound
 #define LP_CORE 5000               // of one call of the cores' stage after the first, which has LP_CALL
 #define LP_ORDERED 1000000000       // work of the ordered search tried when the first search and the lucky assignments have no model
@@ -35,9 +35,9 @@
 #define LP_FIRST_PATIENCE 2        // the flip move's slices in a row without halving its least count of false hard clauses that
                                    // stall it in the first assignment's stage
 #define LP_CYCLE 4.0               // nominal seconds of a flip slice and a conflict-driven slice together
-#define LP_POLO_RATE 2.5           // Polosat's improving models per nominal second, counted from one, under which it is over for good
-#define LP_POLO_FROM 1.0           // nominal seconds Polosat runs in all before the rate is judged (see lp_polosat)
-#define LP_WR_FALSE 32             // soft clauses the best falsifies when Polosat ends, at most, for the passes' weighted rules (lp_moves)
+#define LP_POLO_RATE 2.5           // the polarity search's improving models per nominal second, counted from one, under which it is over for good
+#define LP_POLO_FROM 1.0           // nominal seconds the polarity search runs in all before the rate is judged (see lp_polosat)
+#define LP_WR_FALSE 32             // soft clauses the best falsifies when the polarity search ends, at most, for the passes' weighted rules (lp_moves)
 #define LP_SW(P, s) ((P)->sw ? (P)->sw[s] : 1)   // soft clause s's weight
 #define LP_UNITS(P) ((P)->coarse ? (P)->cub : (P)->best / (P)->gcd)   // the cost in the totalizer's units (at a coarse resolution: the bound's own count)
 #define LP_FITS(P) ((double)(P)->nleaf * (double)LP_UNITS(P) <= LP_TOT)   // the bound's totalizer can be built
@@ -61,7 +61,7 @@ typedef struct {
     void *scratch, *aux;            // transient arrays held across charges
     uint8_t *last;                 // a final improvement returned directly from its kernel
     int ended;                     // a step was cut at the run's end (lp_left): the run is over
-    double polo_ran;                                    // nominal seconds Polosat has run
+    double polo_ran;                                    // nominal seconds the polarity search has run
     int cores_off; int64_t ncores; uint8_t *relaxed; int32_t *cas;   // the cores' stage: over, the cores found (a lower bound), the soft clauses in one, its assumptions
     int64_t gcd0, nleaf0, cub, res_max, lv_no; int coarse;   // the bound's resolution (lp_level): gcd and nleaf as first computed; the coarse cost bound; the resolution refuted (0: none); the best at which no level fitted (-1: none); gcd is coarser than gcd0
     const int64_t *sw; int weighted; int64_t lb;        // the soft clauses' weights (NULL: all one), whether they differ; the cores' lower bound
@@ -76,10 +76,10 @@ typedef struct {
     int64_t best; uint8_t *bx, *bsat; int bsat_ok, pref_ok;   // the best cost (-1: none) and assignment, the soft clauses it satisfies
     int mfalse, bfalse;                                 // the soft clauses falsified by lp_mask's last assignment, by the best
     uint8_t *x, *xsat, *pref;                           // a model over the conflict-driven side's variables, the soft clauses it satisfies, the forced values
-    int32_t *as, *rem;                                  // assumptions, Polosat's list
-    int polo_off, pos, pass, nheld; int64_t bad;        // Polosat over; the pass under way: its position, passes done
-    int64_t polo_won;                                   // the best's improvements by Polosat
-    int32_t *order, *ord, *held, *tmp; uint8_t *csat, *osat;   // the passes' order, this pass's, the clauses held; satisfied by the pass's model, by the best when Polosat ended
+    int32_t *as, *rem;                                  // assumptions, the polarity search's list
+    int polo_off, pos, pass, nheld; int64_t bad;        // the polarity search over; the pass under way: its position, passes done
+    int64_t polo_won;                                   // the best's improvements by the polarity search
+    int32_t *order, *ord, *held, *tmp; uint8_t *csat, *osat;   // the passes' order, this pass's, the clauses held; satisfied by the pass's model, by the best when the polarity search ended
     MS *ms; int64_t *kw; uint8_t *fx; int64_t jumps;    // the flip trajectory, its weights (0 hard, 1 soft), its best assignment, its moves
     double *trace; long ntrace, ktrace;
     int64_t shown;                                      // the last cost given to pfa_maxsat_on_best (-1: none)
@@ -91,7 +91,7 @@ typedef struct {
     int cycling;                                        // the main loop's cycle is under way: a flip try's start is held to its slice's end
     int alone;                                          // the flip move is the loop's only move after the first model (LP_F_FLIP)
     int bits;                                           // a binary cost: every soft clause a unit, the weights over their gcd distinct powers of two
-    int asis, wrules;                                   // LP_F_ASIS given; the passes' rules are Aperture's weighted ones (lp_beaver)
+    int asis, wrules;                                   // LP_F_ASIS given; the passes' rules are the weighted ones (lp_beaver)
 } LP;
 
 // The loop's clock: the work counted by the two kernels and the loop itself.
@@ -133,7 +133,7 @@ static void lp_show(void *ctx, int64_t cost) {
     if (pfa_maxsat_on_best && (P->shown < 0 || cost < P->shown)) { P->shown = cost; pfa_maxsat_on_best(cost * P->unit); }
 }
 
-// who: 0 first model, 1 flip, 2 Polosat, 3 pass, 4 bound, 5 cores, 6 a lucky assignment, 7 the fold; at, work: the time (reported only) and the work it was found at
+// who: 0 first model, 1 flip, 2 polarity search, 3 pass, 4 bound, 5 cores, 6 a lucky assignment, 7 the fold; at, work: the time (reported only) and the work it was found at
 static int lp_record_at(LP *P, int64_t cost, uint8_t *x, int who, double at, uint64_t work) {
     if (!inc_better((Rank){0, cost}, (Rank){P->best < 0, P->best}, 0)) {
         if (P->fold && who != 1 && who != 7 && (!P->dset || cost < P->dcost)) {   // a model dropped: kept for the fold move, the copy its work
@@ -245,7 +245,7 @@ cut:
     return -1;
 }
 
-// The bound's resolution (Demirovic and Stuckey's varying resolution, CP 2019; Loandra's linear search): with weights
+// The bound's resolution (varying resolution, a linear search): with weights
 // the counting encoding has weight/gcd leaves per soft clause, too many when the weights are large. At resolution r a
 // soft clause counts as floor(weight / r) leaves and the bound is on that coarse cost. The level taken is the finest
 // r = 2 gcd, 4 gcd, ... whose leaves times the best's coarse cost fit LP_TOT, used only where the exact bound (r = gcd)
@@ -307,7 +307,7 @@ static int lp_bound(LP *P) {
     return r == 0 ? 0 : -1;
 }
 
-// First keep the other assumptions. Polosat may release them and retry
+// First keep the other assumptions. The polarity search may release them and retry
 // the last one alone. A pass keeps its prefix and pays for the missed row.
 // A slice cut is neither a failed assumption nor permission to relax it.
 typedef struct { LP *P; const int32_t *as; int n, release; } LPHold;
@@ -320,11 +320,11 @@ static inline void lp_hold(void *ctx, int s, int pass, Choice *pick) {
     if (lp_solve(P, h->as + (h->n - n), n, LP_CALL) == 1) choice_rank(pick, 1, 0, 0);
 }
 
-// Polosat until `until` (an lp_work count, as every `until` below): epochs over the soft clauses the best falsifies,
+// The polarity search until `until` (an lp_work count, as every `until` below): epochs over the soft clauses the best falsifies,
 // the last first; each is tried satisfied in a call from the best, first with every later soft clause the best
 // satisfies held satisfied, then alone; a model of lower cost becomes the best, and the list keeps what the model
 // still falsifies. Ends when an epoch gains nothing or when this call's improving models per nominal second, counted
-// from one, fall under LP_POLO_RATE: returns whether they did. The rate is judged only once Polosat has run
+// from one, fall under LP_POLO_RATE: returns whether they did. The rate is judged only once the polarity search has run
 // LP_POLO_FROM nominal seconds in all.
 static int lp_polosat(LP *P, uint64_t until) {
     double t1 = lp_now(P); int64_t models = 1; int good = 1, ns = P->ns;
@@ -353,14 +353,14 @@ static int lp_polosat(LP *P, uint64_t until) {
 #undef LP_SLOW
 }
 
-// A Mrs. Beaver pass (OBV-BS) until `until`, resumable: the soft clauses in the pass's order; one the pass's model
+// An order pass until `until`, resumable: the soft clauses in the pass's order; one the pass's model
 // satisfies is held satisfied from then on; one it falsifies is tried satisfied under everything held, in a call from
 // the best, and held if a model comes back, which becomes the pass's model, given up otherwise; the pass ends when as
 // many are given up as the best costs. Passes 0 and 1 of every four start from the best and after each model move the
-// clauses it satisfies to the front; the others start from the best Polosat ended with. The order is reversed between
-// passes, shuffled before every fourth. With unequal weights, once Polosat has improved the best and leaves it
+// clauses it satisfies to the front; the others start from the best the polarity search ended with. The order is reversed between
+// passes, shuffled before every fourth. With unequal weights, once the polarity search has improved the best and leaves it
 // falsifying at most LP_WR_FALSE soft clauses (a pass then makes few calls, so passes end and their order rules act;
-// not with LP_F_ASIS), Aperture's weighted rules instead (MrsBeaver, an import): every pass from the best, no clause moved to
+// not with LP_F_ASIS), weighted rules instead: every pass from the best, no clause moved to
 // the front, the order reversed within each run of one weight and then adjacent clauses of weights found once there
 // swapped (the heaviest stay first), shuffled before every fourth in proportion to the weights. Returns 1 when the
 // pass is over.
@@ -403,7 +403,7 @@ static int lp_beaver(LP *P, uint64_t until) {
 #define LP_LONE(i) (((i) == 0 || w[o[(i) - 1]] != w[o[i]]) && ((i) + 1 == ns || w[o[(i) + 1]] != w[o[i]]))
         for (int i = 0; i + 1 < ns; i++) if (LP_LONE(i) && LP_LONE(i + 1)) { int32_t t = o[i]; o[i] = o[i + 1]; o[i + 1] = t; i++; }
 #undef LP_LONE
-    } else if (wr) {   // a weight-proportional order: soft clause s first by the key log(u) / w (Efraimidis and Spirakis)
+    } else if (wr) {   // a weight-proportional order: soft clause s first by the key log(u) / w
         WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)ns * (uint64_t)(1 + log2((double)ns + 1)));
         double *key = malloc((size_t)ns * sizeof *key);
         for (int s = 0; s < ns; s++) key[s] = log(rng_unit(&P->rng) + 0x1p-54) / (double)w[s];
@@ -463,7 +463,7 @@ static int lp_long(const LP *P) {
     return 0;
 }
 
-// The cores' stage, Polosat and then the passes until `until`, their place kept. Returns 0 once the best is proven optimal.
+// The cores' stage, the polarity search and then the passes until `until`, their place kept. Returns 0 once the best is proven optimal.
 static int lp_moves(LP *P, uint64_t until) {
     if (!P->cores_off && !P->ncores && !LP_BIG(P)) P->cores_off = 1;   // the bound's encoding fits: no cores
     if (P->cores_off && !P->core_end) cd_probe_drop(P->cd);   // a cut probe not taken up: its assumptions off the trail
@@ -565,7 +565,7 @@ static double lp_flip_slice(void *ctx, uint64_t until) {
     return (double)(b0 - P->best);
 }
 // The kernel's two moves, one group of the loop, each with its own opening: 0 the conflict-driven moves (lp_moves);
-// 1 the bound, ready once Polosat is over and a totalizer fits (lp_level). Both read the best through the forced
+// 1 the bound, ready once the polarity search is over and a totalizer fits (lp_level). Both read the best through the forced
 // values, so neither has a hand-over. A slice that proves the best optimal ends the run (lp_stop).
 static double lp_kslice(LP *P, int k, uint64_t until) {
     int64_t b0 = P->best;
@@ -610,8 +610,8 @@ static int lp_stop(void *ctx) { LP *P = ctx; return (P->deadline != 0 && cpu_now
 //   search   the conflict-driven search by activity, no forced value; first slice LP_LUCKY of work (with the flip
 //            move at most the cycle's longest, 1 / LOOP_CYCLES of the budget; without it, stalled when a slice ends
 //            without a model); after a lucky assignment it keeps half of what was left. A model ends the stage.
-//   flips    the flip trajectory (lp_flip_*) on the hard clauses alone, one try not restarted, by probSAT's pick
-//            (ms_prob, an import); first slice LP_FIRST_SLICE; a fall is the least count of false hard clauses halved
+//   flips    the flip trajectory (lp_flip_*) on the hard clauses alone, one try not restarted, by the break-count pick
+//            (ms_prob); first slice LP_FIRST_SLICE; a fall is the least count of false hard clauses halved
 //            (progress to none on a log scale), and LP_FIRST_PATIENCE slices in a row without one stall it (loop.c's
 //            wait, doubled at each return that brings none); asked only while there is no assignment. Its model ends
 //            the stage, and the trajectory goes on from it.
@@ -656,7 +656,7 @@ static double lpf_flips(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; MS *S = P->ms;
     if (!S) return 0;   // declined: its opening does not fit before the run's end
     uint32_t l0 = S->fh_least;
-    S->max_flips = 1ULL << 62;   // one try on the hard clauses, by probSAT's pick
+    S->max_flips = 1ULL << 62;   // one try on the hard clauses, by the break-count pick
     if (!S->prob) ms_prob_open(S);
     lp_flip_slice(P, until);
     if (P->best >= 0) { F->found = 1; return INFINITY; }
@@ -664,7 +664,7 @@ static double lpf_flips(void *ctx, uint64_t until) {
     if (l0 != MS_NONE && 2 * (uint64_t)S->fh_least > F->mark) { F->dry++; return 0; }
     double fell = l0 == MS_NONE ? INFINITY : (double)(F->mark - S->fh_least);   // a first count, or the least at most half the last fall's
     F->mark = S->fh_least; F->dry = 0;
-    // a fall: the trajectory's assignment the search's saved values (Kissat's walk rephasing, here at the loop's falls)
+    // a fall: the trajectory's assignment the search's saved values (walk rephasing, here at the loop's falls)
     int kn = P->kn;
     for (int v = 0; v < kn; v++) P->x[v] = S->val[P->el ? P->el->k2o[v] : v];
     pfa_cd_rephase(P->cd, P->x, kn);
@@ -724,7 +724,7 @@ static int lp_by_weight(const void *a, const void *b) {   // heavier first, then
 // Runs until `work` units of work are counted (0: no limit), the absolute process CPU deadline (0: none), a
 // feasible assignment of cost at most target, or the proof that the best is optimal; writes the best
 // assignment to best_out (0/1 per variable) and returns its cost, -1 if no assignment satisfying the hard clauses was
-// found. trace: the first ntrace improvements as (seconds, cost, who: 0 first model, 1 flip, 2 Polosat, 3 pass,
+// found. trace: the first ntrace improvements as (seconds, cost, who: 0 first model, 1 flip, 2 polarity search, 3 pass,
 // 4 bound, 5 cores, 6 a lucky assignment as the first, 7 the fold). flags: LP_F_*. stats[20]: 0 flips, 1 conflicts, 2 propagations, 3 proven optimal (or the hard clauses refuted), 4 seconds at the best,
 // the work 5 in all, 6 of the flip side, 7 of the conflict-driven side, 8 of the loop itself, 9 at the best, 10 flip
 // slices, 11 conflict-driven calls, 12 their models, the flip trajectory's 13 moves to the other side's assignment,

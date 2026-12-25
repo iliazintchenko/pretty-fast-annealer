@@ -7,28 +7,28 @@
 // (a vertex entering, or swapped in for a member it misses: clique()'s 1-swap where the budget does not grow with the
 // size), so each neighbours one of any kmax + 1 members: they are read from the neighbours of S's kmax + 1 (at most 64)
 // members of least degree, or from every vertex when that is less (drawn vertices while S is smaller). A step adds the
-// addable vertex of most neighbours in S; at the record's size with none, the decision form one above it (OBMA's
-// fixed-size search, colouring's fixed k): the candidate of most neighbours in S enters anyway, and above the record a
+// addable vertex of most neighbours in S; at the record's size with none, the decision form one above it (a
+// fixed-size search, as colouring's fixed k): the candidate of most neighbours in S enters anyway, and above the record a
 // swap may leave any number of misses, the fewest taken, a new best recorded once the misses are within the budget.
 // Where the budget grows with the size (a share of the pairs, not a fixed k) a random swap above the record (a random
-// member for a random live vertex) is taken at rate min(KD_NOISE, (misses + 2) / V) (OBMA's random move, an import);
+// member for a random live vertex) is taken at rate min(KD_NOISE, (misses + 2) / V);
 // where it is also wide (one above the best it allows a miss per eight members or, read at each restart, none: a
-// clique search there) the record is the best since the walk's last restart (NuQClq's walk, an import: each restart
-// climbs from its own level), ties go by NuQClq's subscore (an import: see kd_rate) and KD_EP steps without that
-// record growing restart the walk (NuQClq's restart); else the record is the run's best and KD_EPI steps above it
-// without a new best restart the walk (OBMA's tabu depth, an import). Else
+// clique search there) the record is the best since the walk's last restart (each restart
+// climbs from its own level), ties go by a subscore (see kd_rate) and KD_EP steps without that
+// record growing restart the walk; else the record is the run's best and KD_EPI steps above it
+// without a new best restart the walk. Else
 // a swap: every candidate priced against the members whose leaving frees most (a non-neighbour of v frees one more),
 // the pair that leaves the fewest missing edges (a plateau move priced by its misses); else drops the member of most
 // misses. A vertex taken out may not re-enter for KD_TABU steps plus a draw up to KD_TABU (a tabu swap aspires only to
 // a new best); one swapped in may not leave for KD_TABU steps unless every member is held. Unless wide, after KD_STALL
 // steps times the graph's density (at least a tenth of it: plateaus are long on dense graphs, starts matter on sparse
 // ones) without a new best the walk restarts. Every other restart starts from the members the best shares with one of
-// the KD_POOL largest bests of earlier restarts (OBMA's backbone crossover, an import), else from the best connected of
-// KD_DRAWS drawn live vertices, or where the budget is wide from NuQClq's start (the least moved vertex, grown by the
+// the KD_POOL largest bests of earlier restarts (a backbone crossover), else from the best connected of
+// KD_DRAWS drawn live vertices, or where the budget is wide from the least-moved start (the least moved vertex, grown by the
 // least moved next to S). A member of a set of size s misses at most kb[s] others, so each new best peels the vertices
 // of fewer than min over s > best of s - 1 - kb[s] live neighbours (best - k at a fixed k; no bound once it reaches 0).
 // Reductions (pfa_kd_reduce): the vertices left when min-degree peeling first meets the budget, the same within each
-// vertex's later neighbours (kDC's start), and greedy sets give a size L; a vertex below the bound for L lies in no
+// vertex's later neighbours, and greedy sets give a size L; a vertex below the bound for L lies in no
 // larger set and is peeled. A slice makes no step past the run's end (common.c's cap): each unit of counted work is
 // checked first, and a refusal ends the slice where it stands; a new best's peel is made only where it fits.
 // pfa_kd_*().
@@ -67,7 +67,7 @@ typedef struct {
 
 static int kd_fits(void *p, int64_t cost) { KDC *R = p; return cap_try(R->work, cost, R->cend, &R->capped); }
 
-// NuQClq's subscore (an import): each step since it last moved, a vertex outside S gains its neighbours in S and a
+// the subscore: each step since it last moved, a vertex outside S gains its neighbours in S and a
 // member loses the largest degree less its neighbours outside S; kept lazily while the budget is wide, brought up to
 // date before cnt changes
 static inline int64_t kd_rate(KDC *R, int u) { return R->g.pos[u] >= 0 ? red_deg(&R->g, u) - R->g.max - R->g.cnt[u] : R->g.cnt[u]; }
@@ -166,8 +166,8 @@ static void kd_swap(KDC *R, TabuWalk walk, int u, int v, int64_t tt) {
 
 // the walk's best since its last restart joins the pool (in place of its smallest, when not smaller); where the budget
 // grows but allows no miss one above the best, the walk turns wide from here on; then a fresh
-// start, every other one from the members the best shares with a drawn pool set (OBMA's backbone crossover, an import;
-// a random half of the best when it shares all), else (NuQClq's start where the budget is wide) from the live vertex of
+// start, every other one from the members the best shares with a drawn pool set (a backbone crossover;
+// a random half of the best when it shares all), else (the least-moved start where the budget is wide) from the live vertex of
 // most live neighbours among KD_DRAWS drawn (any vertex once none is live); stops where the walk is capped
 static void kd_restart(KDC *R) {
     int w = 0;
@@ -191,7 +191,7 @@ static void kd_restart(KDC *R) {
                 kd_add(R, v); } }
         if (R->g.nc > 0) { R->last = R->step; return; }
     }
-    if (R->wide && R->g.count > 0) {   // NuQClq's start: least moved, after the first next to S and at rate 0.2 random
+    if (R->wide && R->g.count > 0) {   // the least-moved start: least moved, after the first next to S and at rate 0.2 random
         int nl = R->g.count, o = (int)(split_next(&R->rng) % (uint64_t)nl), rnd = 0;
         if (!kd_fits(R, nl)) return;
         for (;;) {
@@ -361,7 +361,7 @@ int64_t pfa_kd_slice(void *p, uint64_t left) {
 // the best set: 1 on its members
 void pfa_kd_best(void *p, int32_t *x) { red_mask(&((KDC *)p)->g, x, 0); }
 
-// Reductions: the peeling's last vertices and each vertex's later neighbours peeled (kDC's start), greedy sets from the
+// Reductions: the peeling's last vertices and each vertex's later neighbours peeled, greedy sets from the
 // `starts` vertices peeled last (each grown by the addable vertex of most neighbours in S), then peeling to the
 // core of kd_need(L) (the (L - k)-core at a fixed k). keep out (0/1), the best greedy set in best (its size returned).
 int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *adj, int starts, uint64_t seed,
@@ -377,7 +377,7 @@ int pfa_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *a
     *limit = upper;
     if (L == upper) goto solved;
     for (int i = 0; i < V / 2; i++) { int t = ord[i]; ord[i] = ord[V - 1 - i]; ord[V - 1 - i] = t; }   // last peeled first
-    {   // the same on each vertex's later neighbours, the vertex joined to the suffix (kDC's ego degeneracy, an import)
+    {   // the same on each vertex's later neighbours, the vertex joined to the suffix (ego degeneracy)
         int *at = malloc(sizeof(int) * V), *loc = malloc(sizeof(int) * V), *vs = malloc(sizeof(int) * V);
         int *lo = red_degree_scratch(d), *lb = malloc(sizeof(int) * d);
         int64_t *eo = malloc(sizeof(int64_t) * (V + 1)), cap = 20 * (off[V] + V), spent = 0, ne = 0;

@@ -1,6 +1,6 @@
 // The p-center as a sequence of decision versions, each a set cover at a fixed number of columns: at radius r a user is a row,
 // a facility a column, and the column covers the row when their rank is at most r. setcover_swap.c's exchange (weighted rows,
-// Root's joint pair move) runs on it with exactly p columns in C, a step that leaves as many rows uncovered bumping every
+// the joint pair move) runs on it with exactly p columns in C, a step that leaves as many rows uncovered bumping every
 // uncovered row (setcover's bumps one); when no row is uncovered, the state's own radius is read, recorded, and r drops to one
 // rank below it, the rows and columns rebuilt as prefixes of each one's list sorted by rank, every weight back to SCS_W0, the
 // columns kept.

@@ -357,7 +357,8 @@ pfa.binary_program(c, rows, num_steps=50_000_000, seed=4, books=bk)
 assert len(bk["dives"]) >= 1 and bk["path"] == "assignment"
 print(f"state: a run after the others equal to a fresh process's (cost {here[0]}, {d1} dives); the threads' runs dived ({len(bk['dives'])})")
 
-# nothing feasible: (None, None, None); the tree proves it at once, without it the LP tree, without both NuPBO's search spends the budget
+# nothing feasible: (None, None, None); the tree proves it at once, without it the LP tree, without both the
+# pseudo-Boolean search spends the budget
 bk, bk1, bk0 = {}, {}, {}
 rows = [([0, 1], [1, 1], "=", 1), ([0, 1], [1, 1], ">=", 2)]
 r = pfa.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk1)
@@ -376,11 +377,11 @@ with patch.object(anneal, "SETPART_CUT_ROUNDS", 0):   # otherwise one clique cut
     r2 = pfa.binary_program([3, 3, 4, 2], part, num_steps=2_000_000, seed=1, books=bk2)
 # the LP is feasible (5 1/3) but the tree over it, searched whole, proves no partition: the run ends there
 assert r2 == (None, None, None) and bk2["proven"] and 0 < bk2["work"] < 2_000_000 and bk2["path"] == "partition", bk2["work"]
-print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, NuPBO's search's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
+print(f"nothing feasible: (None, None, None), proven by the depth-first tree in {bk1['work']} counts, without it by the LP tree's root probe, the clause search's work spent without both, {bk['work']}; a pool with no exact cover proven by the tree "
       f"in {bk2['work']} counts")
 
 # an independent set (x_u + x_v <= 1 rows, one negative cost, a variable of cost 0) goes to cover() on its conflict graph;
-# a 0-1 program of more rows than variables, past the tree, to NuPBO's search: each the optimum by brute force
+# a 0-1 program of more rows than variables, past the tree, to the pseudo-Boolean search: each the optimum by brute force
 for t in range(10):
     g = np.random.default_rng(200 + t); n = 14
     E = [(u, v) for u in range(n) for v in range(u + 1, n) if g.random() < 0.3]
@@ -398,7 +399,7 @@ for t in range(10):
     k, xx, _ = pfa.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
     anneal.BINARY_TREE = 256
     assert bk["path"] == "clauses" and k == opt and (k is None or feasible(C, R, xx) == k), (t, k, opt)
-print("independent sets by cover() and 0-1 programs of more rows than variables by NuPBO's search: the optimum on 10 each")
+print("independent sets by cover() and 0-1 programs of more rows than variables by the clause search: the optimum on 10 each")
 
 # small budgets: the dives fitted to the room left to half the run, so the run ends within 1 % of its budget (a step
 # ends past it); the cost at or below every feasible dive's point

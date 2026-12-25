@@ -438,13 +438,13 @@ BINARY_LPTREE_UNIT = 4.0   # the tree's counted work per unit of the search's
 BINARY_AGGREGATE = 8    # >= 0: an integer program with a variable outside 0-1 of nonzero cost in an "=" row of integers has its defined
                         # integers (outside 0-1, fixed by an "=" row of integers whose other coefficients and side their coefficient
                         # divides) substituted out first, each while the terms added exceed those removed by at most this
-                        # (multi-aggregation, SCIP's; the walk, the LP tree and RENS see the program without them); < 0: off
+                        # (multi-aggregation; the walk, the LP tree and RENS see the program without them); < 0: off
 BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term +-2 x a slack, the rest on 0-1 variables) is solved
                         # by elimination mod 2, every point of the solution space enumerated when its dimension is at most this; 0: off
 
 
-BINARY_EC = 0.9        # > 0: on assignment structure of two agents or more, this share of the search's work goes to PREC's path relinking
-                        # with ejection chains (mip01.c's ec_*, an import of method) beside the walk, on its handle and best, from the
+BINARY_EC = 0.9        # > 0: on assignment structure of two agents or more, this share of the search's work goes to path relinking
+                        # with ejection chains (mip01.c's ec_*) beside the walk, on its handle and best, from the
                         # walk's first point (the walk's overrun of its share taken from its next); 0: off
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
                         # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
@@ -471,12 +471,12 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     is refused (ValueError). The caller must fix its variable. A variable named twice in one row is refused.
     The search starts from all zeros.
     bounds, (lower, upper) one integer each per variable (+-inf allowed), makes the program an integer one: a variable
-    outside 0-1 also moves one unit either way, to its bounds, and by the jump (Feasibility Jump's: the value leaving
+    outside 0-1 also moves one unit either way, to its bounds, and by the jump (the value leaving
     the least row weight violated), and starts at 0 or its nearer bound; the assignment and packing moves need every
     variable 0-1. With BINARY_AGGREGATE, when an "=" row of integers holds a variable outside 0-1 of nonzero cost, the
     program's defined integers (a variable outside 0-1 fixed by an "=" row of integers whose other coefficients and side
     its coefficient divides) are first substituted out of the cost and the other rows, their costs moved onto the
-    variables defining them (SCIP's multi-aggregation, an import of method), and every search below runs on that
+    variables defining them (multi-aggregation), and every search below runs on that
     program; the point is carried back exactly. Integer bounds, costs, coefficients and sides must be exactly
     representable as doubles. A substitution that would violate this condition is skipped.
     Once a feasible point is known (BINARY_STALL, BINARY_KICKS) the walk restarts from the best after twice
@@ -490,7 +490,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
     rhs, its agent, either row optionally negated; at most one variable per pair; integer costs) also the exchange of two jobs'
     agents and the kick from the best. Complete job-agent tables also have pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
-    agents or more, PREC's path relinking with ejection chains (Yagiura, Ibaraki and Glover's; an import, mip01.c's ec_*)
+    agents or more, path relinking with ejection chains (mip01.c's ec_*)
     takes that share of the search's work on the same best (the walk first in each slice, a step that outruns its share
     paid from its next shares; from the walk's first point on, else its dives or half the run; its own generator;
     the walk's dives at a tenth of its own work),
@@ -533,15 +533,15 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     first runs the LP tree (mipt.c: the program presolved (activity
     bounds, with a row's terms on the members of an exactly-one
     or at-most-one row of binaries as one group, redundant sides and rows, singleton rows, coefficient tightening, fixed
-    and dual-fixed columns, parallel rows; an import of method; on a 0-1 program first, with BINARY_MERGE, each
-    implication row x_c <= x_p merged with the at-most-one rows holding other children of p into sum_S x_c <= x_p:
-    HiGHS's, an import), one round of root cuts after the probe on programs with merged rows, a bounded dual simplex on a sparse LU
+    and dual-fixed columns, parallel rows; on a 0-1 program first, with BINARY_MERGE, each
+    implication row x_c <= x_p merged with the at-most-one rows holding other children of p into sum_S x_c <= x_p),
+    one round of root cuts after the probe on programs with merged rows, a bounded dual simplex on a sparse LU
     of the basis (with BINARY_FLIPS, on 0-1 programs off packing structure, its ratio test passing the breakpoints whose
-    variables' bound flips leave the leaving row infeasible: HiGHS's bound-flipping ratio test, an import), each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
+    variables' bound flips leave the leaving row infeasible: the bound-flipping ratio test), each node warm from the last basis (a node off the heap, in a tree given a point, from its parent's),
     bound propagation over the rows (the same groups) and the cutoff, on packing structure reduced-cost fixing (the root
-    LP's for the whole tree at each new point, a node's for its plunge; an import of method),
+    LP's for the whole tree at each new point, a node's for its plunge),
     pseudocost branching (in a tree given no point, reliability branching from its first point on: strong branching by
-    a few dual simplex pivots until the pseudocosts hold enough samples; SCIP's, an import), plunges, the other child on
+    a few dual simplex pivots until the pseudocosts hold enough samples), plunges, the other child on
     a best-bound heap) past
     BINARY_LPTREE of the run while its last point came in the first half of its time (given no point, half that), at
     most BINARY_LPTREE_CAP (its root's LP at most BINARY_LPTREE, on packing structure at most the cap and the tree then
@@ -550,19 +550,19 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     else BINARY_RENS of what it leaves goes to RENS, below its point (given none, under the tree's patience; the integers integral at the root
     LP's point fixed with propagation, the presolved program searched under them, then under half of them each time it
     is searched through;
-    HiGHS's, an import; books "rens": nodes, its point's cost or None), then the walk follows and the better point is kept
+    books "rens": nodes, its point's cost or None), then the walk follows and the better point is kept
     (books "lptree": exhausted, nodes, pivots, the root LP's value, the CPU at its last point). After a tree that branched
     past its root, the walk ends at 1 - BINARY_RINS of the run once it holds a point, or, given the tree's point, past
     BINARY_PROBE of the run from its start while it holds none below it (books "probed"; the rest of the run then goes
     to the rounds); the rest goes to
     rounds of the tree below the best with each integer the best shares with the root LP fixed with probability f (on
     packing structure the share f of them farthest from the root LP's threshold by |reduced cost| times a factor drawn
-    in 0.5-1.5: Puchinger, Raidl and Pferschy's core, an import) (1 at first; after a round that searches its neighbourhood through, halfway to the f of the last round since the last
+    in 0.5-1.5: the core) (1 at first; after a round that searches its neighbourhood through, halfway to the f of the last round since the last
     point that ran out when that is lower, else times BINARY_RINS_FREE; after one that runs out, halfway to the f of the
     last searched through when higher, else divided by it), each at most 1/BINARY_RINS_ROUNDS of that share, its root
     first cut by BINARY_RINS_CUTS rounds of Gomory mixed-integer cuts from the tableau, c-MIR and flow cover cuts on
     the rows and their aggregates, lifted knapsack covers and implied-bound cuts from probing (kept when they close a
-    tenth of the gap to the best; imports of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
+    tenth of the gap to the best) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
     With merged rows, RINS leaves implication children to propagation and search.
     On 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
     makes or moves, in units of the row's mean |coefficient|.
@@ -572,7 +572,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     value that breaks one row together with a variable of that row moved to repair it, when every row of the two holds.
     A 0-1 program off packing and assignment structure, of integer coefficients, right-hand sides and costs, that the LP
     tree does not run on (at most BINARY_TREE variables, no fewer rows than variables, or a root LP its probe leaves
-    unsolved) is searched by NuPBO's search in place of the local search (pbw.c, an import: the rows as pseudo-Boolean
+    unsolved) is searched instead by a pseudo-Boolean local search (pbw.c: the rows as pseudo-Boolean
     clauses, every variable's score kept as moves apply, clause weights; one search, no lanes; books "path" "clauses",
     "steps", "work" in literals touched).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
@@ -590,11 +590,11 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     These routes require exact fields, room for the representation and a budget for one scan.
     On packing structure the greedy by gain per unit of
     weight is built first (from zero, the variable that fits and lowers the objective most per unit of its weight, its
-    coefficients over the rows' right-hand sides summed, until none does; Gallo, Hammer and Simeone's), its point the
+    coefficients over the rows' right-hand sides summed, until none does), its point the
     answer while the walk's best is above it, and with BINARY_TABU the steered descent is a tabu walk over flips and
     candidate swaps, its penalty steered by the walk's last states, its best kept. On packing structure of one row
-    holding every variable and some coupling (the quadratic knapsack), the search is instead IHEA's (Chen and
-    Hao's iterated hyperplane exploration, an import of method): a greedy randomized construction and a descent, then
+    holding every variable and some coupling (the quadratic knapsack), the search is instead an iterated
+    hyperplane exploration: a greedy randomized construction and a descent, then
     per iteration tabu searches over swaps in the hyperplane of one more item with the densest selected items fixed,
     and a perturbation of the least dense; each lane its own such search.
     The point x has one value per variable, in input order, checked against every row. Integer-only rows are
@@ -875,7 +875,7 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
         if books is not None:
             books.update(path="lptree" if pr or lp else "tree", lanes=0, steps=0)
         return (*min(points, key=lambda p: p[0])[:2], None) if points else (None, None, None)
-    if pb is not None:   # NuPBO's search over the clauses (in the pipeline, the walk's share)
+    if pb is not None:   # the pseudo-Boolean search over the clauses (in the pipeline, the walk's share)
         cost, x, info = problem.pbw(pb, int((1 - rins) * num_steps) if rins and cpu_limit == 0 else num_steps, seed,
                                     end, target, t0 + (1 - rins) * cpu_limit if rins and end else 0.0,
                                     None if probe is None else (probe[0], probe[1], t0 + probe[2] if probe[2] else 0.0))
@@ -932,7 +932,7 @@ class _AggregateRows(list):
 
 
 def _aggregate(c, rows, lo, up, cont):
-    """multi-aggregation of defined integers (SCIP's linear presolve, an import of method), on a program where one of
+    """multi-aggregation of defined integers, on a program where one of
     nonzero cost may be: on an "=" row of integers, a variable outside 0-1 whose coefficient divides the others' and the
     side is substituted out of the cost and its other rows, its cost landing on the variables that define it (the one
     in fewest rows; only while the terms added exceed those removed by at most BINARY_AGGREGATE); the row goes when the
@@ -1440,7 +1440,7 @@ class _Binary:
         return x, [r[free[r]] for r in (self.rc[self.rb[r]:self.rb[r + 1]] for r in np.flatnonzero((rhs > 0) & ~met))]
 
     def clauses(self):
-        """the program as NuPBO's clauses (opb2wecnf's): each ">=" row, each "<=" row negated, an "=" row as both, as
+        """the program as pseudo-Boolean clauses: each ">=" row, each "<=" row negated, an "=" row as both, as
         sum w l >= d over literals of positive weights (a negative coefficient a on x read as |a| on not x, d raised by
         |a|), rows of d <= 0 dropped, each row's literals heaviest first; then one unit soft clause per variable of
         nonzero cost (x for a negative cost, not x for a positive one, weight |cost|). Returns (nh, cb, cv, cw, cs, deg),
@@ -1468,7 +1468,7 @@ class _Binary:
                 np.concatenate([a > 0, self.cost[sv] < 0]).astype(np.uint8), np.concatenate([deg[kept], np.ones(len(sv))]).astype(np.int64))
 
     def pbw(self, pb, num_steps, seed, cpu_end, target=None, soft_end=0.0, probe=None):
-        """NuPBO's search (pbw.c) over the clauses pb (clauses()) until num_steps of counted work, the process CPU reads
+        """the pseudo-Boolean search (pbw.c) over the clauses pb (clauses()) until num_steps of counted work, the process CPU reads
         cpu_end (0: none) or, once a point is known, soft_end (0: none), or the cost reaches target (None: the least the
         costs allow); probe (value, counted work, CPU second): also ends past that work or second (0: none) while no point
         is below value (books "probed"). Returns (cost, x, books), cost and x None when no point was found"""
@@ -1569,8 +1569,7 @@ class _Binary:
         """the LP tree's rows: on a 0-1 program, each implication row (two terms a x_c - a x_p, "<=" 0, or its negation)
         whose child x_c shares an at-most-one row (every coefficient a > 0, "<=" a, or "=" a; or the negation) with
         another child of the same parent becomes part of sum_S x_c - x_p <= 0 over the children S of p in that row, and
-        the implication rows so covered are dropped (HiGHS's presolve, an import of method: the same 0-1 points, a
-        tighter LP). (rb, rc, rv, rlo, rup), the program's own rows when no such row is made (BINARY_MERGE 0: always)"""
+        the implication rows so covered are dropped (the same 0-1 points, a tighter LP). (rb, rc, rv, rlo, rup), the program's own rows when no such row is made (BINARY_MERGE 0: always)"""
         if getattr(self, "_merged", None) is not None:
             return self._merged
         rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)

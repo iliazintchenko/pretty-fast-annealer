@@ -1,10 +1,9 @@
 // Graph colouring with k colours: every vertex one colour, the energy the number of edges whose ends share one. The
 // state keeps, per vertex and colour, the number of neighbours in that colour (gamma), so a move's delta is one
-// subtraction and its update one pass over the moved vertex's neighbours. The kernel is TabuCol in Galinier and Hao's
-// form, as in HEAD: one conflicting vertex recoloured per iteration, the best non-tabu move over the conflicting
+// subtraction and its update one pass over the moved vertex's neighbours. The kernel is TabuCol: one conflicting vertex recoloured per iteration, the best non-tabu move over the conflicting
 // vertices (each vertex's best colours cached and maintained), ties broken uniformly, aspiration when a move beats the
 // call's best, the colour left tabu for 0.6 |C| + rand(10) iterations, C the conflicting set; zero temperature. The
-// fold is Galinier and Hao's partition crossover (GPX): the largest remaining colour class (or a random one) taken
+// fold is the partition crossover (GPX): the largest remaining colour class (or a random one) taken
 // from the parents in turn, the rest coloured at random.
 #include <stdint.h>
 #include <stdlib.h>
@@ -181,7 +180,7 @@ long pfa_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, 
 }
 
 // GPX: colour class i of the child is the largest remaining class of parent (start + i) % 2 (with any, a random
-// non-empty one, HEAD's random-class form), its vertices removed from both parents' counts; the vertices left get a
+// non-empty one), its vertices removed from both parents' counts; the vertices left get a
 // random colour.
 void pfa_colour_gpx(int V, int k, const int *p0, const int *p1, int start, int any, uint64_t seed, int *child) {
     uint64_t rng = (seed << 1) | 1;

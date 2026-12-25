@@ -1,9 +1,9 @@
 // Directed feedback vertex set: the fewest vertices whose removal leaves a directed graph acyclic. pfa_dfvs_*().
-// Reductions (Levy and Low, Lin and Jou): a self-loop puts its vertex in the set; a vertex of in- or out-degree 0
+// Reductions: a self-loop puts its vertex in the set; a vertex of in- or out-degree 0
 // leaves; one of in-degree 1 (out-degree 1) is contracted into its only predecessor (successor); arcs between strongly
 // connected components, and arcs on no 2-cycle between the components of the graph without its 2-cycles (PIE), are
 // dropped, as are dominated arcs (DOME); a vertex all of whose arcs are on 2-cycles with a clique of 2-cycles leaves,
-// its neighbours in (CORE). The search (TRSA's closing walk, an import, below) keeps the other vertices in a
+// its neighbours in (CORE). The search (the closing walk, below) keeps the other vertices in a
 // topological order, a linked list with integer labels, relabelled locally when a gap closes.
 #include <math.h>
 #include <stdlib.h>
@@ -125,7 +125,7 @@ static void dfred_compact_all(FvRed *R) {
     }
 }
 
-// DOME (Lin and Jou): an arc u -> v on no 2-cycle is dropped when every predecessor of u not on a 2-cycle with u is a
+// DOME: an arc u -> v on no 2-cycle is dropped when every predecessor of u not on a 2-cycle with u is a
 // predecessor of v, or every successor of v not on a 2-cycle with v is a successor of u; one at a time, on the graph
 // as it stands, skipping pairs whose lists exceed cap. Returns the arcs dropped (none when past the deadline at the start).
 static long dfred_dome(FvRed *R, int cap) {
@@ -392,8 +392,8 @@ static int df_load(Dfvs *D, const int *x) {
     return 1;
 }
 
-// The closing walk (an import: Zhang, Du, Su, Li, Xu, Chen and Lu's threshold-based responsive simulated
-// annealing, TRSA, AAAI 2024; its move made exact and polynomial). A closing takes u out of the set: its kept 2-cycle
+// The closing walk (threshold-based responsive simulated annealing, its move exact and polynomial). A closing
+// takes u out of the set: its kept 2-cycle
 // neighbours open (join the set), then further kept vertices open until no cycle runs through u, at most l in all. The
 // remaining batch is drawn by constrained choice, one vertex per cycle in shuffled or descending degree order.
 // The price of each choice is the minimum cut still needed between u's successors and predecessors.

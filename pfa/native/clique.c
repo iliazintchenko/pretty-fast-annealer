@@ -242,7 +242,7 @@ int pfa_cwalk_take(void *p, const int32_t *x) {
     return 1;
 }
 
-// SCCWalk's search (Wang, Cai, Chen, Yin, AIJ 2020; an import) on a kernel given as adjacency and non-adjacency lists.
+// The clique search on a kernel given as adjacency and non-adjacency lists.
 // For each vertex one word: the members it misses (low half) and their index sum mod 2^32 (high half), so the add set
 // S0 (misses 0) and the swap set S1 (misses 1, the member missed is the index sum) change only along the non-neighbours
 // of a vertex moved, one addition each. Strong configuration checking: a vertex taken out may not re-enter (conf 0)

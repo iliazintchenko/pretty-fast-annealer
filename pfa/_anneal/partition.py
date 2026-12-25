@@ -28,7 +28,7 @@ HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the 
 HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
-HP_POOL = 4             # rounds of KaHyPar's flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
+HP_POOL = 4             # rounds of flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
 
 
 def _hp_cost(net, pins, ew, k, part):
@@ -113,34 +113,34 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     a vertex's gain to each block is read in O(its degree). A cycle coarsens by levels (each vertex, in a random order,
     pairs with the not yet clustered neighbour of the highest rating, the sum over shared nets of
     w(e) / (d - 1) over the weights' product for the d clusters on the net as contracted so far, each cluster on it
-    credited once (the net as KaHyPar's single-pair contractions leave it); parallel nets merged; a level's pass goes
+    credited once (the net as single-pair contractions leave it); parallel nets merged; a level's pass goes
     on past n / 2.5 to the levels' stop) to about max(HP_CMIN, HP_T k) vertices. The first fresh cycle detects
     Louvain communities with up to 15 % of the run's time. With 3 to 8 blocks and at most three pins per net, if at
     least three quarters as many nodes move on pass 32 as on pass 8, the first level can take up to 200 passes
     and Louvain gets 40 % of the run's time. Below 0.75 nets a vertex Louvain weighs its arcs by degree,
-    KaHyPar's hybrid. At k > 2 every lane uses KaHyPar's coarsening within communities from the finest level
+    a hybrid. At k > 2 every lane uses the community coarsening within communities from the finest level
     until the levels stall, free from there when above 4 times the goal, a vertex joining the
     cluster of the highest rating, one not yet clustered on ties, the rating not divided; at k = 2 on an input of at
     least 0.75 nets a vertex the first fresh cycle makes both
-    the plain levels and KaHyPar's coarsening, partitions both coarsest levels and goes on from the cheaper partition,
+    the plain levels and the community coarsening, partitions both coarsest levels and goes on from the cheaper partition,
     the second cycle is fresh by the other coarsening (while the time left holds the first's), and later fresh cycles
-    take the coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's levels that stall above twice
+    take the coarsening whose fresh cycles ended lower; at k = 2 and with community levels that stall above twice
     that go on, a vertex with no free neighbour joining its best cluster. The cycle partitions the coarsest by recursive
-    bisection (each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of KaHyPar's
+    bisection (each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of
     flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
-    saved, the pins or the nets on the grown block, label propagation, and KaHyPar's round-robin growing (both blocks
+    saved, the pins or the nets on the grown block, label propagation, and round-robin growing (both blocks
     in turns from a vertex and the last one a breadth-first search from it reaches, by the FM gain, the nets or the
     pins on the block); otherwise and at k not a power of two HP_TRIES annealed tries; each brought back under its
     bound and descended by the cold move (a pool start's with each vertex's gain kept and a queue per target block,
-    KaHyPar's 2-way FM), then uncoarsened as below). Above eight blocks, when all nets have at most three pins,
-    each recursive split divides the remaining balance slack across the remaining depths as in KaHyPar.
+    a 2-way FM), then uncoarsened as below). Above eight blocks, when all nets have at most three pins,
+    each recursive split divides the remaining balance slack across the remaining depths.
     At k > 2 with at least 0.75 nets per vertex, if the largest net exceeds HP_RATE but fits in 1000 pins,
     the limit rises to 1000.
     Above eight blocks with fewer than 0.75 nets per vertex and some nets above HP_RATE, try a sparse
     start when contracting nearly equal groups linked by two shared nets at least halves the vertex
     count. Give this start a sixteenth of the budget, then offer it to the full search at its full cost.
     With 3 to 8 blocks, a majority of two-pin nets and largest net size between 4 and the limit, splits undo contractions
-    in reverse order as in KaHyPar. Otherwise clusters split in random order. Each split starts a local search from
+    in reverse order. Otherwise clusters split in random order. Each split starts a local search from
     the two halves (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost,
     undone after the lowest). The levels run with slack (HP_SLACK, at least the heaviest vertex). The finest state
     is brought under the bound by the cheapest moves out of each overloaded block (a moved vertex's neighbours
@@ -149,8 +149,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     After each level every pair of blocks sharing cut nets takes the most balanced minimum cut on a region around
     them (at k <= 8 or when every net has at most three pins, two- and three-pin nets become arc pairs and triangles
     in the flow network). The region shrinks (alpha halves) while no split fits. When that keeps no split,
-    the first region is pierced (HyperFlowCutter's
-    piercing: nodes of the side that stays too heavy made terminals up to the excess, its own block's farthest from the
+    the first region is pierced (nodes of the side that stays too heavy made terminals up to the excess, its own block's farthest from the
     cut first, the flow augmented on) until a cut fits or the flow reaches the current cut. A cycle that lowers
     the walk's best is followed by a V-cycle from it (clusters within its blocks, the coarsest annealed from beta HP_KICK), any
     other by a fresh cycle; a lane's second move folds its best with the run's best (clusters within the blocks of both, the coarsest from the better); fresh
@@ -281,18 +280,17 @@ def cluster_edit(edges, n: int, *, num_steps: int | None = None, seed: int = 42,
     if they already give zero edits. The factor and couplings are
     integral, so moves tie (_Labels.ties): each lane starts from a plateau walk (from singletons, each vertex in index
     order to its best cluster with ties drawn at random, sweep by sweep while that lowers the edits, LABEL_PLATEAU_MAX
-    sweeps at most; KaPoCE's label propagation, an import) and its later cycles anneal every level; as with any one
+    sweeps at most; label propagation) and its later cycles anneal every level; as with any one
     factor, each cycle ends in LABEL_KICKS kicks per variable (a variable and up to 3 neighbours at its value moved to a
     neighbour's value or a new one, repaired at zero temperature from the moved and their neighbours, the moved held off
     their old values, undone if the energy rose) shared by slices with evolve steps (a mutation of a share of the whole
-    state, then a plateau walk; KaPoCE's evolutionary step, an import) and swaps (each vertex in turn into its best
+    state, then a plateau walk) and swaps (each vertex in turn into its best
     other neighbouring cluster of at most LABEL_SWAP_MOST, that cluster's other vertices then each to its best other
-    cluster where that is not worse, kept if not worse in all; KaPoCE's node swapper, an import), each slice to the
+    cluster where that is not worse, kept if not worse in all), each slice to the
     move that fell fastest per second, for as many steps as the cycle took before them (on the lane holding the best,
     on past that while its slices keep falling and the fastest move falls faster per CPU second than whole cycles from
     a lane's state did), cut by the budget. With cpu_limit no cycle starts past LABEL_COMMIT (10) seconds of it: from
-    there that tail runs on the best state alone (KaPoCE's 10 s of restarts, then evolutionary steps on its best; an
-    import).
+    there that tail runs on the best state alone (10 s of restarts, then evolutionary steps on its best).
     num_steps is the budget in the label kernel's steps; cpu_limit > 0 also ends the run at that many seconds of process
     CPU from the call: no cycle starts that would end past it, and its rest goes to that tail on the best state. Returns
     (edits, cluster of each vertex).

@@ -1,7 +1,7 @@
 // Steiner trees in graphs: a reduction presolve, pfa_steiner_reduce(); walks of local search, pfa_steiner_*().
 // The state is the set of tree vertices (the terminals and the Steiner nodes); the tree is the minimum spanning tree of
-// the subgraph they induce, with non-terminal leaves pruned. The moves, as in the literature (Uchoa and Werneck's local
-// searches; key paths and key vertices as Duin and Voss define them):
+// the subgraph they induce, with non-terminal leaves pruned. The moves (key paths and key vertices
+// as below):
 //   key-path exchange    a key path (between key vertices, through Steiner nodes of degree 2) is removed and the two
 //                        parts are joined again by the shortest path between them, when shorter
 //   key-vertex elimination  a Steiner node of degree 3 or more and its key paths are removed and the parts joined again
@@ -626,8 +626,7 @@ static void st_seeds(StW *W, int noise) {
     W->root = W->pbest;
 }
 
-// The shortest-path construction (with prizes; Takahashi and Matsuyama's heuristic as SCIP-Jack builds it for
-// prizes, an import): from a random prized vertex, the nearest vertex outside whose prize exceeds its distance to the
+// The shortest-path construction (with prizes): from a random prized vertex, the nearest vertex outside whose prize exceeds its distance to the
 // tree is joined by its path, until none does.
 static void st_tm(StW *W) {
     int n = W->n, *tl = W->uf, k = 0, r = W->terms[rng_below(&W->rng, W->nt)];
@@ -1575,7 +1574,7 @@ int pfa_steiner_fix_pc(int n, int m, const int *eu, const int *ev, const int64_t
 // With sat, the vertices r reaches over arcs of reduced cost 0; with zdeg, each vertex's arcs of reduced cost 0 into
 // it; with o, the branch and bound's ascent (StDaOpt); NULL: none.
 #define ST_DA_OUT (INT64_MAX / 16)   // the reduced cost of an arc at a vertex left out: never saturated
-// The branch and bound's ascent (dapcstp's, an import): a terminal's component grows on after each raise while its
+// The branch and bound's ascent: a terminal's component grows on after each raise while its
 // cut stays within `eager` times the least waiting, and with `guide` (an edge mask: a tree) a cut holding two or
 // more of its arcs waits behind every plain one (the bound then leaves the tree's arcs at low reduced cost).
 typedef struct { double eager; const uint8_t *guide; } StDaOpt;
@@ -1596,7 +1595,7 @@ static int st_roots(int n, const int64_t *pz, int *ord) {
     return no;
 }
 
-// With no vertex fixed, every tree by its root (an import of dapcstp's root enumeration): the prized vertices by
+// With no vertex fixed, every tree by its root (root enumeration): the prized vertices by
 // falling prize (then index), the tree rooted at the first of them it holds; root k's trees hold none of the vertices
 // before it (left out, their prizes paid). The ascent rooted at each k in turn (as pfa_steiner_da_pc, at most `work`
 // arcs read in all) bounds its trees; what a root's tests keep, over the roots whose bound is at most ub, is kept.
@@ -1767,7 +1766,7 @@ static int64_t st_da(int n, int m, const int *eu, const int *ev, const int64_t *
     return lb;
 }
 
-// ---- branch and bound on the dual ascent (with prizes; dapcstp's scheme, an import) ----
+// ---- branch and bound on the dual ascent (with prizes) ----
 // A node: the vertices fixed in and out, the edges out. At a node, up to ST_BB_DA times: the node's graph (its
 // vertices and edges) presolved as pcstp()'s (degree tests, a prized leaf joined, the long-edge test) with the
 // nearest-vertex test, each fixed vertex given a prize above every tree's weight (so in every tree below it); the

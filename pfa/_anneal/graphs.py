@@ -28,12 +28,11 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
 
     Search only the k-core. Restore peeled vertices in reverse order, each with fewer than k coloured neighbours.
     With two colours, solve bipartite components directly and use spins where a scan fits.
-    Otherwise use TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: Moalic and
-    Gondran's duet, two parents crossed by Galinier and Hao's partition crossover, two elites, the restart's length read
+    Otherwise use TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: a
+    duet, two parents crossed by the partition crossover, two elites, the restart's length read
     from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
     with its smallest colour class emptied, its vertices put where they conflict least, and searched.
-    Two duets race: one crosses by the largest classes, the other by random classes (Moalic and Gondran's random-class
-    form). The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
+    Two duets race: one crosses by the largest classes, the other by random classes. The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
     is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
     the lower best (ties to the one with fewer generations). num_steps is the budget in kernel iterations, no
     generation or fresh start made whose searches could pass it. The best of the eight initial colourings is kept
@@ -204,11 +203,11 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     its cover lifted back. A kernel with no edges is solved by the reductions alone.
     Three moves share the budget under one loop, from the greedy cover, each taking the others' better cover: the
     two-stage exchange with edge weights at zero temperature (fixed set size, one vertex dropped whenever every edge is
-    covered); Andrade, Resende and Werneck's iterated local search on the complement; and the Konig region
+    covered); an iterated local search on the complement; and the Konig region
     move on an independent set of its own: a region of 2^k vertices grown by breadth-first search around a
     vertex of least slack, admitting only vertices that keep it bipartite, re-solved exactly by maximum matching
     (Konig's theorem) with the rest fixed, never to a smaller set. On a graph searched of mean degree above COVER_DENSE
-    the exchange runs alone, in one run (NuMVC's search as its code runs it).
+    the exchange runs alone, in one run.
     With COVER_POOL = L (a power of two), between the gates of _search, the search is a tree instead (_cover_pool): L
     short runs merged in pairs up a binary tree by an exact crossover (pfa_combine), the moves run again from each child.
     num_steps scales the budget: the run ends when its counted work reaches num_steps times one exchange step's at the
@@ -289,7 +288,7 @@ def _cover_reduced(V, eu, ev, vw, num_steps, seed, target, books, until, *, budg
 
 CLIQUE_WORK = 64        # the reductions' greedy growth: this many adjacency entries read per adjacency entry
 CLIQUE_DENSE = 16_000_000   # a kernel whose complement has at most this many edges is searched with the complement's covers
-CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: SCCWalk's dense rule and the weighted exchange's lead
+CLIQUE_DENSE_RULE = 0.99    # a kernel of this density or more: the walk's dense rule and the weighted exchange's lead
 
 
 def _complement(n, u, v):
@@ -309,13 +308,13 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     vertices (the kernel) hold every heavier clique. An empty kernel proves the greedy clique optimal. Otherwise a clique
     of the kernel is an independent set of its complement. When the complement has at most CLIQUE_DENSE edges,
     cover()'s exact reductions simplify that graph and one loop on the remaining vertices
-    (_cover's, weighted when weights are given) runs the complement's cover moves beside SCCWalk's search (clique.c's
-    pfa_sccw_*, an import: add and swap sets kept along the complement's lists, strong configuration checking, drops
+    (_cover's, weighted when weights are given) runs the complement's cover moves beside the clique search (clique.c's
+    pfa_sccw_*: add and swap sets kept along the complement's lists, strong configuration checking, drops
     from a random half of the clique, walk perturbations, restarts; on a kernel of density CLIQUE_DENSE_RULE or more,
     its dense rule and the weighted exchange's lead) for num_steps; above, the clique walk alone runs
     (_clique_walk: adds, swaps and drops read from the neighbours of the clique's members). The best replaces the greedy
     clique when heavier. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call, read
-    after each sixteenth of a slice and inside SCCWalk's slices. books, a dict when given,
+    after each sixteenth of a slice and inside the clique search's slices. books, a dict when given,
     gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
     clique one 0/1 per vertex. The total weight must fit a signed 64-bit integer.
     """
@@ -390,11 +389,11 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     (k = 1: a maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index).
     The reductions grow greedy k-plexes from the KPLEX_STARTS vertices of highest core number (size L; past cpu_limit no
     further start) and peel every vertex of degree below L + 1 - k, which lies in no larger k-plex; on the kernel left,
-    Nukplex's walk (kplex.c, an import: a vertex addable when it misses at most k - 1 members and meets every member
+    the k-plex walk (kplex.c: a vertex addable when it misses at most k - 1 members and meets every member
     already missing k - 1, swappable when one member out makes it so; adds and swaps under configuration checking, swaps
     by momentum, else a drawn drop; frequency-guided restarts; each new best peeling the walk's graph to the
     (best + 1 - k)-core; on a kernel of half density or more each vertex's misses kept over the complement, the add
-    taking the allowed vertex last to enter the add list and Nukplex's perturbation after k x best adds and swaps with
+    taking the allowed vertex last to enter the add list and the perturbation after k x best adds and swaps with
     no drop and no new best) runs under the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit
     seconds of process CPU, or the kernel's size. Returns (size, x), x one 0/1 per vertex,
     checked to be a k-plex. books gets "kplex" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
@@ -444,7 +443,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     """
     Maximum k-defective clique: the largest vertex set missing at most k of the edges among its members (k = 0: a
     maximum clique). edges is E x 2 (0-based; vertices defaults to one more than the largest index). The reductions
-    take the best of kDC's degeneracy and ego-degeneracy sets and greedy sets grown from the KDC_STARTS vertices peeled
+    take the best of the degeneracy and ego-degeneracy sets and greedy sets grown from the KDC_STARTS vertices peeled
     last (size L) and peel every vertex of degree below L - k, which lies in no larger set; on the kernel left,
     clique()'s walk with the missing edges priced (kdc.c: a vertex addable while the total stays within k, swaps priced
     by the misses they leave, drops, each new best peeling the walk's graph again) runs under the loop, fresh walks as
@@ -466,7 +465,7 @@ def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num
     machinery (kdc.c): its reductions (degeneracy, ego-degeneracy and greedy sets, size L; a vertex too poor in
     neighbours for any set above L peeled) and its walk with the missing edges priced, each move read against the
     budget at the size it leaves (where the budget allows a miss per eight members, or from a restart on none, one above
-    the best: one above the best since its last restart, ties by NuQClq's subscore, NuQClq's restarts; imports), under
+    the best: one above the best since its last restart, ties by a subscore, with restarts), under
     the loop, fresh walks as lanes, until num_steps of counted work, cpu_limit seconds of process CPU, or the largest
     size the kernel's edge count permits. Returns (size, x), x one 0/1 per vertex, checked against gamma.
     books gets "qclique" (vertices, kernel vertices, the greedy size), "spent", "log", "lanes".
@@ -1113,11 +1112,11 @@ def dom(edges, *, vertices: int | None = None, num_steps: int | None = None, see
     replaced by one row of their neighbourhood where the twins are at least as many (_dom_twins), then reduced by
     setcover()'s exact presolve (DOM_PRESOLVE; with cpu_limit, within DOM_PRESOLVE_CPU of it, and none when that share
     is spent before it). The kernel is searched by
-    setcover()'s exchange (setcover_swap.c: Root's joint pair move and row weights, an import) as one walk in slices of
+    setcover()'s exchange (setcover_swap.c: the joint pair move and row weights) as one walk in slices of
     the loop (dom.c). The walk keeps its best per connected part of the kernel and takes the decision form per part (when
     a step lowers a part's record, a column of that part leaves; at a cover of every row, any column); a part left short
-    by a step whose removal lies in another part goes back to its columns when the walk entered it (Root's per-component
-    revert, an import), so one part at a time is short and moves that cover a part again at its count are kept. num_steps
+    by a step whose removal lies in another part goes back to its columns when the walk entered it (a per-component
+    revert), so one part at a time is short and moves that cover a part again at its count are kept. num_steps
     counts exchange work after the greedy start. cpu_limit > 0 also ends the run after that many seconds of process CPU from the call,
     read in the presolve, the greedy and the walk's slices. Returns
     (size, x), x one 0/1 per vertex, checked dominating.
@@ -1579,7 +1578,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int 
     first, the best's tree outside it contracted to one vertex per part (joined to each ball vertex by its lightest
     edge into the part, prized above any tree of the sub-graph), re-solved by a walk of its own from the best's
     restriction for STEINER_RWORK work per sub-graph edge, its best put back. Before its first kick lane 0's walk
-    builds STEINER_BUILD trees anew (an import of SCIP-Jack's construction for prizes, Takahashi and Matsuyama's: from
+    builds STEINER_BUILD trees anew (the shortest-path construction for prizes: from
     a random prized vertex under noise, the nearest vertex outside whose prize exceeds its distance to the tree joined
     by its path until none does; then the descent under the true weights), the best kept. The run's best, then the
     fold's elite, are polished for STEINER_POLISH of a nominal second's work in all (or of num_steps if less), the
@@ -1607,7 +1606,7 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int 
     vertex a terminal, each other prized vertex v a terminal v' reached from v at 0 or from the root at v's prize;
     the active terminal of the smallest cut first) gives a bound lb and reduced costs; vertices and edges whose lb
     plus reduced-cost paths from the root and to a terminal exceed ub are taken out (no tree of cost at most ub uses
-    them). With none fixed, every tree by its root (an import of dapcstp's root enumeration): the prized vertices by
+    them). With none fixed, every tree by its root (root enumeration): the prized vertices by
     falling prize, a tree rooted at the first of them it holds, so root k's trees hold none before it (their prizes
     paid); the ascent rooted at each k in turn bounds and tests its trees (STEINER_DA_WORK in all, else nothing is
     taken out), lb the least bound, and what any root keeps is kept. The presolve runs again on what is left. lb >=
@@ -1621,10 +1620,10 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int 
     union of trees is then a small sub-graph) it is rounds of STEINER_UNION_K short walks (STEINER_UNION_WALK of a
     nominal second's work each, first states as the lanes') and the trees carried (the run's best, the last
     round's), the union of their trees solved by this search without the rounds for STEINER_UNION_SOLVE nominal
-    seconds' work, the lowest kept (an import of dapcstp's union solve).
-    Recombination (where a vertex is fixed and the search is the main one; SCIP-Jack's and dapcstp's, an import):
+    seconds' work, the lowest kept.
+    Recombination (where a vertex is fixed and the search is the main one):
     after the loop, the union of the trees of the run's best and the fold's elite is solved by a branch and bound on
-    the dual ascent (dapcstp's, an import): at each node the node's graph presolved (fixed vertices prized above every
+    the dual ascent: at each node the node's graph presolved (fixed vertices prized above every
     tree; a fixed vertex's lightest edge joined when the nearest-vertex test allows), the ascent rooted at a fixed
     vertex (a component grown on within 1.25 of the least waiting cut; the first plain, then guided by the best tree
     and each elite tree in turn) bounding it and its reduced-cost tests taking out what no tree below the best uses,
@@ -1911,7 +1910,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     conflicts from one injection in label order. Otherwise the walk (mcs.c) seeks a maximum clique of the modular
     product without building it. An n1 x n2 table counts each pair's conflicts with the mapped pairs.
     Its zeros and ones give the add and swap sets. An add or drop updates the table in
-    n1 n2 cells. An add takes, of drawn addable pairs, the one leaving McSplit's bound (free vertices in classes by
+    n1 n2 cells. An add takes, of drawn addable pairs, the one leaving the label-class bound (free vertices in classes by
     label and adjacency to the mapped ones, the smaller side summed per class) largest after it. Fresh walks open as
     lanes of the loop. Ends at num_steps of counted work (cells), cpu_limit seconds of process CPU, or the labels' bound
     (the smaller count summed per label). Returns (size, f): f[u] the vertex of H for u, -1 when unmapped, checked.

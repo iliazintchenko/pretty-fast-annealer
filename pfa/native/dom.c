@@ -4,8 +4,8 @@
 // best's size the sum of the records). The decision form per part: when a step lowers a part's record, one of that part's columns
 // drawn uniformly leaves; at a cover of every row one column drawn uniformly leaves. The walk enters a covered part when a step
 // removes one of its columns and adds in another. When a step adds a column of a part that keeps uncovered rows and removes a column
-// of another part, the first part goes back to its cover when the walk entered it (or its record, if not entered since: Root's
-// per-component revert, an import), so one part at a time is short and the walk moves on when the weights make a removal elsewhere
+// of another part, the first part goes back to its cover when the walk entered it (or its record, if not entered since: a
+// per-component revert), so one part at a time is short and the walk moves on when the weights make a removal elsewhere
 // cheaper; a part covered again at its old count by a step that removes elsewhere keeps its new columns, so such moves add up across
 // visits. A part entered while short keeps its earlier start, so a part is only ever put back to a cover. Each part lists its
 // columns changed since that start and those changed since its record, so a rest or a record costs what changed, not its size.

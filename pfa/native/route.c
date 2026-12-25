@@ -7,11 +7,11 @@
 // relocate the pair (u, next u) after v, as is or reversed; swap u and v; swap (u, next u) with v; swap (u, next u)
 // with (v, next v); within a route, reverse the path after u up to v (2-opt); across routes, exchange the tails after
 // u and v, as they are or reversed (2-opt*). A customer is tested against its candidates until no move improves; a
-// route's change re-activates the tests of the customers whose candidates it holds (time stamps, as HGS), and a test
+// route's change re-activates the tests of the customers whose candidates it holds (time stamps), and a test
 // already made since both its routes last changed is not made again (it can only fail again).
 //
 // With time windows (tw: per city its ready time, due time and service time; travel times are the distances) a route
-// is also summarised by Vidal's segments (duration, time warp, earliest and latest start; concatenated in O(1)):
+// is also summarised by segments (duration, time warp, earliest and latest start; concatenated in O(1)):
 // fw[i] the depot and seq[0 .. i - 1], bw[i] seq[i ..] and the depot. A move's routes are read from the prefix and
 // suffix it keeps and the few customers it moves (a reversed or moved stretch walked), and mu per unit of time warp is
 // added to its change. Without tw nothing of this runs.
@@ -145,7 +145,7 @@ typedef struct {
                            // warp is then max(0, length - flat), a bound that rejects a move far from gaining unpriced
                            // (a move within the bound's margin priced by the segments: the moves made are the same)
     int *ang;              // per city its angle about the depot in 2^16 units, or NULL (depots, orientations): SWAP* then
-                           // skips route pairs whose sectors do not overlap (Vidal's circle sectors; an import)
+                           // skips route pairs whose circle sectors do not overlap
     const int *dd, *dk;    // depot capacities (with types), or NULL: per route its depot, per depot its capacity
     int *dl;               // and per depot the load of its routes, kept by ls_update
     int *ecl, *emk, etk;   // with depots: per route the first route of its class (one depot place, one type: its empty
@@ -730,7 +730,7 @@ static int ls_try_(LS *S, int u, int rv, int j) {
 
 #include "route_arcs.c"
 
-// SWAP* (Vidal): for two routes, a customer of each exchanged, each inserted at its best place in the other route
+// SWAP*: for two routes, a customer of each exchanged, each inserted at its best place in the other route
 // (its three best insertion points, or the place the other leaves), or one customer moved to its best place in the
 // other route; the best such move of the pair applied when it improves. I1, I2: per customer of r1 its three best
 // insertion points in r2 (the position after which, and the cost), and per customer of r2 in r1.
@@ -843,7 +843,7 @@ static inline __attribute__((always_inline)) int ls_swapstar_pair_(LS *S, int r1
             if (g < best) { best = g; bi = i; bj = j; bpu = pu; bpv = pv; }
         }
     }
-    // the one-sided relocations at the best insertion point, which Vidal's SWAP* includes: the point need not touch a
+    // the one-sided relocations at the best insertion point, which SWAP* includes: the point need not touch a
     // candidate of the customer, so the move reaches what the relocate over the candidates does not
     int reloc = 0;   // 1: u from A into B after bpu; 2: v from B into A after bpv
     for (int i = 0; i < A->len; i++) {
@@ -880,7 +880,7 @@ static inline __attribute__((always_inline)) int ls_swapstar_pair_(LS *S, int r1
     const int transfer = (bi < 0 ? 0 : S->dem[A->seq[bi]]) - (bj < 0 ? 0 : S->dem[B->seq[bj]]);
     best = ls_dpen2(S, A->load, B->load, transfer);
 #endif
-    if (S->tw) {   // the best move by length and load, priced again with the routes' time warp (PyVRP's order); kept only if it still gains
+    if (S->tw) {   // the best move by length and load, priced again with the routes' time warp; kept only if it still gains
         const double w0 = A->warp + B->warp;
         if (best - S->mu * w0 >= -S->eps) return 0;
         double w;
@@ -1349,7 +1349,7 @@ static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, lon
     return tw || S.vof ? L + lambda * X + mu * Wp : L + lambda * X;
 }
 
-// Split (Prins): the customer order (nc cities) cut into routes at the least penalised cost, the fleet free but for
+// Split: the customer order (nc cities) cut into routes at the least penalised cost, the fleet free but for
 // m copies; a route may carry up to 2Q (penalised). Writes the cycle with the copies: a copy before each route, the
 // unused copies adjacent at the end. Returns the number of routes, or -1 without writing if no finite split exists.
 // tw (as pfa_route_ls's, the depot first), or NULL: a route's time warp is penalised at mu per unit. arcs (as
@@ -1374,7 +1374,7 @@ static inline double split_e(const double *in, const double *dq, const double *C
     return in[i] + (dq[i] + (C[j - 1] - C[i])) + dh[j - 1] + lambda * (double)(load > Q ? load - Q : 0);
 }
 
-// One layer of Split by sliding minima (Vidal's linear Split, an import; the excess penalty read as a second range of
+// One layer of Split by sliding minima (linear Split; the excess penalty read as a second range of
 // starts): for j = 1 .. nc, out[j] the least split_e(i, j) over the starts i < j with in[i] finite and a load of at
 // most cap, the first such i in op[j] (out[j] infinite and op[j] unwritten where none). in == out (the free fleet):
 // in[j] is final when read. The starts of a load within Q (range A) and above it (range B) each keep a deque of

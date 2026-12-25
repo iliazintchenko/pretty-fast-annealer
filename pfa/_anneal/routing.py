@@ -20,9 +20,8 @@ from .run import _planned, _run
 from .tours import WALK_SHARE, _rounding, tour
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
-ROUTE_NEAR = 40         # route() without windows or pickups: this many (AILS-II's neighbourhood size, varphi 40; an
-                        # import), and its iterated local search in the adaptive mode (pfa_route_ils: AILS-II's ruins,
-                        # recreate and acceptance; an import)
+ROUTE_NEAR = 40         # route() without windows or pickups: this many (the neighbourhood size, varphi 40), and its
+                        # iterated local search in the adaptive mode (pfa_route_ils: ruins, recreate and acceptance)
 ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
 ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
@@ -45,9 +44,9 @@ ROUTE_ILS_TARGET = 0.65 # ROUTE_ILS_H costs, the penalties steered towards this 
 ROUTE_ILS_LONG = 45     # long routes: the least of the depot's horizon over (service + mean distance to the 5 nearest) and the
 ROUTE_ILS_NEAR = 40     # capacity over the mean demand at least this; then ROUTE_ILS_NEAR candidates per customer
 ROUTE_ILS_REGION = 900  # beside the region move (route()) the search's iterations a slice (about a region slice's CPU), its
-                        # late acceptance strict (the history advances only past a lower current cost; an import, PyVRP's)
-ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents (SREX; an
-                        # import), the rest by order crossover and Split
+                        # late acceptance strict (the history advances only past a lower current cost)
+ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents, the rest by
+                        # order crossover and Split
 ROUTE_REGION = 200      # > 0: a further loop move: a region of the best (routes adjacent by the angle of their centres about
                         # the depot, min(this, a third of the customers) customers) solved as an instance of its own from its
                         # present routes, spliced back when lower; on long routes beside the iterated local search
@@ -193,7 +192,7 @@ def _split_late_routes(routes, windows, points, pairs=None, rounding=None):
 def _lanes(first, make, adapt):
     """route()'s plan (run()'s routes form) in lanes: lane 0 on first, a later one on make(first), each route()'s moves
     (_route_moves, region) on a pool of the lane's own from no solution; a lane's new best is the run's when lower.
-    adapt: the iterated local search in AILS-II's adaptive mode, its schedules reading the budget's share spent."""
+    adapt: the iterated local search in its adaptive mode, its schedules reading the budget's share spent."""
     def plan(num_steps, cpu_limit, t0, rng):
         def lane(k):   # the moves on a pool of the lane's own, from no solution; a lane's new best is the run's when lower
             p = first if k == 0 else make(first)
@@ -223,12 +222,11 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     the tests of its two trips again and a trip move between vehicles those of every trip of the two vehicles; when
     SWAP* stalls a trip moves whole to another vehicle or two vehicles' trips are
     exchanged; Split's trips go to the vehicles longest first to the least busy
-    (LPT); the group fold keeps the slots and takes no child over the duration (the multi-trip memetic algorithm's
-    assignment, trip moves, vehicle stamps and duration penalty: imports); route()'s iterated local search in
-    AILS-II's adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its
+    (LPT); the group fold keeps the slots and takes no child over the duration; route()'s iterated local search in
+    its adaptive mode beside the restarts, in route()'s lanes (no region move: a region's vehicles are not its
     own), a pull of it about MTVRP_SPLIT restart pulls' descent tests (_Routes.split), opened from the infeasible
     pool's best while no answer is found; ROUTE_CANDIDATES candidates per customer
-    (HGS-CVRP's granular neighbourhood; an import). For small trip sets, first search without overtime and
+    (a granular neighbourhood). For small trip sets, first search without overtime and
     try to pack the trips on the vehicles (_trip_start). num_steps is the budget in restarts;
     cpu_limit > 0: the run also ends after that many seconds of process CPU.
     Returns per vehicle its trips, each a list of customer indices into points (1 .. n - 1); an idle vehicle has none.
@@ -573,13 +571,13 @@ def _next_copy(nxt, j):   # station j's next copy
 
 
 def _charge_seq(cs, xy, st, left, full, back, chain=False):
-    """Customers cs (indices into xy, the depot 0) in their order as routes with charges (Zhang, Gajpal and Appadoo's
-    insertion; an import): before a customer whose nearest charge the battery left would not reach after it, the charge
+    """Customers cs (indices into xy, the depot 0) in their order as routes with charges:
+    before a customer whose nearest charge the battery left would not reach after it, the charge
     within the battery left from which that customer and its nearest charge are, the least detour, else the charge
     nearest it (at most 4 a gap); a charge is a station (xy index st[j]) with copies left (left[j], taken) or the depot
     (the route ends and the next starts); never two stations in a row. With chain, stations in a row: the least path
     over charges, each hop within the battery, to a charge from which that customer and its nearest charge are
-    (_charge_path; Woller, Kozak and Kulich's station paths, an import). Returns the routes, station j as -1 - j, or
+    (_charge_path). Returns the routes, station j as -1 - j, or
     None."""
     hubs = np.concatenate([[0], st])
     if chain:
@@ -1107,7 +1105,7 @@ def _route_distances(points, out):
 def _route_near(d, K, windows, *, stable):
     """Each customer's K nearest by distance or the cheaper direction with windows. Break ties by index for
     orienteering and in partition order for routing."""
-    def price(dist, a, b):   # a then b, with the least wait and time warp at b (Vidal et al.'s correlation)
+    def price(dist, a, b):   # a then b, with the least wait and time warp at b
         e, l, s = a.T
         wait = np.maximum(b[:, 0] - dist - s[:, None] - l[:, None], 0.0)
         warp = np.maximum(e[:, None] + s[:, None] + dist - b[:, 1], 0.0)
@@ -1213,7 +1211,7 @@ class _Routes:
     halt = None   # and an end of the caller's, read with the CPU limit's
 
     def adaptive(self, num_steps, cpu_limit, t0, fleet=False):
-        """Start the adaptive search. Vehicle perturbations use AILS-HFVRP's fixed target of 15 changed edges."""
+        """Start the adaptive search. Vehicle perturbations use a fixed target of 15 changed edges."""
         target = 15.0 if fleet else 0.0
         size = target or 30.0
         self.adapt = np.array([0.0, size, size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.inf, np.inf, 0.0, target])
@@ -1591,7 +1589,7 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     and otherwise chooses the cheapest available depot in route order. The fold keeps each route's depot,
     and, once the pool fills, a block of vehicles can pass to a child with its routes intact. Missing customers
     go to their cheapest penalised positions. The iterated local search (ROUTE_CILS) runs in its adaptive mode
-    (AILS-II's ruins, recreate and acceptance, as route()'s without windows; an import); up to ROUTE_MD_ILS
+    (ruins, recreate and acceptance as route()'s without windows); up to ROUTE_MD_ILS
     customers its turn is priced at its real cost (_route_moves), the loop's split follows its shares (carry) and it
     targets the same feasible share, with separate penalties. On large enough problems the second half's
     restarts reoptimise neighbouring routes or the complement of a short trip.
@@ -1745,7 +1743,7 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, *, num_steps: int | No
     of the scaled edges); a move exchanges two routes' vehicles (priced by loads, fixed costs and rates); Split serves
     each route by the type that costs it least with one free; the group fold keeps each route's type; route()'s
     adaptive iterated local search (ROUTE_CILS) runs beside the restarts as in mdvrp(), its routes priced as the
-    descent's. The search also exchanges vehicles or empties a route before descent (AILS-HFVRP, an import).
+    descent's. The search also exchanges vehicles or empties a route before descent.
     It concentrates on customer moves when an unlimited type has the largest capacity, the lowest rate and
     the least cost per unit of capacity at the mean round trip to a customer.
     num_steps is the budget in restarts; end() (when given), read after each slice, ends the run when it returns true;
@@ -2541,7 +2539,7 @@ PAIR_VC = 5.0           # pdptw(): the descent's cost of a route in use, in unit
 PAIR_REGRET = 4         # pdptw(): a child's pairs put back by regret-k, k drawn from 1 .. PAIR_REGRET (1: in a drawn order)
 PAIR_EJECT = (30, 0.02) # pdptw(): route elimination's ejection search: steps without progress, share of pairs moved per step
 PAIR_LNS = (0.25, 1540, 0.2)   # pdptw(): the LNS after the restarts: its share of the budget, its late acceptance's length, the most share of the pairs out
-PAIR_STRINGS = (0.3, 10)   # pdptw(): once the LNS stalls, the share of its ruins that cut strings (SISR's) and their most customers
+PAIR_STRINGS = (0.3, 10)   # pdptw(): once the LNS stalls, the share of its ruins that cut strings and their most customers
 PAIR_WARM = (0.01, 1.5, 64)   # pdptw(): the LNS's slack: warmed after a stalled block that kept under this share of its worse children, by this factor, the block in steps
 PAIR_FIRST = 0.05       # pdptw(): route minimisation from the first routes where their restarts took at least this share of the budget
 PAIR_KICK = (970, 0.83)   # pdptw(): the LNS's runs: steps without a new best of the run that end it, the share of the pairs a perturbation moves
@@ -2562,31 +2560,31 @@ def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndar
     (route_pairs.c): a descent that moves a pair to its best two places in a route and exchanges route tails at cuts
     no pair spans, priced in O(1) per place by time-window and load segments; the loop's pool, penalties and group fold;
     children by route exchange and by a member's ruin, missing pairs put back at their best places in a drawn order or
-    by regret-k (Ropke-Pisinger's; PAIR_REGRET), and route elimination as the second move, its route's pairs placed by
-    ejection search (Nagata-Braysy's; PAIR_EJECT); the descent charges a route in use (PAIR_VC). Once the restarts have
+    by regret-k (PAIR_REGRET), and route elimination as the second move, its route's pairs placed by
+    ejection search (PAIR_EJECT); the descent charges a route in use (PAIR_VC). Once the restarts have
     gone twice as long as they took to their best, and not before a share of the budget, route minimisation
-    (Nagata-Braysy's, as in Sartori-Buriol's AGES; PAIR_AGES): the best's routes emptied one at a time, shortest first,
+    (PAIR_AGES): the best's routes emptied one at a time, shortest first,
     by ejection search, within a share of the budget taken off its end, ended by an attempt whose stack stays above a
     third of its route's pairs (half until a route is removed; an attempt is cut once it has spent a share of the
     phase's work since its stack last fell, while above a third), on a stream of its own (a phase that removes no route
     leaves the run as it was, shorter by its work). Where the first block of restarts with routes took a share of the
-    budget (PAIR_FIRST: too few restarts to idle), route minimisation also runs once from those routes, as
-    Sartori-Buriol's AGES opens its run (an import), each failed attempt passing to the next route until every route
+    budget (PAIR_FIRST: too few restarts to idle), route minimisation also runs once from those routes,
+    each failed attempt passing to the next route until every route
     has failed in a row or its work is spent. The restarts stop a share of the budget early (PAIR_LNS; route
     minimisation is timed on the whole, and runs at their end where the whole would have reached it); the work they
-    would have done, at the rate of their last third, goes to an LNS from the best (Sartori-Buriol's, an import):
+    would have done, at the rate of their last third, goes to an LNS from the best:
     related or drawn pairs out and put back by regret-k within the routes at feasible places only (each walk stops at
     the first window or load violated; a child is dropped once a pair has none), a child kept if no worse than the
     current cost a fixed number of steps ago (late acceptance) plus a slack or below the run's best, else the search
     goes back to that best; the slack warms while the LNS is stalled and keeps almost no worse child, and cools
     otherwise (PAIR_WARM); once the run's best stalls, a share of its ruins cut strings from neighbouring routes
-    (Christiaens-Vanden Berghe's SISR, pair-closed, an import; PAIR_STRINGS). The LNS runs in runs, each ended by a
+    (pair-closed; PAIR_STRINGS). The LNS runs in runs, each ended by a
     number of steps without a new best of its own; after one that did not lower the LNS's best, most pairs are each
     moved to the least feasible place in the first route, from a drawn one, that has one, from the LNS's best or the
-    run's, and the next run starts there (Sartori-Buriol's perturbation and outer loop, an import; PAIR_KICK); a run
-    opens, as that outer loop's iterations do, with route minimisation from its start (a drawn route emptied by
-    ejection search, again after each success, ended by the first failure; an import), the next run too after a call
-    that removed a route or left at most PAIR_NEAR pairs out, else at twice the last interval in runs (own). From
+    run's, and the next run starts there (PAIR_KICK); a run
+    opens with route minimisation from its start (a drawn route emptied by
+    ejection search, again after each success, ended by the first failure), the next run too after a call
+    that removed a route or left at most PAIR_NEAR pairs out, else at twice the last interval in runs. From
     PAIR_BIG pairs the LNS takes a larger share of the budget and route minimisation always runs once from the first
     routes. num_steps is the budget in restarts.
     cpu_limit > 0: the run also ends after that many seconds of process CPU, its shares read on that clock too (the
@@ -2756,7 +2754,7 @@ def _path_cuts(lp, cover, x, offset):
 
 
 def _path_cover(paths, d, back, fleet, best, deadline):
-    """Partition customers into depot paths and match their ends (Subramanian and Queiroga).
+    """Partition customers into depot paths and match their ends.
     Pickup paths run backwards. A delivery end can connect straight to the depot. Only the path
     columns need branching: once integral, the remaining problem is an assignment."""
     from scipy.optimize import linear_sum_assignment
@@ -3130,19 +3128,18 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, 
     pool by cost and diversity and its group fold are route()'s (the unvisited one more route, costed by their
     scores, each times a weight above every route's length over the scores' common unit, so a cost orders prizes
     first; scores with no such unit a float resolves take the least score or difference of two); children by order
-    crossover and the split of a giant tour into saturated routes (Bouly et al.'s; an import). Keep the best feasible
+    crossover and the split of a giant tour into saturated routes. Keep the best feasible
     split before descent alongside the pool. With windows compare exact scores, then travel. Beside the restarts,
     route()'s iterated local search for prizes (pfa_top_ils): from the pool's best, a few customers near a random one out and the unvisited near it in (or, TOP_RESEED of the times the
-    random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, SISR's strings of
+    random one is unvisited, a route emptied and grown again from it; TOP_STRINGS of the others, strings of
     routes near it out in place of the customers; or, TOP_RETOUR of all when the routes start and end at one point and
     there are no windows, a route's order kicked by a double bridge and descended by tour()'s chains), each at its
     cheapest place (with windows, its time warp priced at the search's penalty). On closed tours with tour kicks,
     except when regrowing a route, the detour plus priced overrun must beat the prize plus one temperature.
     Descent starts at the changed visits and inserts unvisited customers beside visited candidates in decreasing
-    prize order. The search uses its own penalty (ROUTE_ILS_TARGET) and SISR's annealed acceptance (a temperature
+    prize order. The search uses its own penalty (ROUTE_ILS_TARGET) and an annealed acceptance (a temperature
     from TOP_T0 to TOP_TF mean prizes over the run) in TOP_LANES lanes, a stalled lane of highest cost replaced by
-    a child of whole routes of the lowest and its own (SREX's idea). The strings, the prize order (SISR's recreate by
-    prize) and the acceptance are imports of method. With windows the moves' candidates are route()'s by windows (the
+    a child of whole routes of the lowest and its own. With windows the moves' candidates are route()'s by windows (the
     least wait and time warp between two customers), else the nearest.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU, its
     setup included, read inside each restart and iteration (a run whose restarts reach no solution in time visits none).
@@ -3195,7 +3192,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, 
 TOP_ILS_WORK = 0.075     # top()'s iterated local search: an iteration's work in restarts
 TOP_T0, TOP_TF = 3.0, 0.01   # the iterated local search's temperature, in mean prizes, at the run's start and end
 TOP_RESEED = 0.4         # the share of its iterations from an unvisited customer that empty a route and grow it from there
-TOP_STRINGS = 0.5        # the share of the other iterations that take strings out of routes near it (SISR's ruin)
+TOP_STRINGS = 0.5        # the share of the other iterations that take strings out of routes near it
 TOP_RETOUR = 0.1         # the share of its iterations that kick a route's order and descend it by the tour kernel (start = end)
 TOP_LANES = 3            # its lanes (with two vehicles or more), each its own current solution, called in turn
 TOP_LANE_STALL = 4       # a lane's calls without a fall of its least cost before a child of whole routes may replace it

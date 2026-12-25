@@ -3,7 +3,7 @@
 // served within its window if it has one; the visited customers of greatest total prize. A customer may be unvisited
 // (rof -1 in the kernel; in a cycle, the route holding the marker nc). The descent's cost: the unvisited customers'
 // prizes (pz, each prize times a weight that puts one unit of prize above any length), plus the routes' length, plus
-// mu per unit of time warp: of a depot window [ready, limit] and the customers' windows, read by Vidal's segments.
+// mu per unit of time warp: of a depot window [ready, limit] and the customers' windows, read by time-window segments.
 // The depot's row of D is from the start, its column to the end (they may differ; route.c reads D from, to). Moves:
 // route()'s (relocate, swap, 2-opt, 2-opt*, SWAP*) on the visited customers; an unvisited customer inserted at its
 // best place in any route, or in place of a visited candidate; a visited one removed. The descent alternates
@@ -120,7 +120,7 @@ static double pz_descend(int nc, int m, const double *x, const double *y, int K,
     return cost;
 }
 
-// Split for prizes (Bouly, Dang and Moukrim's optimal split of a giant tour; an import): from each position of the
+// Split for prizes (an optimal split of a giant tour): from each position of the
 // order the longest run of customers that fits in the limit and their windows (tw, from the depot's ready time),
 // then at most m disjoint runs of greatest total prize. Keep two rows of suffix scores and one decision bit per
 // vehicle and position. A new run consumes at least one customer, so nc vehicles suffice even for a larger fleet.
@@ -220,7 +220,7 @@ int pfa_top_loop(int nc, int m, const double *x, const double *y, int K, const i
     return improved;
 }
 
-// A child of the cycles a and b (m >= 2) by whole routes (Nagata and Braysy's SREX, its idea): 1 .. m - 1 of a's
+// A child of the cycles a and b (m >= 2) by whole routes: 1 .. m - 1 of a's
 // routes at random, then while a vehicle is free b's route of greatest prize among the customers not yet taken (those
 // left out, keeping b's order so the route cannot lengthen). Descend and repair at the loop's price st[0].
 // Write the child to t and offer it if feasible. Return its cost or infinity if over the limit.
@@ -274,8 +274,7 @@ double pfa_top_cross(int nc, int m, const double *x, const double *y, int K, con
 
 // Route r's order (k = len + 1 cities, the depot 0; its distances symmetric) cut at three random places and
 // reconnected A C B D (a double bridge), then descended by the tour kernel's chains (pfa_tour_descent, 5-opt basis)
-// over each city's 8 nearest in the route, none starting at an edge of the order before the kick (LKH's repair of a
-// kick); written back when not longer.
+// over each city's 8 nearest in the route, none starting at an edge of the order before the kick; written back when not longer.
 static void pz_retour(LS *S, int r, uint64_t *rng) {
     Route *R = &S->R[r];
     const int k = R->len + 1, K = 8;
@@ -315,12 +314,12 @@ out:
 // cheapest places (price window violations at mu and bound overruns on closed tours), or, with probability
 // par[4] when the random one is unvisited, empties a random
 // route and puts it and k of its unvisited candidates in that route: a route moved across the map; else with
-// probability par[6] takes strings out in place of the k customers: SISR's string removal, an import; or, with
+// probability par[6] takes strings out in place of the k customers (string removal); or, with
 // probability par[7], 0 unless the routes' distances are symmetric, kicks a random route's order (pz_retour), then
-// descends (only the customers the changes touched retested; the prize moves taken by prize, largest first: SISR's
-// recreate order, an import) and repairs at its own mu (initially 1000 times the loop's, target share par[3]).
+// descends (only the customers the changes touched retested; the prize moves taken by prize, largest first)
+// and repairs at its own mu (initially 1000 times the loop's, target share par[3]).
 // Offer feasible results to the pool and keep those whose cost is below the current one's plus
-// T ln(1 / u), u uniform (SISR's annealed acceptance, T = par[5]), others undone. cur persists across calls, ist[3] the
+// T ln(1 / u), u uniform (annealed acceptance, T = par[5]), others undone. cur persists across calls, ist[3] the
 // least cost it has held. Returns the iterations after which the pool's best fell.
 int pfa_top_ils(int nc, int m, const double *x, const double *y, int K, const int *nn, int iters, uint64_t seed, int kmax,
                 int *cur, int P, int *pool, double *plen, int *cnt, const double *D,

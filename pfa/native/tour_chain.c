@@ -9,12 +9,12 @@
 // The first option met that leaves the tour shorter than at the chain's start is applied and the chain ends.
 // Otherwise the option of the full depth whose open path is shortest is applied, if its gain pays for the cheapest
 // candidate edge at its tip (else the next step could not pass the criterion), and the chain goes on from its tip;
-// else the chain's exchanges are undone. The chain is kept from undoing itself by Lin and Kernighan's rule in LKH's
+// else the chain's exchanges are undone. The chain is kept from undoing itself by Lin and Kernighan's rule in this
 // form: the last edge an open option removes must be an edge of the tour the chain started from that no earlier
 // option removed; every other edge removed may be any edge of the tour, the chain's own added ones included. A step
 // enumerates at most STEP_BUDGET options (the gain criterion prunes nothing when the candidate edges are of near-equal
 // length). depth 4 gives the 5-opt basis. The gains are read on the penalised distances of the ascent (every tour changes by
-// the same constant, so the choices change and the lengths do not), as in LKH.
+// the same constant, so the choices change and the lengths do not).
 //
 // A descent runs chains from both tour edges of every active city, with don't-look bits. Given a reference tour (the
 // best tour, after a restart), no chain starts by removing one of its edges: the descent repairs the restart's
@@ -22,8 +22,8 @@
 //
 // Non-sequential moves. A close that would shorten the tour but leaves two cycles instead is bridged: an edge of the
 // smaller cycle and an edge of the other are exchanged for the two edges that join the cycles, the first at a
-// candidate pair, and the whole is an option when it shortens the tour. That is LKH's Gain23 in its 2-opt-bridge
-// form: a double bridge when the first exchange was a 2-opt, a non-sequential 5-opt when it was a 3-opt.
+// candidate pair, and the whole is an option when it shortens the tour. In its 2-opt-bridge
+// form it is a double bridge when the first exchange was a 2-opt, a non-sequential 5-opt when it was a 3-opt.
 //
 // An exchange is checked and applied generically from its removed and added edge sets: the removed edges cut the tour
 // into segments, the added edges link the segments' ends, and the exchange is a tour iff following those links visits
@@ -359,7 +359,7 @@ double pfa_tour_descent_capped(int n, const double *x, const double *y, int roun
     return tour_descent(n, x, y, round_mode, K, nn, pi, tour_io, depth, chains, ref, 1);
 }
 
-// Iterated Lin-Kernighan (Johnson and McGeoch's ILK, an import of method) from a tour: kicks times a double bridge,
+// Iterated Lin-Kernighan from a tour: kicks times a double bridge,
 // three tour edges within span positions of a random one cut and the two segments between them swapped (A B C D to
 // A C B D: no segment reversed, so on the asymmetric transform, pairs > 0, it is a move of the order; no twin edge is
 // cut), then chains from the kick's six cities only (don't-look bits), the result kept when not longer, else the tour

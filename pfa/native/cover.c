@@ -4,7 +4,7 @@
 // vertex would change (positive outside C: the uncovered edges it would cover; non-positive inside: minus the edges
 // only it covers), the uncovered edges as a list with positions, and C as a list with positions, so a move's update is
 // one pass over the moved vertex's neighbours, reading the edges' weights from a copy in the adjacency's order. The
-// kernel is NuMVC's two-stage exchange (Cai, Su, Luo and Sattar 2013) as its code runs it: remove the vertex of C with
+// kernel is a two-stage exchange: remove the vertex of C with
 // the greatest score (the least weighted loss), the vertex just added excepted, ties to the oldest; pick an uncovered
 // edge at random and add the endpoint of greater score, an endpoint whose configuration has not changed since it left C
 // never (configuration checking), ties to the oldest; then every uncovered edge's weight rises by one, and when the
@@ -293,7 +293,7 @@ static long cov_heap_greedy(Cov *S) {
     return ops;
 }
 
-// NuMVC's greedy start: cov_heap_greedy at unit weights (the vertex covering the most uncovered edges, ties to the
+// The greedy start: cov_heap_greedy at unit weights (the vertex covering the most uncovered edges, ties to the
 // lowest index). inc is written.
 void pfa_cover_greedy(int V, int E, const int *eu, const int *ev, int *inc) {
     uint64_t *w = malloc(E * sizeof(uint64_t));
@@ -468,14 +468,13 @@ uint64_t pfa_cover_step_work(const CovRun *R) { return pfa_cover_step(R->S.V, R-
 
 
 // cover()'s presolve: exact reductions for a maximum independent set (the complement of a minimum vertex cover) to a
-// fixed point, the cheap rules of the linear-time kernels of KaMIS (Lamm, Sanders, Schulz, Strash and Werneck) and of
-// Akiba and Iwata. A vertex of degree 0 or 1 enters the set (its neighbour leaves the graph); one of degree 2 enters it
+// fixed point, by cheap linear-time rules. A vertex of degree 0 or 1 enters the set (its neighbour leaves the graph); one of degree 2 enters it
 // when its two neighbours are adjacent, and otherwise it and its neighbours u, w are folded into one new vertex
 // adjacent to their other neighbours (a maximum set holds u and w, for the new vertex in, or v); a vertex u with a
 // neighbour v whose closed neighbourhood lies in u's leaves the graph (some maximum set avoids it). Each rule keeps the
 // size of a maximum set: MIS(G) = MIS(kernel) + taken + folds. The degree rules run from a stack (a vertex is pushed
-// when its degree falls to 2 or less), then one domination pass in index order, and one pass of the unconfined rule
-// (Xiao and Nagamochi; Akiba and Iwata): S = {v}; while some u in N(S) has exactly one neighbour in S, take the first
+// when its degree falls to 2 or less), then one domination pass in index order, and one pass of the unconfined rule:
+// S = {v}; while some u in N(S) has exactly one neighbour in S, take the first
 // such u with the fewest neighbours outside N[S]; none outside: v is unconfined and leaves the graph; exactly one, w: w
 // joins S; more, or no such u: v is confined (|S| capped at 64); until a pass removes nothing. Every removal is made on
 // the graph as it stands. The rule's later passes check only a vertex whose neighbourhood, or a neighbour's, changed

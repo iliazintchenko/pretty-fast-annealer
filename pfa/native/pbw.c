@@ -1,4 +1,4 @@
-// 0-1 rows as weighted literal thresholds (NuPBO, Chu, Cai, Luo, Lei and Peng, CP 2023).
+// 0-1 rows as weighted literal thresholds.
 // Price a flip by the drop in weighted shortfall. Unit objective clauses use cost
 // relative to the mean cost. Start at zero with only hard rows carrying weight.
 // Entry point: pfa_pbw_run(): the search until its counted work (literals touched and scores read) passes `budget`,

@@ -6,7 +6,7 @@
 // product of the weights times c; small instances hold every pair's c in a table. perm.c's kernel (acceptance, fold,
 // take) on top; the kick shuffles a block of consecutive items (or moves d items each at most R positions), then a
 // descent from a queue of the items whose neighbourhood in the order changed or that a move passed over; a result is
-// kept when not above the current (CIMAT's acceptance, an import). Each pair read is checked against the walk's end
+// kept when not above the current. Each pair read is checked against the walk's end
 // (perm_fits) before it is made; a refused step returns at once and the move or kick is dropped. pfa_ocm_*().
 #include <stdlib.h>
 #include <limits.h>

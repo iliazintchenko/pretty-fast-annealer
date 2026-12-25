@@ -1,11 +1,11 @@
 // The job shop: n jobs, m machines; job j's operations o = j*m + i in order, each on machine mach[o] for dur[o].
 // The state is the job order on every machine (seq[k*n + p] the job at position p of machine k); the makespan is the
-// longest path of the disjunctive graph. The kernel is Zhang et al.'s tabu search on the N7 neighbourhood: the critical
+// longest path of the disjunctive graph. The kernel is a tabu search on the N7 neighbourhood: the critical
 // path is cut into blocks (maximal runs on one machine), each inner operation of a block moved to the block's front or
-// back and the block's ends moved inside, a move generated only when Balas and Vazacopoulos's O(1) condition keeps the
+// back and the block's ends moved inside, a move generated only when an O(1) condition keeps the
 // graph acyclic, and scored by the head/tail recurrence over the re-sequenced stretch (an estimate). The best non-tabu
 // move is taken, uphill included, with aspiration for a new best makespan; heads and tails are
-// recomputed exactly after every move. Tabu: Zhang et al.'s stretch tabu in the search, the arc tabu in the windows.
+// recomputed exactly after every move. Tabu: the stretch tabu in the search, the arc tabu in the windows.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +30,7 @@ typedef struct {
 } Shop;
 
 #define SHOP_STARTS 8                       // non-delay draws the first schedule is the best of
-#define SHOP_KICK 1000                      // a random move after this many iterations without a new best (after Xie et al.)
+#define SHOP_KICK 1000                      // a random move after this many iterations without a new best
 
 // The clock counts memory traffic in sixteenths of a 64-byte line: a value of a sequential sweep over an int array is
 // 1, a value at a computed index (a neighbour, a queue or heap entry, a machine position) is a whole line, 16. Per step:
@@ -270,7 +270,7 @@ static inline int n7_est(const ShopN7 *V, const int *blk, int len, int from, int
     return shop_price(runs, len, from, to);
 }
 
-// Balas and Vazacopoulos: u moved right after v (u before v on the machine) leaves the graph acyclic when
+// The acyclicity test: u moved right after v (u before v on the machine) leaves the graph acyclic when
 // p_v + q_v >= p_JS(u) + q_JS(u); v moved right before u when r_u + p_u >= r_JP(v) + p_JP(v).
 static inline int n7_ok_after(const ShopN7 *V, int u, int v) { *V->work += SHOP_C_OK; return n7_tail(V, v) >= n7_tail(V, V->js[u]); }
 static inline int n7_ok_before(const ShopN7 *V, int u, int v) { *V->work += SHOP_C_OK; return n7_end(V, u) >= n7_end(V, V->jp[v]); }
@@ -298,7 +298,7 @@ static void tabu_add(ShopTabu *T, int k, int a, int b, long until, long it) {
     if (T->count < SHOP_TABU_CAP) T->count++;
 }
 
-// The stretch tabu: Zhang et al.'s rule (as in Constantino and Segura's code). An entry is a whole move: its machine,
+// The stretch tabu. An entry is a whole move: its machine,
 // the first position of the stretch it touched and that stretch's jobs as they stood before it; a candidate is tabu
 // when, after it, those positions would hold exactly those jobs again. The scan reads entries from the newest,
 // stopping at the first older than the longest tenure.
@@ -427,8 +427,8 @@ static inline int n7_next(N7Pair *p, int len, int interleave) {
     return 0;
 }
 
-// Split at each non-machine arc. Nowicki and Smutnicki omit changes confined
-// to the front of the first block or the back of the last on a multi-block path.
+// Split at each non-machine arc. Changes confined to the front of the first block or the back of the last on a
+// multi-block path are omitted.
 static int n7_moves(ShopN7 V, const int *path, int plen, ShopRun *runs, int *work,
                     ShopMove *fixed, FjMove *flex, int truncated) {
     int nm = 0, stretch = fixed && !truncated;

@@ -47,18 +47,18 @@ def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, c
     Before ranking, split on service costs at most the cheapest opening plus service for each city. If every part
     is solved by enumeration or a matching integer dual bound, return its union with zero search work.
     The state keeps each city's nearest and second-nearest open facility and each facility's gain if opened
-    (Whitaker) or loss if closed (Resende and Werneck), incrementally, so a flip's change of cost is read in O(1).
-    The move is a tabu search (in the family of Michel and Van Hentenryck's): each step the best non-tabu flip or
-    swap (one opened, one closed, via Resende and Werneck's extra), or a tabu one that beats the walk's best; moved
+    or loss if closed, incrementally, so a flip's change of cost is read in O(1).
+    The move is a tabu search: each step the best non-tabu flip or
+    swap (one opened, one closed, via the extra), or a tabu one that beats the walk's best; moved
     facilities are tabu for a tenure uniform in [UFLP_TMIN, UFLP_TMAX]. Walks start from a random open set (each
     facility open with probability 1/2). Lane 1 is a kick move: from the run's best,
     UFLP_KMIN to UFLP_KMAX random flips and swaps, then a tabu descent (until UFLP_STALL steps without a new best or
     UFLP_CAP steps), repeated until its slice is spent. Lane 0 is the fold move: starts
     descended (UFLP_FSTALL), offered to an elite of UFLP_ELITE distinct local optima; each combined with a member and,
     with the elite full, UFLP_PAIR of 4 iterations combine two members instead. Its first start is a random open set,
-    each later one Resende and Werneck's sample greedy start (an import) at the mean open count k of the earlier starts'
+    each later one a sample greedy start at the mean open count k of the earlier starts'
     local optima: k rounds, each opening the best of log2(n / k) closed facilities drawn at random. Two states combine
-    by the fold both ways and by Resende and Werneck's path relinking (an import) from the lower toward the higher. The
+    by the fold both ways and by path relinking from the lower toward the higher. The
     fold takes into one state every group of differing facilities the other has lower (exact: a city reads only the
     differing facilities nearer than both states' nearest); a result that is neither state is descended. The relink
     moves toward the other state by the lowest-cost move that brings it closer, and descends the lowest state strictly
@@ -70,7 +70,7 @@ def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, c
     unweighted cost it starts over from the best with a random open facility closed. The extra uses one row of n
     terms per facility serving a city, at most min(n, m) rows, and a common zero row for the rest.
     Where 2 m n < closed x open^2, the best swap is read from the best opening plus the best closing
-    and the pairs the extra names (each city's list up to its second-nearest), as Resende and Werneck's sparse extra.
+    and the pairs the extra names (each city's list up to its second-nearest), a sparse extra.
     It runs under the one loop in lanes: a fresh walk (own seed, random open set) opens when the newest has gone as
     long without a fall as it took to reach its last one, while the table has room. No best passes between lanes, and
     lanes never close.
@@ -104,8 +104,8 @@ def pmedian(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     entry per facility. For an array costs, use sites = np.flatnonzero(mask) and then
     sites[costs[sites].argmin(axis=0)] to get one nearest open facility per user.
     The state keeps locate's swap terms for at most min(p + 1, m) facilities serving users, including the incoming
-    facility during a swap. Each swap's change of cost is read in O(1). The swap tabu search follows Mladenovic, Moreno
-    and Moreno-Vega with Resende and Werneck's two tabu lists: each step the best non-tabu closed x open pair, or a
+    facility during a swap. Each swap's change of cost is read in O(1). The swap tabu search
+    keeps two tabu lists: each step the best non-tabu closed x open pair, or a
     tabu one that beats the walk's best (the best pair if none is admissible); both facilities tabu for a tenure
     uniform in [PMED_TMIN, PMED_TMAX], from a random p-subset. Lanes, num_steps (pairs evaluated, users visited,
     sorted-list entries walked), cpu_limit, seed and target are as in locate.
@@ -478,9 +478,9 @@ def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     Only the order of the distances matters: integers are their own ranks, other values are read as ranks of their
     distinct values. The problem is solved as a sequence of decision versions: at radius r, a set cover whose rows are the
     users and whose columns are the facilities within r, with exactly p columns. setcover()'s exchange (setcover_swap.c:
-    weighted rows, Root's joint pair move) runs on it at p columns, a step that leaves as many rows uncovered bumping every
+    weighted rows, the joint pair move) runs on it at p columns, a step that leaves as many rows uncovered bumping every
     uncovered row's weight; at a cover the radius drops to one rank below the cover's own, the rows rebuilt, every
-    weight back to its first, the columns kept. One walk, from the farthest-first traversal (Gonzalez's 2-approximation)
+    weight back to its first, the columns kept. One walk, from the farthest-first traversal (a 2-approximation)
     from a random facility, under the one loop; it ends when the radius is below the largest of the users' least
     distances, which proves its best optimal. num_steps: the budget in counted work, no step past it; a run is a function
     of the seed and the budget. The loop's nominal second is PCEN_UNIT x n x m of it. cpu_limit > 0 also ends the run after that many
@@ -563,7 +563,7 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
     matters: integers are their own ranks, other values are read as ranks of their distinct values.
     Solved as a sequence of decision versions, as pcenter(): at rank r (the best set's least), the pairs at rank r or
     below are the edges of a conflict graph, and m items with none of its edges between them are an independent set,
-    the complement of a vertex cover of n - m vertices. cover()'s two-stage exchange (cover.c, NuMVC's, at a fixed
+    the complement of a vertex cover of n - m vertices. cover()'s two-stage exchange (cover.c, at a fixed
     size, failure weights on the edges) runs at n - m from the best set's complement; at a cover the rank rises to the
     new set's least, the graph grows by the pairs up to it (the pairs sorted by rank, ties by index, in chunks as the
     walks reach them, so the graph is a prefix and the edges' weights carry over), the state kept. A walk starts from the farthest-first set from a random item;

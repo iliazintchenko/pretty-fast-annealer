@@ -253,7 +253,7 @@ static int fa_release(void *model, int x, int site) {
     return 1;
 }
 
-// The flywire-mfas ILS kick. Even after a refusal release all held items.
+// The kick. Even after a refusal release all held items.
 static long fa_slice(Fas *F, long left) {
     long until = F->work + (left > 0 ? left : 1);
     int kk[64];

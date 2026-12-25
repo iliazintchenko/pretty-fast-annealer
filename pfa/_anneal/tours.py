@@ -37,7 +37,7 @@ ATSP_RESTARTS = 3     # above ATSP_SCHEDULE cities where the runs are not split,
                       # the region's sub-solves too (else one)
 ATSP_KICKS = 100      # there too, a fourth move: this many kicks a pull of iterated Lin-Kernighan on
 ATSP_KICK_SPAN = 50   # the best (pfa_tour_kicks), each a double bridge within this many cities descended from its six
-                      # cities, kept when not longer (Johnson and McGeoch's ILK, an import)
+                      # cities, kept when not longer
 BASIS = 4        # the exchanges' depth (4: 5-opt moves)
 WALK_SHARE = 0.8   # a restart's walk takes an unvisited candidate on the best tour's edge with this probability
 TOUR_SPARSE = 1000  # from this many cities the candidates' ascent runs on a sparse graph (0: never)
@@ -103,7 +103,7 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
 def atsp(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length
-    from i to j; the diagonal is not read). By the symmetric transform on 2n cities (Jonker and Volgenant): each
+    from i to j; the diagonal is not read). By the symmetric transform on 2n cities: each
     city an entry and an exit joined by an edge of length -M, the exit of i to the entry of j at matrix[i, j] (less
     the least entry), two entries or two exits at M, M above any tour's length, so that a tour shorter than (1 - n)
     M joins each entry to its exit. The order follows the entries, even if the budget ends before every pair joins.
@@ -113,8 +113,7 @@ def atsp(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cp
     Held-Karp ascent as steps by the bound's gap overshoot on many equal lengths. Up to ATSP_SCHEDULE cities
     it gives ATSP_SCHEDULE_K candidates per city. Above that it gives CANDIDATES and takes at most ATSP_ASCENT
     of cpu_limit. On the large transform the ascent uses twin pairs and walks follow fixed twin edges. A spare
-    candidate slot holds missing edges of the run's best tour. Edges shared with the preceding best come first
-    (LKH's fixed edges and candidate adjustment, imports).
+    candidate slot holds missing edges of the run's best tour. Edges shared with the preceding best come first.
     Beside the restarts the loop shares by falls a native move on the n cities, ATSP_OR3 kicks of an iterated
     local search from the best (double bridge, then orientation-preserving 3-opt, swapping two adjacent segments
     in O(1) pricing time), its counted work charged as chains at ATSP_OR3_WORK a chain, and a region move
@@ -122,15 +121,15 @@ def atsp(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cp
     instance with candidates read off the run's penalties
     (ATSP_SUBPI_STEPS warm steps). Above ATSP_SCHEDULE cities, where the runs are not split (below), a restart pull
     makes ATSP_RESTARTS restarts (in the region's sub-solves too), and a fourth move kicks the best, ATSP_KICKS times
-    a pull: iterated Lin-Kernighan (Johnson and McGeoch, an import), each kick a double bridge of the order within
+    a pull: iterated Lin-Kernighan, each kick a double bridge of the order within
     ATSP_KICK_SPAN cities descended by the chains from its six cities, kept when not longer. The moves run in the
     loop's lanes: a new lane, opened when the newest stalls, works from a best of its own (its first restart an
     unbiased walk), and each new best of a lane is folded into the run's. Above ATSP_SCHEDULE cities, when the CPU
     left after the first descent holds ATSP_RUN_DESCENTS of them, ATSP_RUNS independent runs (one restart a pull, no
-    kick move) start with the same candidates and split the remaining CPU equally (LKH's runs), each run's best folded
+    kick move) start with the same candidates and split the remaining CPU equally, each run's best folded
     into the runs'. Otherwise, with cpu_limit, a run that has gone without a new best for ATSP_STALL times the
     CPU it took to reach its last one (at least ATSP_STALL_MIN of cpu_limit) ends and an independent run takes what is
-    left, again so (LKH's restarts, an import, sized by the run's own progress). num_steps is the budget in chains,
+    left, again so (restarts sized by the run's own progress). num_steps is the budget in chains,
     shared by the runs: each takes its part of what the earlier ones left, its first descent within it.
     cpu_limit > 0 also limits setup, regional solves and moves to the call's process CPU budget.
     Returns the order of the cities (int64), in input order if setup exhausts the clock.
@@ -155,7 +154,7 @@ def _atsp(matrix, num_steps, seed, cpu_limit, region, schedule, t0=None, pi=None
 
 
 def _atsp_adjust(alpha, order, previous):
-    """LKH's candidate adjustment, bounded to one extra slot per twin. Rebuild from the alpha rows
+    """Candidate adjustment, bounded to one extra slot per twin. Rebuild from the alpha rows
     so an old incumbent cannot displace a candidate in a later run."""
     n = len(order)
     edge = np.empty(2 * n, dtype=np.int32)
@@ -410,7 +409,7 @@ def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu
     exhaustive or-opt pass (up to three cities moved either way, each city passed over checked once); a new best is
     deepened by chains of two such swaps, the first allowed to lengthen the path, the pair to shorten it.
     Beam (_sop_beam, after the first walk's descent): passes of a beam over path prefixes with prefix equivalence
-    (cats-ts-sop's search, import) while they pay; a pass that meets every prefix that could end below the best path
+    while they pay; a pass that meets every prefix that could end below the best path
     ends the run with it, proved optimal.
     Loop, two moves shared by falls: kicks of the best (a feasible double bridge, descended, kept when not longer or
     else at a temperature, SOP_TEMP times the mean edge, warmed by SOP_WARM after each pull that found no shorter path and
@@ -492,7 +491,7 @@ def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu
 
 
 def _sop_beam(n, W, big, ps, pv, ss, sv, energy, best, descend, rng, num_steps, cpu_limit, t0):
-    """sop()'s beam (sop.c's pfa_sop_beam: an import of cats-ts-sop's iterative beam search with prefix equivalence),
+    """sop()'s beam (sop.c's pfa_sop_beam: iterative beam search with prefix equivalence),
     passes of width 1, 2, 4, ... on one store, each bounded by the best path so far; a pass that lowers it gives the
     path, descended. The passes go on while their children met stay under SOP_BEAM_WORK n^2 (under a cpu_limit, and
     their CPU under SOP_BEAM_CPU of it), then while each pass lowers the path; under a cpu_limit, a pass whose CPU, at
@@ -663,8 +662,8 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     round robin over 2 (n - 1) rounds, every pair twice, once at each venue; each team starts and ends at home and
     travels venue to venue. Minimises the total travel with at most three consecutive home or away games per team and
     no repeater (the same two teams in consecutive rounds).
-    The state is the schedule. The moves are TTSA's (swap homes, swap rounds, swap teams, partial swap rounds, partial
-    swap teams; shares TTP_P), each re-pricing only the rows of the teams it touches; the two constraints are counted
+    The state is the schedule. The moves are swap homes, swap rounds, swap teams, partial swap rounds, partial
+    swap teams (shares TTP_P), each re-pricing only the rows of the teams it touches; the two constraints are counted
     (a run of L home or away games counts L - 3, a repeater one for each team) under a penalty that each walk steers
     towards TTP_TARGET of its states keeping them all. With n <= 18 (its bound tables built within TTP_BEAM of
     cpu_limit) a beam construction (population.c) first builds schedules round by round, team by team, keyed by the travel so far plus each team's bound on its travel left (the trips of
@@ -831,7 +830,7 @@ def gtsp(points: np.ndarray, clusters, *, num_steps: int | None = None, seed: in
     between slices (pfa_gtsp_ils: a few nearby clusters out and back, a descent only around them, late acceptance, a
     kick of the own best on a stall; its candidates each city's nearest other clusters, found on a grid), in the loop's
     lanes: lane 0 from the first tour, taking the run's best when lower; each later lane from a first tour of its own
-    (GLNS's cold trials, import), with a search of its own.
+    (cold trials), with a search of its own.
     num_steps is the budget in slices of GTSP_ILS iterations. cpu_limit > 0 also ends the run at that many seconds
     of process CPU, returning each cluster's first city if the clock ends during candidate construction.
     rounding as for tour(). Returns the cities in tour order (int64), one per cluster.

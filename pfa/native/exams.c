@@ -11,8 +11,8 @@
 // rooms with an exam there when it is full), the exchange of two drawn exams' (period, room) with their groups, the
 // exchange of all the exams of two drawn periods (priced before it is made) and the Kempe chain between two periods
 // (the exams of both linked by shared students or an exclusion change periods; refused unpriced when a period would
-// need more seats than its rooms hold); the swap, shake and room exchange are CETT's (Van Bulck, Goossens, Schaerf,
-// J Sched 2025: imports). The walk, its cycles and the Kempe chain's swap are timetabling.c's; the fold starts a cycle
+// need more seats than its rooms hold). The walk, its cycles and the Kempe chain's swap are timetabling.c's; the
+// fold starts a cycle
 // from the walk's best with the other timetable's periods for a drawn half of the groups that differ. pfa_ex_*().
 #include <stdlib.h>
 #include <string.h>
@@ -174,7 +174,7 @@ static int ex_open(EX *S, int x, int p, int h) {
     return 1;
 }
 
-// two drawn exams exchange their (period, room), each with its group (CETT's swap, Van Bulck et al.: an import)
+// two drawn exams exchange their (period, room), each with its group
 static void ex_swap(EX *S) {
     int a = rng_below(&S->c.rng, S->E), b = rng_below(&S->c.rng, S->E);
     if (S->ep[a] < 0 || S->ep[b] < 0 || S->g_of[a] == S->g_of[b]) return;
@@ -220,7 +220,7 @@ static double ex_shake_delta(EX *S, int p1, int p2) {
     return (double)d;
 }
 
-// two drawn periods exchange all their exams, each keeping its room (CETT's shake: an import), priced before it is made
+// two drawn periods exchange all their exams, each keeping its room, priced before it is made
 static void ex_shake(EX *S) {
     if (S->P < 2) return;
     int p1 = rng_below(&S->c.rng, S->P), p2 = rng_below(&S->c.rng, S->P - 1);
@@ -240,7 +240,7 @@ static void ex_shake(EX *S) {
 }
 
 // exam e (placed) to a drawn other room of its period; where its seats do not suffice, e exchanges rooms with a drawn
-// exam of that room when both then fit (CETT's room swap: an import)
+// exam of that room when both then fit
 static void ex_room_move(EX *S, int e) {
     int p = S->ep[e], r0 = S->er[e], r = rng_below(&S->c.rng, S->R);
     if (r == r0) return;

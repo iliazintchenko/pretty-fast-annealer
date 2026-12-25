@@ -1,5 +1,4 @@
-// Vertex cover by Andrade, Resende and Werneck's iterated local search for the maximum independent set (J. Heuristics
-// 2012) on the complement of the cover: pfa_arw_open, pfa_arw_take (load the loop's common best), pfa_arw_slice
+// Vertex cover by iterated local search for the maximum independent set on the complement of the cover: pfa_arw_open, pfa_arw_take (load the loop's common best), pfa_arw_slice
 // (iterations until a count of work), pfa_arw_close.
 // The state is an independent set S, maximal after every step, with per vertex its tightness (neighbours in S), S as a
 // list with positions and the free vertices (outside S, tightness 0) as a list with positions. The local search is the
@@ -9,7 +8,7 @@
 // probability 1/(2|S|) k = i + 1 with probability 2^-i), each the vertex out of S longest of four drawn at random, not
 // adjacent to one already forced, removing its neighbours from S; then the local search, the forced vertices kept in S
 // during it. The result S' is accepted if it is no smaller than S, else with probability 1/(1 + d d*), d = |S| - |S'|,
-// d* = |S*| - |S'| (ARW's rule); a rejected S' is undone from a log of the moves. S* is the best.
+// d* = |S*| - |S'|; a rejected S' is undone from a log of the moves. S* is the best.
 // Work is memory traffic in common.c's units: a value at a computed index is a line, a value walked in order its part
 // of one. A slice or hand-over makes no part of a step whose most work would pass the run's end (common.c's cap): each
 // insertion, removal, candidate, draw and save is checked first (arw_fits), and at a refusal the call stops there (S

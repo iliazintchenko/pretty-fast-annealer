@@ -1,6 +1,4 @@
-// Breakout local search on sparse spins (included by pfa.c), an import of BLS: U. Benlic, J.-K. Hao, "Breakout local
-// search for the max-cut problem", Eng. Appl. AI 26(3) 1162-1173, 2013 (Algorithms 1-3, Table 1), for real couplings
-// stored by row as the sparse spin kernel holds them. One walk, continued call after call:
+// Breakout local search on sparse spins (included by pfa.c), for real couplings stored by row as the sparse spin kernel holds them. One walk, continued call after call:
 //   - a descent flips the spin of the largest gain (-dE) while one is positive, tabu or not;
 //   - at its local optimum a lower energy than the walk's lowest is kept; the perturbation's length L grows by one
 //     when the descent came back to the local optimum it left (same energy and signs), else is L0; then L moves: with

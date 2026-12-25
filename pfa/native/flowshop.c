@@ -1,6 +1,6 @@
 // The permutation flow shop, makespan: Taillard's acceleration (every insertion position of one job in O(k m)) as the
 // best position of perm.c's insertion kernel (its descent, destruction-construction kick with acceptance at a constant
-// temperature as in Ruiz and Stuetzle's iterated greedy, optionally with the partial sequence descended, and fold of two
+// temperature as in iterated greedy, optionally with the partial sequence descended, and fold of two
 // permutations), and NEH's construction.
 // Blocking (no buffers: a job leaves a machine only when the next one is free) on the same kernel: heads are departure
 // times, D_i = max(D_(i-1) + p_i, a_(i+1)) from the machines' free times a (D_(-1) = a_0); the schedule is max-plus linear
@@ -212,7 +212,7 @@ static void flow_theads(Flow *F, const int *seq) {
 
 // the exchange descent for the flowtime (perm.c's second neighbourhood, tried when an insertion pass gains nothing): each
 // pair i < j <= i + swap of the whole sequence seq (cost *c) exchanged where that lowers the flowtime, the pass going on
-// from the next pair (first improvement; EMILI's PFSP_TCT descends by exchange as well as insertion). From i the
+// from the next pair (first improvement). From i the
 // rows are recomputed; between i and j and after j the jobs are the old ones, so a run of equal delays shifts them at
 // once, and after j a pair is left once its sum so far plus the rest at the least delay reaches *c (flow_tscan's
 // bound). Exact. Returns whether an exchange gained
@@ -348,7 +348,7 @@ static long flow_move(Perm *P, const int *seq, int at, int *to) { return flow_km
 static long flow_out(Perm *P, const int *seq, int k, int at, long base) { (void)P; (void)seq; (void)k; (void)at; return base; }
 static long flow_cost(Perm *P, const int *seq, int k) { (void)P; (void)seq; (void)k; return 0; }
 
-// Profile fitting (McCormick et al.; Ronconi). Price the first job by total
+// Profile fitting. Price the first job by total
 // processing time, the rest by idle and blocked time after the current departures.
 typedef struct { Flow *f; const long *total; } FlowProfile;
 static void flow_profile(void *ctx, int k, int pass, Choice *c) {
@@ -367,7 +367,7 @@ static void flow_profile(void *ctx, int k, int pass, Choice *c) {
 }
 
 // NEH: jobs by decreasing total time (by increasing for the flowtime, sum), ties by index, each put at its best
-// position; under blocking PF_NEH (IG_RIS's start) above 200 jobs, or where the totals' standard deviation is below a
+// position; under blocking PF_NEH above 200 jobs, or where the totals' standard deviation is below a
 // tenth of their mean (the total-time order separates the jobs little): the profile-fitting order, its jobs after the
 // first (above 200 jobs its last 19) put back one by one at their best positions; then the descent. reach > 0: the descent by moves with don't-look bits, a
 // move clearing the bits within reach positions of its ends; with part, the kick's partial sequence descended by the

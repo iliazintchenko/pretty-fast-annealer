@@ -1,5 +1,5 @@
 // Set covering by local search on a unit-cost kernel: weighted rows, a sparse bump, a heap of the in-cover columns by
-// score, and the joint pair move of team Root's hitting-set solver (PACE 2025, ls_solver.cpp find_pair). One step:
+// score, and a joint pair move. One step:
 //  (i)   one uncovered row r drawn uniformly;
 //  (ii)  the candidate adds a: every column of r except the column removed last, unless it is r's only column; with probability 1/20
 //        only one such column, drawn uniformly;
@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
-#define SCS_W0 16   // every row's first weight (Root's ELEMENT_INITIAL_WEIGHT)
+#define SCS_W0 16   // every row's first weight
 #define JSCAN 16    // the most heap nodes step (iv) pops for one a before it stops looking for an unrelieved column
 static _Thread_local double scs_cpu_end;   // process CPU seconds (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time); 0: none
 void pfa_setcover_deadline(double t) { scs_cpu_end = t; }
@@ -568,7 +568,7 @@ static void scs_prefix(void *state, int token) {
         red_push(&X->q, 64 * (k + 1) + j); v ^= 1ULL << j;
     }
 }
-// Exact small components (Root). Only a completed search replaces 0 (open) by 1 (in) or 2 (out).
+// Exact small components. Only a completed search replaces 0 (open) by 1 (in) or 2 (out).
 long pfa_setcover_small_parts(int m, int n, long nnz, const int *ri, const int *cj, int k, long nodes, long total, int *out) {
     int count, *part = scs_parts(m, n, nnz, ri, cj, &count), *row = part + n;
     long *cs = calloc((size_t)count + 1, sizeof(long)), *rs = calloc((size_t)count + 1, sizeof(long));

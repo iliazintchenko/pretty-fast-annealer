@@ -1,5 +1,5 @@
 // The pool loop for routes (included by pfa.c after route.c): the pool, its crossover and its group fold, pfa_route_loop().
-// A restart crosses two tournament winners by Vidal's ordered crossover through Split. Every fourth restart
+// A restart crosses two tournament winners by ordered crossover through Split. Every fourth restart
 // instead walks along candidate edges biased to a member's route edges. The feasible population ranks members
 // by cost and broken-pairs diversity. cnt records each member's uses and the falls in best cost after those uses.
 #ifndef ROUTE_CPU_END   // one deadline and one set of population operations for every compiled copy
@@ -17,7 +17,7 @@ static int route_late(void) {   // read before each restart, each iteration of t
 // by the caller across calls), or NULL for the plain mode
 static _Thread_local double *route_adapt;
 void pfa_route_adapt(double *a) { route_adapt = a; }
-static void mean30(double *avg, double *cnt, double v) {   // AILS-II's mean: plain over the first 29, then exponential over 30
+static void mean30(double *avg, double *cnt, double v) {   // the mean: plain over the first 29, then exponential over 30
     *cnt += 1;
     *avg = *cnt < 30 ? (*avg * (*cnt - 1) + v) / *cnt : *avg * (1.0 - 1.0 / 30) + v / 30;
 }
@@ -28,7 +28,7 @@ static double pool_dist(int dim, const int *a, const int *b) {   // the share of
     return (double)d / nc;
 }
 
-// Vidal's ordered crossover. With depot copies, take an inclusive stretch and read b
+// Ordered crossover. With depot copies, take an inclusive stretch and read b
 // from the beginning. Two sweeps (m = 0) use the same circular cut in both orders.
 static void pool_ox(int nc, int m, const int *a, const int *b, int *order, uint64_t *rng, unsigned char *taken) {
     PopChild z = pop_child(nc, order, taken);
@@ -116,7 +116,7 @@ static void route_angles(PopBlocks *G, const double *x, const double *y, int nc)
     }
 }
 
-// HGS-CVRP's giant tour: neighbouring routes stay together across a cut, irrespective of the vehicle slots.
+// The giant tour: neighbouring routes stay together across a cut, irrespective of the vehicle slots.
 static void route_sweep(int nc, int m, const double *x, const double *y, const int *t, int *out) {
     PopBlocks G = route_blocks(nc, m, t);
     route_angles(&G, x, y, nc);
@@ -128,7 +128,7 @@ static void route_sweep(int nc, int m, const double *x, const double *y, const i
     gf_free(&G);
 }
 
-// Nagata and Kobayashi's SREX (an import). Match k consecutive routes by the
+// Route exchange. Match k consecutive routes by the
 // nearest angle to A's first route. Inherit in original route order.
 static void route_srex(PopBlocks *A, PopBlocks *B, const double *x, const double *y, int nc, uint64_t *rng) {
     int lo = A->nr < B->nr ? A->nr : B->nr, *oa = A->rof, *ob = B->rof;
@@ -477,20 +477,19 @@ int pfa_route_loop(int nc, int m, const double *x, const double *y, int round_mo
 // the pool's best. An iteration takes k customers (1 .. kmax) near a random one out and puts each after a random
 // candidate of its own, then descends: only the customers of changed routes are tested again (the kernel's stamps),
 // SWAP* only on pairs with a changed route. Late acceptance over H penalised costs (strict: the history advances only
-// past a lower current cost, PyVRP's rule; an import); a rejected result's changed routes are put back. A feasible
+// past a lower current cost); a rejected result's changed routes are put back. A feasible
 // result is offered to the pool. The penalties are the loop's (st), steered as there. md: depots (pfa_route_ls's), with
 // vehicle types (pfa_route_types, read at the open) priced by each route's capacity and fixed cost.
-// With the adaptive mode set (pfa_route_adapt; AILS-II's perturbation and acceptance, Maximo, Cordeau and Nascimento
-// 2024, an import) an iteration instead takes omega customers out by one of two ruins, drawn: concentric (a random
+// With the adaptive mode set (pfa_route_adapt) an iteration instead takes omega customers out by one of two ruins, drawn: concentric (a random
 // customer and its nearest, the candidates' candidates when more are wanted) or sequential (strings that follow random
 // customers on their routes); puts them back in a random order, each after its nearest routed candidate or at the best
 // place beside its K candidates (drawn), its two sides compared, the capacity not read; descends; then takes the result
 // when its penalised cost is at most the least of the recent 30 results plus eta times their mean (exponential over
 // 30) above it. Each ruin's omega is rescaled every 30 of its uses by d over the mean count of customers whose route
-// neighbours the result changed against the current (AILS-II's distance); d falls from 30 to 15 and eta from 1 to 0.01
+// neighbours the result changed against the current; d falls from 30 to 15 and eta from 1 to 0.01
 // geometrically with the budget's share spent. State entries in order are the share spent, omega per ruin, their mean
 // distances and uses, the results' mean and count, the least of this window and of the last, the iterations and
-// the fleet's distance target (positive for AILS-HFVRP's vehicle perturbations and constant acceptance fraction).
+// the fleet's distance target (positive for the vehicle perturbations and constant acceptance fraction).
 typedef struct { LS S; PairSt *pair; int *mark, *save, *slen, *soff, *t, H, kmax, strict, *rn, *rp; Ins3 *I1, *I2; double *hist, cur; long it; } RIls;
 void *pfa_route_ils_open(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, int K, const int *nn,
                          const double *dist, const short *d16, const double *tw, int H, int kmax, int strict, int md) {
@@ -532,7 +531,7 @@ static Ruin ils_ruin(RIls *I, int type, double om, uint64_t *rng, int *out, int 
     LS *S = &I->S;
     const int nc = S->nc;
     Ruin b = {out};
-    // AILS-HFVRP's two vehicle changes or route removal before descent. Draw the serving route by customer
+    // Two vehicle changes or route removal before descent. Draw the serving route by customer
     // so a fleet with many idle copies still changes a used vehicle. The other vehicle may be idle.
     if (fleet && rng_mod(rng, 5) < 2) {
         for (int z = 0; z < 2; z++) {

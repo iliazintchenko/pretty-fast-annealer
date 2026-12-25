@@ -232,7 +232,7 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
     as weighted partial Max-SAT by maxsat()'s loop (a hard clause per row, a soft clause per column of its cost) and the
     cover lifted back. On a kernel _setcover_gate admits (equal costs, entries per row outside the no-loop band), the
     loop gets SETCOVER_SPLIT of the budget and the rest, converted by SETCOVER_RATE, goes to an exchange from the
-    loop's cover (setcover_swap.c: Root's joint pair move with row weights bumped as in Root's hitting-set search); a
+    loop's cover (setcover_swap.c: a joint pair move with row weights bumped as in a hitting-set search); a
     loop that proves its cover optimal or meets target returns it.
     In the no-loop band (SETCOVER_LOOPLESS_RHO) no loop runs: on a kernel of many connected parts (the largest at most
     SETCOVER_PART of the columns) its parts of at most SETCOVER_EXACT columns solved exactly (pfa_setcover_small_parts, not

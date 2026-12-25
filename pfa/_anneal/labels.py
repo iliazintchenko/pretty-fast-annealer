@@ -30,7 +30,7 @@ LABEL_CYCLE_STEPS = 29.9      # the coarse level forecast as long as the split):
 # cycle (Neoverse V2, 30 graphs of 0.1-2.5M variables, 5-182M couplings; steps the most measured); a level whose cost
 # reaches the run's cpu_limit or num_steps is wide (_Labels.short)
 LABEL_LONE = 4.0   # from LABEL_BIG variables, below wide, with this many couplings a variable or more, a cycle after a
-# lane's first splits its coarse levels by Leiden's refinement (_label_cycle), and one after a cycle that did not lower
+# lane's first splits its coarse levels by the lone refinement (_label_cycle), and one after a cycle that did not lower
 # its lane's best splits the finest level so too
 LABEL_FIT = 0.7   # from LABEL_BIG variables, a run under cpu_limit forecasts its second cycle at this share of its
 # first's CPU (a later cycle, from the lane's state, takes about 0.7-0.85 of the first, from singletons)
@@ -57,7 +57,7 @@ LABEL_TAIL_STEPS = 2**20  # steps a slice runs without one (num_steps alone): ab
 # 3.3-18M steps a second (kicks 3.3-12.7M; Neoverse V2)
 LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices fell slower
 LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
-LABEL_COMMIT = 10.0   # seconds of CPU before committing to the elite under ties (KaPoCE)
+LABEL_COMMIT = 10.0   # seconds of CPU before committing to the elite under ties
 
 
 class _Labels:
@@ -240,7 +240,7 @@ class _Labels:
         return steps
 
     def swaps(self, x, rng, until, most=0, room=np.inf):
-        """Resume KaPoCE displacements from the last variable until a flat pass, until
+        """Resume swap displacements from the last variable until a flat pass, until
         or most steps. Reserve room for the entering variable and its entire batch."""
         if room < np.inf:
             cap = int(room) - LABEL_SWAP_MOST - 1
@@ -317,7 +317,7 @@ class _Labels:
     def split(self, x, rng, lone=False, room=np.inf):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
         couplings between variables at the same value only: an anneal of LABEL_SPLIT_SWEEPS sweeps, then the queue; with
-        lone, one pass of the queue in which a variable moves only while it is alone at its value (Leiden's refinement:
+        lone, one pass of the queue in which a variable moves only while it is alone at its value (the lone refinement:
         singletons join clusters, no cluster sheds a member). On a wide level (_Labels.wide) the variables are renumbered
         by value, each value a run of the moves' order (no coupling joins two values, so the moves are the same in law and
         each value is read in turn), and the queue makes one pass. Its moves take at most room steps (each cut at what
@@ -395,7 +395,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     factor term where it leaves a value LABEL_SNOW of the factor's mass or more), and the first coarse level's first
     queue, where that level holds LABEL_COARSE_SHARE of the variables or more, at most LABEL_COARSE_PASSES passes.
     From LABEL_BIG variables, on a finest level that is not wide and holds LABEL_LONE couplings a variable or more, a
-    cycle with an anneal (sweeps > 0) splits its coarse levels lone (_Labels.split: Leiden's refinement), so the levels
+    cycle with an anneal (sweeps > 0) splits its coarse levels lone (_Labels.split), so the levels
     above them move small pieces of their values; with fine there, the finest level too.
     With the chains, unless the end is past or the level has at least LABEL_BIG variables, the cycle ends in kicks
     (with one factor, kicks and evolve steps, _Labels.tail), until they took as many steps as the cycle before them
@@ -481,7 +481,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
     CPU added to _Labels.yields; its tail held on while it falls and outyields them when the lane holds the run's
     best); after LABEL_STALL cycles in a row that do not lower the lane's best, a new lane starts; after one, the
     next cycle splits its finest level lone where its coarse levels are (_label_cycle's fine). With ties and cpu_limit
-    no cycle starts past LABEL_COMMIT seconds of it. The pool then commits to its best, as in KaPoCE. A run
+    no cycle starts past LABEL_COMMIT seconds of it. The pool then commits to its best. A run
     ended by cpu_limit or LABEL_COMMIT spends the rest of it on kicks (with one factor, _Labels.tail) of the best
     state. With several factors the remaining CPU goes to interruptible sweeps on that state.
     Report all label steps, including the splits that build the levels, plateau walks and the final tail.

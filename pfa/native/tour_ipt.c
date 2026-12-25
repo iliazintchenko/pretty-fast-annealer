@@ -1,5 +1,5 @@
-// The transcription fold for tours (included by pfa.c after tour_fold.c): iterative partial transcription (Mobius,
-// Freisleben, Merz and Schreiber 1999), in the form of LKH's merge, as a class of the one fold's nested driver
+// The transcription fold for tours (included by pfa.c after tour_fold.c): iterative partial transcription, as a tour
+// merge, as a class of the one fold's nested driver
 // (fold_one.c, pfa_fold_nested). Two tours are shrunk to the cities at which they differ, the common paths between
 // them collapsed; a block is a run of cities that is a path in both tours with the same two ends; the shorter of its
 // two paths replaces the longer, smallest blocks first, until no block is left; the shorter of the two tours so

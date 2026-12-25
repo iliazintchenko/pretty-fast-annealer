@@ -319,7 +319,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     in the room, which takes the old time; cycles, the fold and lanes as timetable()'s. A lane whose best is still
     infeasible after its share CS_FEAS of the budget repairs that best by shared constrained choice. Classes breaking
     a required distribution return to the unassigned list. The hardest of a few drawn takes the time and room
-    minimising UniTime's weighted conflicts, returning displaced classes to the list. Returns (cost, time, room,
+    minimising the weighted conflicts, returning displaced classes to the list. Returns (cost, time, room,
     sections): the option chosen per class (room -1: none), the classes of each student; raises when no feasible
     timetable is found. books as timetable()'s, on one work clock across phases. Each improvement records the
     penalty in its phase's units (expected pairs in the first phase).
@@ -532,7 +532,7 @@ EX_MANY = 4e6           # moves an exam the budget allows (the timed walk's rate
                         # spread can lose with the timed walk below it
 EX_PROBE = 2e7          # the timed walk's first slice, in counted work, that measures its rate
 EX_RATIO = 0.2          # where a share a > EX_RATIO of the priced moves is accepted, the timed walk cools a / EX_RATIO times
-                        # faster (EasyLocal's neighbors_accepted_ratio, CETT's 0.2, in CPU-timed form: an import)
+                        # faster
 EX_REHEAT = 0.3         # below this temperature (in the unit), a timed walk stalled (no new best for as long as its cycle
                         # took to its last one, and 1/20 of the span) starts over from its best at it, cooling to the limit
 
@@ -564,8 +564,8 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     limit, faster while many moves are accepted (EX_RATIO), starting over from its best at EX_REHEAT when it stalls,
     whose moves add, with share EX_SWAP of the non-Kempe draws, two drawn exams exchanging their (period, room),
     with share EX_SHAKE two drawn periods exchanging all their exams and with share EX_ROOMS an exam moving to a
-    drawn other room of its period, exchanging rooms with an exam there when it is full (CETT's swap, shake and room
-    swap, Van Bulck, Goossens, Schaerf, J Sched 2025: imports), Kempe chains EX_KWORK of its work; with more moves
+    drawn other room of its period, exchanging rooms with an exam there when it is full, Kempe chains EX_KWORK of
+    its work; with more moves
     an exam to spend, the cycles and lanes are the run (independent lanes then sample more basins than one longer
     anneal). books also gets "many" under cpu_limit. num_steps is the budget in counted work over all lanes;
     cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty

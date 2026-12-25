@@ -1,4 +1,4 @@
-// Edge assembly between two tours (included by pfa.c): Nagata's EAX in its single-cycle form. The differing edges of
+// Edge assembly between two tours (included by pfa.c), in its single-cycle form. The differing edges of
 // two tours form a graph in which every city has as many edges of one tour as of the other, and it decomposes into
 // AB-cycles, cycles alternating an
 // edge of A and an edge of B. Removing a cycle's A-edges from A and adding its B-edges gives a 2-regular graph, a set

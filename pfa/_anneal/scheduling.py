@@ -35,8 +35,8 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
     one job at a time. Returns (makespan, orders) where orders[k] lists job IDs on machine k in
     sequence. To recover start times, respect both the job and machine orders.
 
-    Kernel: Zhang et al.'s tabu search on the N7 neighbourhood of the critical path at zero
-    temperature. Loop: Peng, Lu and Cheng's path relinking over a pool of schedules, resumable at any count of its clock.
+    Kernel: a tabu search on the N7 neighbourhood of the critical path at zero
+    temperature. Loop: path relinking over a pool of schedules, resumable at any count of its clock.
     Each swap matches a position to the guide. The best of the repaired, briefly searched samples starts the
     long search. A second pass starts from its best schedule with a fresh tabu list. The initial pool holds
     at most six schedules.
@@ -176,8 +176,8 @@ def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float
     there; every operation runs on one machine of its set, one operation at a time per machine; the makespan is
     minimised. shop() generalised: the state is the machines and the orders; the kernel is the tabu search on the
     critical path, N7's moves within blocks and the reassignment of a critical operation to another machine of its
-    set at the best place of Mastrolilli and Gambardella's range, a moved operation tabu while it stands on the
-    machine it left (their tabu attribute, |critical path| + |machine set| iterations); the loop is shop()'s path
+    set at the best place of its feasible range, a moved operation tabu while it stands on the
+    machine it left (for |critical path| + |machine set| iterations); the loop is shop()'s path
     relinking over a pool (SHOP_FIT), its steps putting an operation on the other member's machine or swapping a
     pair the other member orders differently. When most operations have multiple machines of equal duration, the
     pool holds at most five schedules, a reorder checks both endpoints for tabu and the best briefly searched point
@@ -394,7 +394,7 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
 
 PROJECT_POP = 100       # the GA's population at PROJECT_FIT schedules and above
 PROJECT_FIT = 50_000    # below it the population is fitted to the budget, PROJECT_POP sqrt(num_steps / PROJECT_FIT); 0 off
-PROJECT_PEAK = 50       # percent of children by the peak crossover (an import, Valls et al. 2008); 0 none
+PROJECT_PEAK = 50       # percent of children by the peak crossover; 0 none
 PROJECT_PMUT = 0.05     # the adjacent swap's probability at each position of a child
 PROJECT_SLACK = 0.5     # children first decoded relaxed (overload at a steered penalty), repaired by FBI: the target feasible share; 0 off
 PROJECT_BIAS = 1.0      # the initial lists by regret-based biased random sampling on the latest finish times, this exponent; 0 uniform
@@ -417,7 +417,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     needed.
     The move is a genetic algorithm on precedence-feasible activity lists decoded by the serial schedule-generation
     scheme, with forward-backward improvement on every child kept (see the README). Generations alternate direction
-    and PROJECT_PEAK percent of children use peak crossover (Valls et al. 2008, an import).
+    and PROJECT_PEAK percent of children use peak crossover.
     The initial lists come by regret-based biased random sampling on the latest finish times (exponent
     PROJECT_BIAS); survival keeps lists of distinct schedules. A child whose first decode is above the population's
     worst by more than a share PROJECT_DROP is dropped before FBI. With PROJECT_SLACK > 0 a child's first decode is relaxed:
@@ -426,7 +426,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     PROJECT_FIT schedules the population is fitted to the budget. It runs under the one loop in lanes,
     from the latest-finish-time list: a fresh GA opens when the newest has gone as long without a fall as it took to
     reach its last one; a new lane does not take the best. Lane k's population is up to PROJECT_GROW^k times the
-    first's, at most PROJECT_MAXPOP (increasing-population restarts, after Auger and Hansen's IPOP-CMA-ES, an import).
+    first's, at most PROJECT_MAXPOP (increasing-population restarts).
     The budget allows PROJECT_POP per PROJECT_FIT schedules in a sixteenth of the remaining count. When the mean
     resource workload exceeds the critical path by over a quarter, the allowance is at least PROJECT_POP times
     the square root of the remaining GA budget in units of PROJECT_FIT. Larger restarts on these projects
@@ -474,7 +474,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     critical path. The sum of interior start times marks recent neighbours to avoid revisiting
     on a plateau.
     For larger projects or resource profiles it reschedules blocks in time windows or packs them by
-    resource use (Goncharov's GANS).
+    resource use.
     num_steps counts schedules generated over all lanes, every decoder pass one. The compact search
     counts complete placements separately from their justification. The two-stage search
     limits incomplete trees separately. Other searches also charge failed repairs. The GA
@@ -664,8 +664,8 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int | None =
     project()'s search (the bidirectional GA on activity lists, FBI, the peak crossover, biased initial lists, lanes
     of the loop) with the lags' longest paths (Floyd-Warshall) in the serial SGS: each activity at its earliest
     resource-feasible start from the scheduled activities' lags; past its latest start, the scheduled activities that
-    bind take later lower bounds and the decode restarts (the unscheduling step of Franck, Neumann and Schwindt,
-    simplified), at most 2 + n / 5 times, then the violation is the decode's penalty. Lists keep the arcs of positive
+    bind take later lower bounds and the decode restarts (an unscheduling step), at most 2 + n / 5 times, then the
+    violation is the decode's penalty. Lists keep the arcs of positive
     longest path. No relaxed decodes.
     num_steps counts schedules over all lanes, as project(); cpu_limit > 0 also ends the run after that many seconds
     of process CPU from the call, read within each decode (the first list's decode cut by it: RuntimeError). target:
@@ -1056,8 +1056,8 @@ class _Project:
         return start[self.lab[self.o:len(self.lab) - int(self.sink)]].astype(np.int64)
 
 
-FLOW_D = 1              # jobs taken out by the destruction-construction kick (Ruiz and Stuetzle's d)
-FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10 (their T)
+FLOW_D = 1              # jobs taken out by the destruction-construction kick
+FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10
 FLOW_REACH = 10         # the descent with don't-look bits, a move clearing them within this many positions; 0 none
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
 BFSP_D = 8              # bfsp(): jobs taken out by the kick
@@ -1080,9 +1080,9 @@ def flowshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     position, in a random order, with don't-look bits (a job that gained nothing is skipped until a move lands within
     FLOW_REACH positions; after a kick it looks first near the jobs put back). Of positions with equal makespans the one
     with the least sum over machines of the longest paths through the job is taken (where it is least critical) in the
-    descent, the kick and NEH. The kick is iterated greedy's destruction and construction (Ruiz and Stuetzle 2007):
-    FLOW_D jobs out at random; the partial sequence descended by the same move, every job looked at
-    (IGirms's local search on the partial solution, Pagnozzi and Stuetzle 2019); the jobs put back one by one at their
+    descent, the kick and NEH. The kick is iterated greedy's destruction and construction:
+    FLOW_D jobs out at random; the partial sequence descended by the same move, every job looked at; the jobs put
+    back one by one at their
     best positions, then the descent, accepted at the constant temperature FLOW_TP. A walk starts from NEH and its
     descent. Each lane also holds the fold of its current permutation with the run's best: the jobs whose predecessor
     differs between the two come out and go back one by one at their best positions, then the descent and the same
@@ -1108,7 +1108,7 @@ def bfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 
     longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
     The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
     bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
-    near the jobs put back). One walk, no fold. Above 200 jobs the walk starts from PF_NEH(20) (IG_RIS's start): the
+    near the jobs put back). One walk, no fold. Above 200 jobs the walk starts from PF_NEH(20): the
     profile-fitting order (each next job the one leaving the least idle and blocked time), its last 19 jobs put back
     by NEH, then the descent; at 200 jobs and below from PF_NEH(n) (every job after the profile-fitting order's first
     put back by NEH) where the jobs' total times have a standard deviation below a tenth of their mean (the order by
@@ -1533,10 +1533,10 @@ def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit:
     the rest goes to a tabu search on every stage's machine sequences (each semi-active schedule is one; list schedules
     are not all of them) from the walks' best schedule. A move changes one stage's sequences, so its makespan is exactly
     the largest head + time + tail over that stage, the heads of the stage before and the tails of the stage after kept
-    (PR-TS's stage-local evaluation, Zhou et al. 2024, an import); an insertion's or removal's shift is propagated only
-    until it is absorbed. The moves, of operations on a longest path: N7 within critical blocks (Zhang et al. 2007),
-    insertion on another machine of the stage within Mastrolilli and Gambardella's window, and swaps with an operation
-    of that window (PR-TS's) (imports); the best move not tabu (placing an operation back where it was within
+    (a stage-local evaluation); an insertion's or removal's shift is propagated only
+    until it is absorbed. The moves, of operations on a longest path: N7 within critical blocks,
+    insertion on another machine of the stage within its feasible window, and swaps with an operation
+    of that window; the best move not tabu (placing an operation back where it was within
     HFS_TS_TENURE x n iterations) or below the search's best, ties at random; after HFS_TS_STALL x n iterations without
     a new best, back to the best and HFS_TS_KICK random insertions within a stage.
     Returns (makespan, start, machine): start[j, g] and machine[j, g] the schedule, checked, its makespan recomputed.
@@ -1659,8 +1659,7 @@ def _hfs_check(P, mc, st, ma, mk):
 WT_D = (4, 8, 8)        # the kick's size (plain, with setups, with release dates only): items put back at best places
 WT_TP = (0.1, 0.003, 0.1)   # the acceptance's temperature (as WT_D's): WT_TP x the mean weight x the mean time
 WT_SEG = (1, 4, 2)      # plain, with setups, with release dates only: the dynasearch's block moves carry a segment of
-                        # 1 .. WT_SEG jobs from one end of the block to the other (1: Grosso, Della Croce and Tadei's
-                        # insertions; at most 16)
+                        # 1 .. WT_SEG jobs from one end of the block to the other (1: single insertions; at most 16)
 WT_RUN = 13             # with setups, no release dates: the descent's run insertions move runs of 1 .. WT_RUN jobs
                         # (at most 16)
 WT_LEARN = 1.0          # its move filter learns over the run's first walk's first WT_LEARN x n kicks (later walks
@@ -1688,16 +1687,16 @@ def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int
     and puts it back at its best position
     (every position priced in O(n) by shifted suffix sums), and when a pass gains nothing runs the dynasearch:
     for every block of positions i .. j the best of exchanging its ends or carrying a segment of 1 .. WT_SEG jobs from one
-    end to the other, then the set of disjoint blocks of least total change by a dynamic programme over positions
-    (Congram, Potts and van de Velde; the insertions after Grosso, Della Croce and Tadei). Without setups the blocks'
+    end to the other, then the set of disjoint blocks of least total change by a dynamic programme over positions.
+    Without setups the blocks'
     changes add, so the compound is exact; with setups it is priced whole, else the best single block move (a shifted
     suffix is summed only when a bound by its tardy jobs' weight leaves room for a gain). With setups and no release
-    dates the descent is Subramanian and Farias's randomised variable neighbourhood descent with their learned move
-    filter (an import): neighbourhoods the exchange of two jobs and, for each l = 1 .. WT_RUN, a run of l jobs put
+    dates the descent is a randomised variable neighbourhood descent with a learned move
+    filter: neighbourhoods the exchange of two jobs and, for each l = 1 .. WT_RUN, a run of l jobs put
     elsewhere; one drawn at random among those not yet tried applies its best move when it lowers the cost, a gain
     making every neighbourhood a candidate again. A move keeps runs of jobs in order, each shifted by one amount, as
     are the later jobs, so its change, when the tardy-weight bound leaves room, is read in O(log n) from each suffix's
-    lateness sorted with running sums of weight and weighted lateness (after Ergun and Orlin); it is priced only when
+    lateness sorted with running sums of weight and weighted lateness; it is priced only when
     its setup change, read in O(1) from the arcs it cuts and makes, is at most its neighbourhood's threshold: the
     WT_QUANT quantile of the setup changes of the moves the neighbourhood applied over the first walk's first
     WT_LEARN x n kicks (until then every move is priced; the walks opened later take those thresholds); a filtered

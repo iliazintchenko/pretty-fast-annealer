@@ -10,7 +10,7 @@
 //                          the lowest exchange a hard tabu allows)
 //   sums.c                 the tree of sums the sparse kernels draw from
 //   sparse_spin.c          spins, sparse couplings: pfa_anneal_sparse_spin()
-//   breakout.c             spins, sparse couplings: breakout local search (BLS, an import), pfa_breakout()
+//   breakout.c             spins, sparse couplings: breakout local search, pfa_breakout()
 //   sparse_categorical.c   categorical variables, sparse couplings: pfa_anneal_sparse_categorical()
 //   sparse_swap.c          exchanges, sparse couplings: pfa_anneal_sparse_swap()
 //   common.c               the generator and the work clock
@@ -47,16 +47,16 @@
 //   loop.c                 the shared loop of moves under one work clock: pfa_loop_lanes()
 //   decision.c             fixed-target feasibility walks, their incumbents and target changes
 //   colour_loop.c          colouring's duet of parents and elites: pfa_colour_start/gen/fresh()
-//   fw.c                   failure weights with NuMVC's forgetting (cover and Max-SAT hard clauses)
+//   fw.c                   failure weights with forgetting (cover and Max-SAT hard clauses)
 //   reduction.c            graph reductions to a fixed point and reverse reconstruction
 //   cover.c                minimum vertex cover: two-stage exchange with edge weights, pfa_cover_*()
-//   arw.c                  vertex cover: Andrade-Resende-Werneck iterated local search, pfa_arw_*()
+//   arw.c                  vertex cover: iterated local search on the independent set, pfa_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, pfa_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
 //   hils.c                 weighted vertex cover: independent-set local search, pfa_hils_*()
-//   clique.c               maximum weight clique: greedy bound and peeling, clique walk, SCCWalk's search (import)
+//   clique.c               maximum weight clique: greedy bound and peeling, clique walk, configuration-checking walk
 //   setpart.c              set partitioning: the partial form with weighted rows and ejection, pfa_sp_*()
-//   kplex.c                maximum k-plex: Nukplex's walk (an import), greedy bound and core peeling, pfa_kp_*()
+//   kplex.c                maximum k-plex: walk, greedy bound and core peeling, pfa_kp_*()
 //   mcs.c                  maximum common induced subgraph: the modular product's clique walk on a conflict table
 //   kdc.c                  maximum k-defective clique, gamma-quasi-clique: the clique walk with the missing edges
 //                          priced against a budget by size, pfa_kd_*()
@@ -65,7 +65,7 @@
 //   bandwidth.c            graph bandwidth: decision versions over position swaps and rotations, pfa_bw_*()
 //   dom.c                  minimum dominating set on setcover_swap.c's exchange, pfa_dom_*()
 //   labels.c               label variables with sparse and low-rank couplings, pfa_labels*()
-//   maxsat.c               weighted partial Max-SAT: noSAT-MaxSATv3 local search
+//   maxsat.c               weighted partial Max-SAT: clause-weighting local search
 //   cd.c                   conflict-driven clause learning with assumptions and cores: pfa_cd_solve()
 //   cd_xor.c               preprocessing: parity constraints solved by Gaussian elimination
 //   cd_elim.c              preprocessing: equivalent literals, bounded variable elimination and subsumption, with reconstruction
@@ -74,7 +74,7 @@
 //   fold.c                 pfa_fold_spin/sparse_spin/categorical/swap(): one state takes every lower part of another
 //   project.c              resource-constrained project scheduling: serial SGS, FBI and a genetic algorithm, pfa_project_*()
 //   perm.c                 permutations under insertion: the descent, the destruction-construction kick, the fold
-//   flowshop.c             permutation flow shop, with or without blocking: Taillard's insertion on perm.c, NEH, pfa_flow_*()
+//   flowshop.c             permutation flow shop, with or without blocking: fast insertion on perm.c, NEH, pfa_flow_*()
 //   lop.c                  linear ordering: insertion by running sums on perm.c, pfa_lop_*()
 //   binpack2d.c            two-dimensional bin packing: decodes of an order in K bins on perm.c, pfa_bp2_*()
 //   pmsetup.c              unrelated parallel machines with setups (makespan) on perm.c, pfa_pms_*()

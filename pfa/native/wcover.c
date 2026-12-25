@@ -181,15 +181,14 @@ void pfa_wcover_close(WCovRun *R) { cov_free(&R->S); free(R->added); free(R); }
 
 uint64_t pfa_wcover_counted(const WCovRun *R) { return R->work; }
 
-// The weighted presolve: exact reductions for a maximum weight independent set, to a fixed point, from a queue (the
-// weighted rules of Lamm, Schulz, Strash, Williger and Zhang). For a vertex v: if w(v) >= the weight of its live
+// The weighted presolve: exact reductions for a maximum weight independent set, to a fixed point, from a queue. For a vertex v: if w(v) >= the weight of its live
 // neighbours, v enters the set (neighbourhood removal; degree 0 included); if v has one neighbour u (w(v) < w(u)), v is
 // folded into u: w(u) -= w(v), v leaves, and v enters the set exactly when u does not; if v has two neighbours u, x,
 // not adjacent, and w(v) >= both (w(v) < w(u) + w(x)), v, u and x are folded into a new vertex of weight
 // w(u) + w(x) - w(v) adjacent to their other neighbours (it in the set: u and x; else v); if v's degree is at most
 // WRED_SIMP and its neighbours pairwise adjacent (simplicial): with w(v) at least every neighbour's, v enters the set;
 // else the neighbours no heavier than v leave (dominated) and v's weight is taken off the rest, v leaving (it enters
-// the set when none of them does: weight transfer, Gu, Zheng, Lamm, Strash and Schulz); if
+// the set when none of them does: weight transfer); if
 // v's degree is at most WRED_DOM and a neighbour u has N[u] inside N[v] and w(u) >= w(v), v leaves the graph
 // (domination: some maximum set avoids v). A vertex is queued when its neighbourhood or weights change. The lists
 // live in one pool as cover.c's presolve's: an entry of a vertex that has left is skipped; folded vertices are

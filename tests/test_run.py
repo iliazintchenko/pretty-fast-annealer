@@ -639,7 +639,7 @@ anneal.RUN_FIT = 1
 
 # ---- the cold move for exchanges: the separable kernel at zero temperature, each step the lowest exchange
 # the hard tabu allows (a tabu one below the walk's lowest), its fields, energy, tabu memory and lowest kept exactly,
-# on two values (OBMA's tenures and ruler) and on three
+# on two values (tenures and ruler) and on three
 for seed in range(6):
     q = 2 if seed < 4 else 3
     if q == 2:

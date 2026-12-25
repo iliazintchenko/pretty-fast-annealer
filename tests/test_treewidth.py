@@ -1,5 +1,5 @@
 """treewidth()'s tests: exact treewidths of named graphs (paths, trees, cycles, cliques, grids, complete bipartite graphs,
-the Petersen graph) and of small random graphs by the subset recursion (Bodlaender et al.'s TW(S) over the vertices
+the Petersen graph) and of small random graphs by the subset recursion (TW(S) over the vertices
 eliminated first), determinism for a seed and a budget, validation. Every returned order's width is recomputed here.
 Usage: PYTHONPATH=. python tests/test_treewidth.py"""
 import itertools

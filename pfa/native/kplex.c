@@ -4,7 +4,7 @@
 // when it misses k members and meets every saturated one (out: a member it misses, drawn) or misses one saturated
 // member and at most k members in all (out: that member). Every such vertex is a neighbour of one of any k + 1 members,
 // so both sets are read from the neighbours of S's k + 1 members of least degree (all vertices, drawn, while |S| <= k).
-// The tabu walk uses Nukplex's prices and configuration checking (Sun et al., IJCAI 2024, import).
+// The tabu walk uses vertex prices and configuration checking.
 // Add by most neighbours in S or, on dense graphs, latest entry into the add list. Failing that, swap by
 // momentum (KP_SECOND chances in ten of taking the second distinct level), else drop a random member.
 // A vertex earns a deposit for each neighbouring add. A deposit below threshold bans a swap, and also
@@ -56,7 +56,7 @@ static int kp_fits(void *p, int64_t cost) { KPlex *R = p; return cap_try_clock(&
     if (_i == ((u) >> 6)) _x &= ~(1ULL << ((u) & 63)); \
     while (_x) { int w = (int)(_i * 64 + __builtin_ctzll(_x)); _x &= _x - 1; BODY } }
 
-// Nukplex's non-neighbour lists. The first u rows have u(V - 1) entries less the edges in the CSR prefix.
+// Non-neighbour lists. The first u rows have u(V - 1) entries less the edges in the CSR prefix.
 // Both scans visit the same vertices in the same order and charge the same work.
 static inline int kp_nonoff(KPlex *R, int u) { return u * (R->V - 1) - (int)R->g.off[u]; }
 #define KP_COMPL(R, u, w, BODY) do { \
@@ -244,7 +244,7 @@ static int kp_take(void *p, int x, int y) {
     return u >= 0 && kp_move(R, u, -1, 1) ? u : RUIN_STOP;
 }
 
-// Nukplex perturbation. Ruin saturated members, repair from dropped and other addable vertices with equal probability.
+// Perturbation. Ruin saturated members, repair from dropped and other addable vertices with equal probability.
 static void kp_shake(KPlex *R) {
     R->calm = 0; R->g.stamp++;
     Ruin b = ruin_draw((Ruin){R->g.cand}, R->g.nc + 1, 0, 0, &R->rng, R, kp_take);

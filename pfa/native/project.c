@@ -1,14 +1,14 @@
 // The resource-constrained project: activities with durations and requests of renewable resources, precedence arcs,
 // the makespan minimised. The state is a precedence-feasible activity list; the decoder is the serial
 // schedule-generation scheme (each activity in list order at its earliest precedence- and resource-feasible start,
-// against a time profile of each resource), every pass one schedule in the field's count (Kolisch and Hartmann). The
-// move is a genetic algorithm with forward and backward generations (bidirectional evolution of the two-phase GA,
-// arXiv 2506.21915, p. 5) with forward-backward improvement (FBI, justification) on every child:
-//   - a child: Hartmann's two-point crossover of two parents drawn uniformly, one shift of an activity inside its
+// against a time profile of each resource), every pass one schedule in the field's count. The
+// move is a genetic algorithm with forward and backward generations (bidirectional evolution)
+// with forward-backward improvement (FBI, justification) on every child:
+//   - a child: a two-point crossover of two parents drawn uniformly, one shift of an activity inside its
 //     precedence window, and an adjacent swap of an unrelated pair tried at every position with probability pmut;
 //     forward generations decode forward. Backward generations work on reversed lists of the reversed project,
 //     decoded backward and justified forward (the forward SGS in order of its starts); then FBI;
-//   - with base probability peak/100 the crossover is instead the peak crossover (Valls et al. 2008; an import): the
+//   - with base probability peak/100 the crossover is instead the peak crossover: the
 //     father's window of highest resource utilisation kept in his order, the rest in the mother's (pj_peak);
 //   - with slack > 0, a child's first decode in either direction is relaxed: an activity may
 //     start early by overloading a resource at a penalty (pj_relax); FBI, or the forward justification, then restores a
@@ -43,8 +43,8 @@
 // Time lags (lag: n x n, NULL none): lag[a * n + b] the least S_b - S_a over every path of the generalized
 // precedences (PJ_NOLAG: no path), the list's arcs those of positive lag. The SGS puts an activity at its earliest
 // resource-feasible start from the scheduled ones' lags; past its latest start the scheduled activities that bind
-// take later lower bounds (spread through the matrix) and the decode restarts (the unscheduling step of Franck,
-// Neumann and Schwindt, simplified), at most 2 + n / 5 restarts, then the violation is kept: a decode with one
+// take later lower bounds (spread through the matrix) and the decode restarts (an unscheduling
+// step), at most 2 + n / 5 restarts, then the violation is kept: a decode with one
 // returns 2 H plus it. Backward decodes read the lags through finish times (D'[b][a] = D[a][b] + d_b - d_a).
 #include <math.h>
 #include <stdint.h>
@@ -374,7 +374,7 @@ static int pj_fbi(PjGA *g, int *list, int old) {
     return mk;
 }
 
-// The two block moves of Goncharov's GANS. Sort by start with topological ties, including
+// The two block moves. Sort by start with topological ties, including
 // zero-duration activities. The last serial pass both left-justifies and prices the list.
 static void pj_start_order(PjGA *g, const int *s, int *list) {
     PjP *p = &g->p; int n = p->n, *rank = p->use, top = s[n - 1];
@@ -677,7 +677,7 @@ static int pj_place(PjP *p, PjRepair *r, int *lo, const int *jobs, int m) {
     return 0;
 }
 
-// Cumulative supply relaxation (Goncharov, GANS, 5-8). At deadline C + d,
+// Cumulative supply relaxation. At deadline C + d,
 // latest starts minimize demand in every prefix. Delaying them all by d
 // adds d times capacity to every balance. Rank by the delay each resource
 // needs, with a base price of one average activity plus one period.

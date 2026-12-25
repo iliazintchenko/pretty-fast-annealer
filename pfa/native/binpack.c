@@ -697,15 +697,15 @@ done:
     return found;
 }
 
-// The relax-and-fix's pricing (an import of SSBCP's, da Silva and Schouery, IJOC 2024): a 0-1 DP over copies of the
+// The relax-and-fix's pricing: a 0-1 DP over copies of the
 // sizes (min(cap[j], C / s[j]) copies of size j, the sizes ascending, every size with cap[j] > 0 whatever its price v[j]),
 // dp[i][w] the least -v over the subsets of the first i copies weighing between w - ra and w, so its patterns fill the
 // bin within ra; then the improving patterns (reduced cost 1 - v . a below -RF_EPS) recovered from its table depth
 // first, only along branches that can still end improving, the branch that takes copy i before the one that skips every
 // copy of its size left, a branch dropped once a size it holds is in more than 2 mf patterns found, at most cells / 20
 // steps once one is found (cells / 5 in all; and RF_CANDS patterns). With cf (m x m, 1: two sizes kept apart, a size
-// apart from itself held once; SSBCP's right branch) a copy that meets a size the branch holds apart is not taken (the
-// table ignores cf: a bound, as SSBCP's). With nk subset-row cuts (sizes ks[3 c .. 3 c + 2], price mu[c] >= 0 each, a
+// apart from itself held once; the right branch) a copy that meets a size the branch holds apart is not taken (the
+// table ignores cf: a bound). With nk subset-row cuts (sizes ks[3 c .. 3 c + 2], price mu[c] >= 0 each, a
 // pattern paying it once per two of its sizes it holds) the branches carry what the cuts charge (the table ignores
 // them: still a bound) and a pattern is kept only below -RF_EPS. They are returned by reduced cost, a pattern
 // skipped when a size it holds is in mf of those already returned, at most maxc. dp: the table's room, (copies + 1) x

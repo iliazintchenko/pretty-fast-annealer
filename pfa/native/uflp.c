@@ -6,21 +6,21 @@
 // cities (i1[j] = i) of d2[j] - d1[j] (the loss if it closed). A flip's change of cost is f_i - S[i] (open i) or
 // S[i] - f_i (close i), read in O(1). A flip updates only the cities whose d1 or d2 change: opening a, those with
 // c_aj < d2[j]; closing a, those with i1 or i2 = a; each such city's part of S is taken out and put back. ord[j * n + k]:
-// city j's facilities by cost (the caller's stable sort, so ties go by index). The gains are Whitaker's, from his
-// decomposition for the p-median's interchange; the losses as computed here are Resende and Werneck's, and the affected
-// cities and the sorted lists are kept as in their p-median and facility location heuristics.
-// The move: a flip tabu search (after Michel and Van Hentenryck), its state kept between slices. Each step takes the
+// city j's facilities by cost (the caller's stable sort, so ties go by index). The gains come from a
+// decomposition of the p-median's interchange; the losses, the affected cities and the sorted lists are kept
+// incrementally.
+// The move: a flip tabu search, its state kept between slices. Each step takes the
 // best non-tabu flip, or a tabu one that beats the walk's best (aspiration), ties uniform; the last open facility is
 // never closed; the flipped facility is tabu for a tenure uniform in [tmin, tmax] steps. With the swap on
 // (pfa_uflp_swapon), each step also scans every closed fi x open fr swap, its change of cost
 // f[fi] - f[fr] + S[fr] - S[fi] - X[fr][fi], and takes the best admissible move of both kinds; a swap opens fi,
 // closes fr and makes both tabu for one tenure. The first state: each facility open with probability 1/2 (at least
 // one). Counted work: facilities evaluated, cities visited, sorted-list entries walked.
-// The p-median (open costs 0, p open): the same state plus Resende and Werneck's extra X[fr][fi], the sum over
+// The p-median (open costs 0, p open): the same state plus the extra X[fr][fi], the sum over
 // the cities j with i1[j] = fr and c(fi, j) < d2[j] of d2[j] - max(c(fi, j), d1[j]), kept by uf_contribx when X is
 // allocated (row fr: a city's list walk and the sparse scan stay in one row). A swap's change of cost, fi in and fr
 // out, is -S[fi] + S[fr] - X[fr][fi], O(1). The move: a swap
-// tabu search (after Mladenovic, Moreno and Moreno-Vega) over every closed x open pair, from a uniformly random
+// tabu search over every closed x open pair, from a uniformly random
 // p-subset.
 // The weighted walk (pfa_uflp_wstart) keeps the cost and S, X on each city's costs as uf_g reads them, and tcost, the
 // unweighted cost, beside them.
@@ -453,7 +453,7 @@ void pfa_uflp_random(void *h) {
     if (uf_random(u)) uf_restart(u);
     UF_CLOSE(u);
 }
-// Resende and Werneck's sample greedy start: from none open, each round draws s closed facilities at random and opens
+// The sample greedy start: from none open, each round draws s closed facilities at random and opens
 // the one that lowers the cost most (the first: the least opening plus serving cost), until k are open; loaded and
 // made the walk's best, tabu cleared. Counted work: m a facility evaluated or opened. Refused at the run's end: the
 // state unchanged.
@@ -479,7 +479,7 @@ void pfa_uflp_greedy(void *h, int k, int s) {
     if (!u->capped && uf_load(u, u->start, 0)) uf_restart(u);
     UF_CLOSE(u);
 }
-// Resende and Werneck's path. Distance is max(ni,no) since one move can pair an opening
+// The path relinking. Distance is max(ni,no) since one move can pair an opening
 // with a closing. A single flip may leave that distance unchanged. Scan in tie order.
 typedef struct { Uf *u; int ni, no, stall, cap; } UfPath;
 static int uf_path_step(void *model, long *remaining) {

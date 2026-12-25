@@ -218,8 +218,8 @@ def _cold_move(problem, rng, restart=0):
     has found itself. It is stalled when its work since its last new lowest is at least its work from its start (or
     last take) to that lowest (the record law: chance 1/2 for exchangeable states). restart > 0: once the trajectory
     has made that many flips since its last new lowest (read after each step, of at most restart / 4 flips), it starts
-    again from a fresh random state, at n steps: the tabu search's stop in Lü, Glover and Hao 2010 (an import), whose
-    aspiration it then takes too: a tabu flip that goes below the trajectory's lowest is allowed (on the array kernel).
+    again from a fresh random state, at n steps, and then takes an aspiration too: a tabu flip that goes below the
+    trajectory's lowest is allowed (on the array kernel).
     The packed walk uses zero temperature and alternates random restarts with uniform crossover between the last
     trajectory's best and the run's best. Equal parents give a fresh random start to avoid cloning the incumbent."""
     cold = copy.copy(problem)
@@ -522,7 +522,7 @@ SPIN_WALK_UNDER = 128   # the breakout walk, not the levels, under this many fli
 
 
 def _spin_walk(problem, budget, rng, until=0.0):
-    """run() on sparse spins under SPIN_WALK_UNDER flips a spin: the breakout walk (breakout.c, an import of BLS) from a
+    """run() on sparse spins under SPIN_WALK_UNDER flips a spin: the breakout walk (breakout.c) from a
     random state for the budget in flips or until the process CPU `until`. Returns its lowest state."""
     x = problem.start(rng)
     energy = problem.half_fields(x)[1]

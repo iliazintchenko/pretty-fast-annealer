@@ -4,7 +4,7 @@
 // toward rows of fewest basic columns; product-form etas, the LU afresh every BASIS_REFAC pivots and x_B, y and the
 // reduced costs recomputed), dual steepest edge, the pivot row by the rows rho holds or, when they hold more than
 // MT_COLW of the entries, by columns (the same values and choices), Harris's ratio test (with flips, pfa_mipt's last
-// argument: the bound-flipping ratio test, HiGHS's, an import: the breakpoints sorted, each group within Harris's bound
+// argument: the bound-flipping ratio test: the breakpoints sorted, each group within Harris's bound
 // passed, its variables to their other bounds, while the leaving row stays infeasible). Every nonbasic variable sits
 // at the bound its reduced cost prefers within tolerance (missing row sides bounded by activities where possible,
 // infinities still left boxed for the simplex only), so any basis is dual
@@ -1741,7 +1741,7 @@ static void mt_gmi(Mtree *T, MtRows *W, MtPool *P) {
     free(fr);
 }
 
-// c-MIR (Marchand and Wolsey) of sum A[j] x_j <= beta over the support sj[0 .. k): an integer complemented to the bound
+// c-MIR of sum A[j] x_j <= beta over the support sj[0 .. k): an integer complemented to the bound
 // nearer its value, a continuous variable to its nearer bound (its term kept only when negative after); the divisor the
 // |coefficient| of most efficacy among MT_DELTAS integers strictly inside their bounds, that one halved up to 3 times,
 // then each integer strictly inside its bounds, nearest its midpoint first, put to its other bound when that raises the
@@ -1820,7 +1820,7 @@ static int mt_cmir(Mtree *T, MtPool *P, const int *sj, const double *A, int k, d
     return mt_take(T, P, -rhs, 0);
 }
 
-// a flow cover cut of sum A[j] x_j <= beta over the support sj[0 .. k) (Padberg, Van Roy and Wolsey's simple
+// a flow cover cut of sum A[j] x_j <= beta over the support sj[0 .. k) (the simple
 // generalised flow cover inequality): the row read as a single-node flow set sum_N1 y - sum_N2 y <= b, 0 <= y_j <= u_j
 // z_j, a binary's term a flow |A_j| x_j on itself, any other variable's (after its lower bound) a flow of capacity
 // |A_j| (u - l) on a binary fixed at 1; for a cover C1 of N1 and C2 of N2 with lambda = u(C1) - u(C2) - b > 0, sum_C1
@@ -1892,7 +1892,7 @@ static int mt_flow(Mtree *T, MtPool *P, const int *sj, const double *A, int k, d
     return mt_take(T, P, -rhs, 0);
 }
 
-// aggregated c-MIR (Marchand and Wolsey) and flow covers from each of the first m0 rows of W tight at the LP's point,
+// aggregated c-MIR and flow covers from each of the first m0 rows of W tight at the LP's point,
 // each side as sum a x <= b: while neither a c-MIR (mt_cmir) nor a flow cover (mt_flow) of the aggregate cuts the
 // point, up to MT_AGGR times the variable strictly inside its bounds farthest from them (continuous ones first, then
 // general integers) is eliminated by adding a multiple of the shortest other first-m0 row tight at the point that
@@ -2034,7 +2034,7 @@ static int mt_lcut(Mtree *T, MtPool *P, const int *lt, const double *c, int k, d
     return mt_take(T, P, -rhs, 0);
 }
 
-// lifted knapsack covers (an import of method: Gu, Nemhauser and Savelsbergh's sequence-independent lifting) from each
+// lifted knapsack covers (sequence-independent lifting) from each
 // side of the first m0 rows of W read as a knapsack (mt_knap): the cover of the literals at 1 at the LP's point then by
 // least (1 - x) / w, made minimal by dropping the literals of least value whose weight is below its excess lambda; the
 // literals outside lifted by the superadditive g of the cover's weights a_1 >= .. >= a_r (mu_h their prefix sums,
@@ -2095,7 +2095,7 @@ static void mt_kcover(Mtree *T, MtRows *W, int m0, MtPool *P) {
     free(lt); free(in); free(lw); free(S); free(c); free(a); free(mu); mk_free(&K);
 }
 
-// implied-bound cuts (an import of method): each binary z fractional at the LP's point (MT_CANDS of them, most
+// implied-bound cuts: each binary z fractional at the LP's point (MT_CANDS of them, most
 // fractional first) probed at 0 and at 1 by propagation over the rows; a side found empty fixes z (the cut z >= 1 or
 // z <= 0), else each variable y whose bounds the probes tighten to [l0, u0] at 0 and [l1, u1] at 1 within its bounds
 // gives y <= u0 + (u1 - u0) z and y >= l0 + (l1 - l0) z, cut when the LP's point breaks them
@@ -2162,7 +2162,7 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
     return nc;
 }
 
-// ---- reliability branching (an import of method: SCIP's) ----
+// ---- reliability branching ----
 // The fractional integers by pseudocost score; each with fewer than MT_REL samples on a side is strong-branched (at most
 // MT_SBCANDS a node, until MT_SBLOOK in a row do not beat the best): both children's LPs from the node's basis for at
 // most twice the node LPs' mean pivots (MT_SBMIN to MT_SBMAX), the value reached taken as the child's, its rise over the
@@ -2333,19 +2333,19 @@ int pfa_mipt_branch(int n, const double *score, const int32_t *unreliable, int l
 }
 
 // ---- presolve ----
-// Textbook reductions to a fixpoint (an import of method), each exact or keeping some optimum: a row's activity range
+// Textbook reductions to a fixpoint, each exact or keeping some optimum: a row's activity range
 // tightens its variables' bounds (integers rounded; a continuous bound only when it moves by 1e-3 of itself), a side it
 // cannot reach is dropped and a row with neither side left removed; a row of one variable becomes its bounds; a row
 // with no variable left is checked and removed; on a one-sided row an integer whose term leaves the row slack at any
 // value below its greatest (above its least, for a negative coefficient) has its coefficient and the side tightened so
-// the integer points are the same (Savelsbergh's coefficient tightening); a column whose bounds meet is fixed and its
+// the integer points are the same (coefficient tightening); a column whose bounds meet is fixed and its
 // terms moved to the rows' sides; a column whose cost and rows never ask it to move off a finite bound is fixed there
 // (dual fixing); parallel rows are merged into one with the ranges intersected. The passes stop early once their
 // counted work passes wlim or the clock passes end (0: none): each pass leaves a valid reduced program. A row's terms on the members of an
 // exactly-one or at-most-one row of binaries count as one group in its activity range (at most one member at 1; one
 // exactly when the row holds every member of an exactly-one row), and a member whose group at its term alone breaks a
-// side is fixed at 0: the time windows that propagate through rows over assignment variables (an import of method:
-// the clique-based activity bounds of SCIP's and HiGHS's presolves).
+// side is fixed at 0: the time windows that propagate through rows over assignment variables (clique-based activity
+// bounds).
 typedef struct {
     int n, m, *rb, *rc; double *rv, *rlo, *rup, *cost, *lo, *up; uint8_t *isint;   // the reduced program
     int *cmap; double *fixv, off; int bad, wide;   // cmap[j]: j's index there, or -1 when fixed at fixv[j]; off: the fixed columns' cost; bad: no point
@@ -2700,7 +2700,7 @@ static void mp_post(const MpRed *P, int n, const double *x2, double *x) {   // a
     for (int j = 0; j < n; j++) x[j] = P->cmap[j] >= 0 ? x2[P->cmap[j]] : P->fixv[j];
 }
 
-// RENS's fixings as HiGHS makes them (an import of method): the integers integral at the LP's point fixed there with
+// RENS's fixings: the integers integral at the LP's point fixed there with
 // propagation in batches, a batch whose propagation fails halved, until `end`; the fixings kept, in order, as
 // (variable, value) pairs in fix; returns their count
 static int mt_rens(Mtree *T, int *fix, clock_t end) {
@@ -2760,7 +2760,7 @@ static int mt_basis(Mtree *T, int64_t id) {
     return mt_factor(L) ? 1 : -1;
 }
 
-// reduced-cost fixing (an import of method): an integer whose move by t steps off the bound b it holds in an LP of
+// reduced-cost fixing: an integer whose move by t steps off the bound b it holds in an LP of
 // perturbed value zc (reduced costs dj; nb: the bounds held, NULL: the LP now) raises that value past the cutoff plus
 // pe (the perturbation's most on any point) gets fewer steps, in lo, up; node: the LP's bounds follow and the rows queue
 static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, double pe, double *lo, double *up, int node) {

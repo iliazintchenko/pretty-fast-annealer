@@ -1,6 +1,6 @@
 // The linear ordering problem as a cost to minimise: the weight a[j][i] of every pair with i before j (the feedback
-// arcs of the order). The best position of an item in a partial sequence in O(k) by a running sum (Schiavinotto and
-// Stuetzle's insertion): at the front, x costs the sum of a[j][x]; moving it past j changes that by a[x][j] - a[j][x].
+// arcs of the order). The best position of an item in a partial sequence in O(k) by a running sum:
+// at the front, x costs the sum of a[j][x]; moving it past j changes that by a[x][j] - a[j][x].
 // perm.c's insertion kernel (descent, kick, fold) on top; each pricing checks its work against the walk's end
 // (perm_fits) first. pfa_lop_*().
 #include <stdlib.h>
@@ -67,7 +67,7 @@ static long lop_cost(Perm *P, const int *seq, int k) {
     return pfa_lop_cost(P->n, ((Lop *)P)->AT, seq, k);
 }
 
-// MA-LOP's order-based crossover (Schiavinotto and Stuetzle, an import): son = father, then the items at 2 .. n - 2 drawn
+// the order-based crossover: son = father, then the items at 2 .. n - 2 drawn
 // positions (with repeats) put back at those positions in the mother's order
 static void lop_ob(Lop *L, const int *mother, const int *father, int *son) {
     Perm *P = &L->P;
@@ -121,7 +121,7 @@ static void lop_fill(Lop *L) {
     }
 }
 
-// one generation of MA-LOP's memetic algorithm on the pool: nc children of two distinct members by the order-based
+// one generation of the memetic algorithm on the pool: nc children of two distinct members by the order-based
 // crossover, each descended; the np lowest distinct of members and children kept; after 30 generations with the same
 // mean, all but the lowest replaced by random orders descended. The walk takes the pool's lowest when below its own. A
 // child cut by a step refused at the walk's end is dropped.

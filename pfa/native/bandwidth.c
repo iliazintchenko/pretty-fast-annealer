@@ -6,7 +6,7 @@
 // the interval minimising total excess on the two extreme edges. Each swap with the vertex there is priced in
 // O(degree) by the change of the violated weight (then of the excess length); a vertex displaced within the tenure is
 // not taken unless the step falls while the violated count is at its least at k. Each end outside its window is also
-// tried as a rotation (DRSA's rotation, Torres-Jimenez et al. 2015, an import, here of any length): the end moved to
+// tried as a rotation (of any length): the end moved to
 // a position from its side of the window up to BW_ROT_IN inside it, the vertices between shifted one toward its
 // place, every such target priced in one sweep over the shifted vertices; rotations are tried only once the walk has
 // gone BW_ROT_STALL steps a vertex without a fall of k (while k falls, the swaps alone). The best is taken; at a

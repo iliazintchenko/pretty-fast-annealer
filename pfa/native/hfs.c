@@ -254,10 +254,10 @@ long pfa_hfs_schedule(int nj, int s, const int *p, const int *mc, const int *seq
 // schedule is one), timed by heads (starts) and tails (time from an end to the makespan). Every path from the first
 // stage to the last crosses each stage once, so a move within stage g changes only stage g's heads and tails: its
 // makespan is the largest head + time + tail over stage g, the completions of stage g - 1 and the tails of stage g + 1
-// kept (PR-TS's stage-local evaluation, Zhou et al. 2024, import). A tabu search over the operations on a longest path
-// (head + time + tail the makespan): N7 within critical blocks (Zhang et al. 2007, import), insertion on another machine
-// of the stage within Mastrolilli and Gambardella's window (import), swaps with an operation of that window (PR-TS's
-// swap, import); the best move not tabu, or tabu and below the search's best, ties at random; tabu: placing an
+// kept. A tabu search over the operations on a longest path
+// (head + time + tail the makespan): N7 within critical blocks, insertion on another machine
+// of the stage within its feasible window, swaps with an operation of that window; the best move not tabu, or tabu
+// and below the search's best, ties at random; tabu: placing an
 // operation back at a place (machine, predecessor) it left within `tenure` iterations. After `stall` iterations without
 // a new best the search goes back to its best and makes `kick` random insertions within a stage.
 #define HTS_RING 4

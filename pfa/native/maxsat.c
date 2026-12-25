@@ -3,8 +3,8 @@
 // their variables (the one variable satisfying it when that count is one), per variable its score (the weighted
 // change in falsified clauses if it flips, positive when flipping helps) and the hard clauses it alone satisfies, the
 // variables of positive score as a list with positions, and the falsified hard and soft clauses as two lists with
-// positions, so a flip's update is one pass over the variable's clauses. The kernel is noSAT-MaxSATv3's (Lübke, MSE
-// 2024), the NuWLS-c-2023 local search without a SAT solver: the variable of greatest score, sampled from the
+// positions, so a flip's update is one pass over the variable's clauses. The kernel is a clause-weighting local
+// search without a SAT solver: the variable of greatest score, sampled from the
 // positive-score list when that list is longer than the sample size (best from multiple selections), ties to the
 // first drawn; at a local optimum every falsified hard clause's weight rises by h_inc and, when every hard clause
 // holds, every soft clause's by its increment (its weight over the mean weight in the weighted case), and a falsified
@@ -122,7 +122,7 @@ typedef struct {
     int reuse, skip, in_try;                        // a decimation was made, the try improved (no restart after it), a try is under way
     int hard; uint64_t hf, nrandom;                 // a try of ms_solve_hard is under way, its flips; starts from a random assignment
     uint32_t fh_least;                              // the fewest hard clauses false in any state of ms_solve_hard (MS_NONE: none yet)
-    int prob; double ptab[5][65], *pw;              // ms_solve_hard picks by probSAT's rule (ms_prob); its weights by clause length and break count; a clause's candidates
+    int prob; double ptab[5][65], *pw;              // ms_solve_hard picks by the break-count rule (ms_prob); its weights by clause length and break count; a clause's candidates
     int init_set;                  // a given start assignment stands in for the first random one
     int64_t *stamp;                // the flip a variable was last flipped at (unweighted partial only)
     double *cscore, discount[MS_BACK]; uint32_t *ctimes, sel[MS_BACK]; uint64_t ltimes, pre_cost;   // the bandit
@@ -454,7 +454,7 @@ static int ms_init_algo(MS *S) {
     return 1;
 }
 
-// SPB-MaxSAT-c-Band's clause at a local optimum with the hard clauses holding (pick_var, update_clause_scores)
+// the bandit's clause at a local optimum with the hard clauses holding (pick_var, update_clause_scores)
 static uint32_t ms_bandit(MS *S) {
     enum { ARMS = 12 }; const double lambda = 0.15, cap = 81 * 20;
     uint32_t smp[ARMS];
@@ -496,7 +496,7 @@ static uint32_t ms_bandit(MS *S) {
 }
 
 
-// SPB prefers the oldest equal gain. Complementing reverses the full signed
+// The bandit prefers the oldest equal gain. Complementing reverses the full signed
 // fixed-point order, including the most negative score.
 static int ms_older(void *ctx, int v, int b, const TabuMove *m) {
     const MS *S = ctx;
@@ -541,7 +541,7 @@ static uint32_t ms_select(MS *S) {
     return (uint32_t)choice_complete(S, S->bms, 0, 2, ms_row, NULL).value;
 }
 
-// probSAT uses only break counts and the false hard list. The full score search initializes its
+// The break-count pick uses only break counts and the false hard list. The full score search initializes its
 // own scores when it takes over. Both charge the same transitions of each clause.
 static inline __attribute__((always_inline)) void ms_flip_k(MS *S, uint32_t v, const int lazy, const int prob) {
     MS_WORK(S, FLIP, 1); MS_WORK(S, OCC, S->voff[v + 1] - S->voff[v]);
@@ -627,9 +627,9 @@ static void ms_params(MS *S) {
     }
 }
 
-// probSAT's pick (Balint and Schoening 2012; an import), set by ms_prob_open for every try on the hard clauses alone: a false hard clause drawn at random, and of its variables one
+// The break-count pick, set by ms_prob_open for every try on the hard clauses alone: a false hard clause drawn at random, and of its variables one
 // drawn with weight (eps + break)^-cb, break the hard clauses the flip would leave false (brk, kept by the flips), cb
-// and eps by the clause's length as probSAT sets them, over every variable of the clause. ms_prob_open fills the
+// and eps by the clause's length, over every variable of the clause. ms_prob_open fills the
 // table of the weights of break counts to 64 and the room for the longest hard clause's.
 static const double ms_cb[5] = {2.06, 3.0, 3.7, 5.1, 5.4}, ms_eps[5] = {0.9, 1, 1, 1, 1};
 static void ms_prob_open(MS *S) {

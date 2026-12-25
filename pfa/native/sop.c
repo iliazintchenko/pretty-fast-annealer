@@ -233,8 +233,7 @@ double pfa_sop_ils(int n, const double *C, int K, const int *out, const int *in,
     return L;
 }
 
-// The beam over path prefixes (import of cats-ts-sop's search: Libralesso, Bouhassoun, Cambazard, Jost, ECAI 2020,
-// iterative beam search with prefix equivalence). A node is a feasible prefix from city 0: its cities, its last city,
+// The beam over path prefixes (iterative beam search with prefix equivalence). A node is a feasible prefix from city 0: its cities, its last city,
 // its length. A pass extends every node of a level by every ready city (its immediate predecessors all placed) and keeps
 // the `width` shortest children (ties by parent, then city). Two prefixes over the same cities that end at the same
 // city are equivalent: the store keeps the least length met for each such state (keyed by two 64-bit hashes of the

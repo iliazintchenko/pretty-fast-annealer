@@ -191,7 +191,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // second half's lowest at three quarters of them.
 // beta rises linearly from beta_start to beta_max; seed: for the random noise offsets; tabu: penalty lambda in
 // temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see soft_tabu).
-// asp: aspiration for a drawn tenure (Lü, Glover and Hao 2010, an import): after each pass, a tabu spin whose flip
+// asp: aspiration for a drawn tenure: after each pass, a tabu spin whose flip
 // takes the energy below the lowest of asp and the states met in this call is flipped next when its flip lowers the
 // energy more than the pass's choice (O(tenure) a flip); +inf: none.
 PINNED void pfa_anneal_spin_asp(const double *J, double *phi, float *s, const float *noise, int n, long nflips,

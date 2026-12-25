@@ -588,7 +588,7 @@ _lib.pfa_cwalk_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_cwalk_counted.restype = ctypes.c_uint64
 _lib.pfa_cwalk_close.argtypes = [ctypes.c_void_p]
 _lib.pfa_cwalk_size.argtypes = [ctypes.c_void_p]
-# SCCWalk's search (clique.c): open (V, CSR offsets and neighbours, the complement's CSR, weights, the dense rule's flag,
+# the configuration-checking clique walk (clique.c): open (V, CSR offsets and neighbours, the complement's CSR, weights, the dense rule's flag,
 # seed); a slice's process CPU deadline (0: none); the rest as the clique walk's
 _lib.pfa_sccw_open.argtypes = [ctypes.c_int, _i64, _i32, _i64, _i32, _i64, ctypes.c_int, ctypes.c_uint64]
 _lib.pfa_sccw_open.restype = ctypes.c_void_p
@@ -755,7 +755,7 @@ _bind("ocm", ("new", [_I, _I, _i32, _i32, _i64, _V, _i32, ctypes.c_uint64, _I, _
 # minimum dominating set (dom.c): the exchange on setcover()'s kernel as a walk of the loop
 _bind("dom", ("new", [_I, _I, _L, _i32, _i32, ctypes.c_uint64, ctypes.c_double], _V), *_WALK, ("best", [_V, _V], _L),
       ("slice", [_V, _L], _L), ("reset", [_V]))
-# maximum k-plex (kplex.c): Nukplex's walk (an import), the reductions
+# maximum k-plex (kplex.c): the walk, the reductions
 _bind("kp", ("open", [_I, _I, _i64, _i32, ctypes.c_uint64, _I], _V), ("close", [ctypes.c_void_p]),
       ("work", [ctypes.c_void_p], ctypes.c_uint64), ("slice", [ctypes.c_void_p, ctypes.c_uint64], ctypes.c_int64),
       ("best", [ctypes.c_void_p, _i32]), ("deadline", [ctypes.c_void_p, ctypes.c_double]),
@@ -796,7 +796,7 @@ _bind("pms", ("new", [_I, _I, _i32, _i32, _i32, ctypes.c_uint64, _I, _D, _I], _V
 _bind("hfs", ("new", [_I, _I, _i32, _i32, ctypes.c_uint64, _I, _D, _I, _I, _I, _L], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I), ("schedule", [_I, _I, _i32, _i32, _i32, _i32, _i32], _L),
       ("tabu", [_I, _I, _i32, _i32, _i32, _i32, _i64, ctypes.c_uint64, _I, _I, _I, _L], _L))
-# directed feedback vertex set (dfvs.c): reductions, an acyclicity check, TRSA's closing walks over a topological order
+# directed feedback vertex set (dfvs.c): reductions, an acyclicity check, closing walks over a topological order
 _bind("dfvs", ("new", [_I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _D, _D, _D, _D], _V), *_WALK, ("best", [_V, _i32], _L),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("reduce", [_I, _I, _i32, _i32, _I, _I, _D, _i32, _i32, _i32], _I),
       ("acyclic", [_I, _i32, _i32, _i32], _I))
@@ -902,7 +902,7 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
       ("relink", [_V, _V], _L), ("relink_run", [_V, _V, _I, _I], _L),   # path alone or with descent
       ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
-# the p-median (uflp.c): the swap tabu search on the same state with Resende and Werneck's extra; a swap and the state, for the tests
+# the p-median (uflp.c): the swap tabu search on the same state with its extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
       ("slice", [_V, _L], _L), ("swap", [_V, _I, _I, ctypes.POINTER(_L)], _I), ("state", [_V, _u8n, _i64, _i64]))
 # the p-center (pcenter.c): setcover_swap.c's exchange at p columns on the decision version, the radius lowered at each cover
@@ -974,7 +974,7 @@ _lib.pfa_mip01_info.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _lib.pfa_mip01_info.restype = ctypes.c_int
 _lib.pfa_mip01_free.argtypes = [ctypes.c_void_p]
 _lib.pfa_pbw_run.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _u8, _i64, ctypes.c_int64, ctypes.c_uint64, ctypes.c_uint64,
-                             ctypes.c_double, ctypes.c_double, ctypes.c_int64, ctypes.c_uint64, ctypes.c_double, _u8, _f64]   # 0-1 programs as clauses: NuPBO's search (pbw.c)
+                             ctypes.c_double, ctypes.c_double, ctypes.c_int64, ctypes.c_uint64, ctypes.c_double, _u8, _f64]   # 0-1 programs as clauses: the pseudo-Boolean search (pbw.c)
 _lib.pfa_pbw_run.restype = ctypes.c_int
 _lib.pfa_from_one_hot.argtypes = [
     _f64_2d,  # one-hot couplings over all slots

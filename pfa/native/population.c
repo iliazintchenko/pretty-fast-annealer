@@ -383,7 +383,7 @@ static double pop_grow(const PopGrowth *g, void *ctx, const void *root, long cap
     return value;
 }
 
-// Vidal's biased fitness. Rank the newcomer too, protect the cheapest, break ties by slot.
+// Biased fitness. Rank the newcomer too, protect the cheapest, break ties by slot.
 // Sum equal distances in one product to preserve the rounding of the nearest-five mean.
 static double pop_near(const double *row, int n, int skip) {
     int close = n > 5 ? 5 : n - 1, taken = 0;

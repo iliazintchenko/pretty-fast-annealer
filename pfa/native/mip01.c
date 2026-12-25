@@ -19,7 +19,7 @@
 //   - restart from the best (weights back to 1) after 1e6 steps without a new best.
 //   PFA's, for integer variables (bounds lo, up per variable; 0-1 everywhere is the 0-1 program, unchanged): every move
 //   clamped to the variable's bounds; a variable outside 0-1 also takes, in the easy moves, one unit either way and the
-//   jump (Feasibility Jump's: its value of least violated row weight, mp_jump); the pair
+//   jump (its value of least violated row weight, mp_jump); the pair
 //   lift, the assignment and the packing moves only on 0-1 variables (off unless every variable is 0-1).
 //   Continuous variables (cont): their steps exact (a row made tight, a bound, the jump's thresholds), no rounding.
 //   Once feasible: the restart from the best after par[6]'s short stall (fitted to the steps the last restart took to its
@@ -38,8 +38,7 @@
 //     - with all pairs present, the pool dives once, at the first descent's end past a tenth of the run: Lagrangian prices on the job rows
 //       by subgradient with an exact knapsack per agent (its value is the bound), then a dive that fixes, agent by
 //       agent, the packing seen most often in the last 50 iterations, re-pricing the rest after each, the leftover
-//       jobs placed and the capacities repaired (the dive of Sadykov, Vanderbeck, Pessoa and Uchoa, SBPO 2015, with
-//       a pool of the subgradient's packings for its columns); dives at U_0 (1 + k 2e-4), U_0 the best then, k = 0,
+//       jobs placed and the capacities repaired (a pool of the subgradient's packings for its columns); dives at U_0 (1 + k 2e-4), U_0 the best then, k = 0,
 //       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run (none past
 //       half; a dive's subgradients fitted to the room left to half, its repair stopped there); the best dive's point
 //       replaces the state if lower.
@@ -48,17 +47,17 @@
 //     infeasible results, or their child (mp_penalty_kick); the start the cheapest agents descended under it. On packing
 //     structure (every row <=, nonnegative coefficients, costs at most 0) the same over flips and swaps once the lifts
 //     find nothing.
-//   - the ejection chains (pfa_mip01_ec_new, pfa_mip01_ec; ec_*): PREC's path relinking with ejection chains, a share of the
+//   - the ejection chains (pfa_mip01_ec_new, pfa_mip01_ec; ec_*): path relinking with ejection chains, a share of the
 //     search's work on the same best, the walk's point and capacities left alone (see the block above ec_pen).
-// IHEA's, a quadratic objective of some coupling on packing structure of one row holding every variable: its
-// hyperplane exploration in place of all of the above (hx_*, an import of method; Chen and Hao, COR 2017).
+// A quadratic objective of some coupling on packing structure of one row holding every variable: hyperplane
+// exploration in place of all of the above (hx_*).
 // Arithmetic: activities are double on every platform (exact below 2^53 on integral models).
 // Entry points: pfa_mip01_new(), pfa_mip01_deadline(), pfa_mip01_first() (the zero start), pfa_mip01_slice() (steps until the clock reads
 // `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(), pfa_mip01_free(). The clock is counted work: row
 // and column terms touched, the knapsacks' cells, the dives' own array passes. The generator is the handle's own. The
 // run stops when its best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
 //
-// Random draws: mt19937 (Matsumoto and Nishimura, ACM TOMACS 8(1), 1998); mp_below() draws in a range of 2^32 or
+// Random draws: mt19937; mp_below() draws in a range of 2^32 or
 // less by rejection over the range's bit width.
 #include <limits.h>
 #include <math.h>
@@ -307,7 +306,7 @@ static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO) || (s-
 #define MP_CL(s, v, d) ((s)->cont[v] ? (d) : ceil(d))
 static double mp_clamp(const MpS *s, size_t v, double t) { return t < s->lo[v] ? s->lo[v] : t > s->up[v] ? s->up[v] : t; }
 static int mp_dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
-// the jump (Feasibility Jump's, Luteberget and Sartor 2023): v's value in its bounds that leaves the least weight of
+// the jump: v's value in its bounds that leaves the least weight of
 // its rows violated, the others held; ties to the value nearest the current one. Each row of v (not the objective)
 // holds v at or below (coefficient > 0) or at or above (< 0) a threshold; the weight violated at t is the weight of
 // the "at or below" rows whose threshold is under t plus that of the "at or above" rows whose threshold is over t,
@@ -1329,8 +1328,7 @@ static void mp_dives(MpS *s) {
 }
 // one turn of the search loop; returns 0 when the search is over
 // Hyperplane exploration (a quadratic objective of some coupling on packing structure of one row that holds every variable):
-// IHEA's search (Chen and Hao, "An iterated 'hyperplane exploration' approach for the quadratic knapsack problem",
-// Computers & Operations Research 77, 2017; an import of method) in place of the search above. The start: a greedy randomized
+// iterated, in place of the search above. The start: a greedy randomized
 // construction (each step one of the 20 densest items that fit, density its gain over its weight, rank r drawn with
 // weight e^-r) and a descent (ADD and SWAP in turn, first improvement in random order). Each iteration: an item added at
 // random to the local best (the hyperplane k + 1); the n_f densest selected items fixed (n_f = k_LB + (k - k_LB)(1 -
@@ -1605,25 +1603,24 @@ static int hx_iterate(MpS *s) {   // one iteration (cut at the deadline); 0 once
     return hx_best(s, &H->xb);
 }
 
-// The ejection chains (assignment structure, pfa_mip01_ec_new; an import of method): PREC, the path relinking with
-// ejection chains of Yagiura, Ibaraki and Glover (EJOR 169, 2006), with the probe, subgradient phase, candidate lists
-// and penalty control of their TSEC (INFORMS JoC 16, 2004), run on the walk's handle (pfa_mip01_ec, a share of each
+// The ejection chains (assignment structure, pfa_mip01_ec_new): path relinking with ejection chains, with a probe,
+// subgradient phase, candidate lists and penalty control, run on the walk's handle (pfa_mip01_ec, a share of each
 // slice after the walk's, from the walk's first point on, else its dives or half the run): the two share the best (a point within capacity below it becomes the run's best, its row 0
 // bound moved with it), the dives and the stop. A probe a slice cuts goes on at the next; one that takes more than
 // 1 / EC_PROBE of the run (ec_end), or a reference set not full past 1 / EC_FILL of it,
-// retires the chains for the run. Once a probe has seen a point within capacity (PREC's first feasible point; the walk's
+// retires the chains for the run. Once a probe has seen a point within capacity (the chains' first feasible point; the walk's
 // do not count), each job's second-lowest cost is its price while the reference set fills; once it is full, pricing
 // phases at a new best of the run while the chains' work since the last phase is at least four times its own, a phase
 // a slice cuts resumed at the next round before any probe. Its state:
 //   - a point (every job at one agent, capacities free), priced at cost plus alpha_i times agent i's excess load;
-//     alpha from the least-squares fit of Section 5 (projected Gauss-Seidel, all zero: 1e-3), after each probe raised
+//     alpha from a least-squares fit (projected Gauss-Seidel, all zero: 1e-3), after each probe raised
 //     by 1 + 0.01 (1 + k / EC_RAMP) q_i / max q (q_i the excess over capacity, k the probes before it in a row that saw
 //     none) when the probe saw no point within capacity, else
-//     multiplied by 1 - 0.1 for agents within capacity (Case 1 / Case 2);
+//     multiplied by 1 - 0.1 for agents within capacity;
 //   - Lagrangian prices v~ on the job rows: subgradient steps (from each job's second-lowest cost, step 2 halved
 //     every 20 steps without a rise, at most 300 without one or step < 0.005) on the LP relaxation (each agent a
 //     continuous knapsack) against the best's cost, made at each new best of the run until a call fails to raise
-//     the bound; the candidate lists: agent i's jobs by c_ij - v~_j ascending (TSEC's jlist, read with its weight filter,
+//     the bound; the candidate lists: agent i's jobs by c_ij - v~_j ascending (read with a weight filter,
 //     a block of EC_BLK positions passed whole when its lightest job does not fit);
 //   - the probe: the shift descent (first improvement, jobs in random order, cyclically until a pass finds none), the
 //     double shift (j0's agent i0; j1 from i0's list among jobs fitting j0's freed weight, up to max(m, log2 n) of
@@ -1897,7 +1894,7 @@ static int ec_descent(MpEc *e, MpS *s, int mode) {
     }
     return any;
 }
-static void ec_alpha0(MpEc *e, MpS *s) {   // TSEC's least-squares start of the penalty weights (Section 5)
+static void ec_alpha0(MpEc *e, MpS *s) {   // the least-squares start of the penalty weights
     int m = e->m, n = e->n; double *K = calloc(m, sizeof(double)), *M = calloc((size_t)m * m, sizeof(double));
     double *G = calloc((size_t)m * m, sizeof(double)), *h = calloc(m, sizeof(double)), *al = e->alpha;
     for (int j = 0; j < n; j++) for (int i = 0; i < m; i++) for (int i2 = 0; i2 < m; i2++) {
@@ -2372,7 +2369,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
 // the zero start: every variable 0, the objective's bound +inf; the clock after it
 // With the steered penalty on assignment structure, the start is instead each job at its cheapest agent, descended
 // under the penalty at lam, 10 lam, ... (at most 8 times) until within every capacity; the zero start if never.
-// With a quadratic objective on packing structure, the greedy by gain per unit of weight (Gallo, Hammer and Simeone's) is
+// With a quadratic objective on packing structure, the greedy by gain per unit of weight is
 // built aside: from zero, each step the variable that fits every row and lowers the objective most per unit of its
 // weight (its coefficients over the rows' right-hand sides, summed) goes to 1, its couplings moved into the field, until
 // none does. Its point is the answer while the walk's best is above it; the walk keeps the zero start.

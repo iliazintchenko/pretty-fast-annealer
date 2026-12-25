@@ -218,7 +218,7 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
 def _swap_cold_move(problem, rng, end=None, start=None):
     """The cold move for exchanges of two values, the loop's only move: the exchange walk at zero
     temperature (pfa_anneal_swap_sep at beta = inf: each step the exchange of lowest dE the tabu allows, a tabu one
-    only below the walk's lowest), its tenure OBMA's (an import): SWAP_TENURE steps at each value, 0.7 of it at the
+    only below the walk's lowest), its tenure SWAP_TENURE steps at each value, 0.7 of it at the
     value most variables hold, times 1, 2, 4 or 8 by the step's place in each SWAP_PERIOD steps. It runs slice after
     slice (cut) and reports the best state it passes. Work is counted in steps of the scan's kernel (problem.pairs +
     7 n entries each) from the entries the walk reads. The first walk starts at `start` when given; after SWAP_WALK n

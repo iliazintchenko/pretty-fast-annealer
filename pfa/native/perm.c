@@ -6,8 +6,8 @@
 // position of an item in a partial sequence, the cost of a partial sequence without one of its items, and the cost of
 // a partial sequence; each adds its own work. Costs are minimised. Items from mov on are fixed: never taken out, kept in
 // their order (separators of a sequence cut into parts). A class whose move prices a partial sequence may have the kick
-// descend the partial sequence before its items go back (local search on partial solutions, Dubois-Lacoste, Pagnozzi
-// and Stuetzle). A class may give a second neighbourhood, tried when an insertion
+// descend the partial sequence before its items go back (local search on partial solutions). A class may give a
+// second neighbourhood, tried when an insertion
 // pass gains nothing; the descent goes on while either gains. A class may give the change of a move confined to each block
 // of positions i .. j; perm_dyna then combines block moves on disjoint blocks by a dynamic programme over positions
 // (dynasearch), a compound move for any permutation class, exact where the class's block changes add. A class with a move
@@ -195,7 +195,7 @@ static inline void perm_relax(Perm *P, PermBlock *single, int i, int j, int kind
 }
 
 // the compound move on seq (cost *c): block moves on disjoint blocks chosen together by F(j + 1) = min(F(j), min over i of
-// F(i) + delta(i, j)) (Congram, Potts and van de Velde's dynasearch over the class's block moves). Where the changes add,
+// F(i) + delta(i, j)) (dynasearch over the class's block moves). Where the changes add,
 // the compound's change is F(n); otherwise the compound is priced whole and, when it does not lower the cost, the best
 // single block move is tried. Applied when it lowers the cost; returns whether it did.
 static int perm_dyna(Perm *P, int *seq, long *c, perm_blocks_fn blocks) {

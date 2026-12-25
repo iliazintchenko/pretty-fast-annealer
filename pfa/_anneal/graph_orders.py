@@ -133,18 +133,18 @@ def twinwidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     power (the largest raised least, so hubs are not loaded one step at a time). A greedy step draws TWIN_S vertices
     (each the lower degree of two draws) and TWIN_C partners each (a neighbour, of two neighbours' neighbours the
     nearer in degree, or a near twin: the nearest other on either side in an order by min-hashes of the
-    neighbourhoods, GUTHM's idea, an import) and contracts the pair adding the least excess over the target, each
-    vertex's excess weighted by the times it went over (cover()'s weights), then the fewest red edges added (GUTHM's
-    order below its width, an import). A kick steps back a log-uniform number of steps from the first step over the
+    neighbourhoods) and contracts the pair adding the least excess over the target, each
+    vertex's excess weighted by the times it went over (cover()'s weights), then the fewest red edges added (the
+    order below its width). A kick steps back a log-uniform number of steps from the first step over the
     target and re-solves a window (TWIN_WIN of kicks; the later steps replayed through the merges made) or the
     suffix, accepted at a temperature (TWIN_TP of the cost; drawn first, so a pass stops once its cost passes the most
     it could be accepted at); a pass's prefix starts from the latest saved state of the trigraph at or before its end.
     A walk whose width has not fallen for the work of its last fall and its start rebuilds from the twins by a sweep
-    (GUTHM's sweeping greedy, an import): rounds over the vertices in random order, each contracted with its best
-    partner (TWIN_C ones and 8 sharing the most neighbours, GUTHM's) when the largest red degree that leaves is at
+    (a sweeping greedy): rounds over the vertices in random order, each contracted with its best
+    partner (TWIN_C ones and 8 sharing the most neighbours) when the largest red degree that leaves is at
     most a threshold, raised to the q-th least seen when a round contracts fewer than q = n / (log2 n * p); p doubles
     from 2 with each sweep; the sweep is kept unless its width is above the best. Every slice is a sweep with fewer
-    than 10000 vertices left after the twins (GUTHM's rule), and below 100000 with a first width under 64 unless
+    than 10000 vertices left after the twins, and below 100000 with a first width under 64 unless
     the first sweep is above the best. Between those cutoffs, if every remaining degree fits the 32-neighbour sample,
     the first greedy pass also considers the sweep's 8 partners by common neighbours.
     Fresh walks open as lanes (with cpu_limit, a lane opens empty once the first walk's build no longer fits before
@@ -248,7 +248,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     """
     Treedepth upper bound of a simple undirected graph on vertices 0 .. n - 1 (edges a k x 2 array; loops and repeats are
     dropped): a rooted forest on the vertices in which every edge joins a vertex and one of its ancestors, of the fewest
-    vertices on a root-to-leaf path. First a kernel (ExTREEm's), to its fixpoint: leaves peeled while their tree keeps a
+    vertices on a root-to-leaf path. First a kernel, to its fixpoint: leaves peeled while their tree keeps a
     vertex, each chain of degree-2 vertices between two others taken out and its ends joined by an edge; when that leaves fewer
     vertices, the kernel is solved by this function on TD_KERNEL of the budget left, the pieces taken out (dangling trees and
     chains) are built alone by the construction below, each hung under its deepest neighbour, and the first walk on the
@@ -348,7 +348,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         books.update(log, spent=kb["spent"] + log["spent"], log=[(kb["spent"] + w, d) for w, d in log["log"]], lower=lower)
     return d, par.astype(np.int64)
 
-DFVS_T0 = 0.15          # the closing walk's first temperature (TRSA's, as calibrated on its rebuild)
+DFVS_T0 = 0.15          # the closing walk's first temperature
 DFVS_UNIT = 2e7         # counted work (arcs read) in the loop's nominal second
 DFVS_CORE = 16          # CORE on vertices of at most this many neighbours; 0 off
 DFVS_DOME = 4000        # DOME on arcs whose ends have at most this many arcs; 0 off
@@ -381,9 +381,9 @@ def dfvs(n: int, arcs, *, num_steps: int | None = None, seed: int = 42, cpu_limi
     in-degree 1 (out-degree 1) is contracted into its only predecessor (successor); arcs between strongly connected
     components are dropped, and so are arcs on no 2-cycle between the components of the graph without its 2-cycles,
     and dominated arcs (DOME, DFVS_DOME); a vertex whose arcs are all on 2-cycles, with neighbours pairwise on 2-cycles,
-    leaves and puts its neighbours in the set (CORE, DFVS_CORE). (Levy and Low; Lin and Jou.)
-    The search uses constrained completion with the order and threshold of Zhang et al.'s responsive annealing (TRSA,
-    AAAI 2024). The vertices outside the set stay in a topological order. To remove u from the set, first add its kept
+    leaves and puts its neighbours in the set (CORE, DFVS_CORE).
+    The search uses constrained completion with the order and threshold of a responsive annealing. The vertices
+    outside the set stay in a topological order. To remove u from the set, first add its kept
     2-cycle neighbours. For each cycle still through u, choose a vertex whose addition leaves a completion within l
     additions in all. A minimum cut prices the remaining choices, or a single detour pass with one choice left.
     Place u after its last predecessor, followed by the earlier vertices it reaches, in order.
@@ -479,7 +479,7 @@ class _DfvsSubset(_Subset):
 
 
 
-FAS_D = 8               # the kick: 1 .. FAS_D drawn items put at drawn places (an import: flywire-mfas ILS's kick)
+FAS_D = 8               # the kick: 1 .. FAS_D drawn items put at drawn places
 FAS_TP = 0.5            # the region move's acceptance temperature (lop()'s kernel): FAS_TP x the mean arc weight
 FAS_W = 60              # the region move's window: consecutive items of the order solved as a dense linear ordering
 FAS_REPS = 20.0         # the region move's work on a window, in W^2
@@ -582,8 +582,8 @@ def fas(n: int, arcs, *, weights=None, num_steps: int | None = None, seed: int =
     what is left.
     The search keeps the rest as one order on the arcs' lists: an item's best insertion priced in O(deg log deg)
     from its neighbours' keys (lop()'s running sum, read sparsely), a queue descent, a kick of 1 .. FAS_D drawn
-    items put at drawn places and held there through the descent that follows, then freed for a second (an import:
-    the flywire-mfas ILS's kick), kept when not worse, else undone; and the region move: FAS_W consecutive items
+    items put at drawn places and held there through the descent that follows, then freed for a second,
+    kept when not worse, else undone; and the region move: FAS_W consecutive items
     solved as a dense linear ordering by lop()'s kernel at the temperature FAS_TP (their arcs to the rest keep their
     direction), spliced back when lower. Fresh walks (a random first order) open as lanes of the loop. num_steps is the
     budget in counted work (arcs read) over all lanes; cpu_limit > 0 also ends the run after that many seconds of
@@ -725,7 +725,7 @@ FVS_ALPHA = 0.99        # the temperature's factor after each stage
 FVS_STAGE = 5.0         # moves in a stage, per vertex
 FVS_FAIL = 50           # stages without a size below the cycle's smallest, then a new cycle
 FVS_UNIT = 2e7          # counted work (edges read, parents walked) in the loop's nominal second
-FVS_X = 12.0            # the decimation's re-weighting (Zhou's value for random graphs)
+FVS_X = 12.0            # the decimation's re-weighting
 FVS_TB = 0.0            # the temperature of a decimating walk's cycle after its decimation (0: no move grows the set)
 
 
@@ -741,11 +741,10 @@ def fvs(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limi
     vertex of the set into the forest as a new root, keeps one of its forest neighbours per tree (re-rooted below it)
     and sends the others, and any joined to it by two edges, to the set; the change of size is their count less one,
     accepted at a temperature (FVS_T0, lowered by FVS_ALPHA after each stage of FVS_STAGE moves a vertex). A cycle
-    ends after FVS_FAIL stages without a size below its own smallest; the next starts from an empty forest at FVS_T0
-    (SALS's runs, Qin and Zhou 2014, import). Fresh walks (own seeds) open as lanes of the loop; those of odd lanes
-    start each cycle from belief-propagation-guided decimation (Zhou 2013, the authors' FVSbpdV01 rules, import:
-    re-weighting FVS_X, 1 % of the active vertices of largest empty probability to the set per round, the leaves
-    peeled to the forest) and walk from its forest at FVS_TB.
+    ends after FVS_FAIL stages without a size below its own smallest; the next starts from an empty forest at FVS_T0.
+    Fresh walks (own seeds) open as lanes of the loop; those of odd lanes start each cycle from
+    belief-propagation-guided decimation (re-weighting FVS_X, 1 % of the active vertices of largest empty
+    probability to the set per round, the leaves peeled to the forest) and walk from its forest at FVS_TB.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU, read at slice ends. target: an integer ends the run at the end of the slice in which the best size
     reaches it. Returns (size, vertices): the set, sorted, checked to leave a forest.

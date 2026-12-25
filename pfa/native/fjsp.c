@@ -2,11 +2,11 @@
 // operation o processed on one machine k of its set for pd[o*m + k] (0: k not in the set). The state is the machine
 // of every operation and the order on every machine; the makespan is the longest path of the disjunctive graph.
 // shop.c's kernel generalised: the tabu search on the critical path, its moves N7's (an operation of a block moved to
-// the block's front or back, the block's ends moved inside, under Balas and Vazacopoulos's acyclicity test) and the
-// reassignment of a critical operation to another machine of its set at the best position of Mastrolilli and
-// Gambardella's range (after every operation that must precede it, before every one that must follow); every move
+// the block's front or back, the block's ends moved inside, under an acyclicity test) and the
+// reassignment of a critical operation to another machine of its set at the best position of its feasible
+// range (after every operation that must precede it, before every one that must follow); every move
 // scored by heads and tails over what it re-sequences (an estimate), the best non-tabu taken, a moved operation
-// barred from moving while it stands on the machine it left (Mastrolilli and Gambardella's tabu, an import). The
+// barred from moving while it stands on the machine it left. The
 // loop is shop_loop.c's path relinking over a pool, its step either an operation put on the other member's machine or
 // an adjacent pair inverted relative to the other member. A state is 2N ints: the machines, then the machines'
 // orders concatenated from machine 0. The clock is shop.c's (SHOP_C_*).
@@ -109,7 +109,7 @@ static inline ShopN7 fj_n7(const Fj *F) {
 }
 static int fj_eval(Fj *F) { return shop_times(fj_n7(F), F->N, F->topo, &F->cmax); }
 
-// Mastrolilli and Gambardella's range for x on machine k != its own: with r- = the end of x's job predecessor and q-
+// The feasible range for x on machine k != its own: with r- = the end of x's job predecessor and q-
 // the tail of its successor, an operation y with r_y + p_y <= r- and q_y + p_y > q- must precede x, one with
 // q_y + p_y <= q- and r_y + p_y > r- must follow. Among the positions between, the one whose path through x is
 // shortest. The range is never empty.
@@ -174,7 +174,7 @@ static int fj_new_pred(const Fj *F, const FjMove *M) {
     return s[M->p - 1 < F->pos[M->x] ? M->p - 1 : M->p];
 }
 
-// Mastrolilli and Gambardella's tabu freezes an operation on the machine it left
+// The tabu freezes an operation on the machine it left
 // for the path length plus the size of its machine set, across relink searches.
 // The expiries, sparse (FjTabu): an open-addressed table of (attribute, expiry), an absent attribute expired. An expiry
 // at or below the count reads as an absent one from then on (the count only rises), so the table is rebuilt without
@@ -412,7 +412,7 @@ static int fj_inversion(const Fj *F, const int *machB, const int *posB, int *see
 }
 
 // One relink step toward B (machB, posB): drawn uniformly among the operations on another machine than B's (put on
-// B's machine before the first operation that follows it there in B, within Mastrolilli and Gambardella's range) and
+// B's machine before the first operation that follows it there in B, within the feasible range) and
 // the adjacent pairs that both stand on that machine in B in the other order (swapped under the O(1) test of shop.c's
 // relink). Returns 0 when nothing is left.
 static int fj_relink_step(Fj *F, const int *machB, const int *posB, uint64_t *rng) {

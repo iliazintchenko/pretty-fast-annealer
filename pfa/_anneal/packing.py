@@ -13,9 +13,9 @@ from .run import _Assign, _Order, _planned, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
 BP2_UNIT = 3e7          # counted work (free rectangles read, items decoded) in the loop's nominal second
-BP2_FF = 0.0            # oriented: the skyline decode (GDA's), the order's first BP2_FF x n items placed in turn
+BP2_FF = 0.0            # oriented: the skyline decode, the order's first BP2_FF x n items placed in turn
 BP2_SKY_N = 2000        # the skyline decode up to this many items (its decode costs about n^2 times the positions)
-BP2_SHOT = 2            # the skyline decode: the bound tried first (GDA's goal) where the first packing is this near
+BP2_SHOT = 2            # the skyline decode: the bound tried first (the goal) where the first packing is this near
 
 
 def _bp2_grid(w, h, W, H, lb):
@@ -113,18 +113,18 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
     or one strip per bin attaining the area bound settles a rotatable packing immediately.
     Bin packing's partial form on an order: K bins, the items left out costing their weight times their area. Each
     kick takes out one item (half the time one left out) and tries drawn positions for it. Every eighth kick raises
-    the weights of the items left out by one. Oriented, up to BP2_SKY_N items: the order decoded by GDA's
-    SequencePack (Wei, Oon, Zhu, Lim 2013; imported): on the bins' skylines, the first BP2_FF x n items in turn at
+    the weights of the items left out by one. Oriented, up to BP2_SKY_N items: the order decoded by the
+    sequence pack: on the bins' skylines, the first BP2_FF x n items in turn at
     their best positions, then repeatedly the best pair of a remaining item and a position (by the position holding
     no other item, the waste left, the sides touching); the first packing the fewest bins from the bound whose
-    decode of the items by decreasing area leaves nothing out; GDA's ForcePack (imported) on the walk's best order
-    decoded with GDA's three shares in turn (BP2_FF 0, 1/2, 1), at each K and then as often as the moves' work
-    allows: every bin and pair of bins with every item left out repacked into those bins by TabuPack, taken when
+    decode of the items by decreasing area leaves nothing out; the forced pack on the walk's best order
+    decoded with three shares in turn (BP2_FF 0, 1/2, 1), at each K and then as often as the moves' work
+    allows: every bin and pair of bins with every item left out repacked into those bins by a tabu repack, taken when
     less is left out. When projection gives a stronger bound, binpack() can first pack columns of tall items
     or rows of wide ones. At the one-bin bound the largest item is also tried last. The first force can start in
     longest-side order. Small squeezes first try direct assignment and separating overlaps by moving items right
     or up. A stalled repair can raise the weights of omitted items locally once. K first the bound
-    (GDA's goal) where the first packing is at most BP2_SHOT bins above it.
+    (the goal) where the first packing is at most BP2_SHOT bins above it.
     Else: the items placed in the order each at the lowest, then leftmost, corner of a free rectangle of the first
     bin that holds it (the bin's maximal free rectangles), the first packing by decreasing height in as many bins as
     needed. A packing found is kept and K drops by one. A lane whose packing takes more bins than the run's best
@@ -267,7 +267,7 @@ BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal
 BIN_RF = 0.95          # with cpu_limit, first fit decreasing above the bound: the relax-and-fix's share of it
 BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells) in the loop's nominal second
 BIN_RF_CELLS = 7e7     # cell budget for relax-and-fix pricing and for its rounding by bin
-RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP (SSBCP's scale)
+RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP
 RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
 RF_MERGES = 256        # _bin_rf: the most merged sizes in use at once (its tree's depth in merges)
 RF_EVERY = 10          # _bin_rf: a relax-and-fix block at every this many merges made
@@ -284,7 +284,7 @@ def _capacity_bound(w, C, prefix):
 
 
 def _bin_bound(w, C, d=None):
-    """Martello and Toth's L2. Items above C - a need a bin each. The remaining items of size at least
+    """The L2 lower bound. Items above C - a need a bin each. The remaining items of size at least
     a need at least their total size in bins, and at least one bin per item above C/2. Only a = 0 and
     item sizes up to C/2 need testing. d is the count of each size (default one each)."""
     w = np.asarray(w, dtype=np.int64)
@@ -728,17 +728,17 @@ def _bin_cover(sz, d, C, pi, k, end=None):
 
 
 def _bin_rf(sz, d, C, start, bound, budget, end=None):
-    """SSBCP's root, relax-and-fix and item-merging dive (da Silva and Schouery, IJOC 2024; an import of method):
-    Gilmore and Gomory's LP (rows the sizes, demands d, covered at least; columns the patterns, cost RF_MF each) by
-    HiGHS's primal simplex, warm from its last basis, no presolve or scaling, tolerances 1e-9 / 1e-10 (SSBCP's settings),
+    """Root, relax-and-fix and item-merging dive:
+    the Gilmore-Gomory LP (rows the sizes, demands d, covered at least; columns the patterns, cost RF_MF each) by
+    HiGHS's primal simplex, warm from its last basis, no presolve or scaling, tolerances 1e-9 / 1e-10,
     the columns priced by pfa_rf_price (up to RF_COLS a round, each size in at most 3, the sizes left with their
     copies), a column of cost 2 per size keeping the LP feasible. The root runs first with a column per size at RF_MF x
-    the incumbent's bins / (the sizes' sum / C) x its size / C (SSBCP's dual inequalities: each price at most that),
+    the incumbent's bins / (the sizes' sum / C) x its size / C (dual inequalities: each price at most that),
     priced on one copy of each size when the copies number above 1.2 per size, then without them; an LP at the fixed
     bins plus the sizes left / C is optimal and ends its pricing. Every pattern's waste is at most, at the root, the
     LP's (C (LP - the sizes' sum / C)), later what one bin fewer than the incumbent leaves to all bins together; the
     patterns over it, or holding more than the sizes left, are bounded at 0.
-    After each LP the rounding (SSBCP's): the LP's columns above 0.6 (each whole copy at 1, the rest at its value) by
+    After each LP the rounding: the LP's columns above 0.6 (each whole copy at 1, the rest at its value) by
     value, ties by their sizes largest first, a bin kept while its waste fits what the LP's bins rounded up leave to all
     bins and it meets at least 2 items left, the rest best fit decreasing into every bin. Relax-and-fix: the columns at
     1 or more fixed (their copies, cut to what is left; a column that no longer fits whole skipped), else the largest by
@@ -746,12 +746,12 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
     largest at 0.51 or more whose shortfalls from 1 fit the gap; their sizes leave the LP, which is solved again (priced
     only while it is above the last), until the fixed bins and the LP rounded up reach the incumbent; then the last
     quarter of the fixings is undone and the dive goes on, three dives, then all undone; a block that found no packing
-    at the bound is followed by SSBCP's FastPL (the LP solved afresh by HiGHS's interior point method and crossover,
-    the simplex warm from its basis) and up to RF_ROUNDS rounds of SSBCP's subset-row cuts (three original sizes left
+    at the bound is followed by a fresh solve (the LP by HiGHS's interior point method and crossover,
+    the simplex warm from its basis) and up to RF_ROUNDS rounds of subset-row cuts (three original sizes left
     once each and held together pairwise in the LP; over the patterns holding two or more of them at most 1; the
     RF_CUTS most violated a round, each a row; a cut is off while its sizes are not each left once and dropped after
     RF_IDLE LPs at price 0; the pricing charges their prices). Between relax-and-fix blocks (one at every RF_EVERY
-    merges) SSBCP's branch-and-price on its Ryan-Foster scheme, depth first: of the pairs of sizes the LP holds
+    merges) branch-and-price on the Ryan-Foster scheme, depth first: of the pairs of sizes the LP holds
     together a fractional number of times, the largest sum is merged into a new size (as many copies as that number
     rounded up, one for a size with itself, a node each; the LP's patterns holding both rewritten), the LP priced
     again, then its cut rounds; once the LP rounds up to the incumbent (or holds no such pair) the right branch: the
@@ -840,7 +840,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             b |= A[:, i] >= 2 if i == k else (A[:, i] > 0) & (A[:, k] > 0)
         return b
 
-    def conflicts():   # the sizes kept apart, replayed along the nodes (SSBCP's conflict DAG): a right node's pair;
+    def conflicts():   # the sizes kept apart, replayed along the nodes (a conflict DAG): a right node's pair;
         cf[:] = 0      # a merged size apart from every size apart from either of its two
         for a, b, t, right in nodes:
             if right: cf[a, b] = cf[b, a] = 1
@@ -868,14 +868,14 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             raise RuntimeError("the relax-and-fix LP did not solve")
         s = h.getSolution()
         x, rd = np.array(s.col_value), np.array(s.row_dual) / RF_MF
-        if cuts:   # a cut whose price stayed 0 for RF_IDLE LPs is dropped (SSBCP's)
+        if cuts:   # a cut whose price stayed 0 for RF_IDLE LPs is dropped
             mu[0] = np.maximum(-rd[M:], 0.0)
             for c in np.flatnonzero(cut_on):
                 cut_idle[c] = 0 if mu[0][c] > 1e-13 else cut_idle[c] + 1
                 if cut_idle[c] > RF_IDLE: cut_on[c] = False; h.changeRowBounds(M + int(c), -inf, inf)
         return x[base:], x[:M], np.maximum(rd[:M], 0.0), h.getInfo().objective_function_value / RF_MF + len(fixed)
 
-    def rnd(x, target):   # SSBCP's rounding, then best fit decreasing; a better packing becomes the best
+    def rnd(x, target):   # the rounding, then best fit decreasing; a better packing becomes the best
         out = lambda: end is not None and time.process_time() > end   # past end the search ends (_RfStop), read every
         sa = (target - L0) * C                                         # 64 bins and every size
         bins = []
@@ -907,7 +907,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             best[:] = [len(got), [(a, 1) for a in G[:, :m0] + G[:, on] @ E[on]]]
             if rf[0]: ra[0] = min(C - 1, room()); bound()
 
-    def ipm():   # SSBCP's FastPL: the LP solved afresh by the interior point method and crossover (the simplex then
+    def ipm():   # the fresh solve: the LP solved afresh by the interior point method and crossover (the simplex then
         h.setOptionValue("solver", "ipm"); h.clearSolver()   # warm from its basis), within end as lp()
         if end is not None:
             left = end - time.process_time()
@@ -948,7 +948,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             if k < 0: raise _RfStop   # the pricing reached the end
             if not k or not add(out[:k]): return x, (np.inf if used else obj)
 
-    def fix(x, obj):   # SSBCP's fixing: a new fixing on the stack, the sizes it takes out of the LP
+    def fix(x, obj):   # the fixing: a new fixing on the stack, the sizes it takes out of the LP
         ids = [r for r in np.flatnonzero(x > 1 - 1e-9) for _ in range(int(np.floor(x[r] + 1e-9)))]
         if not ids:
             gap = best[0] - obj - 1 - 1e-10
@@ -981,7 +981,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
                 rest[:] += a; fixed.pop()
         rows()
 
-    def pair(x):   # SSBCP's branching pair: held together fractionally, the largest sum; (a, b, copies) or None
+    def pair(x):   # the branching pair: held together fractionally, the largest sum; (a, b, copies) or None
         af = np.zeros((M, M))   # x-weighted co-occurrences of two sizes in a pattern; the diagonal a size with itself
         for r in np.flatnonzero(x > 1e-9):
             t = np.flatnonzero(P[r]); c = P[r, t].astype(np.float64)
@@ -1007,7 +1007,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             c = P[j].astype(np.int64); c[a] -= 1; c[b] -= 1; c[t] += 1; cols.append(c)
         rows(); add(cols)
 
-    def separate(x):   # SSBCP's subset-row cuts: three sizes left once each (originals), pairwise held together in the
+    def separate(x):   # subset-row cuts: three sizes left once each (originals), pairwise held together in the
         if not RF_CUTS: return False   # LP, over the patterns holding two or more of them at most 1; the most
         ix = np.flatnonzero(x > 1e-9)   # violated RF_CUTS, a new row each
         one = np.flatnonzero(rest[:m0] == 1)
@@ -1050,7 +1050,7 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             x, obj = cg(False)
         return x, obj
 
-    def right():   # SSBCP's right branch: the last node's copy unmerged, its two sizes kept apart
+    def right():   # the right branch: the last node's copy unmerged, its two sizes kept apart
         a, b, t, _ = nodes[-1]
         rest[a] += 1; rest[b] += 1; rest[t] -= 1; nodes[-1][3] = True
         conflicts(); rows()
@@ -1212,8 +1212,8 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
     Each lane also holds the fold of its packing with the run's best: the bins without overflow of both,
     fullest first, taken whole while disjoint, up to k = min(k, best - 1), the rest put back by best fit, then the
     tabu search; the packing before the fold comes back if the fold reached neither fewer bins nor a lower overflow.
-    Fresh walks (own seeds) open as lanes of the loop; the odd lanes search the partial packing instead
-    (CNS's form, Buljubasic and Vasquez): every bin within capacity, the other items in a trash whose weight is
+    Fresh walks (own seeds) open as lanes of the loop; the odd lanes search the partial packing instead:
+    every bin within capacity, the other items in a trash whose weight is
     minimised, the trash counting as packed when it splits exactly into two bins (so k is three below the fewest bins
     found). Its tabu search swaps up to two items of a bin for one or two trash items not tabu (the best by the trash's
     weight, ties at random; the items put into the trash tabu for BIN_TMIN + U[0, BIN_TRANGE) iterations; an item weighs
@@ -1221,11 +1221,11 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
     BIN_PACK iterations each bin takes the heaviest subset of its items and the trash that fits (subset sums).
     Skip the LP when first fit decreasing attains the lower bound and meets the target.
     When first fit decreasing's bins are above the bound (and pricing and rounding each fit BIN_RF_CELLS cells),
-    try a perfect packing by parity on whole-bin totals (_bin_triples), then SSBCP's root, relax-and-fix,
-    branch-and-price and cuts (_bin_rf, an import; with cpu_limit within BIN_RF of
+    try a perfect packing by parity on whole-bin totals (_bin_triples), then the root, relax-and-fix,
+    branch-and-price and cuts (_bin_rf; with cpu_limit within BIN_RF of
     it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
     run's first best and no LP follows; else its best packing is the first best when better than the dive below.
-    Before the walks, Gilmore and Gomory's LP by column generation and its dive (_bin_lp; with cpu_limit, within
+    Before the walks, the Gilmore-Gomory LP by column generation and its dive (_bin_lp; with cpu_limit, within
     BIN_LP_CPU of it; the dive of a root LP solved by then runs on to the end): the dive's packing is the run's
     first best, which the walks' folds take. When the dive is above the goal, the root LP is solved on toward its
     optimum and _bin_cover packs at the goal from the patterns whose reduced cost fits the gap (both within

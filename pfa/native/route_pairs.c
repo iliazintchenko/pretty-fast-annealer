@@ -1,6 +1,6 @@
 // Pickup and delivery pairs on route()'s machinery (included by pfa.c after route_fold.c): pfa_pair_loop(). A pair
 // (pickup, delivery) shares a route, the pickup first; the load along a route (pickups positive, deliveries negative)
-// stays within the capacity at every point; time windows as route.c's. A route is summarised by Vidal's segments
+// stays within the capacity at every point; time windows as route.c's. A route is summarised by time-window segments
 // (route.c's Seg) and by load segments (net load, highest prefix load; concatenated in O(1)), so a route built from a
 // kept prefix, a few placed or walked customers and a kept suffix is priced without a recount. Penalised cost: length
 // plus lam per unit of the highest load over the capacity plus mu per unit of time warp.
@@ -447,7 +447,7 @@ static void pr_cut(void *model, int r, int start, int n) {
     }
 }
 
-// Draw strings (SISR, pair-closed), or pairs at random or by relatedness.
+// Draw strings (pair-closed), or pairs at random or by relatedness.
 static int pr_ruin(PS *S, const int *picks, int np, int nps, double *rel, int lmax, int *ps, uint64_t *rng) {
     const int *sb = S->sib;
     memset(S->out, 0, S->nc + 1);
@@ -471,8 +471,8 @@ static int pr_ruin(PS *S, const int *picks, int np, int nps, double *rel, int lm
     return nps;
 }
 
-// Sartori-Buriol perturbation: a drawn pair to its cheapest place in the first
-// feasible route from a random offset. With no picks (AGES), sample a customer,
+// Perturbation: a drawn pair to its cheapest place in the first
+// feasible route from a random offset. With no picks (route minimisation), sample a customer,
 // skip pending pairs and draw a feasible place on the shuffled active routes.
 static void pr_perturb(PS *S, const int *picks, int np, int nmove, double cap, uint64_t *rng) {
     int i, j, m = picks ? S->m : np;
@@ -496,7 +496,7 @@ static void pr_perturb(PS *S, const int *picks, int np, int nmove, double cap, u
 typedef struct { PS *S; int ages, kick; double fixed; uint64_t *rng; int nr, b, i, j; } PairChain;
 
 // Offer insertions after removing zero, one or two pairs. Pickup zero stands
-// for no removal (zero charge, no conflict). AGES draws a feasible position
+// for no removal (zero charge, no conflict). Route minimisation draws a feasible position
 // and takes the first minimum charge, ordinary repair breaks ties by length.
 static void pr_places(void *ctx, int p, int pass, Choice *c) {
     PairChain *E = ctx;
@@ -562,7 +562,7 @@ static void pr_kick(void *ctx) {
 }
 
 // Empty one route and repair within the others, admitting only places priced
-// below fixed. AGES allows two displacements and relaxes the stall work limit
+// below fixed. Route minimisation allows two displacements and relaxes the stall work limit
 // once the pending stack shrinks to a third of its original size.
 static int pr_eject(PS *S, int rr, int *ps, int cap, int kick, double fixed, int ages, long wlim, long wfar, uint64_t *rng) {
     int n = 0;
@@ -594,11 +594,11 @@ static void pr_conflicts(PS *S, const int *picks, int np, double fixed) {
     }
 }
 
-// Route minimisation (Nagata-Braysy's, as in Sartori-Buriol's AGES; an import) from the routes in S, written in t: the
+// Route minimisation from the routes in S, written in t: the
 // shortest route in use emptied and its pairs placed by ejection search (pr_eject's ages form), again from each
 // success; after a failure the next shortest (persist 1), or the end where the failure's stack stayed above a third of
 // the route's pairs (half until a route is removed; persist 0); with persist 2 a drawn route each time and the end at
-// the first failure (Sartori-Buriol's call); until every route failed in a row or the work reaches wlim. S holds t at
+// the first failure; until every route failed in a row or the work reaches wlim. S holds t at
 // the end after a success or with persist 2. Returns 1 if a route was removed.
 static int pr_minimise(PS *S, int *t, int *ps, int persist, int mcap, int mkick, double fixed, long wlim, long wfar, uint64_t *rng) {
     double l0, x0, w0;
@@ -632,23 +632,22 @@ static int pr_minimise(PS *S, int *t, int *ps, int persist, int mcap, int mkick,
 // fell while above a third of the route's pairs. fixed: the pool's cost per route. st[5] gains the work (places
 // priced, customers summarised). A pair put back opens a new route only where every place in the others adds penalty;
 // route elimination's descents move no pair to an empty route; an infeasible member's ruin keeps its fleet; the pool
-// keeps its members by cost and diversity. Route elimination 2 (par[4]): before the restarts, route minimisation (Nagata-
-// Braysy's, as in Sartori-Buriol's AGES; an import): from the pool's best, its shortest route emptied and its pairs
+// keeps its members by cost and diversity. Route elimination 2 (par[4]): before the restarts, route minimisation:
+// from the pool's best, its shortest route emptied and its pairs
 // placed by ejection search (pr_eject's ages form), again from each success; after a failure whose stack fell to a third
 // of the route's pairs (half until a route is removed; any failure with par[22]) the next shortest; until every route
 // failed in a row, a failure stays above that share or the work is spent; the last success, if any, after a descent
-// within the capacity and windows, offered to the pool. 3: an LNS from the pool's best within the work par[11]
-// (Sartori-Buriol's; an import), in runs: 2 .. par[16] x the pairs (related or drawn) out and put back by regret-k
+// within the capacity and windows, offered to the pool. 3: an LNS from the pool's best within the work par[11],
+// in runs: 2 .. par[16] x the pairs (related or drawn) out and put back by regret-k
 // within the routes at feasible places only (pr_rebuild, a child dropped once a pair has none), a child within the
 // capacity and windows kept if no worse than the cost par[15] steps ago plus a slack or below the run's best, else
 // back to that best; once the run's best has not fallen for par[15] steps, a share par[17] of the ruins cut strings of
 // at most par[18] customers instead (ruin_strings). A run ends after par[23] steps without a new best of its own;
 // after a run that did not lower the LNS's best, the next starts from par[24] x the pairs moved by pr_perturb, from the
-// LNS's best with probability (runs - such runs in a row) / runs, else from the run's best (Sartori-Buriol's outer
-// loop; an import); a later run opens with route minimisation from its start (pr_minimise's persist 2: Sartori-
-// Buriol's AGES call; an attempt also ends once it has spent par[26] since its stack last fell while above a third),
+// LNS's best with probability (runs - such runs in a row) / runs, else from the run's best; a later
+// run opens with route minimisation from its start (pr_minimise's persist 2; an attempt also ends once it has spent par[26] since its stack last fell while above a third),
 // the next run too after a call that removed a route or left at most par[25] pairs, else at twice the last interval in
-// runs (own). The LNS's best, after a descent, offered
+// runs. The LNS's best, after a descent, offered
 // to the pool. The slack (own): after a block of par[21] steps without a new best of the run that kept under par[19]
 // of its children worse than the current, while that best has not fallen for as many steps as it took to reach it,
 // multiplied by par[20] and at least the block's least rise; after any other block, divided by par[20]; zero at a
@@ -743,7 +742,7 @@ int pfa_pair_loop(int nc, int m, const double *x, const double *y, const int *de
                     warm = 0;
                 }
                 ib = it; g0 = gb;
-                if (++wait >= gap) {   // the run opens with route minimisation from its start (Sartori-Buriol's call)
+                if (++wait >= gap) {   // the run opens with route minimisation from its start
                     memcpy(child, cur, sizeof(int) * n);
                     const int won = pr_minimise(&S, child, ps, 2, mcap, mkick, fixed, wlim, (long)par[26], &rng);
                     gap = won || S.low <= par[25] ? 1 : 2 * gap; wait = 0;   // after a removal or a near one: every run; else twice as rare

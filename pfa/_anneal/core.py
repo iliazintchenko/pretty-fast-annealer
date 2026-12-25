@@ -88,7 +88,7 @@ RUN_TAIL = 1      # 1: a scan the budget cuts may end with a cold tail (_profile
 TAIL_SPAN = 8     # the cold tail's span in doublings of beta from the scan's edge, over its K slices
 TAIL_FIRED = [0]  # count of cold tails run, for tests
 TAIL_HEAT = 0.6   # the tail runs only if c = b dE / (n ln 2) is at most this: b the scan's edge, dE the lowest's fall over the last doubling
-SWAP_TENURE = 15  # the exchanges' cold move, OBMA's tabu (an import): the tenure at each value (0.7 of it at the value
+SWAP_TENURE = 15  # the exchanges' cold move's tabu: the tenure at each value (0.7 of it at the value
                   # most variables hold), times 1, 2, 4 or 8 by the step's place
 SWAP_PERIOD = 1500  # in a period of this many steps
 SWAP_WALK = 25    # the steps a variable after which the exchanges' cold move restarts from a random state

@@ -10,10 +10,10 @@ from .loop import _check_budget, _clock, _clocked, _report
 from .reduction import _simple_graph, _spans, _split_csr, _twins
 from .run import _Order, _planned, _run
 
-LOP_D = 7               # the kick's size: pairs exchanged (an import: MA-LOP's mutation)
+LOP_D = 7               # the kick's size: pairs exchanged
 LOP_TP = 2.0            # the acceptance's temperature: LOP_TP x the mean |a[i][j] - a[j][i]|
 LOP_REACH = 30          # >= 0: don't-look bits, a move clearing those within LOP_REACH positions of its ends
-LOP_POOL_N = 370        # from this many items each lane runs MA-LOP's memetic pool (an import) in place of the walk
+LOP_POOL_N = 370        # from this many items each lane runs a memetic pool in place of the walk
 LOP_POP = 25            # the pool: orders held, at least
 LOP_POP_WORK = 320      # and one more for each LOP_POP_WORK x n^2 of the budget's counted work
 LOP_POP_MAX = 400       # at most
@@ -28,9 +28,9 @@ def lop(a, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0
     The linear ordering problem: a an n x n integer array; an order of the n items scores the sum of a[i, j] over every
     pair with i before j (the diagonal is not read), which is maximised. Equivalently, the weight of the pairs against
     the order (a feedback arc set) is minimised; the search works on that cost.
-    The state is a permutation. The native move is insertion, every position of one item in O(n) by a running sum
-    (Schiavinotto and Stuetzle): the descent takes each item out and puts it back at its best position, in a random order,
-    until a pass gains nothing. The kick exchanges LOP_D drawn pairs of items (MA-LOP's mutation: an import), priced
+    The state is a permutation. The native move is insertion, every position of one item in O(n) by a running sum:
+    the descent takes each item out and puts it back at its best position, in a random order, until a pass gains
+    nothing. The kick exchanges LOP_D drawn pairs of items, priced
     in O(n) a pair, then the descent, accepted at a constant temperature (LOP_TP). With LOP_REACH >= 0 the descent keeps
     don't-look bits: after a swap kick it looks only near the exchanged positions, and a move wakes the items within
     LOP_REACH positions of the stretch it crossed. A walk starts from the items put one by one at their best positions, by
@@ -38,7 +38,7 @@ def lop(a, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0
     fold of its order with the run's best: the items whose predecessor differs between the two come out and go back one by
     one at their best positions, then the descent and the acceptance. Fresh walks open as lanes of the
     loop when the newest has gone as long without a fall as it took to reach its last one.
-    From LOP_POOL_N items each lane is MA-LOP's memetic algorithm instead (an import): a pool of distinct orders (the
+    From LOP_POOL_N items each lane is a memetic algorithm instead: a pool of distinct orders (the
     walk's start, the rest random orders and the descent), a generation LOP_KIDS children of two members by its
     order-based crossover, each descended, the pool's size of lowest distinct kept, all but the lowest renewed after 30
     generations with an unchanged mean; the fold move offers the run's best to the pool, then its generations. The pool
@@ -113,8 +113,8 @@ class _LopOrder(_Order):
 
 OCM_D = 4               # the kick's size: items moved
 OCM_R = 8               # the kick's reach: an item moves at most OCM_R positions
-OCM_BLOCK = 60          # > 1: the kick shuffles a block of this many consecutive items instead (CIMAT's perturbation, an import)
-OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the median |c(x, v) - c(v, x)| above its best (CIMAT's limit, an import)
+OCM_BLOCK = 60          # > 1: the kick shuffles a block of this many consecutive items instead
+OCM_CUT = 45.0          # > 0: a move's scan stops once it is OCM_CUT x the median |c(x, v) - c(v, x)| above its best
 OCM_WIN = 1000          # > 0: a move scans at most OCM_WIN positions each way
 OCM_DENSE_N = 5000      # up to this many vertices every pair's crossings are held in an n x n table, else read from the lists
 OCM_FOLD_N = 5000       # each lane holds the fold of its order with the run's best as a move up to this many vertices
@@ -131,20 +131,20 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int | None = None, seed:
     order of the free vertices is sought with the fewest crossings: pairs of edges (a, x), (b, v) with x before v and
     a > b. A linear ordering problem whose cost c(x, v) is read from the two sorted neighbour lists, or held in an
     n x n table up to OCM_DENSE_N vertices after the reductions.
-    Reductions (imports, PACE solvers'): vertices without edges go last; free vertices with the same
+    Reductions: vertices without edges go last; free vertices with the same
     neighbours become one vertex of their count's weight (their crossings among themselves fixed). The first walk starts
-    from the barycentre order (ties by median; an import), fresh
+    from the barycentre order (ties by median), fresh
     lanes from the barycentre order with ties at random.
     A later lane whose walk has gone without a lower best for OCM_RENEW times the work it took to reach its last one
     starts over from a fresh barycentre order, ties at random (_lane's renew): once the lanes are all open, a run whose
     walks have all settled in one basin gets out only through fresh starts.
     The move is insertion: an item's every position by a running sum, each way until a vertex v with c(x, v) = 0 <
     c(v, x) on that side (some optimal order keeps that pair so), at most OCM_WIN positions, or with OCM_CUT once the change is that many median
-    pair differences above the best found (CIMAT's limit, an import); a best position drawn at random among the ties
-    (CIMAT's descent, an import), staying put included, a move at no change queueing nothing. The kick shuffles
-    OCM_BLOCK consecutive items (CIMAT's perturbation, an import; OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
+    pair differences above the best found; a best position drawn at random among the ties,
+    staying put included, a move at no change queueing nothing. The kick shuffles
+    OCM_BLOCK consecutive items (OCM_BLOCK <= 1: OCM_D items moved each at most OCM_R positions), the
     descent runs from the items whose neighbours changed and from those a move passed over (their pair with it turned),
-    a result kept when not above the current (CIMAT's acceptance, an import); perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
+    a result kept when not above the current; perm.c's fold with the run's best up to OCM_FOLD_N vertices; lanes of the loop.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU from the call, read at slice ends. Returns (crossings, order): order the free vertices in sequence, its
     crossings recounted. books, a dict when given, gets "spent", "log" ((work, crossings) at each fall), "lanes" and "walks".
@@ -190,7 +190,7 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int | None = None, seed:
 
 class _OcmOrder(_Order):
     """ocm()'s pricer (run()'s order form): ocm.c's walk on the n reduced vertices (groups of free vertices with the
-    same neighbours, weights w); lane 0 from the barycentre order, ties by median (an import), later lanes ties at
+    same neighbours, weights w); lane 0 from the barycentre order, ties by median, later lanes ties at
     random and renewed once stalled; perm.c's fold up to OCM_FOLD_N vertices; the result counted on the whole graph."""
     pre, deadline = "ocm", False
 
@@ -269,8 +269,8 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
     Solved as a sequence of decision versions, as pcenter() and maxmin(): at k, the best layout's bandwidth less one,
     the edges longer than k are violated and bandwidth.c's walk lowers their weight. Components stay packed. On a
     stall, extra swaps introduce no new violations and favour slack on tight edges. An end of a violated edge takes
-    a short step toward the other end, swaps into the window its neighbours allow or rotates into it (DRSA's rotation,
-    an import: intervening vertices shift one toward its place). Weights rise at each step without a fall (cover()'s
+    a short step toward the other end, swaps into the window its neighbours allow or rotates into it (a rotation:
+    intervening vertices shift one toward its place). Weights rise at each step without a fall (cover()'s
     failure weights). At a layout within k, k falls, the weights kept. Lane 0 compares component-wise input order,
     that order grouping true twins, and reverse Cuthill-McKee. For narrow openings, try all roots if affordable and
     interleave promising starts with random roots in later lanes. For wide starts without dominant hubs, each walk

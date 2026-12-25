@@ -17,7 +17,7 @@
 // rooms at their times (or the one in its way to its old place), or a class with the members of a Same* distribution
 // its time would violate; insert-and-eject places the unassigned (the place
 // with the fewest classes in the way, which leave, tabu there for a while). A walk whose best still breaks a hard
-// constraint at its work threshold repairs that best with UniTime's displacement prices.
+// constraint at its work threshold repairs that best with displacement prices.
 // The walk, its cycles, repair and fold are timetabling.c's. pfa_cs_*().
 #include <stdlib.h>
 #include <string.h>
@@ -687,7 +687,7 @@ static void cs_eject(void *h, long iters) {
     tc_repair(W, iters, W->most_round, NULL, 1, NULL, CS_FREE, CS_FEWEST + 1, cs_places, cs_take);
 }
 
-// UniTime's settings for the shared repair. Each class starts assigned at most
+// The settings for the shared repair. Each class starts assigned at most
 // once and each round adds at most one assignment, bounding total displacements.
 static void cs_ifs(CS *S) {
     int n = S->n;
