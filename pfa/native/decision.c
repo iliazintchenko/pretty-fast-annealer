@@ -25,7 +25,7 @@ static inline int decision_record(Decision *d, double value, const int *state) {
 }
 
 static long decision_best(const Decision *d, int *out) {
-    memcpy(out, d->saved, sizeof(int) * d->n);
+    if (d->n) memcpy(out, d->saved, sizeof(int) * d->n);
     return d->best;
 }
 

@@ -51,9 +51,10 @@ void pfa_bw_roots(int n, const int *st, const int *adj, const int *roots, double
 }
 
 typedef struct {
-    int n, m, k, best_k, nv, least;
+    Decision goal;
+    int n, m, k, nv, least;
     const int *st, *adj, *eid, *eu, *ev;
-    int *pos, *at, *best, *vl, *vi;   // vl: the violated edges; vi[e] its index there or -1
+    int *pos, *at, *vl, *vi;   // vl: the violated edges; vi[e] its index there or -1
     int *left, *right;   // first and last positions of each component
     long *w, *last, work, steps, rises, fell;   // fell: the step of the last fall of k
     long anneal;   // step to switch from repair to total excess, zero to keep repairing
@@ -211,23 +212,23 @@ void *pfa_bw_new(int n, int m, const int *st, const int *adj, const int *eid, co
     B->slope = slope; B->hub = hub;
     B->wmax = LONG_MAX / m / (slope ? 32L + n : 1);
     B->n = n; B->m = m; B->st = st; B->adj = adj; B->eid = eid; B->eu = eu; B->ev = ev;
-    B->pos = malloc(sizeof(int) * n); B->at = malloc(sizeof(int) * n); B->best = malloc(sizeof(int) * n);
+    B->pos = malloc(sizeof(int) * n); B->at = malloc(sizeof(int) * n);
+    B->goal = (Decision){n, -1, 1, malloc(sizeof(int) * n), B->pos, n};
     B->vl = malloc(sizeof(int) * (m + 1)); B->vi = malloc(sizeof(int) * (m + 1));
     B->w = malloc(sizeof(long) * (m + 1)); B->last = malloc(sizeof(long) * n);
     B->left = malloc(sizeof(int) * n); B->right = calloc(n, sizeof(int));
-    for (int e = 0; e < m; e++) B->w[e] = 1;
+    decision_reset(B->w, m);
     for (int i = 0; i < n; i++) { B->at[i] = order[i]; B->pos[order[i]] = i; B->last[i] = -(1L << 40); }
     B->rng = seed * 0x9E3779B97F4A7C15ULL + 1;
-    B->best_k = bw_max(B, 1);
-    memcpy(B->best, B->pos, sizeof(int) * n);
-    bw_level(B, B->best_k - 1);
+    decision_record(&B->goal, bw_max(B, 1), B->pos);
+    bw_level(B, decision_target(&B->goal));
     return B;
 }
 
 void pfa_bw_free(void *h) {
     Bw *B = h;
     free(B->left); free(B->right);
-    free(B->pos); free(B->at); free(B->best); free(B->vl); free(B->vi); free(B->w); free(B->last); free(B);
+    free(B->pos); free(B->at); free(B->goal.saved); free(B->vl); free(B->vi); free(B->w); free(B->last); free(B);
 }
 
 long pfa_bw_work(void *h) { return ((Bw *)h)->work; }
@@ -235,17 +236,13 @@ long pfa_bw_work(void *h) { return ((Bw *)h)->work; }
 // books: steps, weight rises, work
 void pfa_bw_books(void *h, int64_t *out) { Bw *B = h; out[0] = B->steps; out[1] = B->rises; out[2] = B->work; }
 
-long pfa_bw_best(void *h, int *out) {   // the best layout's position of each vertex; its bandwidth
-    Bw *B = h;
-    memcpy(out, B->best, sizeof(int) * B->n);
-    return B->best_k;
-}
+long pfa_bw_best(void *h, int *out) { return decision_best(&((Bw *)h)->goal, out); }
 
 // Several tight edges can pin both ends of a violation. Let small violations
 // migrate through the layout, cooling repeatedly to drive their total excess to zero.
 static void bw_anneal(Bw *B) {
     if (B->steps == B->anneal) {   // resume at the last feasible layout
-        for (int i = 0; i < B->n; i++) B->at[B->pos[i] = B->best[i]] = i;
+        for (int i = 0; i < B->n; i++) B->at[B->pos[i] = B->goal.saved[i]] = i;
         bw_level(B, B->k);
     }
     B->steps++;
@@ -267,23 +264,17 @@ static void bw_anneal(Bw *B) {
     }
 }
 
-static void bw_walk(Bw *B, long end, int lb) {
-    while (B->work < end && B->best_k > lb) {
-        if (B->nv == 0) {   // a layout within k: the new best, the next decision version
-            B->best_k = bw_max(B, 0);
-            memcpy(B->best, B->pos, sizeof(int) * B->n);
-            if (B->best_k <= lb) break;
-            bw_level(B, B->best_k - 1);
-            B->fell = B->steps;
-            continue;
-        }
+static int bw_attempt(void *h, double target, long end, double *value) {
+    Bw *B = h;
+    while (B->work < end) {
+        if (!B->nv) { *value = bw_max(B, 0); return 1; }
         if (B->anneal && B->steps >= B->anneal) { bw_anneal(B); continue; }
         int stalled = B->steps - B->fell > 8L * B->n, samples = B->hub ? 5 : BW_CANDS;
         if (stalled) {
             for (int i = 0; i < samples; i++) bw_mix(B);
             if (!B->nv) continue;
         }
-        int e = B->vl[rng_below(&B->rng, B->nv)], k = B->k, bu = -1, bq = -1, rot = 0;
+        int e = B->vl[rng_below(&B->rng, B->nv)], k = target, bu = -1, bq = -1, rot = 0;
         long bw = 0, bx = 0;
         for (int s = 0; s < 2; s++) {
             int u = s ? B->ev[e] : B->eu[e], lo = B->n, hi = -1;
@@ -338,10 +329,17 @@ static void bw_walk(Bw *B, long end, int lb) {
             B->rises++;
         }
     }
+    return 0;
+}
+
+static void bw_rebuild(void *h, double target) {
+    Bw *B = h;
+    if (B->goal.best > B->goal.bound) { bw_level(B, target); B->fell = B->steps; }
 }
 
 long pfa_bw_slice(void *h, long left, int lb) {
     Bw *B = h;
-    WORK_SLICE(B, bw_walk(B, B->work + left, lb));
-    return B->best_k;
+    B->goal.bound = lb;
+    WORK_SLICE(B, decision_search(&B->goal, B, B->work + left, bw_attempt, bw_rebuild, NULL));
+    return B->goal.best;
 }

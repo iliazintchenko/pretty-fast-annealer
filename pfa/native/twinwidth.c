@@ -69,7 +69,7 @@ typedef struct {
     long over, cost;
     int *seq, ns;                                            // the pass's steps (survivor, removed)
     int *cur, curp; long curc;
-    int *best, bw;
+    Decision goal;
     int *twin, ntwin;
     int *ord, *pos, nord; uint32_t *sk; uint64_t *key, hs[2 * TWIN_K];   // near-twin orders (min-hash signatures)
     int *cn, *cs, *ct, cst;                                  // common-neighbour counts, their stamps, the top K's
@@ -81,7 +81,7 @@ typedef struct {
                                             // timed (ctime: the next one), their CPU and count
     long grows;                              // the arena's reallocations and packs
     uint64_t rng;
-    long work, kicks, accepted, improved, aborted;
+    long work, kicks, accepted, aborted;
     long ew0, ewf, eb; int ew, sit;   // the current start's work at its start and at its last fall, its build's work,
                                       // its least width; the sweeps run
     int so, local;                    // sweep mode; include two-hop counts in the opening greedy
@@ -722,13 +722,10 @@ static int twn_pass(Twn *T, const int *src, int ns, int s, int len, int cut, lon
     return T->cost > cap ? 2 : 1;
 }
 
-static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width is below
-    memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
+static int twn_keep(Twn *T) {   // accept the pass, returning whether to reprice it
+    memcpy(T->cur, T->seq, sizeof(int) * T->goal.n);
     T->curc = T->cost; T->curp = T->first;
-    if (T->width < T->bw) {
-        T->bw = T->width; T->improved++;
-        memcpy(T->best, T->seq, sizeof(int) * 2 * T->ns);
-    }
+    return decision_record(&T->goal, T->width, T->seq);
 }
 
 // the target one below the best; cur re-read at it (its CPU in rp, with a deadline). Capped: the target as it was, cur
@@ -736,7 +733,7 @@ static void twn_keep(Twn *T) {   // cur <- the pass; a new best when its width i
 static void twn_retarget(Twn *T) {
     double t = T->cpu_end > 0 ? cpu_now() : 0;
     int k0 = T->k;
-    T->k = T->bw - 1;
+    T->k = decision_target(&T->goal);
     twn_drop(T, 0);
     if (!twn_pass(T, T->cur, T->n - 1, T->n - 1, 0, 0, LONG_MAX)) { T->k = k0; return; }   // uncut: 0 only when capped
     T->curc = T->cost; T->curp = T->first;
@@ -784,24 +781,24 @@ static Twn *twn_alloc(int n, const int *off, const int *adj) {
     T->acap = 2L * off[n] + 16; T->ar = malloc(sizeof(int) * T->acap);
     T->mark = calloc(n, sizeof(int));
     T->w = malloc(sizeof(long) * n);
-    for (int v = 0; v < n; v++) T->w[v] = 1;
+    decision_reset(T->w, n);
     T->ord = malloc(sizeof(int) * TWIN_K * (long)n); T->pos = malloc(sizeof(int) * TWIN_K * (long)n);
     T->key = malloc(sizeof(uint64_t) * n); T->sk = malloc(sizeof(uint32_t) * TWIN_K * (long)n);
     T->sw = malloc(sizeof(int) * 2 * (long)n); T->sweep = -1;
     T->cn = calloc(n, sizeof(int)); T->cs = calloc(n, sizeof(int)); T->ct = calloc(n, sizeof(int));
     T->kst = calloc(n, sizeof(int)); T->kc = malloc(n); T->cv = -1;
-    T->seq = malloc(sizeof(int) * 2 * n); T->cur = malloc(sizeof(int) * 2 * n); T->best = malloc(sizeof(int) * 2 * n);
+    T->seq = malloc(sizeof(int) * 2 * n); T->cur = malloc(sizeof(int) * 2 * n);
+    T->goal = (Decision){n + 1, 0, 1, malloc(sizeof(int) * 2 * n), T->seq, 2 * (n - 1)};
     T->end = LONG_MAX;
     return T;
 }
 
-// a walk; cpu_end < 0: none (a lane opened too late for its first build): no state, no best (bw INT_MAX), every
-// slice returns at once
+// A late lane has no state. Its width stays at INT_MAX and every slice returns at once.
 void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, int C, double win, double Tp,
                    double cpu_end, int keep) {
     if (cpu_end < 0) {
         Twn *T = calloc(1, sizeof(Twn));
-        T->n = 1; T->bw = INT_MAX; T->cpu_end = 1e-9; T->end = LONG_MAX;
+        T->n = 1; T->goal.best = INT_MAX; T->cpu_end = 1e-9; T->end = LONG_MAX;
         return T;
     }
     Twn *T = twn_alloc(n, off, adj);
@@ -810,7 +807,6 @@ void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, 
     for (int i = 0; i < 4; i++) rng_next(&T->rng);
     for (int i = 0; i < 2 * TWIN_K; i++) T->hs[i] = rng_next(&T->rng);
     twn_twins(T);
-    T->k = 0; T->bw = n + 1;
     twn_reset(T);
     long sb = (long)(T->hmask + 1) * 9 + 4 * (T->nvi + 2L * off[n]);   // a saved state's bytes, about
     T->msn = TWIN_SNAPMEM / sb < TWIN_SNAPS ? (int)(TWIN_SNAPMEM / sb) : TWIN_SNAPS;
@@ -832,8 +828,8 @@ void *pfa_twin_new(int n, const int *off, const int *adj, uint64_t seed, int S, 
     twn_keep(T);
     if (cpu_end > 0 && cpu_now() >= cpu_end - 2 * twn_replay(T)) T->rp = twn_replay(T);   // no search can follow
     else twn_retarget(T);
-    T->ew = T->bw; T->ew0 = T->ewf = T->work; T->eb = T->work - w0; T->sit = 1;
-    T->so = left < TWIN_SWEEPN ? 1 : left < TWIN_SWEEPM && T->bw < TWIN_SWEEPW ? 2 : 0;
+    T->ew = T->goal.best; T->ew0 = T->ewf = T->work; T->eb = T->work - w0; T->sit = 1;
+    T->so = left < TWIN_SWEEPN ? 1 : left < TWIN_SWEEPM && T->goal.best < TWIN_SWEEPW ? 2 : 0;
     return T;
 }
 
@@ -841,7 +837,7 @@ void pfa_twin_free(void *h) {
     Twn *T = h;
     for (int i = 0; i < T->msn; i++) { free(T->sn[i].hk); free(T->sn[i].hc); free(T->sn[i].vi); free(T->sn[i].ar); }
     free(T->sn); free(T->vi); free(T->ar); free(T->hk); free(T->hc); free(T->mark);
-    free(T->w); free(T->ord); free(T->pos); free(T->key); free(T->sk); free(T->seq); free(T->cur); free(T->best);
+    free(T->w); free(T->ord); free(T->pos); free(T->key); free(T->sk); free(T->seq); free(T->cur); free(T->goal.saved);
     free(T->twin); free(T->sw); free(T->cn); free(T->cs); free(T->ct); free(T->kst); free(T->kc);
     free(T);
 }
@@ -854,15 +850,11 @@ double pfa_twin_end(void *h) { Twn *T = h; return T->cpu_end - 2 * T->rp; }
 // books: kicks, accepted, new bests, work, passes cut by the deadline, twin pairs
 void pfa_twin_books(void *h, int64_t *out) {
     Twn *T = h;
-    out[0] = T->kicks; out[1] = T->accepted; out[2] = T->improved; out[3] = T->work; out[4] = T->aborted;
+    out[0] = T->kicks; out[1] = T->accepted; out[2] = T->goal.records; out[3] = T->work; out[4] = T->aborted;
     out[5] = T->ntwin;
 }
 
-long pfa_twin_best(void *h, int *out) {
-    Twn *T = h;
-    memcpy(out, T->best, sizeof(int) * 2 * (T->n - 1));
-    return T->bw;
-}
+long pfa_twin_best(void *h, int *out) { return decision_best(&((Twn *)h)->goal, out); }
 
 // kicks until `left` more counted work, width 0 or the deadline; returns the best width. The acceptance's draw comes
 // first, so a pass stops once its cost passes the most it could be accepted at (a new best costs 0). No step past the
@@ -872,7 +864,7 @@ long pfa_twin_slice(void *h, long left) {
     int n = T->n, N = n - 1;
     long until = T->work + (left > 0 ? left : 1), wk0 = T->work;
     T->end = cap_open(T->work); T->capped = 0;
-    while (T->work < until && T->bw > 0 && !twn_late(T)) {
+    while (T->work < until && T->goal.best > T->goal.bound && !twn_late(T)) {
         if (T->so || T->work - T->ewf > T->ewf - T->ew0 + T->eb) {   // a sweep from the twins
             long w0 = T->work;
             twn_drop(T, 0);
@@ -880,11 +872,10 @@ long pfa_twin_slice(void *h, long left) {
             int rc = twn_pass(T, T->cur, T->ntwin, T->ntwin, 0, 1, LONG_MAX);
             T->sweep = -1;
             if (!rc) { T->aborted += !T->capped; break; }
-            if (T->so == 2) T->so = T->width <= T->bw;
-            if (T->width < T->bw) { twn_keep(T); twn_retarget(T); T->ew = T->bw; }
-            else if (T->width == T->bw) {   // a sweep above the best is dropped
-                memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
-                T->curc = T->cost; T->curp = T->first; T->ew = T->width;
+            if (T->so == 2) T->so = T->width <= T->goal.best;
+            if (T->width <= T->goal.best) {
+                if (twn_keep(T)) twn_retarget(T);
+                T->ew = T->goal.best;
             }
             T->ew0 = T->ewf = T->work; T->eb = T->work - w0;
             if (T->capped) break;
@@ -902,27 +893,26 @@ long pfa_twin_slice(void *h, long left) {
         T->kicks++;
         if (rc == 2) continue;
         if (T->width < T->ew) { T->ew = T->width; T->ewf = T->work; }
-        if (T->width < T->bw) { twn_keep(T); T->accepted++; twn_retarget(T); if (T->capped) break; continue; }
-        memcpy(T->cur, T->seq, sizeof(int) * 2 * T->ns);
-        T->curc = T->cost; T->curp = T->first; T->accepted++;
-        twn_drop(T, s);
+        T->accepted++;
+        if (twn_keep(T)) { twn_retarget(T); if (T->capped) break; }
+        else twn_drop(T, s);
     }
     cap_close(T->work - wk0);
     T->end = LONG_MAX; T->capped = 0;
-    return T->bw;
+    return T->goal.best;
 }
 
 // cur <- x when its width w is below the walk's best; returns whether taken
 int pfa_twin_take(void *h, const int *x, long w) {
     Twn *T = h;
-    if (w >= T->bw) return 0;
+    if (w >= T->goal.best) return 0;
     long w0 = T->work;
     T->end = cap_open(w0);
     int taken = twn_pass(T, x, T->n - 1, T->n - 1, 0, 0, LONG_MAX);
     if (taken) {
         twn_keep(T);
         twn_retarget(T);
-        T->ew = T->bw; T->ewf = T->work;
+        T->ew = T->goal.best; T->ewf = T->work;
     }
     cap_close(T->work - w0);
     T->end = LONG_MAX; T->capped = 0;
