@@ -11,7 +11,8 @@ from .certificates import checked as _checked
 from .drive import _CALL, _Move, _fits, _opening
 from .loop import (UNBOUNDED, _check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
-from .reduction import _edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans, _split_csr
+from .reduction import (_edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans,
+    _split_csr, _twins)
 from .run import _Subset, _deadline, _ends, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
@@ -1052,39 +1053,26 @@ def _dom_twins(n, ri, cj):
     ro, co = ri[o], cj[o]
     deg = np.bincount(ro, minlength=n)
     off = np.zeros(n + 1, dtype=np.int64); off[1:] = np.cumsum(deg)
-    at = lambda u: np.repeat(off[u] - np.cumsum(deg[u]) + deg[u], deg[u]) + np.arange(deg[u].sum())   # u's neighbours in co
-    v = np.flatnonzero(deg > 0)
-    if len(v) == 0:
-        return n, ri, cj
-    g = np.random.default_rng(0x7D0)
-    h1, h2 = (np.add.reduceat(g.integers(0, 2**63, n, dtype=np.uint64)[co], off[v]) for _ in range(2))
-    s = np.lexsort((h2, h1, deg[v]))
-    v, h1, h2 = v[s], h1[s], h2[s]
-    new = np.ones(len(v), dtype=bool)
-    new[1:] = (h1[1:] != h1[:-1]) | (h2[1:] != h2[:-1]) | (deg[v[1:]] != deg[v[:-1]])
-    run = np.cumsum(new) - 1
-    rep = v[np.flatnonzero(new)][run]   # each vertex's first in its run
-    k = deg[v]
-    same = np.ones(len(v), dtype=bool)   # a run's first is its own rep; the later ones are compared with it
-    d = np.flatnonzero(~new)
-    same[d] = np.bincount(np.repeat(np.arange(len(d)), k[d]), weights=co[at(v[d])] != co[at(rep[d])], minlength=len(d)) == 0
-    run = np.where(same, run, -1)   # a hash collision: not a twin
-    size = np.bincount(run[run >= 0], minlength=run.max() + 1)
-    cand = (run >= 0) & (size[np.maximum(run, 0)] >= k) & (k >= 1)
+    cls, rep, size = _twins(off, co)
+    cand = size >= deg[rep]
     if not cand.any():
         return n, ri, cj
-    inN = np.zeros(n, dtype=bool); inN[co[at(rep[cand & new])]] = True
-    bad = np.bincount(run[cand], weights=inN[v[cand]], minlength=len(size)) > 0
-    cand &= ~bad[np.maximum(run, 0)]
+    # In an undirected graph every neighbour has a nonempty row and hence a class.
+    cand[cls[_spans(off, co, rep[cand])]] = False
     if not cand.any():
         return n, ri, cj
-    tw = np.zeros(n, dtype=bool); tw[v[cand]] = True
+    tw = (cls >= 0) & cand[cls]
     keep = ~tw[ri]
     rows = np.flatnonzero(~tw)
-    rmap = -np.ones(n, dtype=np.int64); rmap[rows] = np.arange(len(rows))
-    r = rep[cand & new]   # one row per applied class: its N
+    rmap = _kernel_index(n, rows)
+    # Presolve visits equal-length replacement rows in a seeded order by neighbourhood.
+    r = rep[cand]
+    g = np.random.default_rng(0x7D0)
+    adj, start = _spans(off, co, r), np.cumsum(deg[r]) - deg[r]
+    h1, h2 = (np.add.reduceat(g.integers(0, 2**63, n, dtype=np.uint64)[adj], start) for _ in range(2))
+    r = r[np.lexsort((h2, h1, deg[r]))]
     cr = np.repeat(len(rows) + np.arange(len(r)), deg[r])
-    return len(rows) + len(r), np.concatenate([rmap[ri[keep]], cr]), np.concatenate([cj[keep], co[at(r)]])
+    return len(rows) + len(r), np.concatenate([rmap[ri[keep]], cr]), np.concatenate([cj[keep], _spans(off, co, r)])
 
 
 def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None, reset=0.0):
