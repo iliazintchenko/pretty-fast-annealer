@@ -161,62 +161,7 @@ int pfa_shop_makespan(int n, int m, const int *mach, const int *dur, const int *
     return c;
 }
 
-// Giffler and Thompson's active schedules: the schedulable operation with the earliest completion fixes the machine
-// and the time c*; among that machine's schedulable operations that could start before c* (the conflict set) one is
-// scheduled: `rule` 0 draws it at random, 1 takes the one that can start earliest, ties at random (non-delay).
-// A heap over the jobs keyed by their next operation's earliest completion, re-keyed (lazily, by version) only for
-// the jobs waiting on the machine just used. Writes the machine orders.
-typedef struct { long key; int job, ver; } GtItem;
-HEAP_FIXED(gt_, GtItem, int, a.key < b.key)
-// A long wait can leave many stale keys above the minimum. On a full heap keep only the live key of each job.
-static void gt_rekey(GtItem *h, int *hn, int cap, int *ver, int j, long key) {
-    ver[j]++;
-    if (*hn == cap) {
-        *hn = 0;
-        for (int i = 0; i < cap; i++) if (h[i].ver == ver[h[i].job]) gt_push(h, hn, h[i]);
-    }
-    gt_push(h, hn, (GtItem){key, j, ver[j]});
-}
-void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, int rule, int *seq_out) {
-    int *next = calloc(n, sizeof(int)), *jfree = calloc(n, sizeof(int)), *mfree = calloc(m, sizeof(int)), *fill = calloc(m, sizeof(int));
-    int *ver = calloc(n, sizeof(int)), *wait = malloc(sizeof(int) * n), *wnext = malloc(sizeof(int) * n), *whead = malloc(sizeof(int) * m), *wprev = malloc(sizeof(int) * n);
-    const int cap = n * m + n;
-    GtItem *heap = malloc(sizeof(GtItem) * cap); int hn = 0;
-    int *cand = malloc(sizeof(int) * n);
-    uint64_t rng = shop_seed(seed);
-    for (int k = 0; k < m; k++) whead[k] = -1;
-#define WAIT_ADD(j, k) { wnext[j] = whead[k]; wprev[j] = -1; if (whead[k] >= 0) wprev[whead[k]] = j; whead[k] = j; wait[j] = k; }
-#define WAIT_DEL(j) { int k_ = wait[j]; if (wprev[j] >= 0) wnext[wprev[j]] = wnext[j]; else whead[k_] = wnext[j]; if (wnext[j] >= 0) wprev[wnext[j]] = wprev[j]; }
-#define KEY(j) ((long)(jfree[j] > mfree[mach[(j) * m + next[j]]] ? jfree[j] : mfree[mach[(j) * m + next[j]]]) + dur[(j) * m + next[j]])
-    for (int j = 0; j < n; j++) { WAIT_ADD(j, mach[j * m]); gt_push(heap, &hn, (GtItem){KEY(j), j, 0}); }
-    for (int step = 0; step < n * m; step++) {
-        GtItem it;
-        do { it = gt_pop(heap, &hn); } while (it.ver != ver[it.job]);   // stale keys are skipped
-        int best = it.job, k = mach[best * m + next[best]]; long bc = it.key;
-        int nc = 0;
-        for (int j = whead[k]; j >= 0; j = wnext[j]) { int s0 = jfree[j] > mfree[k] ? jfree[j] : mfree[k]; if (s0 < bc) cand[nc++] = j; }
-        if (rule == 1) {   // the earliest starters only, then the draw among them
-            int smin = 0x7fffffff, w = 0;
-            for (int c = 0; c < nc; c++) { int a = cand[c], sa = jfree[a] > mfree[k] ? jfree[a] : mfree[k]; if (sa < smin) smin = sa; }
-            for (int c = 0; c < nc; c++) { int a = cand[c], sa = jfree[a] > mfree[k] ? jfree[a] : mfree[k]; if (sa == smin) cand[w++] = a; }
-            nc = w;
-        }
-        int j = cand[rng_mod(&rng, nc)];
-        int o = j * m + next[j];
-        int s0 = jfree[j] > mfree[k] ? jfree[j] : mfree[k];
-        jfree[j] = mfree[k] = s0 + dur[o];
-        seq_out[k * n + fill[k]++] = j;
-        WAIT_DEL(j);
-        next[j]++;
-        if (next[j] < m) { WAIT_ADD(j, mach[j * m + next[j]]); gt_rekey(heap, &hn, cap, ver, j, KEY(j)); }
-        else ver[j] = -1;
-        for (int j2 = whead[k]; j2 >= 0; j2 = wnext[j2]) gt_rekey(heap, &hn, cap, ver, j2, KEY(j2));
-    }
-#undef WAIT_ADD
-#undef WAIT_DEL
-#undef KEY
-    free(next); free(jfree); free(mfree); free(fill); free(ver); free(wait); free(wnext); free(whead); free(wprev); free(heap); free(cand);
-}
+void pfa_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, int rule, int *seq_out);
 
 // The first schedule: the best of `draws` non-delay starts. Returns its makespan.
 int pfa_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed, int draws, int *seq_out) {
