@@ -1,0 +1,8 @@
+"""Model options need the matching form of run()."""
+import numpy as np
+
+import pfa
+
+for option, required in (("factors", "labels"), ("table", "counts")):
+    with np.testing.assert_raises_regex(ValueError, required):
+        pfa.run(np.zeros((3, 3)), num_steps=48, **{option: object()})

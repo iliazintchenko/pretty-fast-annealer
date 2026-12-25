@@ -231,6 +231,10 @@ def run(
         raise ValueError("cost and target are taken with order, routes, subset or assign")
     if couplings is None:
         raise ValueError("couplings are needed without order")
+    if factors is not None and labels is None:
+        raise ValueError("factors need labels")
+    if table is not None and counts is None:
+        raise ValueError("table needs counts")
     if labels is not None:
         if sizes is not None or counts is not None or fields is not None or start is not None:
             raise ValueError("labels takes no sizes, counts, fields or start")
