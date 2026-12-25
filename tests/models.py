@@ -1,6 +1,6 @@
 """binary_program()'s inputs from files and generators, outside the library:
 - read_mps(path): a pure-binary MPS model (plain or .gz) as (c, rows), minimised (an OBJSENSE MAX objective negated),
-  read as Local-MIP 2.0.10 reads it: the rows in the ROWS order, the first N row the objective (other N rows ignored),
+  read as: the rows in the ROWS order, the first N row the objective (other N rows ignored),
   zero coefficients dropped, one RHS set and one BOUNDS set (the first named). Every column must be binary: integer
   (inside INTORG markers) with bounds 0 and 1, or BV. A RANGES section with any entry, a column with other bounds and an
   unknown row or column raise ValueError.
@@ -80,7 +80,7 @@ def read_mps(path):
                 touched.add(t[2]); (up if t[0] == "UP" else lo)[t[2]] = val
             else:
                 raise ValueError(f"{path}: bound type {t[0]}")
-    for name in cols:   # Local-MIP's binary columns: BV; integer without bounds (0 and 1); integer with bounds 0 and 1
+    for name in cols:   # binary columns: BV; integer without bounds (0 and 1); integer with bounds 0 and 1
         ok = name in bv or kind[name] and (name not in touched or (lo.get(name, 0.0), up.get(name, np.inf)) == (0.0, 1.0))
         if not ok:
             raise ValueError(f"{path}: column {name} is not binary")

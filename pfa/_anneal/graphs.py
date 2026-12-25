@@ -223,8 +223,8 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     vertex.
     weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
     independent set), by the weighted presolve (minimum cut on bipartite components), then the same loop and tree
-    with weighted exchange, weighted region move (re-solved by a minimum cut) and HILS's local search (CHILS's,
-    an import: (w, 1) and (1, 2) swaps, alternating paths, perturbation, undo) and a minimum cut crossover. Returns (weight,
+    with weighted exchange, weighted region move (re-solved by a minimum cut) and a local search ((w, 1)
+    and (1, 2) swaps, alternating paths, perturbation, undo) and a minimum cut crossover. Returns (weight,
     cover). Raises ValueError if the total exceeds signed 64-bit range or a kernel weight exceeds flow capacity.
     """
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
@@ -819,7 +819,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0, lead=True):
     """_cover with vertex weights vw: from the weighted greedy cover or start, the weighted exchange for 1 / WCOVER_LEAD
     of the budget (none when lead is false), then the loop over the weighted region move (wcover.c) and, without extra
-    moves, HILS's local search (hils.c, an import) from the exchange's best; the size is the cover's weight. From the
+    moves, the swap local search (hils.c) from the exchange's best; the size is the cover's weight. From the
     greedy cover (no start) and with no extra moves, the region move's queue first holds every vertex in random order
     (a first descent before the first kick). until > 0, a process CPU deadline (or _cover's deadline function, the
     exchange then sized by its horizon): the exchange ends at 1 / WCOVER_LEAD of the time left at its start, the loop

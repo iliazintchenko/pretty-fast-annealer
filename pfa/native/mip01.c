@@ -1,7 +1,6 @@
 // 0-1 and integer linear programs: minimise c x over integer x in bounds (0-1 by default) subject to rows a x <= b,
-// a x >= b, a x = b. The search is Local-MIP's (Shaowei Cai's group, version 2.0.10,
-// github.com/shaowei-cai-group/Local-MIP), its binary path transcribed into C, with moves of PFA's own on top, all as one move of the loop:
-//   - the model as Local-MIP prepares it: the rows in the caller's order, every equality split into two rows (the
+// a x >= b, a x = b. The search, all as one move of the loop:
+//   - the model: the rows in the caller's order, every equality split into two rows (the
 //     negated copy appended), >= rows negated, the objective as row 0;
 //   - the zero start; the objective's bound (row 0) at +inf until the first feasible point, then best - 1e-4;
 //   - each step: if no row is violated, a new best when the objective broke through, then the lift move (the best
@@ -53,18 +52,14 @@
 //     search's work on the same best, the walk's point and capacities left alone (see the block above ec_pen).
 // IHEA's, a quadratic objective of some coupling on packing structure of one row holding every variable: its
 // hyperplane exploration in place of all of the above (hx_*, an import of method; Chen and Hao, COR 2017).
-// Arithmetic: Local-MIP computes a non-integral model's activities in long double; here they are double on every
-// platform, which is Local-MIP's arithmetic where long double is 64 bits (Apple arm64) and on integral models (exact
-// below 2^53) the same on any machine.
+// Arithmetic: activities are double on every platform (exact below 2^53 on integral models).
 // Entry points: pfa_mip01_new(), pfa_mip01_deadline(), pfa_mip01_first() (the zero start), pfa_mip01_slice() (steps until the clock reads
 // `until`), pfa_mip01_best(), pfa_mip01_bound(), pfa_mip01_info(), pfa_mip01_free(). The clock is counted work: row
 // and column terms touched, the knapsacks' cells, the dives' own array passes. The generator is the handle's own. The
 // run stops when its best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
 //
-// Its random draws are std::mt19937 (Matsumoto and Nishimura, ACM TOMACS 8(1), 1998) through libc++'s
-// std::uniform_int_distribution<size_t>: mp_below() transcribes into C, restricted to ranges of 2^32 or less, the
-// rejection sampling over w bits of libc++'s operator() and __independent_bits_engine
-// (libcxx/include/__random/uniform_int_distribution.h, the LLVM Project, github.com/llvm/llvm-project).
+// Random draws: mt19937 (Matsumoto and Nishimura, ACM TOMACS 8(1), 1998); mp_below() draws in a range of 2^32 or
+// less by rejection over the range's bit width.
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -90,7 +85,7 @@ static uint32_t mp_next(MpMT *r) {
     y ^= y >> 11; y ^= (y << 7) & 0x9d2c5680u; y ^= (y << 15) & 0xefc60000u; y ^= y >> 18;
     return y;
 }
-// uniform_int_distribution<size_t>(0, hi): w = the bits of hi + 1 (rounded up), each draw the low w bits of one
+// a uniform draw in 0..hi: w = the bits of hi + 1 (rounded up), each draw the low w bits of one
 // engine output, redrawn while >= hi + 1 (anneal.py keeps every range under 2^32)
 static size_t mp_below(MpMT *r, size_t hi) {
     uint64_t rp = (uint64_t)hi + 1;
@@ -213,7 +208,7 @@ static void mp_refresh(MpS *s) {
     memset(s->dflag, 0, s->nc); s->nd = 0; s->hits = 0; s->adirty = 0;
     if (s->scope) s->sk_all = 1;
 }
-static void mp_refresh_dirty(MpS *s) {   // Local-MIP's refresh_dirty_activities, the rows in the order they were first touched
+static void mp_refresh_dirty(MpS *s) {   // the touched rows' activities, in the order they were first touched
     for (size_t i = 0; i < s->nd; i++) {
         size_t c = s->dlist[i]; double a = mp_act(s, c);
         if (c == 0) { s->breakthrough = a <= s->cst[0]; s->act[0] = a; s->dflag[0] = 0; continue; }
@@ -289,7 +284,7 @@ static void mp_apply(MpS *s, size_t v, double d) {
     if (d > 0) { s->linc[v] = s->step; s->adec[v] = s->step + 4 + off; }
     else { s->ldec[v] = s->step; s->ainc[v] = s->step + 4 + off; }
     if (s->obj_term[v] != SIZE_MAX) mp_lt_mark(s, s->obj_term[v]);
-#ifdef MIP01_TRACE   // trace build only: every applied move, in the format of Local-MIP's patched trace
+#ifdef MIP01_TRACE   // trace build only: every applied move
     printf("t %zu %zu %.17g\n", s->step, v, d);
 #endif
 }
@@ -347,7 +342,7 @@ static double mp_jump(MpS *s, size_t v) {
     }
     return best;
 }
-// the tight move on row c's term k (an inequality; Local-MIP's inequality_mixed_tight_operation, binary variables)
+// the tight move on row c's term k (an inequality, binary variables)
 static double mp_tight(const MpS *s, size_t c, size_t k) {
     size_t v = s->cv[k]; double co = s->cc[k];
     if (mp_zero(co, MP_ZERO)) return 0;
@@ -368,7 +363,7 @@ static double mp_breakthrough_op(const MpS *s, size_t k) {   // k: the term in r
     if (!(s->lo[v] - MP_FEAS <= s->x[v] + d && s->x[v] + d <= s->up[v] + MP_FEAS)) d = co > 0 ? s->lo[v] - s->x[v] : s->up[v] - s->x[v];
     return isfinite(d) ? d : 0;
 }
-// sample_idxs: max of the list, without replacement (Local-MIP's remap over the list's tail)
+// max of the list, without replacement (a remap over the list's tail)
 static const size_t *mp_sample(MpS *s, const size_t *src, size_t n, size_t max, size_t *out) {
     *out = n;
     if (n <= max) return src;
@@ -613,7 +608,7 @@ static void mp_carry_build(MpS *s) {
     if (!s->cdd) { s->cdd = calloc(s->nc, sizeof(double)); s->cdm = calloc(s->nc, sizeof(uint32_t)); s->cdl = malloc(s->nc * sizeof(size_t)); }
     if (!s->cym) s->cym = calloc(nv, sizeof(uint32_t));
 }
-// progress_bonus scoring (Local-MIP's Scoring::progress)
+// the score with the progress bonus
 static void mp_score(MpS *s, size_t v, double d) {
     if (s->stamp[v] == s->token) return;
     s->stamp[v] = s->token;
@@ -709,7 +704,7 @@ static void mp_explore(MpS *s) {
         if (s->best_score > 0) break;
     }
 }
-// the lift move (Local-MIP's lift_move, lift_age scoring, strict feasibility)
+// the lift move (ties to the oldest, strict feasibility)
 static double mp_lift_op(MpS *s, size_t t, size_t v) {
     s->lbd[t] = s->lo[v] - s->x[v]; s->ubd[t] = s->up[v] - s->x[v];
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
@@ -1332,10 +1327,10 @@ static void mp_dives(MpS *s) {
     }
     free(D.c); free(D.a); free(asg); free(bestasg); free(D.dp); free(D.r); free(D.w); free(D.idx); free(D.x); free(D.take); free(D.ring);
 }
-// one turn of Local-MIP's run_search loop; returns 0 when the search is over
+// one turn of the search loop; returns 0 when the search is over
 // Hyperplane exploration (a quadratic objective of some coupling on packing structure of one row that holds every variable):
 // IHEA's search (Chen and Hao, "An iterated 'hyperplane exploration' approach for the quadratic knapsack problem",
-// Computers & Operations Research 77, 2017; an import of method) in Local-MIP's place. The start: a greedy randomized
+// Computers & Operations Research 77, 2017; an import of method) in place of the search above. The start: a greedy randomized
 // construction (each step one of the 20 densest items that fit, density its gain over its weight, rank r drawn with
 // weight e^-r) and a descent (ADD and SWAP in turn, first improvement in random order). Each iteration: an item added at
 // random to the local best (the hyperplane k + 1); the n_f densest selected items fixed (n_f = k_LB + (k - k_LB)(1 -
@@ -2171,7 +2166,7 @@ static int mp_walk_tenth(const MpS *s) {
 static int mp_iterate(MpS *s) {
     s->work++;   // a turn is counted, so a slice always ends
     if (s->hx) return hx_iterate(s);
-    // Local-MIP's stall, 1e6 steps; with a feasible point known, par[6] times the steps the last restart took to its last
+    // the stall, 1e6 steps; with a feasible point known, par[6] times the steps the last restart took to its last
     // best (at least 1000), and at the restart par[7] ejections, the row weights kept
     int brief = s->found;
     size_t stall = 1000000;
@@ -2266,7 +2261,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     s->nv = n; s->nc = nc; s->nobj = nobj; s->has_obj = nobj > 0;
     s->cb = malloc((nc + 1) * sizeof(size_t)); s->cv = malloc(nz * sizeof(size_t)); s->vpc = malloc(nz * sizeof(size_t)); s->cc = malloc(nz * sizeof(double));
     s->cst = calloc(nc, sizeof(double)); s->eqcopy = calloc(nc, sizeof(size_t));
-    size_t k = 0, c = 0;   // the rows as Local-MIP prepares them: the objective, the rows (>= negated), the equalities' copies
+    size_t k = 0, c = 0;   // the rows: the objective, the rows (>= negated), the equalities' copies
     s->cb[0] = 0; for (int v = 0; v < n; v++) if (MP_INOBJ(v)) { s->cv[k] = v; s->cc[k++] = cost[v]; }
     for (int r = 0; r < m; r++) { double g = sense[r] == 1 ? -1.0 : 1.0; s->cb[++c] = k; s->cst[c] = g * rhs[r];
         for (int q = rb[r]; q < rb[r + 1]; q++) { s->cv[k] = rc[q]; s->cc[k++] = g * rv[q]; } }
@@ -2374,7 +2369,7 @@ void *pfa_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv
     mp_seed(&s->rng, (uint32_t)seed); s->best_obj = MP_INF;
     return s;
 }
-// the zero start (Local-MIP's init_state): every variable 0, the objective's bound +inf; the clock after it
+// the zero start: every variable 0, the objective's bound +inf; the clock after it
 // With the steered penalty on assignment structure, the start is instead each job at its cheapest agent, descended
 // under the penalty at lam, 10 lam, ... (at most 8 times) until within every capacity; the zero start if never.
 // With a quadratic objective on packing structure, the greedy by gain per unit of weight (Gallo, Hammer and Simeone's) is

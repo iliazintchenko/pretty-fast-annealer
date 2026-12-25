@@ -626,7 +626,7 @@ _lib.pfa_wregion_take.restype = ctypes.c_int
 _lib.pfa_wregion_counted.argtypes = [ctypes.c_void_p]
 _lib.pfa_wregion_counted.restype = ctypes.c_uint64
 _lib.pfa_wregion_close.argtypes = [ctypes.c_void_p]
-# HILS's local search (hils.c, an import): open (V, E, eu, ev, vertex weights, the start cover, seed); slice (work) -> the
+# independent-set local search (hils.c): open (V, E, eu, ev, vertex weights, the start cover, seed); slice (work) -> the
 # best cover's weight; best, take, counted, close as the region move's
 _lib.pfa_hils_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i32, ctypes.c_uint64]
 _lib.pfa_hils_open.restype = ctypes.c_void_p
@@ -936,7 +936,7 @@ _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None
       ("node", [_V, _I, _D, _u8, _f64, _f64], _D),
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
       ("deadline", [_V, _D], None), ("capon", [_V, _I], None))
-# 0-1 linear programs (mip01.c): Local-MIP's search with the pair lift and, on assignment structure, SK, KICK and the
+# 0-1 linear programs (mip01.c): local search with the pair lift and, on assignment structure, SK, KICK and the
 # pool dives, as one move of the loop
 _lib.pfa_mip01_whole.argtypes = [ctypes.c_int64, _f64]
 _lib.pfa_mip01_whole.restype = ctypes.c_int

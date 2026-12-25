@@ -395,14 +395,14 @@ def _sp_duals(coff, crow, roff, rcol, c, iters, end):
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
 BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
-                        # (mip01.c's mp_pkick), on packing structure the same over flips and swaps (mp_gkick); 0: KICK, and Local-MIP's moves alone
+                        # (mip01.c's mp_pkick), on packing structure the same over flips and swaps (mp_gkick); 0: KICK, and the base moves alone
 BINARY_INFEASIBLE = 25  # the infeasible pool's size: results over a capacity kept as starts
 BINARY_REPAIRED = 0.5   # the share of the results over a capacity that are repaired
 BINARY_CROSS = 0.5      # the share of the starts drawn from the infeasible pool that are children of it and the best (each job's agent from one)
 BINARY_KICK = 0.5       # with BINARY_TARGET, the share of the kicks on assignment structure that stay KICK's (from the best, within capacity)
 BINARY_RATE = 0.2       # the penalty's step after each descent, in e-folds per unit of the target's error (0: the penalty fixed)
 BINARY_STALL = 2        # once feasible: the walk restarts from the best after this times the steps the last restart took
-                        # to its last best (at least 1000) without a new best; before, after Local-MIP's 1e6
+                        # to its last best (at least 1000) without a new best; before, after 1e6
 BINARY_KICKS = 3        # at such a restart, this many ejections (a variable of the objective one unit cheaper, its rows
                         # left to the walk)
 BINARY_DEPEND = 4       # > 0: a continuous variable in at most this many of the kernel's rows (an equality counts twice) is re-set to its
@@ -466,7 +466,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     bound is None. A feasible point with cost equal to the returned lower bound is optimal.
 
     Each row is (zero-based columns, coefficients, sense, rhs) with sense "<=", ">=" or "=".
-    Local-MIP's input threshold drops row coefficients below 1e-9 in magnitude. Linear 0-1 programs keep
+    The input threshold drops row coefficients below 1e-9 in magnitude. Linear 0-1 programs keep
     all terms of a row if dropping a term could relax it. A row left with fewer than two terms at the threshold
     is refused (ValueError). The caller must fix its variable. A variable named twice in one row is refused.
     The search starts from all zeros.
@@ -486,7 +486,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     with the objective it reaches through such variables.
     continuous, one flag per variable, marks variables real in their bounds: their moves are exact (a row made tight,
     a bound, the jump's threshold, no rounding), and their values in the point are returned as they are.
-    The search is Local-MIP's with the pair lift; on assignment structure (every variable in one "=" row with
+    The search is a local search with the pair lift; on assignment structure (every variable in one "=" row with
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
     rhs, its agent, either row optionally negated; at most one variable per pair; integer costs) also the exchange of two jobs'
     agents and the kick from the best. Complete job-agent tables also have pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
@@ -508,7 +508,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     Off assignment structure, the loop opens lanes, each a fresh search of its own seed from the zero
     start, when the newest has gone as long without a fall of its own as it took to reach its last; the best of all is returned.
     Off assignment structure, the objective's term in the score is the cost change in units of the mean
-    |cost| (Local-MIP's counts only its sign). A program whose every row is "=" 1 over unit coefficients,
+    |cost|. A program whose every row is "=" 1 over unit coefficients,
     costs non-negative with at most 6 decimals (scaled by a power of ten to integers), is solved by setpartition() (books "path"
     "partition", "work" its counted work; no bound).
     A program whose every row is ">=" 1 over unit coefficients (">=" 0 or less: always met; a row of -1s
@@ -565,14 +565,14 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     tenth of the gap to the best; imports of method) (books "rins": per round the integers fixed, nodes, exhausted, the better point's cost or None).
     With merged rows, RINS leaves implication children to propagation and search.
     On 0-1 programs off assignment structure, a row's term is also times the violation the move ends,
-    makes or moves, in units of the row's mean |coefficient| (Local-MIP's counts only the row's change of state).
+    makes or moves, in units of the row's mean |coefficient|.
     With BINARY_CARRY, there a flip is also scored with the values its new value forces through single rows of both signs
     (a variable with its switch), moved together; on a feasible point an objective variable may move with them too.
     There, where the lifts find nothing on a feasible point, an objective variable may move to its cheaper
     value that breaks one row together with a variable of that row moved to repair it, when every row of the two holds.
     A 0-1 program off packing and assignment structure, of integer coefficients, right-hand sides and costs, that the LP
     tree does not run on (at most BINARY_TREE variables, no fewer rows than variables, or a root LP its probe leaves
-    unsolved) is searched by NuPBO's search in place of Local-MIP's (pbw.c, an import: the rows as pseudo-Boolean
+    unsolved) is searched by NuPBO's search in place of the local search (pbw.c, an import: the rows as pseudo-Boolean
     clauses, every variable's score kept as moves apply, clause weights; one search, no lanes; books "path" "clauses",
     "steps", "work" in literals touched).
     num_steps is the budget in counted work (row and column terms touched, knapsack cells); a run is a function of the
@@ -1228,7 +1228,7 @@ class _Binary:
             r = int(bad[0])
             raise ValueError([f"row {r}: columns must be variable indices and coefficients one number each", f"row {r}: a variable index outside 0..{n - 1}",
                               f"row {r}: a variable named twice", f"row {r}: sense must be '<=', '>=' or '=', and the coefficients and right-hand side finite",
-                              f"row {r} has {nkeep[r]} terms: Local-MIP's presolve would delete it"][next(k for k, f in enumerate(fails) if f[r])])
+                              f"row {r} has {nkeep[r]} terms: a row needs at least two"][next(k for k, f in enumerate(fails) if f[r])])
         sense, rhs = [BINARY_SENSES[sn] for _, _, sn, _ in rows], [b for _, _, _, b in rows]
         # A positive term can tighten <=, a negative one >=, either sign an equality.
         # Restore the whole row so terms of opposite signs can still cancel.

@@ -1,5 +1,4 @@
-// HILS's local search for a maximum weight independent set (Grossmann, Langedal and Schulz's CHILS, SEA 2025:
-// local_search.c), transcribed as a resumable move of cover()'s weighted loop.
+// Local search for a maximum weight independent set, a resumable move of cover()'s weighted loop.
 // The state is an independent set I (as a cover: its complement) with each vertex's weight and count of neighbours in
 // I. The descent takes vertices from a queue (shuffled each round) until it is empty: a vertex outside I that outweighs
 // its neighbours in I enters (they leave); a vertex of I of degree below HL_TWO_ONE leaves for two of its one-tight
@@ -8,7 +7,7 @@
 // A step perturbs first: a random vertex (one of HL_GUESS draws not locked) grows an alternating path when it is in I
 // or one-tight (on such graphs), else is flipped and locked with its neighbours while random queued vertices flip
 // until the queue reaches HL_QUEUE or the set outweighs the best; then the descent; a lighter set is undone from the
-// log of the step's removals. Every vertex moved is queued with its neighbours as CHILS queues them.
+// log of the step's removals. Every vertex moved is queued with its neighbours.
 // Counted work: an add or removal of v is (1 + HL_TOUCH deg v) MEM_LINE; a scan, HL_TOUCH MEM_LINE an entry; a queue
 // entry read, HL_TOUCH MEM_LINE (each touches two or more of the per-vertex arrays at random places). Each add is
 // priced first at its most (v's and every neighbour's), each scan at its length; one that would pass the
@@ -41,7 +40,7 @@ typedef struct {
     uint64_t work; long end; int capped;
 } Hils;
 
-// CHILS's generator (my_rand_r)
+// the generator
 static inline int hl_rand(unsigned *seed) {
     unsigned next = *seed; int r;
     next *= 1103515245; next += 12345; r = (unsigned)(next / 65536) % 2048;
@@ -246,7 +245,7 @@ static void hl_restore(void *p, const int *r) {
     if (!G->in[*r]) hl_add(G, *r);
 }
 
-// the log's removals put back, last first (CHILS's unwind)
+// the log's removals put back, last first
 static int hl_unwind(Hils *G) {
     G->logon = 0;
     return red_unwind(&G->log, G, hl_restore, &G->capped);
@@ -296,7 +295,7 @@ void *pfa_hils_open(int V, int E, const int *eu, const int *ev, const int64_t *v
     return G;
 }
 
-// One step: a stopped step's leftovers undone; the descent when due (from an opening or a take); else HILS's
+// One step: a stopped step's leftovers undone; the descent when due (from an opening or a take); else an
 // iteration (the best written when stale, the log on, the perturbation, the descent, a lighter set undone).
 static void hl_step(Hils *G) {
     if (G->broken) {

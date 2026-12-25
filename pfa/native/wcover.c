@@ -572,7 +572,7 @@ static void wmis_bipartite(Mis *M, int n, const int *ids, int *col) {
 // most WREG_ENUM vertices outside I, by enumeration) with the rest fixed, never to a lighter set. The roots come from a
 // queue, the neighbours of vertices a gain changed; an empty queue undoes the last kick if the set lost weight since
 // it, then forces a random vertex outside I in (wregion_step), and a queued vertex is a root only when at most one of
-// its neighbours is in I or it outweighs them (the free, one-tight and star roots of HILS's swaps; the others are
+// its neighbours is in I or it outweighs them (the free, one-tight and star roots of hils.c's swaps; the others are
 // dropped, their counts kept as I changes). queue 2: the queue opens with every vertex in random order (a first descent
 // before the first kick).
 // Resumable as the exchange; its state is a cover (the complement of I). A slice or hand-over makes no step whose work

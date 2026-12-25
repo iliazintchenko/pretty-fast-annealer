@@ -212,7 +212,7 @@ def test_target_record():
 
 
 def test_hils():
-    """HILS's local search (hils.c): from the all-vertex cover, a take of the greedy cover is kept and a heavier cover's
+    """The swap local search (hils.c): from the all-vertex cover, a take of the greedy cover is kept and a heavier cover's
     declined; each slice's best is a cover of the weight it returns, never heavier than the last; on small graphs the
     slices reach the optimum; under a cap no slice counts past it"""
     rng = np.random.default_rng(6)

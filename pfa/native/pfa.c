@@ -53,7 +53,7 @@
 //   arw.c                  vertex cover: Andrade-Resende-Werneck iterated local search, pfa_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, pfa_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
-//   hils.c                 weighted vertex cover: HILS's local search (CHILS's, import), pfa_hils_*()
+//   hils.c                 weighted vertex cover: independent-set local search, pfa_hils_*()
 //   clique.c               maximum weight clique: greedy bound and peeling, clique walk, SCCWalk's search (import)
 //   setpart.c              set partitioning: the partial form with weighted rows and ejection, pfa_sp_*()
 //   kplex.c                maximum k-plex: Nukplex's walk (an import), greedy bound and core peeling, pfa_kp_*()
@@ -92,7 +92,7 @@
 //   courses.c              course timetabling with time patterns (ITC2019): annealing over time and room moves, pfa_cs_*()
 //   uflp.c                 facility location flip/swap tabu search, pfa_uflp_*(); p-median swap tabu search, pfa_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, pfa_cflp_*(); multi-source open-set search over exact transportation, pfa_cflms_*()
-//   mip01.c                0-1 linear programs: Local-MIP's search, pfa_mip01_*()
+//   mip01.c                0-1 linear programs: local search, pfa_mip01_*()
 //   tree01.c               small 0-1 programs: depth-first search with bound propagation, pfa_tree01()
 //   presolve.c             exact set-cover reductions, pfa_scp_presolve()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, pfa_steiner_*()
