@@ -325,6 +325,7 @@ typedef struct {
     int *L, *mk, *st, *fi, *pos, *tmp, *bestL; unsigned char *used;
     int *S, *S2, *lf; double *ru, alpha;          // starts, exported list (then block scratch), latest finishes and utilisation profile
     int reversed, exported;                       // evolve in reverse time, keep the best forward score separately
+    int *back, end_job;                          // lags: best backward span and starts shared by all lanes
     double slack, lam, *cw; long nrel, nfeas;   // relaxed decodes: target feasible share (0 off), the penalty, scratch, tallies
     double drop;                                // a child's first decode above the worst by this share: dropped before FBI
     int worst;                                  // the population's largest makespan (the drop's reference)
@@ -346,7 +347,16 @@ static void pj_reverse_order(PjGA *g, const int *list, int *out, const int *star
 // Decode backward, optionally allowing overload, then justify forward in the resulting order.
 static int pj_justify(PjGA *g, const int *rev, int *out, double *over) {
     PjP *p = &g->p;
-    pj_serial(p, rev, 1, g->st, g->fi, (PjProfile){.lam = g->lam, .cw = g->cw, .over = over});
+    int mk = pj_serial(p, rev, 1, g->st, g->fi, (PjProfile){.lam = g->lam, .cw = g->cw, .over = over});
+    // With lags, decoding the mirrored order forward can lose even feasibility.
+    if (g->back && mk <= p->H) {
+        int first = g->st[0];
+        for (int a = 1; a < g->end_job; a++) if (g->st[a] < first) first = g->st[a];
+        if (mk - first < g->back[0]) {
+            g->back[0] = mk - first;
+            for (int a = 0; a < p->n; a++) g->back[a + 1] = mk - g->fi[a];
+        }
+    }
     pj_reverse_order(g, rev, out, g->st);
     return pj_ssgs(p, out, g->st, g->fi);
 }
@@ -1304,6 +1314,9 @@ long pfa_project_work(void *h) { return ((PjGA *)h)->p.work; }
 void pfa_project_deadline(void *h, double t) { ((PjGA *)h)->p.end = t; }   // process CPU seconds; 0: none
 void pfa_project_cut(void *h, double share) { ((PjGA *)h)->cut = share; }   // with modes: the share of lists walked by pj_cut
 long pfa_project_count(void *h) { return ((PjGA *)h)->p.count; }
+void pfa_project_backward(void *h, int end_job, int *back) {
+    PjGA *g = h; g->end_job = end_job; g->back = back;
+}
 
 static void pj_worst(PjGA *g) {   // the largest makespan of the population (ranked or not)
     g->worst = 0;

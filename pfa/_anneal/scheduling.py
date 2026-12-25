@@ -826,6 +826,9 @@ class _Project:
         end = max(t0 + cpu_limit - (time.process_time() - c), 1e-9) if cpu_limit > 0 else 0.0   # 0 would be no deadline
         if modes is not None:
             first = np.concatenate([first, md[5]])
+        if lag is not None:
+            back = np.empty(n + 1, dtype=np.int32)
+            back[0] = mk0
         hs, owns = [], []   # the lanes' GA handles, and each lane's own best
         gr = PROJECT_GROW if grow is None else grow
         pops = []   # each lane's population
@@ -888,6 +891,8 @@ class _Project:
             if heavy and p > pop:
                 _lib.pfa_project_reverse(h)
             _lib.pfa_project_deadline(h, end)
+            if lag is not None:   # an added sink cannot set the real activities' makespan
+                _lib.pfa_project_backward(h, n - self.sink, back)
             if modes is not None:
                 _lib.pfa_project_cut(h, PROJECT_CUT)
             hs.append(h); owns.append(np.inf); pops.append(p)
@@ -998,6 +1003,8 @@ class _Project:
             c = _Plan(n, plan)
             x = _run(plan=n, cost=c, num_steps=num_steps, seed=seed)
             e = c.energy
+            if lag is not None and back[0] < e:
+                e, st = int(back[0]), back[1:]
             _report(total() + 1, proven=e == workload)
             info = dict(schedules=total() + 1, falls=len(books["log"]),
                         lanes=[dict(schedules=int(_lib.pfa_project_count(g)), own=None if o == np.inf else int(o), pop=q)
@@ -1012,8 +1019,8 @@ class _Project:
             self.req = np.ascontiguousarray(md[2].reshape(-1, self.K)[m].ravel(), dtype=np.int32)
             info["modes"] = m
             a = (self.n, self.K, self.dur, self.req) + a[4:]
-        if lag is not None and x is first:   # the first list, decoded already (no resource choices with lags)
-            mk, start = mk0, st
+        if lag is not None and (x is first or e < c.energy):
+            mk, start = int(e), st
         else:
             mk = _lib.pfa_project_decode(*a[:7], *av, lv, np.ascontiguousarray(x[:n], dtype=np.int32), start,
                                          res.ctypes.data)
