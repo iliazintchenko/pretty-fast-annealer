@@ -8,7 +8,7 @@ from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _native, _
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _Move, _opening
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books, _whole
-from .run import _Assign, _planned, _run
+from .run import _Assign, _built_walks, _planned, _run
 
 
 def _tt_best(pre, n):
@@ -432,41 +432,37 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     for frac in CS_PHASES:   # walks on fixed sections, the students sectioned again against each phase's best
         if x is not None and over():
             break
-        data, hs, owns = students(secs if x is not None else None), [], []
+        data = students(secs if x is not None else None)
 
-        def lane(k, data=data, hs=hs, owns=owns, x0=x):
-            h = _lib.pfa_cs_new(*data, int(seed) + (int(k) << 32), CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)),
+        def build(k, s):
+            h = _lib.pfa_cs_new(*data, s, CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)),
                                 max(1, int(CS_FEAS * horizon)))
-            if k == 0 and x0 is not None:
-                _lib.pfa_cs_load(h, x0[0], x0[1])
-            return _lane("cs", hs, owns, h, _tt_best("cs", n), _tt_fold("cs"))
+            if k == 0 and x is not None:
+                _lib.pfa_cs_load(h, x[0], x[1])
+            return h
 
-        try:
-            h0 = lane(0)
-            e, x = _tt_best("cs", n)(hs[0])
-            end = max(cpu_limit * frac - late * (frac == CS_PHASES[-1]), 1e-9) if cpu_limit > 0 else 0.0
-            phase = {}
-            e, x = _planned((e, x, int(_lib.pfa_cs_work(hs[0]))), h0, max(1, int(num_steps * (frac - done))), None,
-                            target=0.0, books=phase, lanes=lane, **_clock(CS_UNIT, end, t0))
-            group = _walk_books(hs, _lib.pfa_cs_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy"))
-            if books is not None:
-                # The loop counts lane zero's start and all slices. Add later lanes' greedy starts after they open.
-                starts = [(l["opened"], w["work"] - int(l["work"])) for l, w in zip(phase["lanes"][1:], group[1:])]
-                def clock(t):
-                    return spent + t + sum(work for at, work in starts if at < t)
-                log.extend((clock(t), cost) for t, cost in phase["log"])
-                lanes.extend(dict(l, opened=clock(l["opened"])) for l in phase["lanes"])
-                walks.extend(group)
-                spent += sum(w["work"] for w in group)
-            x, winner = x[:2], x[2]
+        def finish(h, e, state, initial):
+            nonlocal secs
             if data[-9]:   # the sections of the same incumbent, even when two lanes tie
                 so = data[-8]
                 buf = np.zeros(max(1, int(so[-1])), dtype=np.int32)
-                _lib.pfa_cs_sections(winner, buf)
+                _lib.pfa_cs_sections(state[2], buf)
                 secs = [np.sort(buf[so[s]:so[s + 1]]).astype(np.int64) for s in range(len(secs))]
-        finally:
-            for g in hs:
-                _lib.pfa_cs_free(g)
+            return state[:2]
+
+        end = max(cpu_limit * frac - late * (frac == CS_PHASES[-1]), 1e-9) if cpu_limit > 0 else 0.0
+        _, x, phase = _built_walks("cs", n, _TtAssign.keys, build, CS_UNIT, max(1, int(num_steps * (frac - done))),
+                                   seed, end, t0, take=None, best=_tt_best("cs", n), fold=_tt_fold("cs"), finish=finish)
+        if books is not None:
+            # The loop counts lane zero's start and all slices. Add later lanes' greedy starts after they open.
+            group = phase["walks"]
+            starts = [(l["opened"], w["work"] - int(l["work"])) for l, w in zip(phase["lanes"][1:], group[1:])]
+            def clock(t):
+                return spent + t + sum(work for at, work in starts if at < t)
+            log.extend((clock(t), cost) for t, cost in phase["log"])
+            lanes.extend(dict(l, opened=clock(l["opened"])) for l in phase["lanes"])
+            walks.extend(group)
+            spent += sum(w["work"] for w in group)
         done = frac
         if over():
             break

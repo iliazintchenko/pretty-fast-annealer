@@ -6,9 +6,9 @@ import numpy as np
 
 from .bindings import _lib, _native
 from .certificates import checked as _checked
-from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _walk_books
+from .loop import _check_budget, _clocked, _entry_t0
 from .reduction import _edges, _simple_graph, _kernel_index, _lift_vertices, _spans, _split_csr
-from .run import _Order, _Subset, _planned, _run
+from .run import _Order, _Subset, _built_walks, _run
 
 TW_C = 32               # the greedy prices the fill of this many lowest-degree vertices a step and takes the least
 TW_BACK = 64            # a kick steps back 1 .. TW_BACK positions before the vertex over the target it drew
@@ -18,6 +18,7 @@ TW_ND = 0.3             # the share of kicks made region moves: a ball of the el
 TW_LEAF = 16            # the dissection leaves parts of at most this many vertices to the greedy
 TW_RMIN = 32            # the region's least size; drawn log-uniform from here to the vertices left
 TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
+_ORDER_KEYS = ("kicks", "accepted", "bests", "work")
 
 
 def _checked_lower(edges, off, adj, lower, walks, minor=None):
@@ -60,38 +61,28 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     n = int(n)
     _check_budget(num_steps, seed, cpu_limit)
     _, off, adj = _order_graph(n, edges)
-    hs, owns = [], []
+    lb = np.empty(7, dtype=np.int64)
 
-    def best(h):
-        bx = np.empty(n, dtype=np.int32); return _lib.pfa_tw_best(h, bx), bx
+    def build(k, s):
+        return _lib.pfa_tw_new(n, off, adj, s, TW_C, TW_BACK, TW_WIN, TW_TP,
+                               TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
 
-    def lane(k):   # a walk of seed + k * 2^32
-        h = _lib.pfa_tw_new(n, off, adj, int(seed) + (int(k) << 32), TW_C, TW_BACK, TW_WIN, TW_TP,
-                            TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
-        return _lane("tw", hs, owns, h, best, take="replay" if k == 0 else None)
+    def target(h):
+        _lib.pfa_tw_books(h, lb)
+        return int(lb[4])
 
-    log = {}
-    first = lane(0)
-    lb = np.empty(7, dtype=np.int64); _lib.pfa_tw_books(hs[0], lb); lower = int(lb[4])
-    w0, x0 = best(hs[0])
-    try:
-        e, x = _planned((float(w0), x0, int(_lib.pfa_tw_work(hs[0]))), first, int(num_steps), None, target=float(lower), books=log,
-                      lanes=lane, **_clock(TW_UNIT, cpu_limit, t0))
-        walks = _walk_books(hs, _lib.pfa_tw_books, ("kicks", "accepted", "bests", "work", "lower", "regions",
-                                                             "kept"))
-        order = np.ascontiguousarray(x, dtype=np.int32)
+    def finish(h, w, order, initial):
         if not np.array_equal(np.sort(order), np.arange(n)):
             raise RuntimeError("the best order is not a permutation of the vertices")
-        w = int(e)
-        if books is not None and not _checked(lambda: _lib.pfa_tw_check(hs[0], order) == w):
-            lower = -1
-    finally:
-        for g in hs:
-            _lib.pfa_tw_free(g)
+        if books is not None and not _checked(lambda: _lib.pfa_tw_check(h, order) == w):
+            lb[4] = -1
+        return order
+
+    w, order, log = _built_walks("tw", n, _ORDER_KEYS + ("lower", "regions", "kept"), build, TW_UNIT,
+                                 num_steps, seed, cpu_limit, t0, target=target, finish=finish)
     if books is not None:
-        lower = _checked_lower(edges, off, adj, lower, walks)
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, lower=lower)
-    return w, order.astype(np.int64)
+        books.update(log, lower=_checked_lower(edges, off, adj, int(lb[4]), log["walks"]))
+    return int(w), order.astype(np.int64)
 
 
 
@@ -183,46 +174,34 @@ def twinwidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     _, off, adj = _order_graph(n, edges, twin=True)
     if n == 1:
         return 0, np.zeros((0, 2), dtype=np.int64)
-    hs, owns = [], []
+    first, built = None, 0.0
+    deadline = lambda: _lib.pfa_twin_end(first)   # two replays before the CPU limit
 
-    def best(h):
-        bx = np.empty(2 * (n - 1), dtype=np.int32); return _lib.pfa_twin_best(h, bx), bx
-
-    built = [0.0]   # the first walk's build CPU (its set-up and first pass)
-
-    def lane(k):   # a walk of seed + k * 2^32; none (no search) when its build cannot end before the walks' end
+    def build(k, s):
+        nonlocal first, built
         t = time.process_time()
         end = t0 + cpu_limit * (1 - TWIN_SPARE) if cpu_limit > 0 else 0.0
-        if k > 0 and cpu_limit > 0 and t + built[0] > _lib.pfa_twin_end(hs[0]):
+        if k > 0 and cpu_limit > 0 and t + built > deadline():
             end = -1.0
-        h = _lib.pfa_twin_new(n, off, adj, int(seed) + (int(k) << 32), TWIN_S, TWIN_C, TWIN_WIN, TWIN_TP, end,
-                              int(k == 0))
+        h = _lib.pfa_twin_new(n, off, adj, s, TWIN_S, TWIN_C, TWIN_WIN, TWIN_TP, end, int(k == 0))
         if k == 0:
-            built[0] = time.process_time() - t
-        return _lane("twin", hs, owns, h, best, take="replay" if k == 0 else None)
+            first, built = h, time.process_time() - t
+        return h
 
-    log = {}
-    first = lane(0)
-    w0, x0 = best(hs[0])
-    try:
-        clock = _clock(TWIN_UNIT, cpu_limit, t0)   # the walks stop two replays early (pfa_twin_end): one checks the best
-        clock["end"] = lambda: cpu_limit > 0 and time.process_time() >= _lib.pfa_twin_end(hs[0])
-        e, x = _planned((float(w0), x0, int(_lib.pfa_twin_work(hs[0]))), first, int(num_steps), None, target=0.0,
-                      books=log, lanes=lane, **clock)
-        walks = _walk_books(hs, _lib.pfa_twin_books, ("kicks", "accepted", "bests", "work", "cut", "twins"))
-        # the first pass's sequence, its width counted as it was built from the graph, is not replayed with less
-        # than a replay's CPU left
+    def finish(h, e, x, initial):
+        # Only the first pass counts width as it builds. Skip its replay if one no longer fits.
         D = t0 + cpu_limit
-        late = x is x0 and cpu_limit > 0 and D - time.process_time() < (D - _lib.pfa_twin_end(hs[0])) / 2
-    finally:
-        for g in hs:
-            _lib.pfa_twin_free(g)
-    seq = np.ascontiguousarray(x, dtype=np.int32).reshape(-1, 2)
+        late = x is initial and cpu_limit > 0 and D - time.process_time() < (D - deadline()) / 2
+        return x.reshape(-1, 2), late
+
+    e, (seq, late), log = _built_walks("twin", 2 * (n - 1), _ORDER_KEYS + ("cut", "twins"), build, TWIN_UNIT,
+                                      num_steps, seed, cpu_limit, t0, finish=finish,
+                                      end=lambda: cpu_limit > 0 and time.process_time() >= deadline())
     w = int(e) if late else _twin_eval(n, off, adj, seq, n)
     if w != int(e):
         raise RuntimeError(f"the best sequence has width {w}, the search's best {int(e)}")
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
+        books.update(log)
     return w, seq.astype(np.int64)
 
 
@@ -308,7 +287,6 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     n = int(n)
     _check_budget(num_steps, seed, cpu_limit)
     E, off, adj = _order_graph(n, edges, keep_edges=True)
-    hs, owns = [], []
     out, KE = _td_kernel(n, off, adj)
     kb = {"spent": 0, "lower": 0}
     goal = 0
@@ -346,35 +324,28 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         if ld < 1:
             raise RuntimeError(f"the lifted kernel forest does not check ({ld})")
 
-    def best(h):
-        bx = np.empty(n, dtype=np.int32); return _lib.pfa_tdp_best(h, bx), bx
+    def build(k, s):
+        return _lib.pfa_tdp_new(n, off, adj, s, TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
+                                t0 + limit if cpu_limit > 0 else 0.0, int(num_steps),
+                                lift.ctypes.data if k == 0 and out.any() else None)
 
-    def lane(k):   # a walk of seed + k * 2^32; the first from the lifted kernel forest when there is one
-        h = _lib.pfa_tdp_new(n, off, adj, int(seed) + (int(k) << 32), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA,
-                             TD_BANDS, t0 + limit if cpu_limit > 0 else 0.0, int(num_steps),
-                             lift.ctypes.data if k == 0 and out.any() else None)
-        return _lane("tdp", hs, owns, h, best, take="replay" if k == 0 else None)
+    lower = kb["lower"] or 0
 
-    log = {}
-    first = lane(0)
-    lb = np.empty(6, dtype=np.int64); _lib.pfa_tdp_books(hs[0], lb); lower = max(int(lb[4]), kb["lower"] or 0)
-    d0, x0 = best(hs[0])
-    try:
-        e, x = _planned((float(d0), x0, int(_lib.pfa_tdp_work(hs[0]))), first, max(1, int(num_steps) - kb["spent"]), None,
-                      target=float(max(lower, goal, lb[5])),
-                      books=log, lanes=lane, **_clock(TD_UNIT, limit, t0))
-        walks = _walk_books(hs, _lib.pfa_tdp_books, ("kicks", "accepted", "bests", "work", "lower"), size=6)
-    finally:
-        for g in hs:
-            _lib.pfa_tdp_free(g)
-    par = np.ascontiguousarray(x, dtype=np.int32)
+    def target(h):
+        nonlocal lower
+        lb = np.empty(6, dtype=np.int64)
+        _lib.pfa_tdp_books(h, lb)
+        lower = max(int(lb[4]), lower)
+        return max(lower, goal, int(lb[5]))
+
+    e, par, log = _built_walks("tdp", n, _ORDER_KEYS + ("lower",), build, TD_UNIT,
+                               max(1, int(num_steps) - kb["spent"]), seed, limit, t0, target=target, size=6)
     d = int(_lib.pfa_tdp_check(n, off, adj, par))
     if d != int(e):
         raise RuntimeError(f"the best forest checks at {d}, not its depth {int(e)}")
     if books is not None:
-        lower = _checked_lower(edges, off, adj, lower, walks, kb["lower"] or 0)
-        books.update(spent=kb["spent"] + log["spent"], log=[(kb["spent"] + w, d) for w, d in log["log"]],
-                     lanes=log.get("lanes"), walks=walks, lower=lower)
+        lower = _checked_lower(edges, off, adj, lower, log["walks"], kb["lower"] or 0)
+        books.update(log, spent=kb["spent"] + log["spent"], log=[(kb["spent"] + w, d) for w, d in log["log"]], lower=lower)
     return d, par.astype(np.int64)
 
 DFVS_T0 = 0.15          # the closing walk's first temperature (TRSA's, as calibrated on its rebuild)
