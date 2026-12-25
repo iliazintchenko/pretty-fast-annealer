@@ -14,7 +14,9 @@ for seed in range(1, 5):
     for steps in (1, 100):
         tour = pfa.atsp(np.triu(np.ones((4, 4))), num_steps=steps, seed=seed)
         assert sorted(tour) == list(range(4))
-        path = pfa.sop(np.ones((5, 5)), num_steps=steps, seed=seed)
+        b = {}
+        path = pfa.sop(np.ones((5, 5)), num_steps=steps, seed=seed, books=b)
+        assert b["record"]["unit"] == "chains" and b["record"]["spent"] == steps, b
         assert path[0] == 0 and path[-1] == 4 and sorted(path) == list(range(5))
         span, order = pfa.nwfsp(np.ones((3, 2), int), num_steps=steps, seed=seed)
         assert span == 4 and sorted(order) == list(range(3))

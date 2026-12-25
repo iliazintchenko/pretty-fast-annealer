@@ -87,8 +87,8 @@ Use `status` to check for a proof. Solver-specific fields outside `record` can h
 | steps | Pairwise `run`, `cluster_edit`, `clique`, `sdvrp` |
 | iterations | `colour` |
 | exchange steps | `cover`, scaled by the cost of an exchange at the greedy cover |
-| chains | `tour`, `atsp`, `nwfsp` |
-| pulls | `sop`, `tsptw` |
+| chains | `tour`, `atsp`, `nwfsp`, `sop` when reduced to `atsp` |
+| pulls | other `sop` calls, `tsptw` |
 | slices | `gtsp` |
 | restarts | `shop`, `fjsp`, `openshop` and vehicle routing except `sdvrp` and `irp` |
 | moves | `irp` |
@@ -316,7 +316,7 @@ These choices apply to `tour`, `gtsp`, `lrp` and `irp`. Only `route`, `sdvrp` an
 - `atsp` takes an n × n distance matrix for n ≥ 4. Costs may differ by direction. If setup exhausts
   the clock, both `atsp` and `tour` can return the cities in input order.
 - `sop` takes an n × n matrix for a path from 0 to n − 1, n ≥ 4. A −1 at (i, j) requires j before i.
-  For n > 4 with only endpoint precedences, `atsp` uses the budget as chains. The reported unit stays `pulls`.
+  For n > 4 with only endpoint precedences, `sop` uses `atsp` and reports its work in chains.
 - `tsptw` takes an n × n matrix of nonnegative arc times including service at the origin and n × 2
   time windows, n ≥ 4. Waiting is allowed. The tour starts at 0 and its return must also meet the window.
 - `ttp` takes a distance matrix for an even number of teams ≥ 4. It returns travel and a team × round

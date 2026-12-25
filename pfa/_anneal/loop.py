@@ -31,7 +31,7 @@ class _Solve:
         self.callback, self.keep = stop, keep
         self.stopped = self.proven = False
         self.depth = 0
-        self.spent = self.reported = self.per = self.why = None
+        self.spent = self.reported = self.per = self.why = self.unit = None
         self.label_log = None
 
     @property
@@ -249,13 +249,15 @@ def _stop_of():
     return call.stop if call else None
 
 
-def _report(spent=None, per=None, loops=True, why=None, proven=False):
+def _report(spent=None, per=None, loops=True, why=None, proven=False, unit=None):
     """For the record of the entry call under way (_record), where its loop (_drive) counts another unit than num_steps:
     the entry point's own count of its work in that unit (spent), or the loop's work per unit (per); loops False: its
     loops are parts of a run of its own. A search can also report its stop reason or a proof of the result."""
     call = _CALL.current
     if call and call.keep:
         call.proven = call.proven or proven
+        if unit is not None:
+            call.unit = unit
         if spent is not None:
             call.reported = int(spent)
         if per is not None:
@@ -300,7 +302,7 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
         status = "proven_optimal" if proven or (bound is not None and bound == out[0]) else "feasible"
     else:
         status = "proven_infeasible" if proven else "no_solution_found"
-    return dict(unit=_unit(name, a), num_steps=int(num_steps), spent=None if spent is None else int(spent),
+    return dict(unit=call.unit or _unit(name, a), num_steps=int(num_steps), spent=None if spent is None else int(spent),
                 why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=feasible, status=status)
 
 

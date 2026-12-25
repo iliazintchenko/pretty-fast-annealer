@@ -434,7 +434,10 @@ def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu
     A[1:, 0] = False; A[n - 1, :] = False
     if n > 4 and not A.any():   # no precedence but the ends': a tour of n - 1 cities, city n - 1 merged into city 0
         D = C[:n - 1, :n - 1].copy(); D[1:, 0] = C[1:n - 1, n - 1]
-        q = atsp(D, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+        books = {}
+        q = atsp(D, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, books=books)
+        record = books["record"]
+        _report(record["spent"] or 0, why=record["why"], unit=record["unit"])
         return np.append(np.roll(q, -int(np.flatnonzero(q == 0)[0])), n - 1).astype(np.int64)
     A[1:, 0] = True; A[n - 1, :n - 1] = True
     imm = A.astype(np.uint8)   # in place: the immediate predecessors
