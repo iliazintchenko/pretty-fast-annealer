@@ -479,8 +479,7 @@ static void red_core(int n, const int64_t *off, const int *adj, const int64_t *w
     red_fixpoint(&s, &s.q, red_peel, NULL, 0);
 }
 
-// Minimum-degree peeling on a simple graph. Push to the bucket head so ties
-// follow reverse insertion order, including when a neighbour loses an edge.
+// Minimum-degree peeling on a simple graph. Linked buckets break ties by last insertion.
 static int *red_degree_scratch(int n) { return malloc((4L * n + 1) * sizeof(int)); }
 static inline void red_bucket_push(int *head, int *nx, int *pv, int d, int v) {
     nx[v] = head[d]; pv[v] = -1;
@@ -488,34 +487,52 @@ static inline void red_bucket_push(int *head, int *nx, int *pv, int d, int v) {
     head[d] = v;
 }
 
-// Optionally save the removal order and the first suffix within its missing-edge
-// budget. A positive floor stops the peel as soon as the suffix is decided.
-typedef struct { const int64_t *budget; int *order, *set, floor, size; } RedSuffix;
+// Save the first suffix within budget, stopping there for a positive floor. Core-only
+// orders use packed buckets initialized in vertex order (Batagelj and Zaversnik).
+// Ties determine greedy starts. Suffix edge counts always require the true degree.
+typedef struct { const int64_t *budget; int *order, *set, floor, size, *cores; } RedSuffix;
 
 static int red_degeneracy(int n, const int *off, const int64_t *wide, const int *adj, int *scratch, RedSuffix *s) {
     int *d = scratch, *nx = d + n, *pv = nx + n, *head = pv + n, cur = 0, core = 0;
     int64_t m = (wide ? wide[n] : off[n]) / 2;
-    for (int i = 0; i <= n; i++) head[i] = -1;
+    int *packed = s && s->cores && !s->budget ? s->order : NULL;
+    for (int i = 0; i <= n; i++) head[i] = packed ? 0 : -1;
     for (int v = 0; v < n; v++) {
         d[v] = wide ? wide[v + 1] - wide[v] : off[v + 1] - off[v];
-        red_bucket_push(head, nx, pv, d[v], v);
+        if (packed) head[d[v]]++; else red_bucket_push(head, nx, pv, d[v], v);
+    }
+    if (packed) {
+        for (int i = 1; i <= n; i++) head[i] += head[i - 1];
+        for (int v = n; v-- > 0;) packed[pv[v] = --head[d[v]]] = v;
     }
     for (int i = 0; i < n; i++) {
         int64_t left = n - i;
         if (s && left < s->floor) break;
-        if (s && !s->size && left * (left - 1) / 2 - m <= s->budget[left]) {
+        if (s && s->budget && !s->size && left * (left - 1) / 2 - m <= s->budget[left]) {
             for (int v = 0; v < n; v++) if (d[v] >= 0) s->set[s->size++] = v;
             if (s->floor) break;
         }
-        while (head[cur] < 0) cur++;
-        if (cur > core) core = cur;
-        int v = head[cur];
-        head[cur] = nx[v]; if (nx[v] >= 0) pv[nx[v]] = -1;
-        if (s && s->order) s->order[i] = v;
+        int v;
+        if (packed) v = packed[i];
+        else {
+            while (head[cur] < 0) cur++;
+            v = head[cur];
+            head[cur] = nx[v]; if (nx[v] >= 0) pv[nx[v]] = -1;
+            if (s && s->order) s->order[i] = v;
+        }
+        if (d[v] > core) core = d[v];
+        if (s && s->cores) s->cores[v] = core;
         m -= d[v]; d[v] = -1;
         int64_t q = wide ? wide[v] : off[v], end = wide ? wide[v + 1] : off[v + 1];
         for (; q < end; q++) {
             int u = adj[q]; if (d[u] < 0) continue;
+            if (packed) {
+                if (d[u] <= core) continue;
+                int j = pv[u], k = head[d[u]]++, w = packed[k];
+                packed[pv[w] = j] = w; packed[pv[u] = k] = u;
+                d[u]--;
+                continue;
+            }
             if (pv[u] >= 0) nx[pv[u]] = nx[u]; else head[d[u]] = nx[u];
             if (nx[u] >= 0) pv[nx[u]] = pv[u];
             red_bucket_push(head, nx, pv, --d[u], u);

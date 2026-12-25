@@ -408,30 +408,10 @@ static void kp_greedy_add(void *p, int v) { kp_add(p, v, 0); }
 // most neighbours in S). Return the size L of the best greedy k-plex in best and mark the (L + 1 - k)-core in keep.
 int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, double end,
                   int32_t *keep, int32_t *best, int32_t *upper) {
-    int *deg = malloc(sizeof(int) * V), *ord = malloc(sizeof(int) * V);
-    int maxd = 0;
-    for (int v = 0; v < V; v++) { deg[v] = (int)(off[v + 1] - off[v]); if (deg[v] > maxd) maxd = deg[v]; }
-    {   // Bucket peeling (Batagelj and Zaversnik) leaves ord in nondecreasing core order.
-        int *bin = calloc(maxd + 2, sizeof(int));
-        int32_t *pos = keep;   // The core mask is written only after the greedy starts.
-        for (int v = 0; v < V; v++) bin[deg[v]]++;
-        for (int s = 0, i = 0; i <= maxd; i++) { int c = bin[i]; bin[i] = s; s += c; }
-        for (int v = 0; v < V; v++) { pos[v] = bin[deg[v]]++; ord[pos[v]] = v; }
-        for (int i = maxd; i > 0; i--) bin[i] = bin[i - 1];
-        bin[0] = 0;
-        for (int i = 0; i < V; i++) {
-            int v = ord[i];
-            for (int64_t q = off[v]; q < off[v + 1]; q++) {
-                int u = adj[q];
-                if (deg[u] > deg[v]) {
-                    int pu = pos[u], pw = bin[deg[u]]++, w = ord[pw];
-                    if (u != w) { pos[u] = pw; ord[pu] = w; pos[w] = pu; ord[pw] = u; }
-                    deg[u]--;
-                }
-            }
-        }
-        free(bin);
-    }
+    int *ord = malloc(sizeof(int) * V), *scratch = red_degree_scratch(V);
+    RedSuffix peel = {.order = ord, .cores = keep};
+    int core = red_degeneracy(V, NULL, off, adj, scratch, &peel);
+    free(scratch);
     KPlex *R = kp_new(V, k, off, adj, seed);
     R->clock.end = end;
     int L = 0;
@@ -441,10 +421,9 @@ int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
         L = red_grow(&R->g, V, best, L, R, kp_greedy_sets, kp_greedy_add);
     }
     pfa_kp_close(R);
-    // The bucket pass left each vertex's core number in deg.
-    // An s-vertex k-plex has minimum degree at least s-k.
-    *upper = deg[ord[V - 1]] >= V - k ? V : deg[ord[V - 1]] + k;
-    for (int v = 0; v < V; v++) keep[v] = deg[v] >= L + 1 - k;
-    free(deg); free(ord);
+    // An s-vertex k-plex has minimum degree at least s-k. Threshold the core numbers in place.
+    *upper = core >= V - k ? V : core + k;
+    for (int v = 0; v < V; v++) keep[v] = keep[v] >= L + 1 - k;
+    free(ord);
     return L;
 }
