@@ -9,7 +9,7 @@ import numpy as np
 from .bindings import _lib
 from .certificates import checked as _checked
 from .drive import _CALL, _Move, _fits, _opening
-from .loop import (UNBOUNDED, _check_budget, _check_cpu, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
+from .loop import (UNBOUNDED, _check_budget, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
     _report, _walk_books)
 from .reduction import (_edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans,
     _split_csr, _twins)
@@ -41,7 +41,6 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
     seconds of process CPU from the call, read after each generation; a legal colouring returns early.
     """
     t0 = time.process_time()
-    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
     _check_seed(seed)
     V, e = _simple_graph(edges, vertices)
     if k < 1:
@@ -228,7 +227,6 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     an import: (w, 1) and (1, 2) swaps, alternating paths, perturbation, undo) and a minimum cut crossover. Returns (weight,
     cover). Raises ValueError if the total exceeds signed 64-bit range or a kernel weight exceeds flow capacity.
     """
-    _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     V, e = _simple_graph(edges, vertices)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
@@ -321,7 +319,6 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
     clique one 0/1 per vertex. The total weight must fit a signed 64-bit integer.
     """
-    _check_cpu(cpu_limit)
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     V, e = _simple_graph(edges, vertices)
     w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)

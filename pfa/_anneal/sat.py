@@ -6,7 +6,7 @@ import numpy as np
 
 from .bindings import _lib
 from .graph_orders import _order
-from .loop import LOOP_YIELD, _check_budget, _check_cpu, _check_seed, _clocked, _entry_t0, _report
+from .loop import LOOP_YIELD, _check_budget, _check_seed, _clocked, _entry_t0, _report
 from .reduction import _edges
 
 
@@ -78,7 +78,6 @@ def maxsat(hard, soft, *, weights=None, num_steps: int | None = None, seed: int 
     If the clock ends while reading clauses and variables was omitted, the variable count is unknown and the
     assignment is empty.
     """
-    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
     _check_seed(seed)
     deadline = _entry_t0() + cpu_limit if cpu_limit else 0.0
     formula = _clauses(_sat_rows(hard, soft, weights), deadline=deadline)

@@ -12,7 +12,7 @@ from .bindings import _lib, _native
 from .choice import _check_choices
 from .drive import _Move
 from .location import _NoAssignment, _exact_distances, cflp
-from .loop import (_Phase, _Rate, _check_budget, _check_cpu, _clocked, _cpu_end, _departure, _end, _entry_t0,
+from .loop import (_Phase, _Rate, _check_budget, _clocked, _cpu_end, _departure, _end, _entry_t0,
     _exact_time, _report, _resume, _stop_of, _whole, _within)
 from .packing import _ffd_types
 from .reduction import _integer_ids
@@ -1600,7 +1600,6 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     the run after that many seconds of process CPU, its setup included, read at slice ends and inside each restart and
     iteration of the local search. Returns (depot, customers) per route, indices into points.
     """
-    _check_cpu(cpu_limit)
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None or (duration is not None and not _within_shifts(points, service, duration, ((d, [r]) for d, r in routes))):
@@ -2961,7 +2960,6 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     inside each restart and iteration of the local search.
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
-    _check_cpu(cpu_limit)
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     if end is not None and not callable(end):
@@ -3034,7 +3032,6 @@ def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, *, depot: int = 
     process CPU, its setup included, read at slice ends and inside each restart. Returns the routes, each the required
     edges in service order as (from, to) node pairs.
     """
-    _check_cpu(cpu_limit)
     problem = _Arcs(edges, demands, capacity, depot)
     routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
     if routes is None:

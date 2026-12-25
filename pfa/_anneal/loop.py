@@ -339,23 +339,21 @@ def _clocked(f):
         bound = sig.bind(*args, **kwargs)
         a = bound.arguments
         num_steps = a.get("num_steps")
+        limit = a.get("cpu_limit", 0.0)
+        _check_cpu(limit)
         if num_steps is None:
-            limit = a.get("cpu_limit", 0.0)
             if not limit:
                 raise _missing_budget(f.__name__, a)
-            _check_cpu(limit)
             num_steps = a["num_steps"] = UNBOUNDED
         if not num_steps >= 1:
             raise ValueError("num_steps must be at least 1")
         outer = _CALL.current
         parent = _cpu_end()
-        limit = a.get("cpu_limit", 0.0)
         deadline = t0 + limit if limit > 0 else 0.0
         if parent and (not deadline or parent < deadline):
             deadline = parent
-            if 0 <= limit < np.inf:
-                # Zero means unlimited. A positive duration rounding to the entry instant means expired.
-                a["cpu_limit"] = max(parent - t0, np.finfo(float).tiny)
+            # Zero means unlimited. A positive duration rounding to the entry instant means expired.
+            a["cpu_limit"] = max(parent - t0, np.finfo(float).tiny)
         call = _Solve(outer.stop if outer and stop is None else stop, books is not None, t0, deadline)
         call.cpu_only = outer.cpu_only if outer else bool(limit and num_steps == UNBOUNDED)
         _CALL.current = call

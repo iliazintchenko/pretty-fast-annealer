@@ -7,7 +7,7 @@ import numpy as np
 
 from .bindings import _TwVerify, _lib
 from .drive import _Move
-from .loop import (_Phase, _check_budget, _check_cpu, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report,
+from .loop import (_Phase, _check_budget, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report,
     _resume, _tsptw_kept, _walk_books, _within)
 from .run import _Plan, _run
 
@@ -74,7 +74,6 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
     within ATSP_ASCENT of it). Returns the order of the cities (int64), in input order if setup exhausts the clock.
     rounding: None for Euclidean distances, "nint" for TSPLIB's EUC_2D, "ceil" for CEIL_2D.
     """
-    _check_cpu(cpu_limit)
     t0 = _entry_t0()
     points = np.asarray(points)
     if points.ndim != 2 or points.shape[1] != 2 or len(points) < 8:
@@ -834,7 +833,6 @@ def gtsp(points: np.ndarray, clusters, *, num_steps: int | None = None, seed: in
     of process CPU, returning each cluster's first city if the clock ends during candidate construction.
     rounding as for tour(). Returns the cities in tour order (int64), one per cluster.
     """
-    _check_cpu(cpu_limit)
     t0 = _entry_t0()
     end = t0 + cpu_limit if cpu_limit else 0.0
     with _tour_clock(end):

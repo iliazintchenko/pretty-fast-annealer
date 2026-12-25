@@ -9,7 +9,7 @@ from .bindings import _lib, _native
 from .certificates import checked as _checked
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _LOOP_SLOTS, _Move
-from .loop import (UNBOUNDED, _Phase, _Rate, _Split, _check_budget, _check_cpu, _check_seed, _clock, _clocked,
+from .loop import (UNBOUNDED, _Phase, _Rate, _Split, _check_budget, _check_seed, _clock, _clocked,
     _end, _entry_t0, _lower, _perm_fold, _piece, _report, _resume, _within)
 from .packing import _capacity_bound
 from .run import _Order, _Plan, _run
@@ -46,7 +46,6 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
     best to the pool.
     """
     t0 = _entry_t0()
-    _check_cpu(cpu_limit)   # num_steps below 1: refused by _clocked
     _check_seed(seed)
     machines, durations = np.asarray(machines), np.asarray(durations)
     if machines.ndim != 2 or machines.shape != durations.shape or machines.shape[0] < 2 or machines.shape[1] < 2:
@@ -485,7 +484,6 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     and target, an optional integer lower bound the caller guarantees.
     Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
-    _check_cpu(cpu_limit)
     t0 = time.process_time()
     problem = _Project(durations, requests, capacities, successors)
     # Every earliest start is on the grid of the durations' common divisor.
