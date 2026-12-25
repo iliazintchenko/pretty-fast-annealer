@@ -274,19 +274,26 @@ void pfa_csr_split(int n, int m, const int *u, const int *v, int *off, int *adj,
     csr32(n, m, u, v, off, adj, (CsrData){.split = 1, .order = order});
 }
 
-// Sorted CSR with a bit matrix for small graphs. A search can also track the remaining
-// vertices and their live degrees (-1 once queued for removal).
+// A packed vertex set S on sorted CSR. cnt counts neighbours in S. Optional adjacency
+// bits accelerate pair tests, live degrees mark peeled vertices with -1.
 typedef struct {
     const int64_t *off; const int *adj;
     uint64_t *bits, *work; int64_t words;
     int n, *live, *deg, count, min, max;
     int *cand; uint32_t *mark, stamp;
+    int *S, *pos, *cnt, nc, *addl, *swl, na, ns, *best, nbest;
 } RedGraph;
 
-static RedGraph red_graph(int n, const int64_t *off, const int *adj, uint64_t *work) {
+static RedGraph red_graph(int n, const int64_t *off, const int *adj, uint64_t *work, int pairs) {
     RedGraph g = {.off = off, .adj = adj, .n = n, .work = work};
     g.cand = malloc(sizeof(int) * n); g.mark = calloc(n, sizeof(uint32_t));
-    if (n <= 30000) {
+    g.S = malloc(sizeof(int) * n); g.pos = malloc(sizeof(int) * n); g.cnt = calloc(n, sizeof(int));
+    g.addl = malloc(sizeof(int) * n); g.swl = malloc(sizeof(int) * n); g.best = malloc(sizeof(int) * n);
+    for (int v = 0; v < n; v++) {
+        g.pos[v] = -1;
+        if (off[v + 1] - off[v] > g.max) g.max = off[v + 1] - off[v];
+    }
+    if (pairs && n <= 30000) {
         g.words = (n + 63) / 64; g.bits = calloc((size_t)n * g.words, sizeof(uint64_t));
         for (int u = 0; u < n; u++) for (int64_t e = off[u]; e < off[u + 1]; e++)
             g.bits[u * g.words + (adj[e] >> 6)] |= 1ULL << (adj[e] & 63);
@@ -294,8 +301,47 @@ static RedGraph red_graph(int n, const int64_t *off, const int *adj, uint64_t *w
     return g;
 }
 
-static void red_graph_free(RedGraph *g) { free(g->bits); free(g->cand); free(g->mark); free(g->live); free(g->deg); }
+static void red_graph_free(RedGraph *g) {
+    free(g->bits); free(g->cand); free(g->mark); free(g->live); free(g->deg);
+    free(g->S); free(g->pos); free(g->cnt); free(g->addl); free(g->swl); free(g->best);
+}
 static inline int64_t red_deg(const RedGraph *g, int v) { return g->off[v + 1] - g->off[v]; }
+
+static inline void red_member(RedGraph *g, int v, int d) {
+    if (d > 0) { g->pos[v] = g->nc; g->S[g->nc++] = v; }
+    else {
+        int p = g->pos[v], last = g->S[--g->nc];
+        g->S[p] = last; g->pos[last] = p; g->pos[v] = -1;
+    }
+}
+
+// Update each neighbour's auxiliary score using its old count before moving v.
+static inline void red_move(RedGraph *g, int v, int d, void *ctx, void (*score)(void *, int, int, int)) {
+    for (int64_t i = g->off[v]; i < g->off[v + 1]; i++) {
+        int u = g->adj[i];
+        if (score) score(ctx, u, v, d);
+        g->cnt[u] += d;
+    }
+    *g->work += red_deg(g, v);
+    red_member(g, v, d);
+}
+
+static inline int red_save(const RedGraph *g, int *set) { memcpy(set, g->S, sizeof(int) * g->nc); return g->nc; }
+static void red_mask(const RedGraph *g, int *x, int outside) {
+    for (int v = 0; v < g->n; v++) x[v] = outside;
+    for (int i = 0; i < g->nbest; i++) x[g->best[i]] = !outside;
+}
+
+// Grow by most neighbours, keeping the first addable vertex on ties.
+static inline int red_grow(RedGraph *g, int upper, int *best, int L, void *ctx, int (*sets)(void *), RedRule add) {
+    while (g->nc < upper && sets(ctx)) {
+        int v = g->addl[0];
+        for (int i = 1; i < g->na; i++) if (g->cnt[g->addl[i]] > g->cnt[v]) v = g->addl[i];
+        add(ctx, v);
+    }
+    return g->nc > L ? red_save(g, best) : L;
+}
+
 static inline int red_adj(const RedGraph *g, int u, int v) {
     if (g->bits) return (g->bits[u * g->words + (v >> 6)] >> (v & 63)) & 1;
     int64_t lo = g->off[u], hi = g->off[u + 1] - 1;
@@ -314,22 +360,31 @@ static void red_live(RedGraph *g) {
     for (int v = 0; v < g->n; v++) {
         g->live[v] = v; int d = g->deg[v] = (int)red_deg(g, v);
         if (d < g->min) g->min = d;
-        if (d > g->max) g->max = d;
     }
 }
 
-static inline int red_candidate(RedGraph *g, const int *pos, int n, int v) {
-    if (pos[v] < 0 && g->mark[v] != g->stamp) { g->mark[v] = g->stamp; g->cand[n++] = v; }
+static inline int red_candidate(RedGraph *g, int n, int v) {
+    if (g->pos[v] < 0 && g->mark[v] != g->stamp) { g->mark[v] = g->stamp; g->cand[n++] = v; }
     return n;
 }
 
 // Scan the neighbours of the k least-degree members, or all members for a smaller set.
 // At the cutoff a vertex scan is cheaper. Return -1 on a refused scan.
-static inline int red_candidates(RedGraph *g, const int *s, int ns, const int *pos, int k,
-                                 int64_t cutoff, void *ctx, int (*fits)(void *, int64_t)) {
-    int low[65], n = 0;
+static inline int red_candidates(RedGraph *g, int k, int ordered_pair, int64_t cutoff,
+                                 void *ctx, int (*fits)(void *, int64_t)) {
+    int low[65], n = 0, ns = g->nc, *s = g->S;
+    g->na = g->ns = 0;
     g->stamp++;
-    if (ns >= k) {
+    if (ordered_pair) {   // One reserved pass, stable by degree then position.
+        low[0] = low[1] = -1;
+        for (int i = 0; i < ns; i++) {
+            int v = s[i];
+            if (low[0] < 0 || red_deg(g, v) < red_deg(g, low[0])) { low[1] = low[0]; low[0] = v; }
+            else if (low[1] < 0 || red_deg(g, v) < red_deg(g, low[1])) low[1] = v;
+        }
+        *g->work += ns;
+        s = low; if (ns > 2) ns = 2;
+    } else if (ns >= k) {
         if (k > 65) k = 65;
         int64_t sum = (int64_t)k * g->min;
         if (sum < cutoff) {
@@ -349,15 +404,15 @@ static inline int red_candidates(RedGraph *g, const int *s, int ns, const int *p
         }
         if (sum >= cutoff) {
             if (!fits(ctx, g->n)) return -1;
-            for (int v = 0; v < g->n; v++) if (pos[v] < 0) g->cand[n++] = v;
+            for (int v = 0; v < g->n; v++) if (g->pos[v] < 0) g->cand[n++] = v;
             *g->work += g->n;
             return n;
         }
     }
     for (int i = 0; i < ns; i++) {
         int v = s[i];
-        if (!fits(ctx, red_deg(g, v))) return -1;
-        for (int64_t e = g->off[v]; e < g->off[v + 1]; e++) n = red_candidate(g, pos, n, g->adj[e]);
+        if (fits && !fits(ctx, red_deg(g, v))) return -1;
+        for (int64_t e = g->off[v]; e < g->off[v + 1]; e++) n = red_candidate(g, n, g->adj[e]);
         *g->work += red_deg(g, v);
     }
     return n;

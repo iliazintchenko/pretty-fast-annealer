@@ -30,10 +30,10 @@
 #define KP_DRAWS 100
 
 typedef struct {
-    int V, k, nc, na, ns, nsat;
+    int V, k, nsat;
     RedGraph g;
     uint16_t *non;   // dense form: non-neighbours in vertex order, where the lists fit
-    int *S, *pos, *cnt, *addl, *swl, *swo, *best, *sat, nbest, upper;
+    int *swo, *sat, upper;
     int *freq, *dep, *thr, *lb, nlb, built;   // moves, deposits, thresholds; the cycle's best set
     int64_t *ts, *mom, cyc;   // last banned add step, momentum, cycle's first step
     int dense, maxcd, *miss, *satm, *cls, *p1, *p2;   // the dense form: members missed, saturated members missed, class
@@ -72,10 +72,10 @@ static inline int64_t kp_mcost(KPlex *R, int v) { return R->dense ? (int64_t)(R-
 
 static void kp_list(KPlex *R, int w, int c) {   // w into list c (-1: none)
     if (c == R->cls[w]) return;
-    if (R->cls[w] == 0) { int i = R->p1[w], l = R->addl[--R->na]; R->addl[i] = l; R->p1[l] = i; }
-    else if (R->cls[w] == 1) { int i = R->p2[w], l = R->swl[--R->ns]; R->swl[i] = l; R->p2[l] = i; }
-    if (c == 0) { R->p1[w] = R->na; R->addl[R->na++] = w; R->ent[w] = ++R->tick; }
-    else if (c == 1) { R->p2[w] = R->ns; R->swl[R->ns++] = w; }
+    if (R->cls[w] == 0) { int i = R->p1[w], l = R->g.addl[--R->g.na]; R->g.addl[i] = l; R->p1[l] = i; }
+    else if (R->cls[w] == 1) { int i = R->p2[w], l = R->g.swl[--R->g.ns]; R->g.swl[i] = l; R->p2[l] = i; }
+    if (c == 0) { R->p1[w] = R->g.na; R->g.addl[R->g.na++] = w; R->ent[w] = ++R->tick; }
+    else if (c == 1) { R->p2[w] = R->g.ns; R->g.swl[R->g.ns++] = w; }
     R->cls[w] = c;
 }
 
@@ -89,17 +89,17 @@ static void kp_satflip(KPlex *R, int u, int d) {   // member u saturated (d 1) o
     if (d > 0) R->satb[u >> 6] |= 1ULL << (u & 63); else R->satb[u >> 6] &= ~(1ULL << (u & 63));
     int64_t n = 0;
     KP_COMPL(R, u, w, { R->satm[w] += d; n++;
-        if (R->miss[w] <= R->k && R->pos[w] < 0) kp_reclass(R, w); });
+        if (R->miss[w] <= R->k && R->g.pos[w] < 0) kp_reclass(R, w); });
     R->work += R->g.words + n;
 }
 
 static void kp_dense_add(KPlex *R, int v, int deposit) {
     kp_list(R, v, -1);
-    R->pos[v] = R->nc; R->S[R->nc++] = v; R->inb[v >> 6] |= 1ULL << (v & 63);
+    red_member(&R->g, v, 1); R->inb[v >> 6] |= 1ULL << (v & 63);
     int64_t n = 0;
     KP_COMPL(R, v, w, { n++; R->miss[w]++; if (deposit) R->nadd[w]++;
         if (R->miss[w] > R->k + 1) continue;   // already outside both lists before the add
-        if (R->pos[w] >= 0) { if (R->miss[w] == R->k - 1) kp_satflip(R, w, 1); } else kp_reclass(R, w); });
+        if (R->g.pos[w] >= 0) { if (R->miss[w] == R->k - 1) kp_satflip(R, w, 1); } else kp_reclass(R, w); });
     R->work += R->g.words + n;
     if (deposit) { R->depa++; R->nadd[v]++; }
     if (R->miss[v] == R->k - 1) kp_satflip(R, v, 1);
@@ -107,12 +107,11 @@ static void kp_dense_add(KPlex *R, int v, int deposit) {
 
 static void kp_dense_drop(KPlex *R, int v) {
     if (R->miss[v] == R->k - 1) kp_satflip(R, v, -1);
-    int p = R->pos[v], last = R->S[--R->nc];
-    R->S[p] = last; R->pos[last] = p; R->pos[v] = -1; R->inb[v >> 6] &= ~(1ULL << (v & 63));
+    red_member(&R->g, v, -1); R->inb[v >> 6] &= ~(1ULL << (v & 63));
     int64_t n = 0;
     KP_COMPL(R, v, w, { n++; R->miss[w]--;
         if (R->miss[w] > R->k) continue;   // still outside both lists after the drop
-        if (R->pos[w] >= 0) { if (R->miss[w] == R->k - 2) kp_satflip(R, w, -1); } else kp_reclass(R, w); });
+        if (R->g.pos[w] >= 0) { if (R->miss[w] == R->k - 2) kp_satflip(R, w, -1); } else kp_reclass(R, w); });
     R->work += R->g.words + n;
     kp_reclass(R, v);
 }
@@ -123,13 +122,13 @@ static int kp_out(KPlex *R, int v, int slot) {
     TabuMove out = {.a = -1};   // tied from the first candidate, including its draw
     if (v < 0 || !R->dense) {
         if (v >= 0 && R->swo[slot] >= 0) return R->swo[slot];
-        if (!kp_fits(R, (int64_t)R->nc * (R->g.bits ? 1 : 9))) return -1;
-        for (int i = 0; i < R->nc; i++) {
-            int u = R->S[i];
+        if (!kp_fits(R, (int64_t)R->g.nc * (R->g.bits ? 1 : 9))) return -1;
+        for (int i = 0; i < R->g.nc; i++) {
+            int u = R->g.S[i];
             if (v < 0 ? R->miss[u] == R->k - 1 : !red_adj(&R->g, u, v))
                 tabu_rank(&out, NULL, u, -1, (TabuPrice){0}, &R->rng);
         }
-        R->work += R->nc;
+        R->work += R->g.nc;
         return out.a;
     }
     for (int64_t i = 0; i < R->g.words; i++) {
@@ -143,30 +142,25 @@ static int kp_out(KPlex *R, int v, int slot) {
     return out.a;
 }
 
-// v enters S; with `deposit`, each neighbour's deposit grows by one
+static void kp_deposit(void *ctx, int u, int v, int d) { ((KPlex *)ctx)->dep[u]++; }
+
 static void kp_add(KPlex *R, int v, int deposit) {
-    if (R->dense) { kp_dense_add(R, v, deposit); return; }
-    if (deposit && R->dep) for (int64_t q = R->g.off[v]; q < R->g.off[v + 1]; q++) { R->cnt[R->g.adj[q]]++; R->dep[R->g.adj[q]]++; }
-    else for (int64_t q = R->g.off[v]; q < R->g.off[v + 1]; q++) R->cnt[R->g.adj[q]]++;
-    R->work += red_deg(&R->g, v);
-    R->pos[v] = R->nc; R->S[R->nc++] = v;
+    if (R->dense) kp_dense_add(R, v, deposit);
+    else red_move(&R->g, v, 1, R, deposit && R->dep ? kp_deposit : NULL);
 }
 
 static void kp_drop(KPlex *R, int v) {
-    if (R->dense) { kp_dense_drop(R, v); return; }
-    for (int64_t q = R->g.off[v]; q < R->g.off[v + 1]; q++) R->cnt[R->g.adj[q]]--;
-    R->work += red_deg(&R->g, v);
-    int p = R->pos[v], last = R->S[--R->nc];
-    R->S[p] = last; R->pos[last] = p; R->pos[v] = -1;
+    if (R->dense) kp_dense_drop(R, v);
+    else red_move(&R->g, v, -1, NULL, NULL);
 }
 
 static void kp_saturated(KPlex *R) {
     R->nsat = 0;
-    for (int i = 0; i < R->nc; i++) {
-        int u = R->S[i];
-        if (R->nc - R->cnt[u] >= R->k) R->sat[R->nsat++] = u;
+    for (int i = 0; i < R->g.nc; i++) {
+        int u = R->g.S[i];
+        if (R->g.nc - R->g.cnt[u] >= R->k) R->sat[R->nsat++] = u;
     }
-    R->work += R->nc;
+    R->work += R->g.nc;
 }
 
 static inline int kp_draw(KPlex *R) {
@@ -177,11 +171,11 @@ static inline int kp_draw(KPlex *R) {
 // v outside S: 0 addable, 1 swappable (*out: the saturated member it misses, or -1: any member it misses), -1 neither
 // (kp_saturated read); -1 also where the walk is capped
 static int kp_class(KPlex *R, int v, int *out) {
-    int miss = R->nc - R->cnt[v];
+    int miss = R->g.nc - R->g.cnt[v];
     if (miss > R->k || (R->g.deg && R->g.deg[v] < 0)) return -1;
     if (!kp_fits(R, (int64_t)R->nsat * (R->g.bits ? 1 : 9))) return -1;
     int ns = 0, su = -1;
-    if (R->cnt[v] < R->nc) {
+    if (R->g.cnt[v] < R->g.nc) {
         for (int i = 0; i < R->nsat && ns < 2; i++) if (!red_adj(&R->g, R->sat[i], v)) { ns++; su = R->sat[i]; }
     } else if (!R->g.bits) R->work += 8 * (uint64_t)R->nsat;   // v meets every member: the tests counted, not run
     R->work += R->nsat;
@@ -194,31 +188,31 @@ static int kp_class(KPlex *R, int v, int *out) {
 // the add and swap sets: candidates from the neighbours of S's kk members of least degree (drawn vertices while
 // |S| < kk; k + 1 reaches every swappable vertex, k every addable one); stops where the walk is capped
 static void kp_sets(KPlex *R, int kk) {
-    R->na = R->ns = 0;
-    if (!kp_fits(R, R->nc)) return;
+    R->g.na = R->g.ns = 0;
+    if (!kp_fits(R, R->g.nc)) return;
     kp_saturated(R);
-    int nca = red_candidates(&R->g, R->S, R->nc, R->pos, kk, INT64_MAX, R, kp_fits);
+    int nca = red_candidates(&R->g, kk, 0, INT64_MAX, R, kp_fits);
     if (nca < 0) return;
-    if (R->nc < kk) for (int d = 0; d < KP_SAMPLE; d++) nca = red_candidate(&R->g, R->pos, nca, kp_draw(R));
+    if (R->g.nc < kk) for (int d = 0; d < KP_SAMPLE; d++) nca = red_candidate(&R->g, nca, kp_draw(R));
     for (int i = 0; i < nca; i++) {
         int v = R->g.cand[i], o = -1, c = kp_class(R, v, &o);
         if (R->capped) return;
-        if (c == 0) R->addl[R->na++] = v;
-        else if (c == 1) { R->swo[R->ns] = o; R->swl[R->ns++] = v; }
+        if (c == 0) R->g.addl[R->g.na++] = v;
+        else if (c == 1) { R->swo[R->g.ns] = o; R->g.swl[R->g.ns++] = v; }
     }
 }
 
 static void kp_retire(void *p, int v) {
     KPlex *R = p;
-    if (R->dense && R->pos[v] < 0) kp_list(R, v, -1);
+    if (R->dense && R->g.pos[v] < 0) kp_list(R, v, -1);
 }
 
 static void kp_record(KPlex *R) {
-    if (R->nc > R->nbest) {
-        R->nbest = R->nc; memcpy(R->best, R->S, sizeof(int) * R->nc); R->calm = 0;
-        if (R->g.deg) red_peel_live(&R->g, R->nbest + 1 - R->k, R, kp_fits, kp_retire, &R->g.min);
+    if (R->g.nc > R->g.nbest) {
+        R->g.nbest = red_save(&R->g, R->g.best); R->calm = 0;
+        if (R->g.deg) red_peel_live(&R->g, R->g.nbest + 1 - R->k, R, kp_fits, kp_retire, &R->g.min);
     }
-    if (R->nc > R->nlb) { R->nlb = R->nc; memcpy(R->lb, R->S, sizeof(int) * R->nc); }
+    if (R->g.nc > R->nlb) R->nlb = red_save(&R->g, R->lb);
 }
 
 // an add's threshold: one more, and at 3 back to 1 for a vertex that moved more often than KP_BMS_HI of KP_BMS drawn
@@ -253,17 +247,17 @@ static int kp_take(void *p, int x, int y) {
 // Nukplex perturbation. Ruin saturated members, repair from dropped and other addable vertices with equal probability.
 static void kp_shake(KPlex *R) {
     R->calm = 0; R->g.stamp++;
-    Ruin b = ruin_draw((Ruin){R->g.cand}, R->nc + 1, 0, 0, &R->rng, R, kp_take);
+    Ruin b = ruin_draw((Ruin){R->g.cand}, R->g.nc + 1, 0, 0, &R->rng, R, kp_take);
     for (int i = 0; i < b.n; i++) R->g.mark[b.item[i]] = R->g.stamp;
     for (;;) {
-        if (!kp_fits(R, 2 * (int64_t)R->na)) return;
+        if (!kp_fits(R, 2 * (int64_t)R->g.na)) return;
         int n[2] = {0, 0}, v = -1;
-        for (int i = 0; i < R->na; i++) n[R->g.mark[R->addl[i]] == R->g.stamp]++;
-        R->work += R->na;
+        for (int i = 0; i < R->g.na; i++) n[R->g.mark[R->g.addl[i]] == R->g.stamp]++;
+        R->work += R->g.na;
         if (!n[0] || !n[1]) break;
         int side = (int)(split_next(&R->rng) & 1), r = (int)(split_next(&R->rng) % (uint64_t)n[side]);
-        for (int i = 0; v < 0; i++) if ((R->g.mark[R->addl[i]] == R->g.stamp) == side && r-- == 0) v = R->addl[i];
-        R->work += R->na;
+        for (int i = 0; v < 0; i++) if ((R->g.mark[R->g.addl[i]] == R->g.stamp) == side && r-- == 0) v = R->g.addl[i];
+        R->work += R->g.na;
         if (!kp_move(R, -1, v, 1)) return;
     }
     kp_record(R);
@@ -281,7 +275,7 @@ static void kp_restart(KPlex *R) {
         R->work += c;
         R->nlb = 0;
     }
-    while (R->nc > 0) { if (!kp_fits(R, kp_mcost(R, R->S[R->nc - 1]))) return; kp_drop(R, R->S[R->nc - 1]); }
+    while (R->g.nc > 0) { if (!kp_fits(R, kp_mcost(R, R->g.S[R->g.nc - 1]))) return; kp_drop(R, R->g.S[R->g.nc - 1]); }
     if (!kp_fits(R, 3 * (int64_t)R->V)) return;
     for (int v = 0; v < R->V; v++) { kp_depset(R, v, 1); R->thr[v] = 1; R->ts[v] = R->step + KP_TENURE; }
     R->work += 3 * (uint64_t)R->V;
@@ -297,17 +291,17 @@ static void kp_restart(KPlex *R) {
         if (!kp_fits(R, kp_mcost(R, v))) return;
         kp_add(R, v, 1); kp_depset(R, v, 0); R->thr[v] = (R->thr[v] + 1) % 3;
         if (!R->dense) kp_sets(R, R->k + 1);
-        if (!kp_fits(R, (int64_t)R->na * (R->g.bits ? 2 : 10))) return;
+        if (!kp_fits(R, (int64_t)R->g.na * (R->g.bits ? 2 : 10))) return;
         add = TABU_EMPTY;
-        for (int i = 0; i < R->na; i++) {
-            int w = R->addl[i];
+        for (int i = 0; i < R->g.na; i++) {
+            int w = R->g.addl[i];
             if (red_adj(&R->g, s, w)) tabu_rank(&add, NULL, w, -1, (TabuPrice){R->freq[w]}, &R->rng);
         }
-        R->work += 2 * (uint64_t)R->na;
+        R->work += 2 * (uint64_t)R->g.na;
     }
-    while (R->nc < R->k && R->nc < R->V) {
+    while (R->g.nc < R->k && R->g.nc < R->V) {
         int v = (int)(split_next(&R->rng) % (uint64_t)R->V);
-        if (R->pos[v] >= 0) continue;
+        if (R->g.pos[v] >= 0) continue;
         if (!kp_fits(R, kp_mcost(R, v))) return;
         kp_add(R, v, 1); kp_depset(R, v, 0); R->thr[v] = (R->thr[v] + 1) % 3;
     }
@@ -316,12 +310,8 @@ static void kp_restart(KPlex *R) {
 
 static KPlex *kp_new(int V, int k, const int64_t *off, const int32_t *adj, uint64_t seed) {
     KPlex *R = calloc(1, sizeof(KPlex));
-    R->V = V; R->k = k; R->g = red_graph(V, off, adj, &R->work); R->rng = seed; R->cend = LONG_MAX;
-    R->S = malloc(sizeof(int) * V); R->pos = malloc(sizeof(int) * V); R->cnt = calloc(V, sizeof(int));
-    R->addl = malloc(sizeof(int) * V); R->swl = malloc(sizeof(int) * V); R->swo = malloc(sizeof(int) * V);
-    R->best = malloc(sizeof(int) * V); R->lb = malloc(sizeof(int) * V);
-    R->sat = malloc(sizeof(int) * V);
-    for (int v = 0; v < V; v++) R->pos[v] = -1;
+    R->V = V; R->k = k; R->g = red_graph(V, off, adj, &R->work, 1); R->rng = seed; R->cend = LONG_MAX;
+    R->swo = malloc(sizeof(int) * V); R->lb = malloc(sizeof(int) * V); R->sat = malloc(sizeof(int) * V);
     kp_add(R, (int)(split_next(&R->rng) % (uint64_t)V), 0);
     kp_record(R);
     return R;
@@ -337,7 +327,7 @@ void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t
     R->ts = calloc(V, sizeof(int64_t)); R->mom = calloc(V, sizeof(int64_t));
     R->work += 5 * (uint64_t)V;
     if (R->g.bits && 2 * off[V] >= (int64_t)V * (V - 1)) {
-        while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
+        while (R->g.nc > 0) kp_drop(R, R->g.S[R->g.nc - 1]);
         R->dense = 1;
         int nn = kp_nonoff(R, V);
         if (nn > 0 && nn <= (1 << 23)) {   // at most 16 MiB per lane, else scan the bits
@@ -359,8 +349,7 @@ void *pfa_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_t
 
 void pfa_kp_close(void *p) {
     KPlex *R = p;
-    red_graph_free(&R->g); free(R->non); free(R->S); free(R->pos); free(R->cnt); free(R->addl); free(R->swl); free(R->swo); free(R->best);
-    free(R->lb); free(R->sat);
+    red_graph_free(&R->g); free(R->non); free(R->swo); free(R->lb); free(R->sat);
     free(R->freq); free(R->dep); free(R->thr); free(R->ts); free(R->mom);
     free(R->miss); free(R->satm); free(R->cls); free(R->p1); free(R->p2); free(R->inb); free(R->satb); free(R->nadd); free(R->dofs);
     free(R->ent); free(R);
@@ -376,41 +365,44 @@ int64_t pfa_kp_slice(void *p, uint64_t left) {
     uint64_t end = R->work + left, w0 = R->work;
     R->cend = cap_open((long)R->work); R->capped = 0;
     if (!R->built) { kp_restart(R); R->built = !R->capped; }
-    while (R->work < end && !R->capped && R->nbest < R->upper) {
+    while (R->work < end && !R->capped && R->g.nbest < R->upper) {
         R->step++;
         if (R->step - R->cyc > KP_CYCLE) { kp_restart(R); if (R->capped) break; }
         if (!R->dense) kp_sets(R, R->k + 1);
-        if (R->capped || !kp_fits(R, (int64_t)R->na + R->ns + R->g.words + R->nc)) break;   // the choice and a swap's out
-        if (R->dense && R->calm > (int64_t)R->k * R->nbest) { kp_shake(R); continue; }
+        if (R->capped || !kp_fits(R, (int64_t)R->g.na + R->g.ns + R->g.words + R->g.nc)) break;   // the choice and a swap's out
+        if (R->dense && R->calm > (int64_t)R->k * R->g.nbest) { kp_shake(R); continue; }
         TabuWalk walk = {R->ts, R->step};
         TabuMove move = TABU_EMPTY, second = TABU_EMPTY;
         for (int swap = 0; swap <= 1 && move.a < 0; swap++) {
-            int n = swap ? R->ns : R->na;
+            int n = swap ? R->g.ns : R->g.na;
             for (int i = 0; i < n; i++) {
-                int v = swap ? R->swl[i] : R->addl[i];
-                int64_t score = swap ? R->mom[v] : R->dense ? R->ent[v] : R->cnt[v];
+                int v = swap ? R->g.swl[i] : R->g.addl[i];
+                int64_t score = swap ? R->mom[v] : R->dense ? R->ent[v] : R->g.cnt[v];
                 int ban = kp_depv(R, v) < R->thr[v] && (swap || tabu_active(&walk, v, 1));
-                TabuPrice p = {-score, 0, ban, !swap && R->nc + 1 > R->nbest};
+                TabuPrice p = {-score, 0, ban, !swap && R->g.nc + 1 > R->g.nbest};
                 tabu_rank(&move, swap ? &second : NULL, v, swap ? i : -1, p, &R->rng);
             }
             R->work += n;
         }
         if (second.a >= 0 && split_next(&R->rng) % 10 < KP_SECOND) move = second;
-        if (move.a < 0 && !R->nc) continue;
-        int u = move.a < 0 ? R->S[split_next(&R->rng) % (uint64_t)R->nc] :
+        if (move.a < 0 && !R->g.nc) continue;
+        int u = move.a < 0 ? R->g.S[split_next(&R->rng) % (uint64_t)R->g.nc] :
                 move.b < 0 ? -1 : kp_out(R, move.a, move.b);
         if (!kp_move(R, u, move.a, 0)) break;
     }
     cap_close((long)(R->work - w0));
-    return (int64_t)R->V - R->nbest;
+    return (int64_t)R->V - R->g.nbest;
 }
 
 // the best k-plex: 1 on its members
-void pfa_kp_best(void *p, int32_t *x) {
+void pfa_kp_best(void *p, int32_t *x) { red_mask(&((KPlex *)p)->g, x, 0); }
+
+static int kp_greedy_sets(void *p) {
     KPlex *R = p;
-    memset(x, 0, sizeof(int32_t) * R->V);
-    for (int i = 0; i < R->nbest; i++) x[R->best[i]] = 1;
+    kp_sets(R, R->k);
+    return !R->capped && R->g.na;
 }
+static void kp_greedy_add(void *p, int v) { kp_add(p, v, 0); }
 
 // Reductions: greedy k-plexes from the `starts` vertices of highest core number (each grown by the addable vertex of
 // most neighbours in S). Return the size L of the best greedy k-plex in best and mark the (L + 1 - k)-core in keep.
@@ -444,17 +436,9 @@ int pfa_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int star
     R->clock.end = end;
     int L = 0;
     for (int s = 0; s < starts && s < V && !(s && end > 0 && cpu_now() >= end); s++) {
-        while (R->nc > 0) kp_drop(R, R->S[R->nc - 1]);
+        while (R->g.nc > 0) kp_drop(R, R->g.S[R->g.nc - 1]);
         kp_add(R, ord[V - 1 - s], 0);
-        for (;;) {
-            kp_sets(R, R->k);
-            if (R->capped) break;
-            int pick = -1, pc = -1;
-            for (int i = 0; i < R->na; i++) if (R->cnt[R->addl[i]] > pc) { pc = R->cnt[R->addl[i]]; pick = R->addl[i]; }
-            if (pick < 0) break;
-            kp_add(R, pick, 0);
-        }
-        if (R->nc > L) { L = R->nc; memcpy(best, R->S, sizeof(int) * L); }
+        L = red_grow(&R->g, V, best, L, R, kp_greedy_sets, kp_greedy_add);
     }
     pfa_kp_close(R);
     // The bucket pass left each vertex's core number in deg.

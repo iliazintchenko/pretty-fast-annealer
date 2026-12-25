@@ -113,69 +113,40 @@ int64_t pfa_clique_reduce(int V, const int64_t *off, const int32_t *adj, const i
 #define CLQ_STALL 4000
 
 typedef struct {
-    int V, nc, na, ns;
-    const int64_t *off, *w;
-    const int32_t *adj;
-    int *C, *pos, *cnt, *addl, *swl, *best, nbest;
+    int V;
+    RedGraph g;
+    const int64_t *w;
     int64_t *sum, csum, cw, bw, total, *tabu;
-    uint32_t *mark, stamp;
     uint64_t rng, work, step, last;
-    uint64_t dmax, cdeg;   // the greatest degree; C's degrees summed (a step's most work, cw_step_most)
+    uint64_t cdeg;   // C's degrees summed (a step's most work, cw_step_most)
 } CWalk;
 
-static void cw_add(CWalk *R, int v) {
-    for (int64_t k = R->off[v]; k < R->off[v + 1]; k++) { R->cnt[R->adj[k]]++; R->sum[R->adj[k]] += v; }
-    R->work += R->off[v + 1] - R->off[v]; R->cdeg += R->off[v + 1] - R->off[v];
-    R->pos[v] = R->nc; R->C[R->nc++] = v; R->cw += R->w[v]; R->csum += v;
+static void cw_sum(void *ctx, int u, int v, int d) { ((CWalk *)ctx)->sum[u] += d * v; }
+
+static void cw_move(CWalk *R, int v, int d) {
+    red_move(&R->g, v, d, R, cw_sum);
+    R->cdeg += d * red_deg(&R->g, v); R->cw += d * R->w[v]; R->csum += d * v;
 }
 
-static void cw_drop(CWalk *R, int v) {
-    for (int64_t k = R->off[v]; k < R->off[v + 1]; k++) { R->cnt[R->adj[k]]--; R->sum[R->adj[k]] -= v; }
-    R->work += R->off[v + 1] - R->off[v]; R->cdeg -= R->off[v + 1] - R->off[v];
-    int p = R->pos[v], last = R->C[--R->nc];
-    R->C[p] = last; R->pos[last] = p; R->pos[v] = -1; R->cw -= R->w[v]; R->csum -= v;
-}
-
-static void cw_sets(CWalk *R) {   // the add and swap sets from the neighbours of C's two members of least degree
-    R->na = R->ns = 0;
-    if (R->nc == 0) return;
-    int c1 = -1, c2 = -1;
-    for (int i = 0; i < R->nc; i++) {
-        int c = R->C[i];
-        int64_t d = R->off[c + 1] - R->off[c];
-        if (c1 < 0 || d < R->off[c1 + 1] - R->off[c1]) { c2 = c1; c1 = c; }
-        else if (c2 < 0 || d < R->off[c2 + 1] - R->off[c2]) c2 = c;
-    }
-    R->work += R->nc;
-    R->stamp++;
-    for (int64_t k = R->off[c1]; k < R->off[c1 + 1]; k++) {
-        int v = R->adj[k];
-        R->mark[v] = R->stamp;
-        if (R->pos[v] >= 0) continue;
-        if (R->cnt[v] == R->nc) R->addl[R->na++] = v;
-        else if (R->cnt[v] == R->nc - 1 && R->nc >= 2) R->swl[R->ns++] = v;
-    }
-    R->work += R->off[c1 + 1] - R->off[c1];
-    if (c2 >= 0) {
-        for (int64_t k = R->off[c2]; k < R->off[c2 + 1]; k++) {
-            int v = R->adj[k];
-            if (R->mark[v] != R->stamp && R->pos[v] < 0 && R->cnt[v] == R->nc - 1) R->swl[R->ns++] = v;
-        }
-        R->work += R->off[c2 + 1] - R->off[c2];
+static void cw_sets(RedGraph *g) {
+    int n = red_candidates(g, 2, 1, INT64_MAX, NULL, NULL);
+    for (int i = 0; i < n; i++) {
+        int v = g->cand[i];
+        if (g->cnt[v] == g->nc) g->addl[g->na++] = v;
+        else if (g->cnt[v] == g->nc - 1 && g->nc >= 2) g->swl[g->ns++] = v;
     }
 }
 
 static void cw_record(CWalk *R) {
     if (R->cw > R->bw) {
-        R->bw = R->cw; R->nbest = R->nc;
-        memcpy(R->best, R->C, sizeof(int) * R->nc);
+        R->bw = R->cw; R->g.nbest = red_save(&R->g, R->g.best);
         R->last = R->step;
     }
 }
 
 static void cw_restart(CWalk *R) {
-    while (R->nc > 0) cw_drop(R, R->C[R->nc - 1]);
-    cw_add(R, (int)(split_next(&R->rng) % (uint64_t)R->V));
+    while (R->g.nc > 0) cw_move(R, R->g.S[R->g.nc - 1], -1);
+    cw_move(R, (int)(split_next(&R->rng) % (uint64_t)R->V), 1);
     R->last = R->step;
 }
 
@@ -183,28 +154,24 @@ static void cw_restart(CWalk *R) {
 // the scan of C with a swap (a drop and an add) or a drop and a restart, every vertex at the greatest degree.
 static uint64_t cw_step_most(const CWalk *R) {
     int restart = R->step + 1 - R->last > CLQ_STALL;
-    uint64_t n1 = restart ? 1 : (uint64_t)R->nc;
-    return (restart ? R->cdeg + R->dmax : 0) + 2 * n1 + 5 * R->dmax;
+    uint64_t n1 = restart ? 1 : (uint64_t)R->g.nc;
+    return (restart ? R->cdeg + R->g.max : 0) + 2 * n1 + 5ULL * R->g.max;
 }
 
 void *pfa_cwalk_open(int V, const int64_t *off, const int32_t *adj, const int64_t *w, uint64_t seed) {
     CWalk *R = calloc(1, sizeof(CWalk));
-    R->V = V; R->off = off; R->adj = adj; R->w = w; R->rng = seed;
-    for (int v = 0; v < V; v++) if ((uint64_t)(off[v + 1] - off[v]) > R->dmax) R->dmax = (uint64_t)(off[v + 1] - off[v]);
-    R->C = malloc(sizeof(int) * V); R->pos = malloc(sizeof(int) * V); R->cnt = calloc(V, sizeof(int));
-    R->addl = malloc(sizeof(int) * V); R->swl = malloc(sizeof(int) * V); R->best = malloc(sizeof(int) * V);
-    R->sum = calloc(V, sizeof(int64_t)); R->tabu = calloc(V, sizeof(int64_t)); R->mark = calloc(V, sizeof(uint32_t));
-    for (int v = 0; v < V; v++) { R->pos[v] = -1; R->total += w[v]; }
+    R->V = V; R->g = red_graph(V, off, adj, &R->work, 0); R->w = w; R->rng = seed;
+    R->sum = calloc(V, sizeof(int64_t)); R->tabu = calloc(V, sizeof(int64_t));
+    for (int v = 0; v < V; v++) R->total += w[v];
     R->bw = -1;
-    cw_add(R, (int)(split_next(&R->rng) % (uint64_t)V));
+    cw_move(R, (int)(split_next(&R->rng) % (uint64_t)V), 1);
     cw_record(R);
     return R;
 }
 
 void pfa_cwalk_close(void *p) {
     CWalk *R = p;
-    free(R->C); free(R->pos); free(R->cnt); free(R->addl); free(R->swl); free(R->best); free(R->sum); free(R->tabu);
-    free(R->mark); free(R);
+    red_graph_free(&R->g); free(R->sum); free(R->tabu); free(R);
 }
 
 uint64_t pfa_cwalk_counted(void *p) { return ((CWalk *)p)->work; }
@@ -221,11 +188,11 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
         if (!cap_fits((long)R->work, (long)cw_step_most(R), cend)) break;
         R->step++;
         if (R->step - R->last > CLQ_STALL) cw_restart(R);
-        cw_sets(R);
+        cw_sets(&R->g);
         TabuWalk w = {R->tabu, R->step};
         TabuMove m = TABU_EMPTY;
         for (int swap = 0; swap < 2 && m.a < 0; swap++) {
-            int n = swap ? R->ns : R->na, *list = swap ? R->swl : R->addl;
+            int n = swap ? R->g.ns : R->g.na, *list = swap ? R->g.swl : R->g.addl;
             if (!n) continue;
             int o = split_next(&R->rng) % (uint64_t)n;   // ties go to a drawn first
             for (int d = 0; d < n && d < CLQ_SAMPLE; d++) {
@@ -235,19 +202,19 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
                 tabu_offer(&m, v, u, 0, (TabuPrice){-g, 0, tabu_active(&w, v, 0), R->cw + g > R->bw}, NULL, NULL);
             }
         }
-        if (m.a >= 0 && m.b < 0) { cw_add(R, m.a); cw_record(R); continue; }
+        if (m.a >= 0 && m.b < 0) { cw_move(R, m.a, 1); cw_record(R); continue; }
         int du = -1;
-        for (int i = 0; i < R->nc; i++) if (du < 0 || R->w[R->C[i]] < R->w[du]) du = R->C[i];
-        R->work += R->nc;
-        int64_t tt = CLQ_TABU + (R->ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)R->ns) : 0);
+        for (int i = 0; i < R->g.nc; i++) if (du < 0 || R->w[R->g.S[i]] < R->w[du]) du = R->g.S[i];
+        R->work += R->g.nc;
+        int64_t tt = CLQ_TABU + (R->g.ns > 0 ? (int64_t)(split_next(&R->rng) % (uint64_t)R->g.ns) : 0);
         if (m.a >= 0 && (du < 0 || m.best.key < R->w[du])) {
-            cw_drop(R, m.b); cw_add(R, m.a);
+            cw_move(R, m.b, -1); cw_move(R, m.a, 1);
             R->tabu[m.b] = w.step + tt;
             cw_record(R);
         } else if (du >= 0) {
-            cw_drop(R, du);
+            cw_move(R, du, -1);
             R->tabu[du] = w.step + tt;
-            if (R->nc == 0) cw_restart(R);
+            if (R->g.nc == 0) cw_restart(R);
         }
     }
     cap_close((long)(R->work - w0));
@@ -255,24 +222,20 @@ int64_t pfa_cwalk_slice(void *p, uint64_t left) {
 }
 
 // the best clique as the complement's cover (1 outside the clique)
-void pfa_cwalk_best(void *p, int32_t *x) {
-    CWalk *R = p;
-    for (int v = 0; v < R->V; v++) x[v] = 1;
-    for (int i = 0; i < R->nbest; i++) x[R->best[i]] = 0;
-}
+void pfa_cwalk_best(void *p, int32_t *x) { red_mask(&((CWalk *)p)->g, x, 1); }
 
 // moves the walk to the clique {v : x[v] = 0} (a clique); returns 1, or 0 (declined, unchanged) when its most work
 // would pass the run's end (common.c's cap)
 int pfa_cwalk_take(void *p, const int32_t *x) {
     CWalk *R = p;
-    uint64_t most = R->cdeg + (uint64_t)R->V + R->dmax;
-    for (int v = 0; v < R->V; v++) if (!x[v]) most += (uint64_t)(R->off[v + 1] - R->off[v]);
+    uint64_t most = R->cdeg + (uint64_t)R->V + R->g.max;
+    for (int v = 0; v < R->V; v++) if (!x[v]) most += (uint64_t)red_deg(&R->g, v);
     const uint64_t w0 = R->work;
     if (!cap_fits((long)w0, (long)most, cap_open((long)w0))) return 0;
-    while (R->nc > 0) cw_drop(R, R->C[R->nc - 1]);
-    for (int v = 0; v < R->V; v++) if (!x[v]) cw_add(R, v);
+    while (R->g.nc > 0) cw_move(R, R->g.S[R->g.nc - 1], -1);
+    for (int v = 0; v < R->V; v++) if (!x[v]) cw_move(R, v, 1);
     R->work += R->V;
-    if (R->nc == 0) cw_add(R, (int)(split_next(&R->rng) % (uint64_t)R->V));
+    if (R->g.nc == 0) cw_move(R, (int)(split_next(&R->rng) % (uint64_t)R->V), 1);
     cw_record(R);
     R->last = R->step;
     cap_close((long)(R->work - w0));
