@@ -18,7 +18,7 @@ python3 -m examples.bakery
 
 Pip installs NumPy and SciPy and runs Make to build `pfa/native/libpfa.so` for this CPU. Both Python
 dependencies need OpenBLAS or Apple Accelerate. PFA checks them at import and limits OpenBLAS to one thread
-during solves. [Third-party notices](THIRD_PARTY.md) cover the native code and its sources.
+during solves.
 
 [The bakery example](examples/bakery.py) prints driving minutes, van routes with loads, and search status.
 It checks each delivery, each van's capacity and all time windows, including the return to the depot.

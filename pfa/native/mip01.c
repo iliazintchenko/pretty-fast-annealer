@@ -61,25 +61,10 @@
 // and column terms touched, the knapsacks' cells, the dives' own array passes. The generator is the handle's own. The
 // run stops when its best reaches `stop_at` (a caller's lower bound, or the bound rounded up on assignment structure).
 //
-// The search above is a transcription of Local-MIP's code, and this file carries its notice:
-//   MIT License. Copyright (c) 2025 Local-MIP
-//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
-//   documentation files (the "Software"), to deal in the Software without restriction, including without limitation
-//   the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
-//   to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-//   The above copyright notice and this permission notice shall be included in all copies or substantial portions of
-//   the Software.
-//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
-//   THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
-//   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
-//   IN THE SOFTWARE.
 // Its random draws are std::mt19937 (Matsumoto and Nishimura, ACM TOMACS 8(1), 1998) through libc++'s
 // std::uniform_int_distribution<size_t>: mp_below() transcribes into C, restricted to ranges of 2^32 or less, the
 // rejection sampling over w bits of libc++'s operator() and __independent_bits_engine
-// (libcxx/include/__random/uniform_int_distribution.h, the LLVM Project, github.com/llvm/llvm-project). libc++ is
-// under the Apache License v2.0 with LLVM Exceptions; THIRD_PARTY.md at the repository's root holds both notices and
-// that licence's text.
+// (libcxx/include/__random/uniform_int_distribution.h, the LLVM Project, github.com/llvm/llvm-project).
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>

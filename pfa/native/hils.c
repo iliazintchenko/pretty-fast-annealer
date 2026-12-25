@@ -1,5 +1,5 @@
 // HILS's local search for a maximum weight independent set (Grossmann, Langedal and Schulz's CHILS, SEA 2025:
-// local_search.c, MIT; an import, see THIRD_PARTY.md), transcribed as a resumable move of cover()'s weighted loop.
+// local_search.c), transcribed as a resumable move of cover()'s weighted loop.
 // The state is an independent set I (as a cover: its complement) with each vertex's weight and count of neighbours in
 // I. The descent takes vertices from a queue (shuffled each round) until it is empty: a vertex outside I that outweighs
 // its neighbours in I enters (they leave); a vertex of I of degree below HL_TWO_ONE leaves for two of its one-tight
