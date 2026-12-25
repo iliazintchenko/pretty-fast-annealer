@@ -153,6 +153,12 @@ def _swap_search(couplings, fields, counts, table, num_steps, seed, tabu_lambda,
         if np.array_equal(np.bincount(x), counts):
             _report(0)
             return x
+        if len(counts) == 2 and n > 2:   # fill repeated slots by the least increments over label zero
+            k = counts[1]
+            x.fill(0)
+            x[np.argpartition(fields[:, 1] - fields[:, 0], k)[:k]] = 1
+            _report(0)
+            return x
         # A constant row can swamp the difference between two assignments.
         fields = np.where((fields == fields[:, :1]).all(1, keepdims=True), 0., fields)
         if not until and (len(counts) == n or 16 * n * n <= _memory()):

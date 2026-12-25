@@ -457,9 +457,10 @@ rc_h = rc_r.normal(0, 0.5, len(rc_var))
 rs_r = R(79)   # swap: a bisection of 40 vertices, counts 20 / 20, the cut table
 rs_J = np.triu(rs_r.random((40, 40)) < 0.15, 1).astype(float); rs_J = rs_J + rs_J.T
 rs_T = np.array([[0.0, 1.0], [1.0, 0.0]])
-# swap-cold: the cold move for exchanges (two values, a table not a cut's) on 100 variables, every pair coupled 1, the
-# identity table, zero fields, from a start: every exchange ties and reads every pair, 25 times a first call's estimate
+# Double the edges at vertex 0 to avoid constant-coupling presolve. With equal counts
+# the extra charge is fixed whichever group contains 0, so every exchange still ties.
 sc_J = np.ones((100, 100)) - np.eye(100); sc_T = np.eye(2); sc_x = np.repeat([0, 1], 50)[R(81).permutation(100)]
+sc_J[0, 1:] = sc_J[1:, 0] = 2
 rl_r = R(80)   # labels: correlation clustering on 40 variables, a fifth of the pairs coupled with either sign
 rl_J = np.triu(rl_r.normal(0, 1, (40, 40)) * (rl_r.random((40, 40)) < 0.2), 1); rl_J = rl_J + rl_J.T
 
@@ -597,6 +598,7 @@ def cold_clock():
     by steps alone comes late; the call's process CPU over its cpu_limit of 1 s."""
     n = 4000
     J = np.ones((n, n)) - np.eye(n)
+    J[0, 1:] = J[1:, 0] = 2
     t = time.process_time()
     anneal.run(J, np.zeros((n, 2)), counts=np.array([n // 2, n // 2]), table=np.eye(2), seed=1, cpu_limit=1.0)
     return time.process_time() - t

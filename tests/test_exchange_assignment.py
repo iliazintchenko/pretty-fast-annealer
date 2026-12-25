@@ -21,3 +21,8 @@ with patch.object(pfa.anneal._Swap, "__init__", side_effect=AssertionError("quad
         costs = np.column_stack((np.zeros(n), i + 1))
         x = pfa.run(J, costs, counts=[32, 32], table=T, num_steps=1024)
         assert x.tolist() == [1] * 32 + [0] * 32
+
+    with patch("scipy.optimize.linear_sum_assignment", side_effect=AssertionError("expanded slots")):
+        for limit in (0, 1):
+            x = pfa.run(J, costs, counts=[60, 4], table=T, num_steps=1024, cpu_limit=limit)
+            assert x.tolist() == [1] * 4 + [0] * 60
