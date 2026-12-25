@@ -129,15 +129,15 @@ def budget_problems():
 
 def budget_solve(kind, A, c, N, seed):
     if kind == "spin":
-        x = pfa.run(A, num_steps=N, seed=seed)
+        x = pfa.anneal.run(A, num_steps=N, seed=seed)
     elif kind == "counts":   # the scan's own run (_solve), as run() makes it where the cold move's gate is shut
         problem = anneal._Swap(A, np.ascontiguousarray(TABLE, dtype=np.float64), np.zeros((A.shape[0], 2)),
                                np.asarray(c, dtype=np.int64), 3.0, 0.25)
         x = anneal._solve(problem, N, np.random.default_rng(seed)).astype(np.int64)
     elif kind == "part":
-        x = pfa.run(A, counts=c, table=1.0 - np.eye(2), num_steps=N, seed=seed)
+        x = pfa.anneal.run(A, counts=c, table=1.0 - np.eye(2), num_steps=N, seed=seed)
     else:
-        x = pfa.run(A, sizes=c, num_steps=N, seed=seed)
+        x = pfa.anneal.run(A, sizes=c, num_steps=N, seed=seed)
     return np.ascontiguousarray(np.asarray(x))
 
 
@@ -300,7 +300,7 @@ def start_solve(P, steps_a_var, seed, start=None):
         kw.update(counts=counts, table=table)
     if start is not None:
         kw["start"] = start
-    return np.asarray(pfa.run(J, **kw))
+    return np.asarray(pfa.anneal.run(J, **kw))
 
 
 def swap_problem(n, k, seed, table=TABLE):
@@ -368,7 +368,7 @@ def kept():
         return out
     anneal._presolve = p
     try:
-        pfa.run(seed=1, **CASES["spins, presolved to the sparse kernel"][0])
+        pfa.anneal.run(seed=1, **CASES["spins, presolved to the sparse kernel"][0])
     finally:
         anneal._presolve = p0
     return got
@@ -390,7 +390,7 @@ def traced(kw, seed, partial):
         return r0(walk_from, x, grid, edge, end)
     anneal._drive, anneal._restart, anneal.PARTIAL = d, r, partial
     try:
-        x = np.asarray(pfa.run(seed=seed, **kw))
+        x = np.asarray(pfa.anneal.run(seed=seed, **kw))
     finally:
         anneal._drive, anneal._restart, anneal.PARTIAL = d0, r0, p0
     return x, tables, edges, grids
@@ -464,7 +464,7 @@ for what, P, st in bad:
         continue
     raise AssertionError(f"start {what}: no ValueError")
 try:
-    pfa.run(np.zeros((3, 3)), fields=np.zeros(3), sizes=np.array([2, 2, 2]), num_steps=64, start=np.zeros(3))
+    pfa.anneal.run(np.zeros((3, 3)), fields=np.zeros(3), sizes=np.array([2, 2, 2]), num_steps=64, start=np.zeros(3))
 except ValueError as e:
     assert "start" in str(e), f"start with sizes: a ValueError, but not about start: {e}"
 else:
@@ -519,7 +519,7 @@ def spin_walks(A, N, seed):
         return orig(self, x, rng, sweeps, counted)
     anneal._Spins.walk = walk
     try:
-        return np.asarray(pfa.run(A, num_steps=N, seed=seed, start=START)), swept
+        return np.asarray(pfa.anneal.run(A, num_steps=N, seed=seed, start=START)), swept
     finally:
         anneal._Spins.walk = orig
 _, J, _, _, seed = P["spin_dense"]
@@ -703,7 +703,7 @@ for seed in range(3):
     J, counts, T = swap_problem(16, 5, seed)
     best = min(swap_energy(J, T, np.isin(np.arange(16), S).astype(int)) for S in itertools.combinations(range(16), 5))
     c0 = calls[0]
-    x = pfa.run(J, counts=counts, table=T, num_steps=4000, seed=seed)
+    x = pfa.anneal.run(J, counts=counts, table=T, num_steps=4000, seed=seed)
     assert calls[0] > c0, seed
     assert np.bincount(x, minlength=2).tolist() == counts.tolist(), seed
     assert abs(swap_energy(J, T, x) - best) < 1e-9, seed
@@ -713,7 +713,7 @@ rng = np.random.default_rng(0)
 A = rng.standard_normal((200, 200)); A = (A + A.T) / 2; np.fill_diagonal(A, 0)
 for steps in (3200, 4000):
     c0 = calls[0]
-    x = pfa.run(A, counts=[100, 100], table=TABLE, num_steps=steps, seed=1)
+    x = pfa.anneal.run(A, counts=[100, 100], table=TABLE, num_steps=steps, seed=1)
     assert calls[0] > c0 and np.bincount(x, minlength=2).tolist() == [100, 100], steps
 print("swap cold: at the least budget run() keeps the counts: ok", flush=True)
 # the cold move runs on a dense table that is not a cut's, and not on a cut table nor on a sparse scan
@@ -723,7 +723,7 @@ Js = sp.random(3000, 3000, density=0.001, random_state=3, format="csr"); Js = sp
 for J_, T_, want in ((-Jd, TABLE, 1), (Jd, 1.0 - np.eye(2), 0), (-Js, TABLE, 0)):
     c0 = calls[0]
     n_ = J_.shape[0]
-    x = pfa.run(J_, counts=[n_ - n_ // 10, n_ // 10], table=T_, num_steps=40 * n_, seed=1)
+    x = pfa.anneal.run(J_, counts=[n_ - n_ // 10, n_ // 10], table=T_, num_steps=40 * n_, seed=1)
     assert np.bincount(x, minlength=2).tolist() == [n_ - n_ // 10, n_ // 10]
     assert (calls[0] > c0) == bool(want), (n_, T_.tolist(), want)
 anneal._swap_cold_move = move
@@ -741,7 +741,7 @@ for step in range(1):
                                     pos2.copy(), ctypes.byref(ctypes.c_double()), np.empty(2, dtype=np.int32), np.empty(2), 7, 0.0,
                                     np.array([5, 5], dtype=np.int64), 0, anneal._span(J2), until2, clock2, ctypes.byref(low2), -1)
     assert clock2[0] == step + 1 and abs(ec2.value + 1.0) < 1e-12, (step, clock2[0], ec2.value)
-x2 = pfa.run(J2, f2, counts=np.array([1, 1]), table=T2, num_steps=32, seed=1, start=np.array([0, 1]))
+x2 = pfa.anneal.run(J2, f2, counts=np.array([1, 1]), table=T2, num_steps=32, seed=1, start=np.array([0, 1]))
 assert x2.tolist() == [1, 0], x2
 print("swap cold: the lowest exchange kept through rounding (two variables): ok", flush=True)
 # ---- run() by levels (RUN_LEVELS): each coarse level exact up to a constant, the pairing a cover, the runs held to their counts
@@ -791,14 +791,14 @@ for name in ("dense3", "part2_odd", "part8"):
           f"{len(pairs)} pairs, {len(singles)} singles")
 anneal.RUN_LEVELS = SHIPPED_LEVELS
 saved = anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN
-default = {name: pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
+default = {name: pfa.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
 anneal.RUN_LEVELS = 1
 for cycle in (140, 24):
     anneal.LEVEL_CYCLE = cycle
     for name, (A, f, c, T, N, s) in LP.items():
         anneal.LEVEL_MIN = 32 if name.startswith("part") else 16
         if anneal._cut_table(T):
-            x, y = (pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for _ in range(2))
+            x, y = (pfa.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for _ in range(2))
         else:   # run() keeps the plain run off cut tables: the levels called directly
             fz = np.zeros((A.shape[0], len(c))) if f is None else f
             x, y = (anneal._levels(anneal._Swap(A, T, fz, c, 3.0, 0.25), N, np.random.default_rng(s)).astype(np.int64) for _ in range(2))
@@ -808,11 +808,11 @@ for cycle in (140, 24):
               {"counts held": np.array_equal(np.bincount(x, minlength=len(c)), c), "deterministic": np.array_equal(x, y), "below a random state": e < er},
               f"energy {e} (a random state {er})")
 anneal.RUN_LEVELS, anneal.LEVEL_CYCLE, anneal.LEVEL_MIN = saved
-same = all(np.array_equal(default[name], pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)) for name, (A, f, c, T, N, s) in LP.items())
+same = all(np.array_equal(default[name], pfa.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)) for name, (A, f, c, T, N, s) in LP.items())
 check("levels default unchanged", {"the default run again after runs with other settings": same}, f"RUN_LEVELS {anneal.RUN_LEVELS}")
 # the default runs by levels on cut tables only: elsewhere RUN_LEVELS 0's result
 anneal.RUN_LEVELS = 0
-off = {name: pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
+off = {name: pfa.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
 anneal.RUN_LEVELS = saved[0]
 for name, (A, f, c, T, N, s) in LP.items():
     cut = bool(anneal._cut_table(T))
@@ -820,7 +820,7 @@ for name, (A, f, c, T, N, s) in LP.items():
     pairing, paired = anneal._pairing, []   # the levels pair variables: _pairing() counted
     anneal._pairing = lambda *a, **k: paired.append(1) or pairing(*a, **k)
     try:
-        pfa.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)
+        pfa.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)
     finally:
         anneal._pairing = pairing
     by_levels = len(paired) > 0
@@ -848,13 +848,13 @@ saved, halved, calls = anneal.LEVEL_LOSS, anneal._halved, []
 anneal._halved = lambda *a, **k: calls.append(1) or halved(*a, **k)
 try:
     anneal.LEVEL_LOSS = 0.5
-    x, y = (np.asarray(pfa.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3)) for _ in range(2))
+    x, y = (np.asarray(pfa.anneal.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3)) for _ in range(2))
     fired = len(calls)
     anneal.LEVEL_LOSS = 0.0
-    off = np.asarray(pfa.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
+    off = np.asarray(pfa.anneal.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
     anneal.LEVEL_LOSS = saved
     calls.clear()
-    on = np.asarray(pfa.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
+    on = np.asarray(pfa.anneal.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
 finally:
     anneal._halved, anneal.LEVEL_LOSS = halved, saved
 r = np.random.default_rng(1).permutation(np.repeat(np.arange(4), 400))
@@ -870,7 +870,7 @@ A = (A + A.T).tocsr()
 problem = anneal._Swap(A, 1.0 - np.eye(4), np.zeros((600, 4)), np.full(4, 150), 3.0, 0.25)
 before = (A.indptr.copy(), A.indices.copy(), A.data.copy())
 anneal._mended(problem, problem.start(rng))
-x = pfa.run(A, counts=np.full(4, 150), table=1.0 - np.eye(4), num_steps=200 * 600, seed=0)
+x = pfa.anneal.run(A, counts=np.full(4, 150), table=1.0 - np.eye(4), num_steps=200 * 600, seed=0)
 check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_equal(a, b) for a, b in zip(before, (A.indptr, A.indices, A.data))),
                                "counts held": np.array_equal(np.bincount(x, minlength=4), np.full(4, 150))}, f"nnz {A.nnz}")
 # the cyclic exchanges read the values with a gain in and out alone: a negative 3-cycle among values 1, 3, 5 of 7 (the
@@ -884,7 +884,7 @@ code = """
 import resource, numpy as np, scipy.sparse as sp, pfa
 resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
 c = np.zeros(2000, dtype=np.int64); c[:2] = 64
-x = pfa.run(sp.csr_matrix((128, 128)), counts=c, table=1.0 - np.eye(2000), num_steps=128 * 64, seed=1)
+x = pfa.anneal.run(sp.csr_matrix((128, 128)), counts=c, table=1.0 - np.eye(2000), num_steps=128 * 64, seed=1)
 assert np.bincount(x, minlength=2000).tolist() == c.tolist()
 print("held")
 """
@@ -1120,20 +1120,20 @@ anneal._lib.pfa_breakout = lambda *a: flipped.append(breakout(*a)) or flipped[-1
 big, mid, small = spin_ring(100_000, 5), spin_ring(20_000, 7), spin_ring(600, 6)
 energy = lambda J, s: 0.5 * float(s @ (J @ s))
 t = os.times()
-s_big = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
+s_big = np.asarray(pfa.anneal.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
 cpu_big = sum(os.times()[:2]) - sum(t[:2])
 by_walk, by_levels = len(walked), list(rated)
 anneal.SPIN_WALK_UNDER = 0
-s_lv = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
+s_lv = np.asarray(pfa.anneal.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
 anneal.SPIN_WALK_UNDER, anneal.SPIN_LEVELS = SPIN_WALK_UNDER, 0
-s_one = np.asarray(pfa.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
+s_one = np.asarray(pfa.anneal.run(big, cpu_limit=1.0, seed=3), dtype=np.float64)
 anneal.SPIN_LEVELS = 1
 rated[:], walked[:], flipped[:] = [], [], []
-pfa.run(small, cpu_limit=1.0, seed=3)
+pfa.anneal.run(small, cpu_limit=1.0, seed=3)
 small_any = rated + walked
-pfa.run(big, num_steps=50 * 100_000, cpu_limit=30.0, seed=3)
+pfa.anneal.run(big, num_steps=50 * 100_000, cpu_limit=30.0, seed=3)
 walk_steps, walk_flips, rated[:] = list(walked), sum(flipped), []
-pfa.run(mid, num_steps=200 * 20_000, cpu_limit=30.0, seed=3)
+pfa.anneal.run(mid, num_steps=200 * 20_000, cpu_limit=30.0, seed=3)
 by_steps = list(rated)
 anneal._spin_levels, anneal._spin_walk, anneal._lib.pfa_breakout = spin_levels, spin_walk, breakout
 check("spin walk and levels under cpu_limit", {
@@ -1150,24 +1150,24 @@ check("spin walk and levels under cpu_limit", {
 rng = np.random.default_rng(17)
 W = rng.integers(-50, 50, (7, 7))
 price = lambda o: int(sum(W[o[i], o[j]] for i in range(7) for j in range(i + 1, 7)))
-o = pfa.run(order=7, cost=W, num_steps=2_000_000, seed=1)
+o = pfa.anneal.run(order=7, cost=W, num_steps=2_000_000, seed=1)
 a = rng.integers(0, 100, (40, 40))
 lb, rb = {}, {}
 lop_s, lop_o = pfa.lop(a, num_steps=3_000_000, seed=5, books=lb)
-run_o = pfa.run(order=40, cost=a.T, num_steps=3_000_000, seed=5, books=rb)
+run_o = pfa.anneal.run(order=40, cost=a.T, num_steps=3_000_000, seed=5, books=rb)
 p = rng.integers(1, 100, (20, 5))
 fs_c, fs_o = pfa.flowshop(p, num_steps=3_000_000, seed=2)
-fl_o = pfa.run(order=20, cost=anneal._FlowOrder(p, 0, 0), num_steps=3_000_000, seed=2)
+fl_o = pfa.anneal.run(order=20, cost=anneal._FlowOrder(p, 0, 0), num_steps=3_000_000, seed=2)
 rev = fs_o[::-1].copy()   # a start: the run's first state, so the result is never above it
 cf = anneal._FlowOrder(p, 0, 0)
-st_o = pfa.run(order=20, cost=cf, start=rev, num_steps=200_000, seed=2)
+st_o = pfa.anneal.run(order=20, cost=cf, start=rev, num_steps=200_000, seed=2)
 st_ok = cf.result <= cf.cost(rev)
 bad = []
 for k in (dict(order=7, cost=W, couplings=np.zeros((7, 7))), dict(order=6, cost=W), dict(order=7, cost=W * 1.0),
           dict(order=21, cost=anneal._FlowOrder(p, 0, 0)), dict(couplings=np.zeros((4, 4)), target=3), dict(),
           dict(order=20, cost=anneal._FlowOrder(p, 0, 0), start=np.zeros(20, dtype=int))):
     try:
-        pfa.run(num_steps=10_000, **k)
+        pfa.anneal.run(num_steps=10_000, **k)
         bad.append(sorted(k))
     except ValueError:
         pass
@@ -1186,11 +1186,11 @@ pr = anneal._Routes(pts, dem, 30, 0, np.column_stack([np.zeros(30), np.full(30, 
                     copies=12, ils=True, cum=True)
 pr.par[4], pr.long, pr.flags = 0.0, False, dict(region=True)
 rb = {}
-rr = pfa.run(routes=pr.nc, cost=pr, num_steps=20, seed=3, books=rb)
+rr = pfa.anneal.run(routes=pr.nc, cost=pr, num_steps=20, seed=3, books=rb)
 bad = []
 for k in (dict(routes=28, cost=pr), dict(routes=29, cost=W), dict(routes=29, cost=pr, couplings=np.zeros((3, 3)))):
     try:
-        pfa.run(num_steps=5, **k)
+        pfa.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
     except ValueError:
         pass
@@ -1205,11 +1205,11 @@ e1 = np.argwhere(np.triu(rng.random((12, 12)) < 0.3, 1)); e2 = np.argwhere(np.tr
 mc_n, mc_f = pfa.mcs(12, e1, 15, e2, num_steps=2_000_000, seed=4)
 a1, a2 = (np.ascontiguousarray(anneal._mcs_adj(n_, e_, "e")) for n_, e_ in ((12, e1), (15, e2)))
 ps = anneal._McsSubset(12, 15, a1, a2, np.zeros(12, dtype=np.int32), np.zeros(15, dtype=np.int32))
-sf = pfa.run(subset=12, cost=ps, num_steps=2_000_000, seed=4, target=0.0)
+sf = pfa.anneal.run(subset=12, cost=ps, num_steps=2_000_000, seed=4, target=0.0)
 bad = []
 for k in (dict(subset=11, cost=ps), dict(subset=12, cost=W), dict(subset=12, cost=ps, couplings=np.zeros((3, 3)))):
     try:
-        pfa.run(num_steps=5, **k)
+        pfa.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
     except ValueError:
         pass
@@ -1219,12 +1219,12 @@ check("subset form", {"mcs()'s map": (sf == mc_f).all() and ps.result == 12 - mc
 # the assign form: binpack()'s walk through run(assign=) on its pricer (no LP), validation
 sz = rng.integers(1, 60, 40).astype(np.int32)
 bp = anneal._BinAssign(40, np.ascontiguousarray(sz), 100, float(anneal._bin_bound(sz, 100)), None, None)
-ab = pfa.run(assign=40, cost=bp, num_steps=500_000, seed=2)
+ab = pfa.anneal.run(assign=40, cost=bp, num_steps=500_000, seed=2)
 loads = np.bincount(ab, weights=sz)
 bad = []
 for k in (dict(assign=39, cost=bp), dict(assign=40, cost=ps), dict(assign=40, cost=bp, start=ab)):
     try:
-        pfa.run(num_steps=5, **k)
+        pfa.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
     except ValueError:
         pass
@@ -1237,7 +1237,7 @@ tr = pfa.tour(pts, num_steps=10, seed=3)
 bad = []
 for k in (dict(cycle=True), dict(order=30, cost=W, cycle=True), dict(order=29, cost=anneal._Cycle(30, {}), cycle=True)):
     try:
-        pfa.run(num_steps=5, **k)
+        pfa.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
     except ValueError:
         pass
@@ -1248,7 +1248,7 @@ check("cycle form", {"a tour of every city": sorted(tr.tolist()) == list(range(3
 bad = []
 for k in (dict(plan=5, cost=W), dict(plan=4, cost=anneal._Plan(5, {})), dict(plan=5, order=5, cost=anneal._Plan(5, {}))):
     try:
-        pfa.run(num_steps=5, **k)
+        pfa.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
     except ValueError:
         pass
@@ -1260,11 +1260,11 @@ h = rng.integers(-20, 21, 18).astype(np.float64)
 S = np.array(list(itertools.product((-1.0, 1.0), repeat=18)))
 low = np.min(0.5 * np.einsum("ki,ij,kj->k", S, J, S) + S @ h)
 r0 = anneal.SPIN_RESTARTS[0]
-got = [pfa.run(J, h, num_steps=40_000, seed=s).astype(np.float64) for s in (1, 2, 3)]
+got = [pfa.anneal.run(J, h, num_steps=40_000, seed=s).astype(np.float64) for s in (1, 2, 3)]
 gs = [0.5 * x @ J @ x + h @ x for x in got]
 check("dense spins, restarts", {"the brute-force optimum on 3 seeds": all(abs(g - low) < 1e-9 for g in gs),
                                 "restarts made": anneal.SPIN_RESTARTS[0] > r0,
-                                "a seed and budget give the same state": np.array_equal(got[0], pfa.run(J, h, num_steps=40_000, seed=1))},
+                                "a seed and budget give the same state": np.array_equal(got[0], pfa.anneal.run(J, h, num_steps=40_000, seed=1))},
       f"n 18, optimum {low:.0f}, {anneal.SPIN_RESTARTS[0] - r0} restarts")
 # ---- dense spins: aspiration in the cold move's kernel (pfa_anneal_spin_asp)
 rng = np.random.default_rng(2209)

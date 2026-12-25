@@ -24,7 +24,7 @@ def _symmetric(edges, weights, vertices):
 
 def ising(couplings, fields=None, **options):
     """Ising model: minimise 0.5 s J s + h s over spins s = +-1, couplings J symmetric with zero diagonal (array or
-    scipy.sparse), fields h (default zeros). Returns (energy, s). Options as run()."""
+    scipy.sparse), fields h (default zeros). Returns (energy, s). Options as pfa.anneal.run()."""
     s = run(couplings, fields, **options)
     x = s.astype(np.float64)
     e = 0.5 * x @ (couplings @ x) + (0.0 if fields is None else np.asarray(fields, dtype=np.float64) @ x)
@@ -33,7 +33,7 @@ def ising(couplings, fields=None, **options):
 
 def qubo(Q, **options):
     """QUBO: minimise x Q x over x in {0, 1}^n, Q n x n (array or scipy.sparse; both triangles count, the diagonal is the
-    linear term). Returns (value, x). Options as run()."""
+    linear term). Returns (value, x). Options as pfa.anneal.run()."""
     d = np.asarray(Q.diagonal(), dtype=np.float64)
     A = (Q + Q.T) / 2
     if sp.issparse(A):
@@ -48,9 +48,9 @@ def qubo(Q, **options):
     return float(x @ (Q @ x)), x
 
 
-def maxcut(edges, weights=None, *, vertices=None, **options):
+def maxcut(edges, *, weights=None, vertices=None, **options):
     """Maximum cut: edges E x 2 (vertices defaults to one more than the largest index), weights one per edge (default
-    ones; negative allowed). Returns (cut, side), side one 0/1 per vertex. Options as run()."""
+    ones; negative allowed). Returns (cut, side), side one 0/1 per vertex. Options as pfa.anneal.run()."""
     A, u, v, w = _symmetric(edges, weights, vertices)
     side = (run(A, **options) > 0).astype(np.int8)
     return w[side[u] != side[v]].sum().item(), side
@@ -59,7 +59,7 @@ def maxcut(edges, weights=None, *, vertices=None, **options):
 def partition(edges, k, *, weights=None, vertices=None, **options):
     """Balanced graph partitioning: k blocks whose sizes differ by at most one, the total weight of the edges between
     blocks minimised. edges and weights as maxcut(). Returns (cut, block), block one 0 .. k - 1 per vertex. Options as
-    run()."""
+    pfa.anneal.run()."""
     A, u, v, w = _symmetric(edges, weights, vertices)
     n = A.shape[0]
     counts = np.full(k, n // k, dtype=np.int64)
@@ -71,7 +71,7 @@ def partition(edges, k, *, weights=None, vertices=None, **options):
 def qap(flow, distance, **options):
     """Quadratic assignment: n facilities to n locations, p[i] the location of facility i, minimising the sum over i, j
     of flow[i, j] * distance[p[i], p[j]]. At least one of the two matrices must be symmetric. Returns (cost, p).
-    Options as run()."""
+    Options as pfa.anneal.run()."""
     A, B = np.asarray(flow, dtype=np.float64), np.asarray(distance, dtype=np.float64)
     symA, symB = np.array_equal(A, A.T), np.array_equal(B, B.T)
     if not symA and not symB:
@@ -87,7 +87,7 @@ def qap(flow, distance, **options):
 
 def diversity(distances, m, **options):
     """Maximum diversity: m of n items whose pairwise distances (n x n, symmetric, zero diagonal) sum highest.
-    Returns (total, mask). Options as run()."""
+    Returns (total, mask). Options as pfa.anneal.run()."""
     D = np.asarray(distances)
     n = len(D)
     x = np.asarray(run(D, counts=np.array([n - m, m]), table=np.array([[0.0, 0.0], [0.0, -1.0]]), **options))
@@ -97,7 +97,7 @@ def diversity(distances, m, **options):
 
 def modularity(edges, *, weights=None, vertices=None, **options):
     """Modularity clustering: communities of an undirected graph (edges and weights as maxcut()) of highest modularity.
-    Returns (modularity, community), community one label per vertex. Options as run()."""
+    Returns (modularity, community), community one label per vertex. Options as pfa.anneal.run()."""
     A, u, v, w = _symmetric(edges, weights, vertices)
     n = A.shape[0]
     deg = np.asarray(A.sum(axis=1)).ravel()
@@ -110,7 +110,7 @@ def modularity(edges, *, weights=None, vertices=None, **options):
 def correlation(edges, weights, *, vertices=None, **options):
     """Correlation clustering (minimum-cost multicut): any number of clusters, minimising the total weight of the edges
     between clusters; a positive weight asks for its ends together, a negative one for them apart. edges as maxcut().
-    Returns (cost, cluster), cluster one label per vertex. Options as run()."""
+    Returns (cost, cluster), cluster one label per vertex. Options as pfa.anneal.run()."""
     A, u, v, w = _symmetric(edges, weights, vertices)
     cluster = np.asarray(run(-A, labels=A.shape[0], **options), dtype=np.int64)
     return w[cluster[u] != cluster[v]].sum().item(), cluster
@@ -119,7 +119,7 @@ def correlation(edges, weights, *, vertices=None, **options):
 def sidechain(singles, pairs, **options):
     """Side-chain packing (pairwise cost function networks): one choice per position r among len(singles[r]),
     singles[r][a] the cost of choice a; pairs maps (r, s) to a len(singles[r]) x len(singles[s]) array, the cost of
-    the two choices together. Minimises the total. Returns (cost, choice). Options as run()."""
+    the two choices together. Minimises the total. Returns (cost, choice). Options as pfa.anneal.run()."""
     singles = [np.asarray(c, dtype=np.float64) for c in singles]
     q = np.array([len(c) for c in singles])
     a = np.r_[0, np.cumsum(q - 1)]

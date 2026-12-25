@@ -16,7 +16,7 @@ print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
 
 assert pfa.anneal._lib is convert._lib is bindings._lib
 assert pfa.simd_path is bindings.simd_path
-assert pfa.from_one_hot is convert.from_one_hot and pfa.to_one_hot is convert.to_one_hot
+assert pfa.anneal.from_one_hot is convert.from_one_hot and pfa.anneal.to_one_hot is convert.to_one_hot
 print("one-hot conversion and solvers share one native handle")
 
 
@@ -47,7 +47,7 @@ for t in range(10):
     X = np.array(list(itertools.product((0, 1), repeat=n)))
     E = np.array([pfa.energy(x, Q, fields=f, offset=c) for x in X])
     assert np.allclose(E, [pfa.energy(2 * x - 1, J, fields=h, offset=off) for x in X])
-    s = pfa.run(J, h, num_steps=20_000, seed=t)
+    s = pfa.anneal.run(J, h, num_steps=20_000, seed=t)
     assert np.isclose(pfa.energy((s + 1) // 2, Q, fields=f, offset=c), E.min()), t
 J, h, off = pfa.from_binary(Q)
 assert np.allclose([pfa.energy(x, Q) for x in X], [pfa.energy(2 * x - 1, J, fields=h, offset=off) for x in X])
@@ -87,7 +87,7 @@ for t in range(10):
     np.fill_diagonal(C, 0)
     f = rng.normal(size=n)
     C0, f0, g0 = C.copy(), f.copy(), groups.copy()
-    Cr, fr, sizes, off = pfa.from_one_hot(C, f, groups)
+    Cr, fr, sizes, off = pfa.anneal.from_one_hot(C, f, groups)
     assert np.array_equal(C, C0) and np.array_equal(f, f0) and np.array_equal(groups, g0), "from_one_hot() changed its input"
     ordered = np.sort(labels)
     slots = [np.flatnonzero(groups == g) for g in ordered]   # each variable's slots in input order
@@ -97,20 +97,20 @@ for t in range(10):
     for vals in itertools.product(*[range(z) for z in sizes]):
         x = np.zeros(n, dtype=np.int8)
         x[[s[v] for s, v in zip(slots, vals)]] = 1
-        assert np.array_equal(pfa.to_one_hot(np.array(vals), groups), x)
+        assert np.array_equal(pfa.anneal.to_one_hot(np.array(vals), groups), x)
         y = np.zeros(len(Cr))
         y[[b + v - 1 for b, v in zip(base, vals) if v]] = 1
         E[vals] = 0.5 * x @ C @ x + f @ x
         assert np.isclose(E[vals], 0.5 * y @ Cr @ y + fr @ y + off), (t, vals)
-    v = pfa.run(Cr, fr, sizes=sizes, num_steps=20_000, seed=t)
-    x = pfa.to_one_hot(v, groups)
+    v = pfa.anneal.run(Cr, fr, sizes=sizes, num_steps=20_000, seed=t)
+    x = pfa.anneal.to_one_hot(v, groups)
     assert np.isclose(0.5 * x @ C @ x + f @ x, min(E.values())), t
 print("from_one_hot(), to_one_hot(): every state's energy and slot, inputs unchanged; run() at the one-hot minimum")
 
 for label, call in (("couplings not symmetric", lambda: pfa.from_binary(Q + np.triu(np.ones_like(Q), 1))),
                     ("a diagonal", lambda: pfa.from_binary(Q + np.eye(len(Q)))),
                     ("fields too short", lambda: pfa.from_binary(Q, fields=np.zeros(1))),
-                    ("groups too short", lambda: pfa.from_one_hot(C, f, groups[:-1]))):
+                    ("groups too short", lambda: pfa.anneal.from_one_hot(C, f, groups[:-1]))):
     try:
         call()
         raise AssertionError(("not refused", label))

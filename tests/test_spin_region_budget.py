@@ -7,7 +7,7 @@ from pfa._anneal.spins import _Spins, _region_move
 
 J = np.ones((64, 64)) - np.eye(64)
 books = {}
-pfa.run(J, num_steps=1024, books=books)
+pfa.anneal.run(J, num_steps=1024, books=books)
 record = books["record"]
 assert record["why"] == "num_steps" and record["spent"] == 1024, record
 print("spin work", record["spent"])

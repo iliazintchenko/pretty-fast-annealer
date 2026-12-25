@@ -18,6 +18,6 @@ for name, solve in inspect.getmembers(pfa, inspect.isfunction):
     assert not books
 
 for solve, args, unit in [(pfa.colour, ([], 2), "iteration"), (pfa.route, ([], [], 1), "restart"),
-                          (pfa.run, (), "spin flip"), (pfa.pmedian, ([], 1), "kernel work")]:
+                          (pfa.anneal.run, (), "spin flip"), (pfa.pmedian, ([], 1), "kernel work")]:
     with np.testing.assert_raises_regex(ValueError, unit):
         solve(*args, cpu_limit=0)

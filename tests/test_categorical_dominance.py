@@ -5,7 +5,7 @@ import pfa
 
 
 def check(J, h, sizes, expected):
-    x = pfa.run(J, h, sizes=sizes, num_steps=1000)
+    x = pfa.anneal.run(J, h, sizes=sizes, num_steps=1000)
     assert np.array_equal(x, expected), (x, expected)
 
 

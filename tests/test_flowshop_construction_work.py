@@ -37,5 +37,5 @@ for solve in (pfa.flowshop, pfa.bfsp, pfa.flowtime):
 # The same walk can be opened through the order dispatcher.
 for budget in (dict(num_steps=1, start=[1, 0]), dict(cpu_limit=0.01)):
     b = {}
-    pfa.run(order=2, cost=pfa.anneal._FlowOrder(np.array(p), 0, 0), books=b, **budget)
+    pfa.anneal.run(order=2, cost=pfa.anneal._FlowOrder(np.array(p), 0, 0), books=b, **budget)
     assert b["spent"] == b["record"]["spent"] == sum(w["work"] for w in b["walks"])

@@ -10,7 +10,7 @@ couplings += couplings.T
 fields = rng.normal(0, 1, n)
 
 books = {}
-pfa.run(couplings, fields, num_steps=100 * n, seed=42, books=books)
+pfa.ising(couplings, fields, num_steps=100 * n, seed=42, books=books)
 record = books["record"]
 rate = record["spent"] / record["cpu"]
 print(f"{n} spins, {pfa.simd_path()}, {rate / 1e6:.2f} million steps per CPU second")

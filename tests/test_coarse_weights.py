@@ -26,5 +26,5 @@ def check(problem, *args, **kwargs):
 
 
 with patch.object(levels, "_coarse", check):
-    pfa.run(J, counts=[64, 64], table=[[0, 1], [1, 0]], num_steps=2048)
+    pfa.anneal.run(J, counts=[64, 64], table=[[0, 1], [1, 0]], num_steps=2048)
 assert checked

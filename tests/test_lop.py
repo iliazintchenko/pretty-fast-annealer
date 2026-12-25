@@ -26,7 +26,7 @@ def test_weight_range():
         with np.testing.assert_raises(ValueError):
             pfa.lop(a, num_steps=100)
         with np.testing.assert_raises(ValueError):
-            pfa.run(order=3, cost=a.T, num_steps=100)
+            pfa.anneal.run(order=3, cost=a.T, num_steps=100)
 
 
 test_weight_range()

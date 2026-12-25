@@ -29,4 +29,4 @@ with assert_raises_regex(TypeError, "end.*callable"):
     pfa.vrpb(*backhauls, num_steps=1, end=1)
 for matrix in ([[0, 1], [1, 0]], np.array([0, 1, 1, 0])):
     with assert_raises_regex(ValueError, "couplings.*square"):
-        pfa.run(matrix, num_steps=100)
+        pfa.anneal.run(matrix, num_steps=100)

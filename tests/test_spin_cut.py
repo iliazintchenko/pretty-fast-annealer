@@ -8,5 +8,5 @@ J[0, 50] = J[50, 0] = -1
 h = np.repeat([1., -1.], 50)
 for g, scale in ((np.ones(100), 1), ((-1.)**np.arange(100), 0.125)):
     b = {}
-    x = pfa.run(J * np.outer(g, g) * scale, h * g * scale, start=g, num_steps=10000, seed=1, books=b)
+    x = pfa.anneal.run(J * np.outer(g, g) * scale, h * g * scale, start=g, num_steps=10000, seed=1, books=b)
     assert np.array_equal(x * g, -h) and b["record"]["spent"] == 0, (x, b)

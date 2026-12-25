@@ -27,6 +27,6 @@ for k in (4, 8, 16):
     assert np.count_nonzero(x[u] != x[v]) == 2 * cut
 
     count = np.roll(count, k // 2)
-    y = pfa.run(A, counts=count, table=1. - np.eye(k), cpu_limit=.2, seed=5)
+    y = pfa.anneal.run(A, counts=count, table=1. - np.eye(k), cpu_limit=.2, seed=5)
     assert np.array_equal(np.bincount(y), count)
     print(k, cut, count)

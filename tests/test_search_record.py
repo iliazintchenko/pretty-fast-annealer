@@ -23,7 +23,7 @@ def counted(*args):
 
 
 with patch.object(A._lib, "pfa_breakout", counted):
-    pfa.run(J + J.T, num_steps=12345, seed=1, books=books)
+    pfa.anneal.run(J + J.T, num_steps=12345, seed=1, books=books)
 r = books["record"]
 print("Native flips", sum(flips), "recorded", r["spent"], r["why"])
 

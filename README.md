@@ -4,7 +4,7 @@
 
 PFA is one library for many hard optimisation problems: routing, scheduling, timetabling, graph colouring,
 packing and more. It has one function per problem type (see the [solver guide](#solver-guide)), each taking the
-problem in its natural form. All of them search through one engine, [`pfa.run`](#the-engine-run).
+problem in its natural form.
 
 ## Install and try it
 
@@ -48,9 +48,8 @@ clashing assignment can be `feasible`. See [workshops](examples/workshops.py) fo
 
 Every search requires **`num_steps`, a positive `cpu_limit`, or both**, even if reductions solve the whole
 problem. Omit both and the `ValueError` explains the unit and suggests `cpu_limit=1`. Model inputs can be
-positional, including `couplings` and `fields` for `run`. Pass options by keyword. An extra positional argument
-or unknown keyword raises `TypeError`. Invalid `rounding` modes, row senses and course distribution names
-raise `ValueError` listing the choices.
+positional. Pass options by keyword. An extra positional argument or unknown keyword raises `TypeError`.
+Invalid `rounding` modes, row senses and course distribution names raise `ValueError` listing the choices.
 
 - `cpu_limit` counts process CPU seconds from entry, including setup and other threads. Checks are periodic,
   so calls can overrun. Zero disables the clock. A time limit alone sets the step budget to 10¹⁵.
@@ -84,7 +83,7 @@ Use `status` to check for a proof. Solver-specific fields outside `record` can h
 
 | Unit | Searches |
 |---|---|
-| steps | Pairwise `run`, `cluster_edit`, `clique`, `sdvrp` |
+| steps | Quadratic models (`ising` … `correlation`), `cluster_edit`, `clique`, `sdvrp` |
 | iterations | `colour` |
 | exchange steps | `cover`, scaled by the cost of an exchange at the greedy cover |
 | chains | `tour`, `atsp`, `nwfsp`, `sop` when reduced to `atsp` |
@@ -93,65 +92,25 @@ Use `status` to check for a proof. Solver-specific fields outside `record` can h
 | restarts | `shop`, `fjsp`, `openshop` and vehicle routing except `sdvrp` and `irp` |
 | moves | `irp` |
 | schedules | `project`, `msproject`, `mmproject`, `lagproject` |
-| work | Other searches, including `run` with an order cost matrix |
+| work | Other searches |
 
 `work` counts solver-specific operations such as reading adjacency entries or pricing a move. Counts across
 solvers are rarely comparable. The budget can run out before the next operation fits. Some phases can pass it.
 
 - `tour` can finish its first descent and a windowed `route` can need another restart for a feasible plan.
-- `hypart`, `cluster_edit` and label searches can finish a first cycle. Label steps include building the levels.
+- `hypart`, `cluster_edit`, `modularity` and `correlation` can finish a first cycle.
+  Label steps include building the levels.
 - Initial schedules count even when they exceed the budget in `flowshop`, `bfsp`, `flowtime`, `hfs` and
   `wtardiness`. A backward/forward pair in `project`, `msproject` or `mmproject` can add one schedule.
 - In `cover`, `books["spent"]`, when present, counts underlying work. Exact merges in an unweighted
   cover search can add work beyond the budget shared among runs.
 
-## The engine: run
+## Quadratic models
 
-Every solver in the [solver guide](#solver-guide) translates its problem into one of the forms below and
-searches it with `run`. Call `run` directly for a model of your own in one of these forms.
-`ising(J, h)` is `run` on spins, returning the energy as well.
-
-```python
-import numpy as np
-import pfa
-
-J = np.array([[0., 3., 2.], [3., 0., 1.], [2., 1., 0.]])
-h = np.zeros(3)
-s = pfa.run(J, h, num_steps=3000, seed=42)
-print(pfa.energy(s, J, fields=h))
-```
-
-This prints `-4.0`: spin 0 takes the opposite sign to the other two.
-
-Supply `couplings` as a symmetric NumPy array or SciPy sparse matrix with zero diagonal. Fields default
-to zero. `run` returns the best state found, one entry per variable. Spins use `int8` and the other
-forms below use zero-based `int64` values.
-
-- **Spins** take values ±1 and minimise ½ sᵀJs + hᵀs for n × n couplings J and n fields h. PFA can eliminate
-  low-degree spins exactly. If changing spin signs makes all couplings in a component nonpositive, a minimum
-  cut can solve it when capacities fit. Even a fully reduced spin problem can report `feasible`.
-- **Categorical variables** use `sizes`. Variable r takes a value from 0 to `sizes[r] - 1`. Value 0 costs
-  nothing. Give one row, column and field per other value, in variable order. Within-variable couplings
-  must be zero. The energy uses the spin formula above with 0/1 indicators of the selected nonzero values.
-  PFA can eliminate dominated choices and convert a remaining two-choice model to spins.
-- **Fixed counts** use q nonnegative `counts` summing to n, a symmetric q × q `table` and optional n × q
-  fields. Value v occurs exactly `counts[v]` times. Sum `fields[i, x[i]]` and, for each i < j,
-  `J[i, j] * table[x[i], x[j]]`. Use a table of ones with zero diagonal for a [balanced cut](examples/partition.py)
-  or counts of one for a [permutation](examples/qap.py). With zero couplings or a constant table, untimed
-  runs can solve a linear assignment directly if memory permits.
-- **Labels** use `labels=q` for values 0 through min(q, n) − 1, with q ≥ 1. Omit fields and `start`.
-  Each pair i < j with equal labels costs `J[i, j]`. Optional n × f `factors` add half the squared norm of
-  each label's sum of factor rows. Use finite inputs. Two labels without factors reduce to spins when
-  the budget fits a full scan doubling.
-
-Spins, categorical variables and fixed counts require at least **16 steps per variable** by default
-(one scan doubling, `K × W`). Count `len(sizes)` variables for categorical problems. Labels need at least
-one step per variable. A valid `start` state for spins or fixed counts guarantees a result no worse in
-energy. Omit `start` for categorical variables.
-
-For **linear ordering**, omit couplings and fields. Pass `order=n` and an n × n integer `cost` matrix,
-n ≥ 2. PFA seeks a permutation minimising the sum of `cost[i, j]` for i before j. You can supply a starting
-permutation as `start` and a stopping cost as `target`. The specialised `lop` maximises instead.
+`ising`, `qubo`, `maxcut`, `partition`, `qap`, `diversity` and `sidechain` build a model of pairwise costs and
+anneal it. They need at least **16 steps per variable** (one scan doubling). `modularity` and `correlation`
+need one step per variable. Give matrices as NumPy arrays or SciPy sparse matrices. PFA can eliminate
+low-degree spins and dominated choices exactly, and solves some spin components exactly by minimum cut.
 
 ### How the search works
 
@@ -166,15 +125,12 @@ include setup or refinement work. Different kernels can return different states 
 
 ### Conversions
 
-These helpers need no budget. Use dense arrays for the conversions.
+These helpers need no budget. Use dense arrays.
 
-- `energy(state, couplings, *, fields=None, offset=None)` evaluates the quadratic energy above plus an
-  optional constant, for spins or binary indicators.
+- `energy(state, couplings, *, fields=None, offset=None)` evaluates ½ xᵀJx + hᵀx plus an optional
+  constant, for spins or binary indicators.
 - `from_binary(couplings, *, fields=None, offset=None)` returns spin couplings, fields and offset preserving
-  the energy under s = 2x − 1. See [spins](examples/spins.py).
-- `from_one_hot(couplings, fields, groups)` returns categorical couplings, fields, sizes and an offset to add
-  back. Each slot has a group label. Groups sort by label and slots keep input order, first slot at value 0.
-  Within-group couplings are ignored. `to_one_hot(x, groups)` restores the indicators.
+  the energy under s = 2x − 1.
 
 ## Solver guide
 
@@ -254,7 +210,7 @@ set it to include isolated vertices beyond the largest index.
   pair adjacent. Both take `edges` and optional positive integer `weights`, returning size or weight and a
   mask. Bipartite vertex cover admits exact matching or weighted minimum cut. Clique can use cover
   reductions on the complement. `mis` returns the complement of a minimum cover, a maximum independent set.
-- `maxcut(edges, weights)` returns the cut weight and a 0/1 side per vertex. `partition(edges, k)` splits
+- `maxcut(edges, weights=w)` returns the cut weight and a 0/1 side per vertex. `partition(edges, k)` splits
   the vertices into k blocks whose sizes differ by at most one, returning cut weight and a block per vertex.
   Weights default to one.
 - `modularity(edges)` returns modularity and a community per vertex. `correlation(edges, weights)` returns

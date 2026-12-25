@@ -11,7 +11,7 @@ for i in range(0, len(J), 2):
 
 # With pair sums b[i], energy is -512 + sum((b[i] + b[i+1])**2) / 2 cyclically.
 # Every projection from the edgeless level has all b[i] zero.
-s = pfa.run(J, num_steps=65536)
+s = pfa.anneal.run(J, num_steps=65536)
 assert np.all(np.abs(s) == 1)
 assert pfa.energy(s, J) == -512
 print("spin levels with cancelling interactions passed")

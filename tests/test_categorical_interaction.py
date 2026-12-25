@@ -6,5 +6,5 @@ import pfa
 a = 2**56
 t = np.array([[0, -a], [4, -a]])
 z = np.zeros_like(t)
-x = pfa.run(np.block([[z, t], [t.T, z]]), [-5, -8, -9, a - 8], sizes=[3, 3], num_steps=32)
+x = pfa.anneal.run(np.block([[z, t], [t.T, z]]), [-5, -8, -9, a - 8], sizes=[3, 3], num_steps=32)
 assert x.tolist() == [2, 2], x
