@@ -154,6 +154,88 @@ def _lanes_with(special, walk):
     return lane
 
 
+def _facility_fold(pre, h, seed, live, owns, i, state, *, size, share, descent, sites=None, stats=None):
+    """Fold two elite members or a new start and a member in both directions. Open sets
+    also admit greedy starts, relinking and resuming a cut descent at the next slice."""
+    elite = _Elite(size, np.random.default_rng([int(seed), 7]))
+    work, stop, load, fold, start, descend = (getattr(_lib, f"pfa_{pre}_{name}")
+                                            for name in ("work", "stop", "load", "fold", "random", "descend"))
+    ng, nt = ctypes.c_int(), ctypes.c_int()
+    open_sets = sites is not None
+    if stats is None:
+        stats = [0, 0, 0]
+    opened, pending, end = [], None, 0
+
+    def over():
+        return work(h) >= end or not live()
+
+    def descended(toward=None):
+        if toward is None:
+            if live(): descend(h, *descent)
+        elif _lib.pfa_uflp_relink_run(h, toward.ctypes.data, *descent) < 0:
+            return None   # no interior point or the path was refused
+        else:
+            stats[1] += 1
+        while open_sets and over():
+            yield   # suspend without offering the unfinished descent
+            if toward is None: _lib.pfa_uflp_resume(h, *descent)
+            else: _lib.pfa_uflp_relink_run(h, None, *descent)
+        return state(h)
+
+    def iteration():
+        pair = elite.pair(share)
+        if not pair:
+            if opened:   # greedy to the mean open count of the starts' local optima
+                k = max(1, round(sum(opened) / len(opened)))
+                _lib.pfa_uflp_greedy(h, k, int(np.ceil(np.log2(sites / k))) if k < sites else 1)
+            else:
+                start(h)
+            v, o = yield from descended()
+            if open_sets:
+                opened.append(int(o.sum()))
+            parent = elite.parent() if open_sets or (elite.members and v < np.inf and not over()) else None
+            yield v, o
+            if parent is None:
+                return
+            pair = (v, o), parent
+        (va, a), (vb, b) = pair
+        for x, y in ((a, b), (b, a)):
+            if not live(): return
+            load(h, x); stats[0] += 1
+            other = y.ctypes.data if open_sets else y
+            if live() and fold(h, other, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
+                stats[1] += 1
+                point = yield from descended()
+                yield point
+        if open_sets and live():   # relink from the lower toward the higher
+            if va > vb: a, b = b, a
+            load(h, a)
+            if live():
+                point = yield from descended(b)
+                if point is not None: yield point
+
+    def go(e, x, rng, left):
+        nonlocal end, pending
+        w0 = work(h)
+        live.mark()
+        end = w0 + max(1, int(left)); stop(h, end)
+        while not over():
+            pending = pending or iteration()
+            # Resumable walks publish each optimum immediately. Others finish both folds before offering.
+            for point in (pending if open_sets else list(pending)):
+                if point is None: break
+                v, y = point
+                elite.offer(v, y); owns[i] = min(owns[i], v)
+                if v < e:
+                    e, x = v, y; stats[2] += 1
+            else:
+                pending = None
+        if open_sets and x is None:   # the first descent is still in progress
+            e, x = state(h); owns[i] = min(owns[i], e)
+        return e, x, int(work(h) - w0)
+    return [_Move(go, cut=True, own=lambda: owns[i])]
+
+
 def _uflp_lp(f, c, limit, end):
     """Try the assignment relaxation on a component. Accept only a matching integer proof."""
     from scipy.optimize import linprog
@@ -287,85 +369,15 @@ class _Locate:
                 raise MemoryError("cannot allocate facility swap terms")
             return h
 
-        def folder():   # the fold move: new local optima offered to an elite, each combined with a member; pairs of members combined
+        def folder():
             h = new_walk(7)
             owns.append(np.inf)
-            i, opened = len(owns) - 1, []
-            elite = _Elite(UFLP_ELITE, np.random.default_rng([int(seed), 7]))
-            ng, nt = ctypes.c_int(), ctypes.c_int()
 
-            def got():
+            def state(h):
                 s = np.zeros(n, dtype=np.uint8); return _lib.pfa_uflp_best(h, s.ctypes.data), s
 
-            it, now = [None], {}   # the iteration under way (resumed in the next slice where a descent was cut); this slice's limit and best
-
-            def over():
-                return _lib.pfa_uflp_work(h) - now["w0"] >= now["left"] or not live()
-
-            def took(v, o):   # a local optimum offered to the elite, and the slice's best when lower
-                elite.offer(v, o); owns[i] = min(owns[i], v)
-                if v < now["be"]:
-                    now["be"], now["bx"] = v, o; fb[2] += 1
-
-            def descended(toward=None):   # a cut descent resumes in the next slice
-                args = UFLP_FSTALL, UFLP_CAP
-                if toward is None:
-                    if live(): _lib.pfa_uflp_descend(h, *args)
-                elif _lib.pfa_uflp_relink_run(h, toward.ctypes.data, *args) < 0:
-                    return None   # no interior point, or the run cap refused the path
-                else:
-                    fb[1] += 1
-                while over():
-                    yield
-                    if toward is None: _lib.pfa_uflp_resume(h, *args)
-                    else: _lib.pfa_uflp_relink_run(h, None, *args)
-                return got()
-
-            def combined(a, b, va, vb):   # fold both ways, then walk from the lower toward the higher
-                for x, y in ((a, b), (b, a)):
-                    if not live(): return
-                    _lib.pfa_uflp_load(h, x); fb[0] += 1
-                    if live() and _lib.pfa_uflp_fold(h, y.ctypes.data, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
-                        fb[1] += 1; took(*(yield from descended()))
-                if not live(): return
-                if va > vb: a, b = b, a
-                _lib.pfa_uflp_load(h, a)
-                if live():
-                    point = yield from descended(b)
-                    if point is not None: took(*point)
-
-            def iteration():
-                pair = elite.pair(UFLP_PAIR)
-                if pair:
-                    (va, a), (vb, b) = pair
-                    yield from combined(a, b, va, vb)
-                else:
-                    if opened:   # sample greedy to the mean open count of the starts' local optima
-                        k = max(1, round(sum(opened) / len(opened)))
-                        _lib.pfa_uflp_greedy(h, k, int(np.ceil(np.log2(n / k))) if k < n else 1)
-                    else:
-                        _lib.pfa_uflp_random(h)
-                    v, o = yield from descended(); opened.append(int(o.sum()))
-                    g = elite.parent()
-                    took(v, o)
-                    if g is not None:
-                        yield from combined(o, g[1], v, g[0])
-
-            def go(e, x, rng, left):
-                w0, left = _lib.pfa_uflp_work(h), max(1, int(left))
-                live.mark()
-                now.update(w0=w0, left=left, be=e, bx=x); _lib.pfa_uflp_stop(h, w0 + left)   # each part ends at the slice's end, cut there
-                while not over():
-                    it[0] = it[0] or iteration()
-                    try:
-                        next(it[0])
-                    except StopIteration:
-                        it[0] = None
-                if now["bx"] is None:   # no local optimum yet: the cut descent's best stands for the lane
-                    now["be"], now["bx"] = got(); owns[i] = min(owns[i], now["be"])
-                return now["be"], now["bx"], int(_lib.pfa_uflp_work(h) - w0)
-
-            return [_Move(go, cut=True, own=lambda: owns[i])]
+            return _facility_fold("uflp", h, seed, live, owns, len(owns) - 1, state, size=UFLP_ELITE, share=UFLP_PAIR,
+                                  descent=(UFLP_FSTALL, UFLP_CAP), sites=n, stats=fb)
 
         def kicker():   # the kick move: from the run's best, kicks and descents, alternated by work with the weighted walk
             h, hw = new_walk(3), new_walk(5)
@@ -1209,40 +1221,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
 
     def folder():
         h, i = opened(7)
-        elite = _Elite(CFLP_ELITE, np.random.default_rng([int(seed), 7]))
-        ng, nt = ctypes.c_int(), ctypes.c_int()
-
-        def folded(a, b, tried):
-            if not live():
-                return
-            _lib.pfa_cflp_load(h, a)
-            if live() and _lib.pfa_cflp_fold(h, b, ctypes.byref(ng), ctypes.byref(nt)) < 0 and nt.value < ng.value:
-                _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP); tried.append(state(h))
-
-        def go(e, x, rng, left):
-            w0, bx, be = _lib.pfa_cflp_work(h), x, e
-            live.mark()
-            left = max(1, int(left)); _lib.pfa_cflp_stop(h, w0 + left)
-            over = lambda: _lib.pfa_cflp_work(h) - w0 >= left or not live()
-            while not over():
-                tried = []
-                pair = elite.pair(CFLP_PAIR)
-                if pair:
-                    (_, a), (_, b) = pair
-                    folded(a, b, tried); folded(b, a, tried)
-                else:
-                    _lib.pfa_cflp_random(h)
-                    if live(): _lib.pfa_cflp_descend(h, CFLP_STALL, CFLP_CAP)
-                    o = state(h); tried.append(o)
-                    g = elite.parent() if elite.members and o[0] < np.inf and not over() else None
-                    if g is not None:
-                        folded(o[1], g[1], tried); folded(g[1], o[1], tried)
-                for v, y in tried:
-                    elite.offer(v, y); owns[i] = min(owns[i], v)
-                    if v < be:
-                        be, bx = v, y
-            return be, bx, int(_lib.pfa_cflp_work(h) - w0)
-        return [_Move(go, cut=True, own=lambda: owns[i])]
+        return _facility_fold("cflp", h, seed, live, owns, i, state, size=CFLP_ELITE, share=CFLP_PAIR,
+                              descent=(CFLP_STALL, CFLP_CAP))
 
     def relaxer():   # the multi-source walk's best open set, its flows rounded (each customer to its largest), descended single-source
         hm = ms(11)
