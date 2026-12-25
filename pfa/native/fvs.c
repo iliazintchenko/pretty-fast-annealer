@@ -56,12 +56,8 @@ int pfa_fvs_forest(int n, int m, const int *u, const int *v, const int *removed)
 typedef struct {
     int n;
     const int *off, *adj;
-    char *in;                 // in the forest
     int *par;                 // a forest vertex's parent, -1 at a root
-    int *rem, *ri, nr;        // the set and each one's index in rem, -1 in the forest
-    char *bk, *dirty;
-    int *dl, nd;
-    long bc;
+    FvSet set;
     int *cnt, *rt, *st, sst;  // per move: a neighbour's edges to v, a vertex's root; stamps
     int *path, *out, *keep, *rs;   // scratch
     double T0, T, alpha;
@@ -78,8 +74,6 @@ typedef struct {
     long decimations;
 } Fvs;
 
-static void fv_flip(Fvs *F, int v) { if (!F->dirty[v]) { F->dirty[v] = 1; F->dl[F->nd++] = v; } }
-
 // x's root, the walk stopped at a vertex already rooted in this move
 static int fv_root(Fvs *F, int x) {
     int k = 0, r;
@@ -95,12 +89,12 @@ static int fv_root(Fvs *F, int x) {
 static int fv_price(Fvs *F, int v, int *nk) {
     int a = F->off[v], d = F->off[v + 1] - a, no = 0, k = 0;
     WORK_ADD(F, d);
-    for (int i = 0; i < d; i++) { int w = F->adj[a + i]; if (F->in[w]) F->cnt[w]++; }
+    for (int i = 0; i < d; i++) { int w = F->adj[a + i]; if (F->set.ri[w] < 0) F->cnt[w]++; }
     F->sst++;
     int s = d ? rng_below(&F->rng, d) : 0;
     for (int j = 0; j < d; j++) {
         int w = F->adj[a + (s + j) % d];
-        if (!F->in[w] || !F->cnt[w]) continue;
+        if (F->set.ri[w] >= 0 || !F->cnt[w]) continue;
         if (F->cnt[w] >= 2) { F->out[no++] = w; F->cnt[w] = 0; continue; }
         F->cnt[w] = 0;
         int r = fv_root(F, w);
@@ -114,11 +108,9 @@ static void fv_leave(Fvs *F, int x) {   // x from the forest to the set; its chi
     WORK_ADD(F, F->off[x + 1] - F->off[x]);
     for (int e = F->off[x]; e < F->off[x + 1]; e++) {
         int c = F->adj[e];
-        if (F->in[c] && F->par[c] == x) F->par[c] = -1;
+        if (F->set.ri[c] < 0 && F->par[c] == x) F->par[c] = -1;
     }
-    F->in[x] = 0; F->par[x] = -1;
-    F->ri[x] = F->nr; F->rem[F->nr++] = x;
-    fv_flip(F, x);
+    F->par[x] = -1; fv_change(&F->set, x, 1);
 }
 
 static void fv_apply(Fvs *F, int v, int no, int nk) {
@@ -127,23 +119,15 @@ static void fv_apply(Fvs *F, int v, int no, int nk) {
         int prev = v, cur = F->keep[i];
         while (cur >= 0) { WORK_ADD(F, 1); int nx = F->par[cur]; F->par[cur] = prev; prev = cur; cur = nx; }
     }
-    int j = F->ri[v], last = F->rem[--F->nr];
-    F->rem[j] = last; F->ri[last] = j; F->ri[v] = -1;
-    F->in[v] = 1; F->par[v] = -1;
-    fv_flip(F, v);
-}
-
-static void fv_save(Fvs *F) {
-    for (int i = 0; i < F->nd; i++) { int v = F->dl[i]; F->bk[v] = !F->in[v]; F->dirty[v] = 0; }
-    F->nd = 0; F->bc = F->nr;
+    F->par[v] = -1; fv_change(&F->set, v, -1);
 }
 
 // the forest <- the vertices with x[v] == 0, parents by BFS; returns 0 when they hold a cycle
-static int fv_load(Fvs *F, const char *x) {
+static int fv_load(Fvs *F, const int *x) {
     int n = F->n, *q = F->path, ok = 1;
-    for (int v = 0; v < n; v++) { F->in[v] = 0; F->par[v] = -2; }
+    for (int v = 0; v < n; v++) F->par[v] = x[v] ? -1 : -2;
     for (int r = 0; r < n && ok; r++) {
-        if (x[r] || F->par[r] != -2) continue;
+        if (F->par[r] != -2) continue;
         int qn = 0, h = 0;
         F->par[r] = -1; q[qn++] = r;
         while (h < qn && ok) {
@@ -159,12 +143,7 @@ static int fv_load(Fvs *F, const char *x) {
     }
     F->work += (long)n + F->off[n];
     if (!ok) return 0;
-    F->nr = 0;
-    for (int v = 0; v < n; v++) {
-        if (x[v]) { F->par[v] = -1; F->ri[v] = F->nr; F->rem[F->nr++] = v; } else { F->in[v] = 1; F->ri[v] = -1; }
-    }
-    for (int i = 0; i < F->nd; i++) F->dirty[F->dl[i]] = 0;
-    F->nd = 0;
+    fv_reset(&F->set, n, x);
     return 1;
 }
 
@@ -176,20 +155,15 @@ void *pfa_fvs_new(int n, const int *off, const int *adj, uint64_t seed, double T
                   int max_fail, int bpd, double X, double Tb) {
     Fvs *F = calloc(1, sizeof(Fvs));
     F->n = n; F->off = off; F->adj = adj;
-    F->bk = malloc(n); memset(F->bk, 1, n); F->bc = n;
-    if (!pfa_cap_fits(n)) return F;
-    cap_close(n);
+    if (!fv_open(&F->set, n, n)) return F;
     F->work = n;
-    F->in = calloc(n, 1); F->par = malloc(sizeof(int) * n);
-    F->rem = malloc(sizeof(int) * n); F->ri = malloc(sizeof(int) * n);
-    F->dirty = calloc(n, 1); F->dl = malloc(sizeof(int) * n);
+    F->par = malloc(sizeof(int) * n);
     F->cnt = calloc(n, sizeof(int)); F->rt = malloc(sizeof(int) * n);
     F->st = calloc(n, sizeof(int)); F->rs = calloc(n, sizeof(int));
     F->path = malloc(sizeof(int) * n);
     int dmax = 1;
-    F->nr = n;
     for (int v = 0; v < n; v++) {
-        F->rem[v] = F->ri[v] = v; F->par[v] = -1;
+        F->par[v] = -1;
         if (off[v + 1] - off[v] > dmax) dmax = off[v + 1] - off[v];
     }
     F->out = malloc(sizeof(int) * dmax); F->keep = malloc(sizeof(int) * dmax);
@@ -208,7 +182,7 @@ void pfa_fvs_free(void *h) {
     Fvs *F = h;
     free(F->q0); free(F->qr); free(F->pa); free(F->pb); free(F->pl); free(F->bidx); free(F->rev); free(F->bdeg);
     free(F->bperm); free(F->bst); free(F->bstk); free(F->cand); free(F->csz);
-    free(F->in); free(F->par); free(F->rem); free(F->ri); free(F->bk); free(F->dirty); free(F->dl);
+    fv_free(&F->set); free(F->par);
     free(F->cnt); free(F->rt); free(F->st); free(F->rs); free(F->path); free(F->out); free(F->keep); free(F);
 }
 
@@ -220,11 +194,7 @@ void pfa_fvs_books(void *h, int64_t *out) {
     out[0] = F->moves; out[1] = F->accepted; out[2] = F->restarts; out[3] = F->work; out[4] = F->decimations;
 }
 
-long pfa_fvs_best(void *h, int *out) {
-    Fvs *F = h;
-    for (int v = 0; v < F->n; v++) out[v] = F->bk[v];
-    return F->bc;
-}
+long pfa_fvs_best(void *h, int *out) { Fvs *F = h; return fv_best(&F->set, F->n, out); }
 
 static void bp_peel(Fvs *F, int v);
 
@@ -377,19 +347,16 @@ static void bp_publish(Fvs *F) {   // the decimation's set (fixed and active ver
     long s = 0;
     for (int v = 0; v < F->n; v++) s += F->bst[v] != 2;
     F->work += F->n;
-    if (s >= F->bc) return;
-    for (int v = 0; v < F->n; v++) F->bk[v] = F->bst[v] != 2;
-    F->bc = s;
+    if (s >= F->set.bc) return;
+    for (int v = 0; v < F->n; v++) F->set.bk[v] = F->bst[v] != 2;
+    F->set.bc = s;
 }
 
 static void bp_finish(Fvs *F) {   // the walk <- the decimation's forest, at Tb
-    char *x = (char *)F->bstk;   // n bytes of scratch
-    for (int v = 0; v < F->n; v++) x[v] = F->bst[v] != 2;
-    fv_load(F, x);   // a forest: each peeled vertex had at most one neighbour left
-    for (int v = 0; v < F->n; v++) if (F->bk[v] != !F->in[v]) fv_flip(F, v);
-    if (F->nr < F->bc) fv_save(F);
+    for (int v = 0; v < F->n; v++) F->bstk[v] = F->bst[v] != 2;
+    fv_load(F, F->bstk);   // a forest: each peeled vertex had at most one neighbour left
     F->bp_phase = 0; F->decimations++;
-    F->T = F->Tb; F->fails = 0; F->in_stage = 0; F->stage_fell = 0; F->cmin = F->nr;
+    F->T = F->Tb; F->fails = 0; F->in_stage = 0; F->stage_fell = 0; F->cmin = F->set.nr;
 }
 
 static void bp_run(Fvs *F, long until) {   // the decimation's sweeps and rounds until `until` or its end
@@ -408,24 +375,21 @@ static void bp_run(Fvs *F, long until) {   // the decimation's sweeps and rounds
 }
 
 static void fv_empty(Fvs *F) {   // every vertex to the set
-    F->nr = 0;
-    for (int v = 0; v < F->n; v++) {
-        if (F->in[v]) fv_flip(F, v);
-        F->in[v] = 0; F->par[v] = -1; F->ri[v] = F->nr; F->rem[F->nr++] = v;
-    }
+    fv_reset(&F->set, F->n, NULL);
+    for (int v = 0; v < F->n; v++) F->par[v] = -1;
     F->work += F->n;
 }
 
 static void fv_anneal(Fvs *F, long until) {   // until `until`, or a cycle's end in a decimating walk
-    while (F->work < until && F->bc > 0) {
-        int v = F->rem[rng_below(&F->rng, F->nr)], nk;
+    while (F->work < until && F->set.bc > 0) {
+        int v = F->set.rem[rng_below(&F->rng, F->set.nr)], nk;
         int c = fv_price(F, v, &nk);
         F->moves++;
         if (c <= 1 || (F->T > 0 && exp(-(double)(c - 1) / F->T) > rng_unit(&F->rng))) {
             fv_apply(F, v, c, nk);
             F->accepted++;
-            if (F->nr < F->bc) fv_save(F);
-            if (F->nr < F->cmin) { F->cmin = F->nr; F->stage_fell = 1; }
+            fv_save(&F->set);
+            if (F->set.nr < F->cmin) { F->cmin = F->set.nr; F->stage_fell = 1; }
         }
         if (++F->in_stage >= F->stage) {
             F->in_stage = 0; F->T *= F->alpha;
@@ -442,7 +406,7 @@ static void fv_anneal(Fvs *F, long until) {   // until `until`, or a cycle's end
 }
 
 static void fv_walk(Fvs *F, long until) {
-    while (F->work < until && F->bc > 0) {
+    while (F->work < until && F->set.bc > 0) {
         if (F->bp_phase) bp_run(F, until); else fv_anneal(F, until);
     }
 }
@@ -451,22 +415,11 @@ static void fv_walk(Fvs *F, long until) {
 long pfa_fvs_slice(void *h, long left) {
     Fvs *F = h;
     WORK_SLICE(F, fv_walk(F, F->work + (left > 0 ? left : 1)));
-    return F->bc;
+    return F->set.bc;
 }
 
 // the walk <- x (a set of size s, 1 in it) when s is below the walk's current size; returns whether taken
 int pfa_fvs_take(void *h, const int *x, long s) {
     Fvs *F = h;
-    if (s >= F->nr) return 0;
-    long load = (long)F->n + F->off[F->n];
-    if (!pfa_cap_fits(load)) return 0;
-    cap_close(load);
-    char *c = malloc(F->n);
-    for (int v = 0; v < F->n; v++) c[v] = x[v] != 0;
-    int ok = fv_load(F, c);
-    free(c);
-    if (!ok) return 0;
-    for (int v = 0; v < F->n; v++) if (F->bk[v] != !F->in[v]) fv_flip(F, v);
-    if (F->nr < F->bc) fv_save(F);
-    return 1;
+    return fv_offer(&F->set, s, F->n, F->off) && fv_load(F, x);
 }

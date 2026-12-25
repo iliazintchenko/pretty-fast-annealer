@@ -307,13 +307,15 @@ static void red_graph_free(RedGraph *g) {
 }
 static inline int64_t red_deg(const RedGraph *g, int v) { return g->off[v + 1] - g->off[v]; }
 
-static inline void red_member(RedGraph *g, int v, int d) {
-    if (d > 0) { g->pos[v] = g->nc; g->S[g->nc++] = v; }
+static inline void red_packed(int *set, int *pos, int *size, int v, int d) {
+    if (d > 0) { pos[v] = *size; set[(*size)++] = v; }
     else {
-        int p = g->pos[v], last = g->S[--g->nc];
-        g->S[p] = last; g->pos[last] = p; g->pos[v] = -1;
+        int p = pos[v], last = set[--*size];
+        set[p] = last; pos[last] = p; pos[v] = -1;
     }
 }
+
+static inline void red_member(RedGraph *g, int v, int d) { red_packed(g->S, g->pos, &g->nc, v, d); }
 
 // Update each neighbour's auxiliary score using its old count before moving v.
 static inline void red_move(RedGraph *g, int v, int d, void *ctx, void (*score)(void *, int, int, int)) {
