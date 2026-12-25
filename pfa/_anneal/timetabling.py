@@ -6,7 +6,7 @@ import numpy as np
 
 from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _native, _u64
 from .choice import _check_choices, _choice_rows, _offsets
-from .drive import _Move, _opening
+from .drive import _opening
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books, _whole
 from .run import _Assign, _built_walks, _planned, _run
 
@@ -25,7 +25,8 @@ def _tt_fold(pre):   # their fold with the run's best (its walk's slice before t
         if x is None:
             getattr(_lib, f"pfa_{pre}_slice")(h, left)
         else:
-            getattr(_lib, f"pfa_{pre}_fold")(h, x[0], x[1], left)
+            arrays = x[:2] if isinstance(x, tuple) else (x,)
+            getattr(_lib, f"pfa_{pre}_fold")(h, *arrays, left)
     return fold
 
 
@@ -865,8 +866,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     w = a(list(weights) + [int(bool(end_min))])
     if w.size != 9:
         raise ValueError("weights: eight values")
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     data = (N, D, Sn, K, rq.size // 3, smin, smax, forb.ravel(), nsk.ravel(), con, a(cmin), a(copt), rq, hist, w)
     goal = 0 if target is None else int(target)
     horizon = min(int(num_steps), int(cpu_limit * RO_UNIT)) if cpu_limit > 0 else int(num_steps)
@@ -876,34 +876,15 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     hs, owns = [], []
     NONE = 1 << 60
 
+    def roster_best(h):
+        bx = np.empty(N * D, dtype=np.int32)
+        b = _lib.pfa_ro_best(h, bx)
+        return (np.inf, None) if b >= NONE else (float(b), bx)
+
     def lane(k):   # a walk of seed + k * 2^32: the annealing, and the fold
         cycle = RO_CYCLE * (horizon if k else warm)
         h = _lib.pfa_ro_new(*data, int(seed) + (int(k) << 32), RO_T0, RO_T1, RO_TR, RO_SWAP, max(1, int(cycle)))
-        hs.append(h); owns.append(np.inf)
-        i = len(hs) - 1
-
-        def out(e, x, w0):
-            bx = np.empty(N * D, dtype=np.int32)
-            b = _lib.pfa_ro_best(h, bx)
-            b = np.inf if b >= NONE else float(b)
-            owns[i] = min(owns[i], b)
-            work = int(_lib.pfa_ro_work(h) - w0)
-            return (b, bx, work) if b < e else (e, x, work)
-
-        def walk(e, x, rng, left):
-            w0 = _lib.pfa_ro_work(h)
-            _lib.pfa_ro_slice(h, max(1, int(left)))
-            return out(e, x, w0)
-
-        def fold(e, x, rng, left):
-            w0 = _lib.pfa_ro_work(h)
-            if x is None:
-                _lib.pfa_ro_slice(h, max(1, int(left)))
-            else:
-                _lib.pfa_ro_fold(h, x, max(1, int(left)))
-            return out(e, x, w0)
-
-        return [_Move(walk, cut=True, own=lambda: owns[i]), _Move(fold, cut=True, own=lambda: owns[i])]
+        return _lane("ro", hs, owns, h, roster_best, _tt_fold("ro"))
 
     def walks_now():
         return _walk_books(hs, _lib.pfa_ro_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "missing"))
