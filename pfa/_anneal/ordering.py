@@ -156,11 +156,12 @@ def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int | None = None, seed:
     E = np.unique(E, axis=0) if len(E) else E
     o = np.lexsort((E[:, 0], E[:, 1]))
     fx, fr = E[o, 0], E[o, 1]
-    if n_fixed >= 2**30:   # the next Fenwick index must fit int32 too
-        fixed, fx = np.unique(fx, return_inverse=True)
+    adj = fx   # rank only the crossing counts' endpoints, keep distances for the barycentres
+    if n_fixed >= 2**30 or n_fixed > 4 * len(fx):
+        fixed, adj = np.unique(fx, return_inverse=True)
         n_fixed = len(fixed)
     st = np.zeros(n_free + 1, dtype=np.int64); np.add.at(st, fr + 1, 1); st = np.cumsum(st)
-    st32, adj32 = np.ascontiguousarray(st, dtype=np.int32), np.ascontiguousarray(fx, dtype=np.int32)
+    st32, adj32 = np.ascontiguousarray(st, dtype=np.int32), np.ascontiguousarray(adj, dtype=np.int32)
     deg = np.diff(st)
     cls, rep, w = _twins(st, adj32)
     n = len(rep)
@@ -198,8 +199,8 @@ class _OcmOrder(_Order):
         self.n, self.n_fixed, self.sub_st, self.sub_adj, self.w = n, n_fixed, sub_st, sub_adj, w
         self.n_free, self.st32, self.adj32, self.groups, self.last, self.inner = n_free, st32, adj32, groups, last, inner
         self.med = med
-        cum = np.concatenate([[0], np.cumsum(fx)])
-        self.bar = (cum[st[rep + 1]] - cum[st[rep]]) / deg[rep]   # the neighbours' mean position (integer sums: exact)
+        cum = np.concatenate([[0], np.cumsum(fx, dtype=np.float64)])
+        self.bar = (cum[st[rep + 1]] - cum[st[rep]]) / deg[rep]
         self.cx = None
         if n <= OCM_DENSE_N and int(deg.max()) ** 2 < 2**31:
             self.cx = np.empty(n * n, dtype=np.int32)
