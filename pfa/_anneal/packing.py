@@ -8,7 +8,7 @@ import numpy as np
 
 from .bindings import _lib
 from .choice import _check_choices
-from .loop import _Phase, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _report, _tree_move
+from .loop import _Phase, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _fold_slice, _report, _tree_move
 from .run import _Assign, _Order, _planned, _run
 
 BP2_TP = 1.0            # the acceptance's temperature: BP2_TP x the mean item area
@@ -180,7 +180,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
 class _Bp2Order(_Order):
     """binpack2d()'s pricer (run()'s order form): binpack2d.c's walk, an order decoded into K bins; the cost
     K, falling at each packing found. Its state the best packing's order, then its placement (4 n: bin, x, y, turned
-    per item). Its second move the join (_bp2_join), no take; with the skyline decode the walks read the CPU limit."""
+    per item). Its second move the join (pfa_bp2_join), no take; with the skyline decode the walks read the CPU limit."""
     pre, take = "bp2", None
     setup = 0
 
@@ -190,7 +190,8 @@ class _Bp2Order(_Order):
         self.ffr, self.deadline = ffr, ffr >= 0
         if ffr >= 0:
             self.first, self.settle = self._opening, True
-        self.fold = _bp2_join
+        self.fold = _fold_slice(self.pre, lambda h, x, e, left: _lib.pfa_bp2_join(h, x, int(e)),
+                                repeat=False, stop_at_refusal=False)
 
     def _opening(self, hs):
         """End at a proven first packing before starting the move loop."""
@@ -213,16 +214,6 @@ class _Bp2Order(_Order):
         if pl[:, 0].min() < 0 or len(np.unique(pl[:, 0])) != int(e) or pl[:, 0].max() + 1 != int(e):
             raise RuntimeError("the best placement does not fill its bins")
         self.result = int(e), pl
-
-
-def _bp2_join(h, e, x, left):
-    """binpack2d()'s second move of a lane: the walk joins the run's count (e bins, its packing x) when its own packing
-    takes more bins (pfa_bp2_join), then its slice for what is left (none once the join took it all)"""
-    w0 = _lib.pfa_bp2_work(h)
-    if x is not None:
-        _lib.pfa_bp2_join(h, np.ascontiguousarray(x, dtype=np.int32), int(e))
-    if left > _lib.pfa_bp2_work(h) - w0:
-        _lib.pfa_bp2_slice(h, left - (_lib.pfa_bp2_work(h) - w0))
 
 
 def _bp2_check(pl, w, h, W, H, rotation):
@@ -1346,6 +1337,8 @@ class _BinAssign(_Assign):
     def __init__(self, n, wf, C, goal, dive, tree):
         self.n, self.wf, self.C, self.goal, self.dive, self.tree = n, wf, C, goal, dive, tree
         self.unit = BIN_UNIT
+        self.fold = _fold_slice(self.pre, lambda h, x, e, left: _lib.pfa_bin_fold(h, x, int(e), left),
+                                repeat=False, stop_at_refusal=True)
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32: the tabu search and the fold
         refused = _lib.pfa_cap_refused()
@@ -1354,14 +1347,6 @@ class _BinAssign(_Assign):
         if not k and self.tree is not None and _lib.pfa_cap_refused() == refused:
             _lib.pfa_bin_slice(h, int(BIN_UNIT * BIN_WALK_FIRST))
         return h
-
-    def fold(self, h, e, x, left):   # the fold with the run's best, then the tabu search for the rest of the slice
-        w0, r0 = _lib.pfa_bin_work(h), _lib.pfa_cap_refused()   # (none after a step refused at the run's end)
-        if x is not None:
-            _lib.pfa_bin_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e), left)
-        r = left - (_lib.pfa_bin_work(h) - w0)
-        if r > 0 and _lib.pfa_cap_refused() == r0:
-            _lib.pfa_bin_slice(h, r)
 
     def first(self, hs):
         b0, x = self.best(hs[0])

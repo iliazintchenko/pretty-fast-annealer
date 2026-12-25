@@ -6,7 +6,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _CALL
 from .labels import _ranks, _run_labels
-from .loop import _clock, _clocked, _lane, _report
+from .loop import _clock, _clocked, _fold_slice, _lane, _report
 from .reduction import _simple_graph, _twins
 from .run import _planned
 
@@ -218,14 +218,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
         b = _lib.pfa_hp_best(h, bx)
         return (np.inf, None) if b == -1 else (b, bx)
 
-    def fold(h, e, x, left):   # V-cycles until there is a run best, then folds until the slice or the deadline
-        w0 = _lib.pfa_hp_work(h)
-        while _lib.pfa_hp_work(h) - w0 < left:
-            w1 = _lib.pfa_hp_work(h)
-            if x is None or not _lib.pfa_hp_fold(h, np.ascontiguousarray(x, dtype=np.int32), int(e)):
-                _lib.pfa_hp_slice(h, left - (w1 - w0))
-            if _lib.pfa_hp_work(h) == w1:
-                break
+    fold = _fold_slice("hp", lambda h, x, e, left: _lib.pfa_hp_fold(h, x, int(e)), repeat=True, stop_at_refusal=False)
 
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
         h = _lib.pfa_hp_new(hn, hm, eptr, pin32, hvw, hew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,

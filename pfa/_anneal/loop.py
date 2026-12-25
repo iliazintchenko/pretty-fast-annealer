@@ -648,20 +648,30 @@ def _tree_move(node, ub, work, scale, own, done=None, draw=None, end=None, *, bu
     return _Move(go, cut=True, stalled=lambda: exhausted, own=lambda: own[0])
 
 
-def _perm_fold(pre):
-    """Fold with the best until the slice ends. Let the walk finish the slice when a fold does no work.
-    Stop at a refused step so the walk cannot skip past the budget."""
-    work, slice_, fold = (getattr(_lib, f"pfa_{pre}_{nm}") for nm in ("work", "slice", "fold"))
+def _fold_slice(pre, fold, *, repeat, stop_at_refusal):
+    """Repeated folds trade a declined attempt for a search slice. A single fold leaves its
+    unused work for search. Stop at a refusal here or let the driver stop after this pull."""
+    work, slice_ = (getattr(_lib, f"pfa_{pre}_{nm}") for nm in ("work", "slice"))
 
     def go(h, e, x, left):
-        w0, r0 = work(h), _lib.pfa_cap_refused()
-        while work(h) - w0 < left:
-            w1 = work(h)
-            if x is None or not fold(h, np.ascontiguousarray(x, dtype=np.int32)):
-                slice_(h, left - (work(h) - w0))
-            if work(h) == w1 or _lib.pfa_cap_refused() > r0:   # past perm.c's deadline nothing is done; a step refused
+        end, r0 = work(h) + left, _lib.pfa_cap_refused()
+        if x is not None:
+            x = np.ascontiguousarray(x, dtype=np.int32)
+        while work(h) < end:
+            before = work(h)
+            made = x is not None and fold(h, x, e, left)
+            rest = end - work(h)
+            fill = not made if repeat else rest > 0 and (not stop_at_refusal or _lib.pfa_cap_refused() == r0)
+            if fill:
+                slice_(h, rest)
+            if not repeat or work(h) == before or (stop_at_refusal and _lib.pfa_cap_refused() > r0):
                 break
     return go
+
+
+def _perm_fold(pre):
+    fold = getattr(_lib, f"pfa_{pre}_fold")
+    return _fold_slice(pre, lambda h, x, e, left: fold(h, x), repeat=True, stop_at_refusal=True)
 
 
 class _Phase:
