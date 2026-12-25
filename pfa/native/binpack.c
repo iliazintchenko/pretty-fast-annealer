@@ -588,32 +588,43 @@ int pfa_lp_primal(double *T, int rows, int cols, int64_t *lab_b, int64_t *lab_n,
     return 0;
 }
 
+// Descend in capacity so a row can overwrite its predecessor. A bit records each
+// take for traceback. Reduced-cost tables take ties, witness rows skip them.
+enum { KNAP_MAX, KNAP_MIN, KNAP_MIN_TIES };
+static inline void knap_row(const double *p, double *q, long cap, long w, double value, int mode, double eps, uint64_t *take) {
+    if (take) memset(take, 0, (cap / 64 + 1) * sizeof *take);
+    if (p != q) memcpy(q, p, (w <= cap ? w : cap + 1) * sizeof *p);
+    for (long c = cap; c >= w; c--) {
+        double v = p[c - w] + value;
+        int use = mode == KNAP_MAX ? v > p[c] + eps : mode == KNAP_MIN ? v < p[c] : !(p[c] < v);
+        q[c] = use ? v : p[c];
+        if (use && take) take[c >> 6] |= 1ULL << (c & 63);
+    }
+}
+static inline int knap_taken(const uint64_t *row, long c) { return row[c >> 6] >> (c & 63) & 1; }
+
 // the bounded knapsack: values v, sizes s, at most cap[j] of size j, capacity C, by binary splitting (one bit row of
 // takes per part); the best pattern's counts into a; returns its value
 double pfa_lp_knap(int m, const int64_t *s, const double *v, const int64_t *cap, int C, int64_t *a) {
     int parts = 0, words = C / 64 + 1;
     for (int j = 0; j < m; j++) if (v[j] > 1e-12) for (long k = 1, left = cap[j]; left > 0; left -= k, k *= 2) parts++;
     double *V = calloc(C + 1, sizeof(double));
-    uint64_t *take = calloc((size_t)(parts ? parts : 1) * words, sizeof(uint64_t));
+    uint64_t *take = malloc((size_t)(parts ? parts : 1) * words * sizeof *take);
     int *pj = malloc(sizeof(int) * (parts ? parts : 1)); long *pq = malloc(sizeof(long) * (parts ? parts : 1));
     int x = 0;
     for (int j = 0; j < m; j++) {
         if (v[j] <= 1e-12) continue;
         for (long k = 1, left = cap[j]; left > 0; left -= k, k *= 2) {
-            long q = k < left ? k : left, wk = q * s[j];
-            double vk = q * v[j];
-            uint64_t *t = take + (long)x * words;
-            for (long c = C; c >= wk; c--)
-                if (V[c - wk] + vk > V[c] + 1e-12) { V[c] = V[c - wk] + vk; t[c >> 6] |= 1ULL << (c & 63); }
+            long q = k < left ? k : left;
+            knap_row(V, V, C, q * s[j], q * v[j], KNAP_MAX, 1e-12, take + (long)x * words);
             pj[x] = j; pq[x] = q; x++;
             if (q < k) break;
         }
     }
     memset(a, 0, sizeof(int64_t) * m);
     long c = C;
-    for (x = parts - 1; x >= 0; x--) {
-        uint64_t *t = take + (long)x * words;
-        if (t[c >> 6] >> (c & 63) & 1) { a[pj[x]] += pq[x]; c -= pq[x] * s[pj[x]]; }
+    for (x = parts - 1; x >= 0; x--) if (knap_taken(take + (long)x * words, c)) {
+        a[pj[x]] += pq[x]; c -= pq[x] * s[pj[x]];
     }
     double best = V[C];
     free(V); free(take); free(pj); free(pq);
@@ -768,12 +779,8 @@ int pfa_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, i
     for (int w = 0; w <= C; w++) dp[w] = w <= ra ? 0.0 : 1e30;
     for (int i = 1; i <= N; i++) {
         if (cpu_end > 0 && cpu_now() >= cpu_end) { *work = (int64_t)i * (C + 1); free(it); return -1; }
-        double vv = v[it[i]];
-        int wg = (int)s[it[i]];
-        const double *A = dp + (long)(i - 1) * (C + 1);
-        double *Q = dp + (long)i * (C + 1);
-        for (int w = 0; w < wg && w <= C; w++) Q[w] = A[w];
-        for (int w = wg; w <= C; w++) { double b = A[w - wg] - vv; Q[w] = A[w] < b ? A[w] : b; }
+        double *p = dp + (long)(i - 1) * (C + 1);
+        knap_row(p, p + C + 1, C, s[it[i]], -v[it[i]], KNAP_MIN_TIES, 0, NULL);
     }
     *best = 1.0 + dp[(long)N * (C + 1) + C];
     int *cs = NULL, *cl = NULL, *sc = NULL;

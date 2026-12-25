@@ -1163,30 +1163,24 @@ static void mp_penalty_kick(MpS *s) {
 // ---- the pool dive: m agents, n jobs, costs c[i n + j], weights a[i n + j], capacities b[i]; its own count in work ----
 typedef struct {
     int m, n, *c, *a, *b, cmax;
-    double *dp, *r; int *w, *idx, *x; unsigned char *take;
+    double *dp, *r; int *w, *idx, *x; uint64_t *take;
     int ring_n; unsigned char *ring; long rcount;   // ring[(t % ring_n) m n + i n + j]: agent i's packing at iteration t
     uint64_t work, limit, itc;   // its count, the count at which its subgradients and repair stop, a subgradient iteration's count
 } MpDv;
-static double dv_knap(MpDv *D, int k, int cap) {   // the knapsack's DP over k items, capacity cap; the chosen items in x
-    double *dp = D->dp; const double *r = D->r; const int *w = D->w;   // held here: a store through tk may alias D's fields
-    for (int q = 0; q <= cap; q++) dp[q] = 0;
-    for (int q = 0; q < k; q++) {
-        unsigned char *tk = D->take + (size_t)q * (cap + 1); memset(tk, 0, cap + 1);
-        const int wq = w[q]; const double rq = r[q];
-        for (int cc = cap; cc >= wq; cc--) { double v = dp[cc - wq] + rq; if (v < dp[cc]) { dp[cc] = v; tk[cc] = 1; } }
-    }
-    double best = dp[cap]; int cc = cap;
-    for (int q = k - 1; q >= 0; q--) { D->x[q] = D->take[(size_t)q * (cap + 1) + cc]; if (D->x[q]) cc -= w[q]; }
-    D->work += (uint64_t)(k + 1) * (cap + 1) + k;
-    return best;
-}
 // agent i's knapsack over the open jobs with prices pi: its value; the jobs it may take in idx[0..*kk), chosen where x = 1
 static double dv_price(MpDv *D, int i, const double *pi, const unsigned char *open, int *kk) {
     int k = 0, n = D->n;
     for (int j = 0; j < n; j++) { if (!open[j]) continue; double rr = D->c[i * n + j] - pi[j];
         if (rr < 0 && D->a[i * n + j] <= D->b[i]) { D->r[k] = rr; D->w[k] = D->a[i * n + j]; D->idx[k++] = j; } }
-    D->work += n;
-    *kk = k; return dv_knap(D, k, D->b[i]);
+    int cap = D->b[i], words = cap / 64 + 1;
+    memset(D->dp, 0, (cap + 1L) * sizeof(double));
+    for (int q = 0; q < k; q++) knap_row(D->dp, D->dp, cap, D->w[q], D->r[q], KNAP_MIN, 0, D->take + (long)q * words);
+    for (int q = k - 1, c = cap; q >= 0; q--) {
+        D->x[q] = knap_taken(D->take + (long)q * words, c);
+        if (D->x[q]) c -= D->w[q];
+    }
+    D->work += n + (uint64_t)(k + 1) * (cap + 1) + k;
+    *kk = k; return D->dp[cap];
 }
 // subgradient iterations over the open jobs and agents, at most maxit (0: none), Polyak's step toward U with lambda
 // halved after 20 without a better bound; the best bound seen, pi left at its prices
@@ -1333,7 +1327,7 @@ static void mp_dives(MpS *s) {
     s->work += na * nj;
     for (size_t i = 0; i < na; i++) if (D.b[i] > D.cmax) D.cmax = D.b[i];
     D.dp = malloc(sizeof(double) * (D.cmax + 1)); D.r = malloc(sizeof(double) * nj); D.w = malloc(sizeof(int) * nj); D.idx = malloc(sizeof(int) * nj);
-    D.x = malloc(sizeof(int) * nj); D.take = malloc(nj * (size_t)(D.cmax + 1)); D.ring = malloc((size_t)200 * na * nj);
+    D.x = malloc(sizeof(int) * nj); D.take = malloc(nj * (D.cmax / 64 + 1) * sizeof *D.take); D.ring = malloc((size_t)200 * na * nj);
     double U0 = s->best_obj; uint64_t last = 0, half = mp_end(s) / 2; long best = -1; int k;
     for (k = 0; k < 32; k++) {
         if (s->work >= half || (k > 0 && s->work + last > half)) break;

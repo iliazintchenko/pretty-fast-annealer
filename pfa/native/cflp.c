@@ -694,11 +694,8 @@ static double cf_pack_row(CfPack *g, CfArc *e, int k, int h, double *u, int *x, 
     int tight = g->unit && h > g->slack;
     if (tight) for (int r = 0; r < w; r++) p[r] = r <= g->slack ? 0 : -INFINITY;
     else memset(p, 0, w * sizeof(double));
-    for (int q = 0; q < k; q++, p += w) {
-        int j = e[q].j, a = (int)d[j]; double v = u[j] - c[j];
-        memcpy(p + w, p, a * sizeof(double));
-        for (int t = a; t < w; t++) p[w + t] = p[t - a] + v > p[t] ? p[t - a] + v : p[t];
-    }
+    for (int q = 0; q < k; q++, p += w)
+        knap_row(p, p + w, h, d[e[q].j], u[e[q].j] - c[e[q].j], KNAP_MAX, 0, NULL);
     double gain = p[h], *r = p + w;
     if (gain == -INFINITY) return gain;
     if (!grad) {
@@ -715,7 +712,7 @@ static double cf_pack_row(CfPack *g, CfArc *e, int k, int h, double *u, int *x, 
             for (int t = 0; t <= h; t++) if (p[t] + r[h - t] > no) no = p[t] + r[h - t];
             for (int t = a; t <= h; t++) if (p[t - a] + r[h - t] > yes) yes = p[t - a] + r[h - t];
             e[q].delta = no == -INFINITY ? -1e30 : no - yes - v;
-            for (int t = h; t >= a; t--) if (r[t - a] + v > r[t]) r[t] = r[t - a] + v;
+            knap_row(r, r, h, a, v, KNAP_MAX, 0, NULL);
         }
     }
     return gain;
