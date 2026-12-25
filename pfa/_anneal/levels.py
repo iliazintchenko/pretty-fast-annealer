@@ -8,8 +8,7 @@ from .bindings import _lib
 from .core import _folded, _solve
 from .counts import _Swap, _sub
 from .drive import _CALL
-from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_KICK, HP_RATE, HP_ROUNDS,
-    HP_SWEEPS, HP_T, HP_TRIES)
+from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_RATE, HP_ROUNDS, HP_TRIES)
 from .run import _count, _entries, _memory
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
@@ -597,72 +596,51 @@ def _net_weights(w, weighted=True):
     return np.maximum(1, np.rint(w * 1e3 / w.mean())).astype(np.int64)
 
 
-def _bisected(problem, rng, until=0.0, weighted=True):
-    """A state of the problem by hypart()'s initial partitioning on its couplings as 2-pin nets: recursive bisection,
-    each the best of LEVEL_POOL rounds of KaHyPar's flat starts refined by 2-way FM, then the cold move at q; the blocks given to
-    the values by size, then brought to the counts (_balanced). until > 0, a process CPU time: no round begins past it
-    but a bisection's first. None when the couplings repel or the values held are not a power of two up to 64."""
+def _graph_partition(problem, rng, until, *, weighted=True, x=None, share=1.0):
+    """Bisect positive couplings as two-pin nets, or refine x by pair flows with free vertices weightless."""
+    fresh, n, held = x is None, problem.n, np.flatnonzero(problem.counts)
+    k = len(held) if fresh else problem.q
     row, col, data = _entries(problem.A)
     up = row < col
-    r, c, w = row[up], col[up], data[up]
-    held = np.flatnonzero(problem.counts > 0)
-    k, n, m = len(held), problem.n, len(w)
-    if m == 0 or w.min() <= 0 or k > 64 or k & (k - 1):
-        return None
-    eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
-    pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
-    ew = _net_weights(w, weighted)
-    lmax = int(problem.counts.max())
-    seed = int(rng.spawn(1)[0].integers(2**63))   # a child of rng's seed: rng's own stream does not move
-    h = _lib.pfa_hp_new(n, m, eptr, pins, np.ones(n, dtype=np.int64), ew, k, lmax, lmax, seed,
-                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, n)
-    _lib.pfa_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL), -(-n // k))
-    _lib.pfa_hp_deadline(h, until, 1)
-    x = np.empty(n, dtype=np.int32)
-    _lib.pfa_hp_initial(h, x)
-    _lib.pfa_hp_free(h)
-    value = np.empty(k, dtype=np.int32)
-    value[np.argsort(-np.bincount(x, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
-    return _balanced(problem, value[x], until)
-
-
-def _flowed(problem, x, rng, until=0.0, share=1.0):
-    """x lowered by hypart()'s flow refinement of pairs of values on the couplings as 2-pin nets (a region around the
-    pair's cut, its most balanced minimum cut; a coupling one arc each way in the network), at most LEVEL_FLOW rounds
-    while one lowers the cut. The free variables (no couplings, constant fields) weigh nothing, a value's others at
-    most its count; the free ones then even the counts. Kept when its energy is no higher. until > 0, a process CPU
-    time: no pair's flow runs past it. share: of the free variables, the share the regions' scale counts. Returns the
-    state."""
-    if until and time.process_time() >= until:
+    w = data[up]
+    if not len(w) or w.min() <= 0 or k > 64 or (fresh and k & (k - 1)):
         return x
-    row, col, data = _entries(problem.A)
-    up = row < col
-    r, c, w = row[up], col[up], data[up]
-    n, q = problem.n, problem.q
-    if not len(w) or w.min() <= 0 or q > 64:
-        return x
-    F = problem.fields
-    free = (np.bincount(row, minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
-    held = np.count_nonzero(problem.counts)
-    room = max(1, int(share * np.count_nonzero(free)) // held)
-    m = len(w)
-    eptr = np.arange(0, 2 * m + 1, 2, dtype=np.int32)
-    pins = np.ascontiguousarray(np.stack([r, c], axis=1).ravel(), dtype=np.int32)
-    ew = _net_weights(w)
-    lmax = int(problem.counts.max())
-    seed = int(rng.spawn(1)[0].integers(2**63))
-    h = _lib.pfa_hp_new(n, m, eptr, pins, (~free).astype(np.int64), ew, q, lmax, lmax, seed,
-                        HP_SWEEPS, HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, n)
-    _lib.pfa_hp_set(h, int(HP_RATE), 0, float(LEVEL_ALPHA), int(HP_ROUNDS), 0, lmax - room)
-    _lib.pfa_hp_deadline(h, until, 0)
-    y = np.array(x, dtype=np.int32)   # a copy: the flows write it, x stays the fallback
-    _lib.pfa_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
-    _lib.pfa_hp_free(h)
-    over = np.bincount(y, minlength=q) - problem.counts
-    if over.any():   # free variables out of the values over their counts, into those under
+    F, lmax = problem.fields, int(problem.counts.max())
+    free = np.zeros(n, bool) if fresh else (np.bincount(row, minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
+    mean = -(-n // k) if fresh else lmax - max(1, int(share * np.count_nonzero(free)) // len(held))
+    seed = int(rng.spawn(1)[0].integers(2**63))   # leave the parent's stream in place
+    y = np.empty(n, dtype=np.int32) if fresh else np.array(x, dtype=np.int32)
+    h = _lib.pfa_hp_graph(n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
+                          _net_weights(w, weighted), None, k, lmax, seed, until, fresh, HP_ISWEEPS, HP_TRIES, HP_B0, HP_B1, HP_IDLE, HP_ISLACK)
+    try:
+        _lib.pfa_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA if fresh else LEVEL_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL) if fresh else 0, mean)
+        if fresh:
+            _lib.pfa_hp_initial(h, y)
+        else:
+            _lib.pfa_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
+    finally:
+        _lib.pfa_hp_free(h)
+    if fresh:
+        value = np.empty(k, dtype=np.int32)
+        value[np.argsort(-np.bincount(y, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
+        return _balanced(problem, value[y], until)
+    over = np.bincount(y, minlength=k) - problem.counts
+    if over.any():   # move free vertices from overfull blocks to underfull blocks
         out = np.concatenate([np.flatnonzero(free & (y == v))[:over[v]] for v in np.flatnonzero(over > 0)])
         y[out] = np.repeat(np.flatnonzero(over < 0), -over[over < 0])
     return y if problem.fields_of(y)[1] <= problem.fields_of(x)[1] else x
+
+
+def _bisected(problem, rng, until=0.0, weighted=True):
+    """Recursive bisection with LEVEL_POOL rounds of flat starts per split, then restore the counts."""
+    return _graph_partition(problem, rng, until, weighted=weighted)
+
+
+def _flowed(problem, x, rng, until=0.0, share=1.0):
+    """Refine block pairs for LEVEL_FLOW rounds. Count a share of the free vertices in the region scale."""
+    if until and time.process_time() >= until:
+        return x
+    return _graph_partition(problem, rng, until, x=x, share=share)
 
 
 REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none

@@ -88,21 +88,31 @@ static GPGraph gp_contract(GPGraph g, int cap, int vee, uint64_t *rng) {
     return gp_merge(g, l);
 }
 
-// Use the hypergraph kernel's recursive bisection or its most balanced minimum cuts on pairs.
-static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, double end, int fresh) {
-    int n = g.n, m = g.p[n] / 2;
+// Use upper-triangle coordinates (long weights) or symmetric CSR (int weights).
+// Preserve edge order so equal-gain moves visit the same pins.
+void *pfa_hp_graph(int n, int m, const int *row, const int *col, const int *size, const long *weight, const int *csr,
+                  int k, long limit, uint64_t seed, double end, int need, int isweeps, int tries,
+                  double b0, double b1, int idle, double islack) {
     int *ptr = malloc((m + 1) * sizeof(int)), *pins = malloc((2 * m + 1) * sizeof(int));
     long *vw = malloc(n * sizeof(long)), *ew = malloc((m + 1) * sizeof(long));
-    m = 0;
-    for (int v = 0; v < n; v++) {
-        vw[v] = g.size[v];
-        for (int j = g.p[v]; j < g.p[v + 1]; j++) if (v < g.v[j]) {
-            ptr[m] = 2 * m; pins[2 * m] = v; pins[2 * m + 1] = g.v[j]; ew[m++] = g.w[j];
-        }
+    for (int i = 0; i < n; i++) vw[i] = size[i];
+    int e = 0;
+    for (int i = 0, j = 0; j < (csr ? row[n] : m); j++) {
+        if (csr) { while (row[i + 1] <= j) i++; }
+        else i = row[j];
+        if (i >= col[j]) continue;
+        ptr[e] = 2 * e; pins[2 * e] = i; pins[2 * e + 1] = col[j]; ew[e++] = csr ? csr[j] : weight[j];
     }
-    ptr[m] = 2 * m;
-    Hyp *H = pfa_hp_new(n, m, ptr, pins, vw, ew, k, limit, limit, rng_next(rng), 0, 0, 0, 0, 0, 0, 0, 48, 0, n);
-    H->pool = 3; H->starts = 8; H->cpu_end = end;
+    ptr[e] = 2 * e;
+    Hyp *H = pfa_hp_new(n, e, ptr, pins, vw, ew, k, limit, limit, seed, 0, isweeps, tries, 0, b0, b1, 0, idle, islack, n);
+    free(ptr); free(pins); free(vw); free(ew);
+    pfa_hp_deadline(H, end, need);
+    return H;
+}
+
+static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, double end, int fresh) {
+    Hyp *H = pfa_hp_graph(g.n, g.p[g.n] / 2, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 0, 0, 0, 0, 48, 0);
+    H->pool = 3; H->starts = 8;
     if (fresh) pfa_hp_initial(H, g.x);
     else {
         H->alpha = 16; H->avgw = mean;
@@ -111,7 +121,6 @@ static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, 
         pfa_hp_flows(H, g.x, lim, 1);
     }
     pfa_hp_free(H);
-    free(ptr); free(pins); free(vw); free(ew);
 }
 
 typedef struct {
