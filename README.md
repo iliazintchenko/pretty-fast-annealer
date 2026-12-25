@@ -4,7 +4,7 @@
 
 PFA is one library for many hard optimisation problems: routing, scheduling, timetabling, graph colouring,
 packing and more. It has one function per problem type (see the [solver guide](#solver-guide)), each taking the
-problem in its natural form. Ising, QUBO and maximum cut models go to [`pfa.run`](#pairwise-costs).
+problem in its natural form. All of them search through one engine, [`pfa.run`](#the-engine-run).
 
 ## Install and try it
 
@@ -105,11 +105,11 @@ solvers are rarely comparable. The budget can run out before the next operation 
 - In `cover`, `books["spent"]`, when present, counts underlying work. Exact merges in an unweighted
   cover search can add work beyond the budget shared among runs.
 
-## Pairwise costs
+## The engine: run
 
-For maximum cut, give each undirected edge its weight in both halves of a symmetric matrix. A positive
-weight adds to the energy when its ends agree and subtracts when they differ. Minimising energy therefore
-maximises the weight crossing the cut.
+Every solver in the [solver guide](#solver-guide) translates its problem into one of the forms below and
+searches it with `run`. Call `run` directly for a model of your own in one of these forms.
+`ising(J, h)` is `run` on spins, returning the energy as well.
 
 ```python
 import numpy as np
@@ -118,11 +118,10 @@ import pfa
 J = np.array([[0., 3., 2.], [3., 0., 1.], [2., 1., 0.]])
 h = np.zeros(3)
 s = pfa.run(J, h, num_steps=3000, seed=42)
-cut = J[s == 1][:, s == -1].sum()
-print(cut, pfa.energy(s, J, fields=h))
+print(pfa.energy(s, J, fields=h))
 ```
 
-This prints `5.0 -4.0`. Separating vertex 0 from the other two cuts the edges of weights 3 and 2.
+This prints `-4.0`: spin 0 takes the opposite sign to the other two.
 
 Supply `couplings` as a symmetric NumPy array or SciPy sparse matrix with zero diagonal. Fields default
 to zero. `run` returns the best state found, one entry per variable. Spins use `int8` and the other
@@ -229,6 +228,15 @@ and `columns` (default largest ID plus one). Use at least one row.
   solver. Presolve is outside the step count. Exchange work converts back to the set cover budget.
 - `setpartition` allows zero costs and covers each row exactly once. It rejects duplicate IDs in a row,
   which `setcover` merges. If no partition was found, it returns `(-1, None)`.
+- `integer_program(c, rows, bounds)` is `binary_program` with integer ranges, and optional `continuous` flags.
+- `knapsack(values, weights, capacities)` maximises value under one or more capacity rows (weights d × n).
+  `qkp(profits, weights, capacity)` adds pair profits: `profits[i, j]` for i < j, item profits on the
+  diagonal. `gap(costs, loads, capacities)` assigns each of n jobs to one of m agents (m × n inputs) and
+  returns cost, an agent per job and a bound. Knapsacks return value, mask and an upper bound.
+- `qubo(Q)` minimises xᵀQx over 0/1 vectors. Both triangles count and the diagonal is the linear term.
+  `ising(J, h)` minimises ½ sᵀJs + hᵀs over ±1 spins. Both return the value and the state.
+- `sidechain(singles, pairs)` picks one choice per position. `singles[r][a]` costs choice a at position r
+  and `pairs[(r, s)]` is a table of joint costs. It returns total cost and one choice per position.
 - [`maxsat`](examples/maxsat.py) takes hard and soft clause lists. Use nonempty clauses of signed,
   nonzero literals numbered from **one**. Optional `weights` are positive integers per soft clause.
   It returns falsified soft weight and a 0/1 assignment satisfying all hard clauses. If the cost is −1,
@@ -245,7 +253,13 @@ set it to include isolated vertices beyond the largest index.
 - [`cover`](examples/cover.py) seeks a small set touching every edge. `clique` seeks a large set with every
   pair adjacent. Both take `edges` and optional positive integer `weights`, returning size or weight and a
   mask. Bipartite vertex cover admits exact matching or weighted minimum cut. Clique can use cover
-  reductions on the complement. The complement of a vertex cover is an independent set.
+  reductions on the complement. `mis` returns the complement of a minimum cover, a maximum independent set.
+- `maxcut(edges, weights)` returns the cut weight and a 0/1 side per vertex. `partition(edges, k)` splits
+  the vertices into k blocks whose sizes differ by at most one, returning cut weight and a block per vertex.
+  Weights default to one.
+- `modularity(edges)` returns modularity and a community per vertex. `correlation(edges, weights)` returns
+  the weight of edges between clusters and a cluster per vertex, any number of clusters. A positive weight
+  asks for its ends together and a negative one for them apart.
 - `kplex`, `kdc` and `qclique` take edges and a relaxation parameter, returning size and mask.
   A k-plex allows k − 1 missing neighbours per member, a k-defective clique k missing edges in total,
   and a quasi-clique requires edge density at least `gamma`. At k = 1, k = 0 and gamma = 1 respectively,
@@ -290,6 +304,9 @@ objective and a mask of open facilities. Each customer uses a cheapest open faci
   Use nonnegative integers below 2⁴⁰ and positive demands. Failure to find a plan raises `RuntimeError`.
 - `maxmin` takes a symmetric distance matrix and m, returning the minimum pair distance and a mask
   for m ≥ 2 selected items. The objective is to maximise that distance.
+- `diversity` takes the same inputs and maximises the sum of pair distances, returning it and a mask.
+- [`qap`](examples/qap.py) takes `flow, distance` (one of them symmetric) and places facility i at location
+  p[i], minimising the sum of flow[i, j] × distance[p[i], p[j]]. It returns cost and p.
 
 ### Packing and cutting
 
@@ -335,6 +352,8 @@ it at both ends when scoring. Plain delivery routes have a first-fit fallback.
 - With `pickups`, demands are deliveries. Either quantity can be zero at a customer, but at least one must
   be positive. Deliveries still on board plus pickups so far must fit. With pickups or windows the solver
   can raise `RuntimeError` if it finds no feasible plan.
+- `vrptw(points, demands, capacity, windows)` and `vrpspd(points, deliveries, pickups, capacity)` name
+  these two forms. `toptw` is `top` with `windows` (ready, due) and `service` times.
 
 All searches here accept a `stop` callback. Return true to request termination at a Python polling point.
 `hfvrp` and `vrpb` also accept an `end` callback. For `top`, `end` is a destination index.
@@ -381,6 +400,7 @@ is the last completion time. Most shop solvers return it first, followed by the 
   an array `s` with setup `s[i, j, k]` on machine i for k after j and optional initial setups `first[i, k]`.
 - `wtardiness` takes processing times, weights and due dates on one machine. It returns total weighted
   tardiness and job order. Optional `first` requires `setups`. A setup can precede the job's release.
+  `wcompletion(p, w, release)` minimises total weighted completion time with release dates.
 - `lop` takes an integer matrix and returns score and order, maximising the sum of entries above the
   diagonal after reordering both axes. `ocm` takes `n_fixed, n_free, edges` with (fixed, free) pairs
   and returns the crossing count and the free side's order.
