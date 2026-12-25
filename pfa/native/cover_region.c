@@ -67,44 +67,64 @@ typedef struct {
     double xmax; int dead; long nx;            // the structure gate: dead for the run when |X| = nx > xmax V (built once)
 } Region;
 
-typedef struct { Arw *walk; double *phases; uint64_t fixed, cap; } MatchLimit;
+typedef struct {
+    Arw *walk; double *phases; uint64_t fixed, cap;
+    int *capped; long end;   // unlayered rounds reserve one edge scan each
+} MatchLimit;
 
-// Extend the supplied matching greedily, then by layered augmenting paths. Side 1 is left,
-// 2 right, all other vertices excluded. Count each traversed edge before filtering.
-// Return the minimum cover size and mark its complement in m.in, or -1 on a refused phase.
+// Label alternating paths from the free left vertices. No free right reached means
+// a maximum matching, with the reached left and unreached right forming a maximum independent set.
+static int match_levels(int V, const int *off, const int *nbr, Matching m, uint64_t *trav) {
+    int qh = 0, qt = 0, found = 0;
+    memset(m.in, 0, V);
+    for (int a = 0; a < V; a++) if (m.side[a] == 1) {
+        m.dist[a] = m.mate[a] < 0 ? 0 : REGION_INF;
+        if (!m.dist[a]) { m.in[a] = 1; m.queue[qt++] = a; }
+    }
+    while (qh < qt) {
+        int a = m.queue[qh++];
+        for (int i = off[a]; i < off[a + 1]; i++) {
+            int j = nbr[i]; (*trav)++;
+            if (m.side[j] != 2 || m.in[j]) continue;
+            m.in[j] = 1;
+            int b = m.mate[j];
+            if (b < 0) found = 1;
+            else if (!m.in[b]) { m.in[b] = 1; m.dist[b] = m.dist[a] + 1; m.queue[qt++] = b; }
+        }
+    }
+    return found;
+}
+
+// Warm start greedily, then augment with layered phases or unlayered DFS rounds.
+// Only the layered search charges the greedy, breadth-first and alternating scans.
+// Return the minimum cover size and mark its complement in m.in, or -1 on refusal.
 static int bipartite_mis(int V, const int *off, const int *nbr, Matching m, uint64_t *traversed, const MatchLimit *limit) {
-    int *mate = m.mate, *dist = m.dist, *itp = m.it, *qu = m.queue, *sk = m.stack;
+    int layered = !limit || !limit->capped;
+    int *mate = m.mate, *dist = m.dist, *itp = m.it, *sk = m.stack;
     char *side = m.side, *z = m.in;
     uint64_t trav = *traversed;
     for (int a = 0; a < V; a++) if (side[a] == 1 && mate[a] < 0) {
         for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; trav++;
+            int j = nbr[i]; trav += layered;
             if (side[j] == 1) abort();
             if (side[j] == 2 && mate[j] < 0) { mate[a] = j; mate[j] = a; break; }
         }
     }
     for (;;) {
-        if (limit) {
-            uint64_t cost = (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + limit->fixed;
-            if (!arw_fits(limit->walk, cost) || trav > limit->cap) { *traversed = trav; return -1; }
-            (*limit->phases)++;
-        }
-        int qh = 0, qt = 0, found = 0;
-        for (int a = 0; a < V; a++) {
-            if (side[a] != 1) continue;
-            if (mate[a] < 0) { dist[a] = 0; qu[qt++] = a; } else dist[a] = REGION_INF;
-        }
-        while (qh < qt) {
-            int a = qu[qh++];
-            for (int i = off[a]; i < off[a + 1]; i++) {
-                int j = nbr[i]; trav++;
-                if (side[j] != 2) continue;
-                int b = mate[j];
-                if (b < 0) found = 1;
-                else if (dist[b] == REGION_INF) { dist[b] = dist[a] + 1; qu[qt++] = b; }
+        int found = 0;
+        if (!layered) {
+            if (!cap_try(trav, off[V], limit->end, limit->capped)) { *traversed = trav; return -1; }
+            memset(dist, 0, V * sizeof(int));   // each right vertex reached once per round
+        } else {
+            if (limit) {
+                uint64_t cost = (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + limit->fixed;
+                if (!arw_fits(limit->walk, cost) || trav > limit->cap) { *traversed = trav; return -1; }
+                (*limit->phases)++;
             }
+            uint64_t before = trav;
+            found = match_levels(V, off, nbr, m, &trav);
+            if (!found) { trav += trav - before; break; }   // same scan charged for reachability
         }
-        if (!found) break;   // no augmenting path remains
         for (int a = 0; a < V; a++) if (side[a] == 1) itp[a] = off[a];
         for (int a0 = 0; a0 < V; a0++) {
             if (side[a0] != 1 || mate[a0] >= 0) continue;
@@ -113,35 +133,26 @@ static int bipartite_mis(int V, const int *off, const int *nbr, Matching m, uint
                 int x = sk[sp - 1];
                 if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
                 int j = nbr[itp[x]++]; trav++;
-                if (side[j] != 2) continue;
+                if (side[j] != 2 || (!layered && dist[j])) continue;
+                if (!layered) dist[j] = 1;
                 int b = mate[j];
                 if (b < 0) {   // each stack vertex takes its last edge
                     for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
-                    break;
+                    found = 1; break;
                 }
-                if (dist[b] == dist[x] + 1) sk[sp++] = b;
+                if (!layered) itp[b] = off[b];
+                if (!layered || dist[b] == dist[x] + 1) sk[sp++] = b;
             }
         }
+        if (!found) break;
     }
-    // Alternating reachability Z from free left vertices gives I = (left & Z) | (right \ Z).
-    int qh = 0, qt = 0, msize = 0;
-    for (int v = 0; v < V; v++) z[v] = 0;
+    uint64_t scans = 0;
+    if (!layered && match_levels(V, off, nbr, m, &scans)) abort();
+    int msize = 0;
     for (int a = 0; a < V; a++) {
-        if (side[a] != 1) continue;
-        if (mate[a] >= 0) msize++; else { z[a] = 1; qu[qt++] = a; }
+        if (side[a] == 1) msize += mate[a] >= 0;
+        else z[a] = side[a] == 2 && !z[a];
     }
-    while (qh < qt) {
-        int a = qu[qh++];
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; trav++;
-            if (side[j] != 2 || z[j]) continue;
-            z[j] = 1;
-            int b = mate[j];
-            if (b < 0) abort();   // an augmenting path remains
-            if (!z[b]) { z[b] = 1; qu[qt++] = b; }
-        }
-    }
-    for (int v = 0; v < V; v++) z[v] = side[v] == 1 ? z[v] : side[v] == 2 && !z[v];
     *traversed = trav;
     return msize;
 }
@@ -226,7 +237,7 @@ static void phase_step(Region *G) {
     for (int v = 0; v < V; v++) if (F[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; R[nbr[i]] = 0; }
     int nR = 0;
     for (int v = 0; v < V; v++) { nR += R[v] != 0; G->match.mate[v] = -1; }
-    const MatchLimit limit = {A, &G->phases, (uint64_t)V * 12 * MEM_LINE, UINT64_MAX};
+    const MatchLimit limit = {A, &G->phases, (uint64_t)V * 12 * MEM_LINE, .cap = UINT64_MAX};
     int msize = bipartite_mis(V, off, nbr, G->match, &trav, &limit);
     if (msize < 0) {
         A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
@@ -345,7 +356,7 @@ static void region_step(Region *G) {
             if (mate[j] < 0 && A->in[G->rl[j]]) { mate[a] = j; mate[j] = a; break; }
         }
     }
-    const MatchLimit limit = {A, &G->phases, (uint64_t)nr * 8 * MEM_LINE, 64 * ((uint64_t)ne + nr) + 4096};
+    const MatchLimit limit = {A, &G->phases, (uint64_t)nr * 8 * MEM_LINE, .cap = 64 * ((uint64_t)ne + nr) + 4096};
     int msize = bipartite_mis(nr, G->poff, G->padj, G->match, &trav, &limit);
     if (msize < 0) {
         if (!A->capped) { G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr; }

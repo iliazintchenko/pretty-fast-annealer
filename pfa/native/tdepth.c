@@ -669,7 +669,8 @@ static void dp_hall(Dp *D, int x) {
     if (ib < 0) ib = 0;
     if (ib >= ia) ib = ia - 1;
     int k = ia - ib, *P = path + ib, a = path[ia], lo = D->pos[a], hi = lo + D->sz[a];
-    int *lofs = D->ad, *mL = D->as, *mR = D->am, *stk = D->ax, *it = D->ait, *via = D->sd, *rv = D->lc, *rl = D->dist;
+    int *lofs = D->buf, *rv = D->lc;
+    Matching match = {D->as, D->am, D->ait, D->q, D->ax, (char *)D->sd, (char *)D->dist};
     int st = ++D->ist, nr = 0, ne = 0;
     for (int j = 0; j < k; j++) {   // P's edges into T0, T0's ends numbered as met
         int u = P[j];
@@ -679,53 +680,23 @@ static void dp_hall(Dp *D, int x) {
         for (int e = D->off[u]; e < D->off[u + 1]; e++) {
             int w = D->adj[e];
             if (D->pos[w] < lo || D->pos[w] >= hi) continue;
-            if (D->in[w] != st) { D->in[w] = st; D->mid[w] = nr; rv[nr] = w; mR[nr++] = -1; }
+            if (D->in[w] != st) { D->in[w] = st; D->mid[w] = k + nr; rv[nr++] = w; }
             D->ha[ne++] = D->mid[w];
         }
         D->work += D->off[u + 1] - D->off[u];
     }
-    lofs[k] = ne;
-    int un = 0;
-    for (int j = 0; j < k; j++) {   // greedy, then rounds of augmenting paths until none
-        mL[j] = -1;
-        for (int e = lofs[j]; e < lofs[j + 1]; e++) if (mR[D->ha[e]] < 0) { mL[j] = D->ha[e]; mR[D->ha[e]] = j; break; }
-    }
-    for (int found = 1; found; ) {   // a round reads each edge at most once
-        if (!dp_fits(D, ne)) return;
-        int vs = ++D->sst;
-        found = 0;
-        for (int j = 0; j < k; j++) {
-            if (mL[j] >= 0) continue;
-            int sp = 1;
-            stk[0] = j; it[j] = lofs[j];
-            while (sp) {
-                int u = stk[sp - 1];
-                if (it[u] == lofs[u + 1]) { sp--; continue; }
-                int r = D->ha[it[u]++];
-                D->work++;
-                if (D->seen[rv[r]] == vs) continue;
-                D->seen[rv[r]] = vs; via[sp - 1] = r;
-                if (mR[r] < 0) {
-                    for (int i = sp - 1; i >= 0; i--) { mR[via[i]] = stk[i]; mL[stk[i]] = via[i]; }
-                    found++; break;
-                }
-                stk[sp++] = mR[r]; it[mR[r]] = lofs[mR[r]];
-            }
-        }
-    }
-    int t = 0, vs = ++D->sst;
-    for (int j = 0; j < k; j++) { rl[j] = mL[j] < 0; if (rl[j]) { stk[t++] = j; un++; } }
-    if (!un) return;
+    int V = k + nr;
+    for (int j = k; j <= V; j++) lofs[j] = ne;
+    memset(match.side, 1, k); memset(match.side + k, 2, nr);
+    for (int i = 0; i < V; i++) match.mate[i] = -1;
+    MatchLimit limit = {.capped = &D->capped, .end = D->cend};
+    uint64_t work = D->work;
+    int size = bipartite_mis(V, lofs, D->ha, match, &work, &limit);
+    D->work = work;
+    if (size < 0 || size == k) return;
     int sM = ++D->sepst, s1 = ++D->sepst, s2 = ++D->sepst;
-    while (t) {   // alternating paths from the unmatched
-        int u = stk[--t];
-        for (int e = lofs[u]; e < lofs[u + 1]; e++) {
-            int r = D->ha[e];
-            if (D->seen[rv[r]] == vs) continue;
-            D->seen[rv[r]] = vs; D->sepm[rv[r]] = sM;
-            if (!rl[mR[r]]) { rl[mR[r]] = 1; stk[t++] = mR[r]; }
-        }
-    }
+    char *rl = match.in;   // the independent set is the reached left and unreached right
+    for (int j = 0; j < nr; j++) if (!rl[k + j]) D->sepm[rv[j]] = sM;
     for (int j = 0; j < k; j++) D->sepm[P[j]] = rl[j] ? s2 : s1;
     int b = P[0], p0 = D->pos[b], K = D->sz[b], m = 0;
     if (!dp_fits(D, 2L * K)) return;
