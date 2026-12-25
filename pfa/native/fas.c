@@ -90,21 +90,14 @@ static long fa_price(Fas *F, int x, int *after) {
     F->work += k + 1;
     int r = 0;
     while (r < k && F->sk[2 * r] < kx) r++;
-    long c = 0, bc = 0;
-    int bp = -2;
-    for (int t = r; t < k; t++) {   // past the neighbours to the right: x after y
-        int e = (int)F->sk[2 * t + 1];
-        c += F->wd[a + e];
-        if (c < bc) { bc = c; bp = F->adj[a + e]; }
+    int q;
+    long change = pair_move((PairRow){.diff=F->wd + a, .sorted=F->sk}, NULL, k, r, &q);
+    *after = -2;
+    if (change < 0) {
+        int y = F->adj[a + F->sk[2 * q + 1]];
+        *after = q < r ? F->pv[y] : y;
     }
-    c = 0;
-    for (int t = r - 1; t >= 0; t--) {   // before the neighbours to the left: x after y's predecessor
-        int e = (int)F->sk[2 * t + 1];
-        c -= F->wd[a + e];
-        if (c < bc) { bc = c; bp = F->pv[F->adj[a + e]]; }
-    }
-    *after = bp;
-    return bc;
+    return change;
 }
 
 static int fa_late(Fas *F, int every) {   // past the deadline, read on every `every`-th call (a power of two)

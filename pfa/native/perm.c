@@ -22,6 +22,7 @@
 // costs whole). Outside an open call the end is none.
 #ifndef PFA_PERM_C
 #define PFA_PERM_C
+#include "choice.c"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +97,60 @@ static int perm_late(Perm *P) {
 
 // whether `most` more counted work fits under the walk's end; a refusal marks the walk capped, after which nothing fits
 static inline int perm_fits(Perm *P, long most) { return cap_try(P->work, most, P->end, &P->capped); }
+
+// Pair costs in the two possible orders. A dense row stores the forward cost and difference,
+// a sparse row only the differences in key order. Computed pairs charge as they are read.
+typedef struct {
+    Perm *p; int x;
+    const int *base, *diff;
+    const long *sorted, *weight;
+    void (*read)(void *, int, int, long *, long *);
+    int window; long cut;
+} PairRow;
+
+static inline long pair_delta(PairRow r, int y, long *base, int *stop, int d) {
+    if (!r.read) {
+        if (base) *base = r.base[y];
+        return r.diff[y];
+    }
+    long a, b, w = r.weight[r.x] * r.weight[y];
+    r.read(r.p, r.x, y, &a, &b);
+    if (base) *base = w * a;
+    if (stop) *stop = d > 0 ? !a && b : !b && a;
+    return w * (b - a);
+}
+
+// Insert from the front (at < 0) or remove at its current position.
+static inline int pair_price(PairRow r, const int *seq, int k, int at, long *value) {
+    long total = 0, delta = 0;
+    Choice best = {0};
+    for (int j = 0; j < k; j++) if (j != at) {
+        long a, change = pair_delta(r, seq[j], &a, NULL, 1);
+        if (r.p->capped) return 0;
+        total += a;
+        if (at < 0) { delta += change; choice_rank(&best, j + 1, 0, delta); }
+        else if (j < at) total += change;
+    }
+    *value += at < 0 ? total + best.key : -total;
+    return best.value;
+}
+
+// Cross neighbours right then left. A sparse row omits the moving item, so at is its right neighbour.
+static inline long pair_move(PairRow r, const int *seq, int n, int at, int *to) {
+    Choice best = {.value = at, .ties = 1};
+    for (int d = 1; d >= -1; d -= 2) {
+        long c = 0;
+        int q = at + d - (d > 0 && r.sorted), stop = 0;
+        for (int i = 0; q >= 0 && q < n && (r.window <= 0 || i < r.window); i++, q += d) {
+            int y = r.sorted ? (int)r.sorted[2 * q + 1] : seq[q];
+            c += d * pair_delta(r, y, NULL, &stop, d);
+            if (r.read && r.p->capped) return 0;
+            if (stop || !choice_step(&best, q, d, c, r.cut, r.read ? &r.p->rng : NULL)) break;
+        }
+    }
+    *to = best.value;
+    return best.key;
+}
 
 // a kernel call's start: its end from what is left of the run's budget (common.c's cap)
 static inline void perm_open(Perm *P) { P->w0 = P->work; P->end = cap_open(P->work); P->capped = 0; }

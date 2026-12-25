@@ -26,7 +26,8 @@ typedef struct {
 } Ocm;
 
 // crossings with x before v (*xv) and v before x (*vx), unweighted; refused at the walk's end, both 0 and nothing read
-static inline void ocm_pair(Ocm *O, int x, int v, long *xv, long *vx) {
+static inline void ocm_pair(void *ctx, int x, int v, long *xv, long *vx) {
+    Ocm *O = ctx;
     *xv = *vx = 0;
     if (O->cx) {
         if (!perm_fits(&O->P, 1)) return;
@@ -65,56 +66,20 @@ static inline void ocm_pair(Ocm *O, int x, int v, long *xv, long *vx) {
     *xv = s_xv; *vx = s_vx;
 }
 
+static inline PairRow ocm_row(Perm *P, int x) {
+    Ocm *O = (Ocm *)P;
+    return (PairRow){P, x, .weight=O->w, .read=ocm_pair, .window=O->win, .cut=O->cut};
+}
 static int ocm_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
-    Ocm *O = (Ocm *)P;
-    long c0 = 0, c = 0, xv, vx;
-    Choice best = {0};
-    for (int j = 0; j < k; j++) {
-        int v = seq[j];
-        ocm_pair(O, x, v, &xv, &vx);
-        if (P->capped) return 0;
-        long wv = O->w[x] * O->w[v];
-        c0 += wv * xv;
-        c += wv * (vx - xv);
-        choice_rank(&best, j + 1, 0, c);
-    }
-    *val = base + c0 + best.key;
-    return best.value;
+    *val = base;
+    return pair_price(ocm_row(P, x), seq, k, -1, val);
 }
-
 static long ocm_out(Perm *P, const int *seq, int k, int at, long base) {
-    Ocm *O = (Ocm *)P;
-    int x = seq[at];
-    long c = 0, xv, vx;
-    for (int j = 0; j < k; j++) {
-        if (j == at) continue;
-        ocm_pair(O, x, seq[j], &xv, &vx);
-        if (P->capped) return base;
-        c += O->w[x] * O->w[seq[j]] * (j < at ? vx : xv);
-    }
-    return base - c;
+    pair_price(ocm_row(P, seq[at]), seq, k, at, &base);
+    return base;
 }
-
-// the best insertion of seq[at], each way until a pair that keeps x on this side; ties drawn at random (staying put
-// included)
 static long ocm_move(Perm *P, const int *seq, int at, int *to) {
-    Ocm *O = (Ocm *)P;
-    int x = seq[at], win = O->win > 0 ? O->win : P->n;
-    Choice best = {.value = at, .ties = 1};
-    for (int d = 1; d >= -1; d -= 2) {
-        long c = 0, before, after;
-        int n = d > 0 ? P->n - at - 1 : at;
-        for (int i = 1; i <= n && i <= win; i++) {
-            int q = at + d * i, v = seq[q];
-            ocm_pair(O, x, v, d > 0 ? &before : &after, d > 0 ? &after : &before);
-            if (P->capped) return 0;
-            if (!before && after) break;
-            c += O->w[x] * O->w[v] * (after - before);
-            if (!choice_step(&best, q, 0, c, O->cut, &P->rng)) break;
-        }
-    }
-    *to = best.value;
-    return best.key;
+    return pair_move(ocm_row(P, seq[at]), seq, P->n, at, to);
 }
 
 // weighted crossings of seq[0 .. k): for each edge, the weight of the earlier vertices' edges above its fixed end

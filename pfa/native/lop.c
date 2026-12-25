@@ -18,51 +18,25 @@ typedef struct {
     unsigned char *mk, *in;  // the crossover's chosen positions and items
 } Lop;
 
+static inline PairRow lop_row(Perm *P, int x) {
+    long off = (long)x * P->n;
+    return (PairRow){P, x, ((Lop *)P)->AT + off, ((Lop *)P)->D + off};
+}
 static int lop_pos(Perm *P, const int *seq, int k, int x, long base, long *val) {
-    Lop *L = (Lop *)P;
-    long n = P->n;
-    const int *dx = L->D + x * n, *ax = L->AT + x * n;
-    long c0 = 0, c = 0, bc = 0;
-    int bp = 0;
     if (!perm_fits(P, 2L * k + 1)) return 0;
-    for (int j = 0; j < k; j++) {
-        int y = seq[j];
-        c0 += ax[y];
-        c += dx[y];
-        if (c < bc) { bc = c; bp = j + 1; }
-    }
-    P->work += 2L * k + 1;
-    *val = base + c0 + bc;
-    return bp;
+    P->work += 2L * k + 1; *val = base;
+    return pair_price(lop_row(P, x), seq, k, -1, val);
 }
-
 static long lop_out(Perm *P, const int *seq, int k, int at, long base) {
-    Lop *L = (Lop *)P;
-    long n = P->n;
-    int x = seq[at];
-    const int *dx = L->D + x * n, *ax = L->AT + x * n;
-    long c = 0;
     if (!perm_fits(P, k)) return base;
-    for (int j = 0; j < at; j++) c += ax[seq[j]] + dx[seq[j]];
-    for (int j = at + 1; j < k; j++) c += ax[seq[j]];
     P->work += k;
-    return base - c;
+    pair_price(lop_row(P, seq[at]), seq, k, at, &base);
+    return base;
 }
-
-// the best insertion of seq[at] in the whole order: the running sum of D[x][.] to the right, its negation to the left
 static long lop_move(Perm *P, const int *seq, int at, int *to) {
-    Lop *L = (Lop *)P;
-    int n = P->n;
-    const int *dx = L->D + (long)seq[at] * n;
-    long c = 0, bc = 0;
-    int bq = at;
-    if (!perm_fits(P, n)) return 0;
-    for (int q = at + 1; q < n; q++) { c += dx[seq[q]]; if (c < bc) { bc = c; bq = q; } }
-    c = 0;
-    for (int q = at - 1; q >= 0; q--) { c -= dx[seq[q]]; if (c < bc) { bc = c; bq = q; } }
-    P->work += n;
-    *to = bq;
-    return bc;
+    if (!perm_fits(P, P->n)) return 0;
+    P->work += P->n;
+    return pair_move(lop_row(P, seq[at]), seq, P->n, at, to);
 }
 
 // exchanging seq[i] and seq[j] (i < j): seq[i] moved past seq[i + 1 .. j], then seq[j] back past seq[i + 1 .. j - 1]
