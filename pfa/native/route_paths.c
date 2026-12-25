@@ -5,6 +5,39 @@ typedef struct { int len, load, *x, *sum; } RPath;   // x[0] depot, x[len+1] ter
 typedef struct { int i, j, a, b; double gain; } PathMove;
 #define PATH_D(x,y) d[(x)*n+(y)]
 
+typedef struct { int v, x; } SdVisit;   // vertex and delivered amount
+typedef struct { int *x, end; SdVisit *vis; double *dist, *cost; } PathSeq;
+static inline int path_at(PathSeq p, int i) { return p.vis ? p.vis[i].v : p.x[i]; }
+static inline void path_reverse(PathSeq p, int i, int j) {
+    for (; i < j; i++, j--)
+        if (p.vis) { SdVisit v = p.vis[i]; p.vis[i] = p.vis[j]; p.vis[j] = v; }
+        else { int v = p.x[i]; p.x[i] = p.x[j]; p.x[j] = v; }
+}
+
+// Depot to end, one best reversal or all immediate improvements. Check incremental cost signs exactly.
+static inline int path_two_opt(size_t n, const double *d, int m, PathSeq p, int best, double deadline) {
+    int a = -1, b = 0, changed = 0; double gain = 1e-7;
+    for (int i = 0; i < m-1; i++) {
+        if (deadline > 0 && (!p.vis || (m >= 64 && !(i & 63))) && cpu_now() >= deadline) return 0;
+        int u = i ? path_at(p, i-1) : 0;
+        for (int j = i+1; j < m; j++) {
+            if (p.vis && !i && j == m-1) continue;
+            int v = path_at(p, i), w = path_at(p, j), z = j+1 < m ? path_at(p, j+1) : p.end;
+            double l = PATH_D(u,v), r = PATH_D(w,z), x = PATH_D(u,w), y = PATH_D(v,z);
+            if (best) { double g = l + r - x - y; if (g > gain) gain = g, a = i, b = j; continue; }
+            if (p.vis) {
+                double dl = x + y - l - r;
+                if (!(dl < -1e-9 && seg_gain(dl, (double[]){x,y,-l,-r}, 4))) continue;
+                *p.dist += dl; *p.cost += dl;
+            } else if (!(x + y < l + r - 1e-9)) continue;
+            path_reverse(p, i, j); changed = 1;
+        }
+    }
+    if (a >= 0) path_reverse(p, a, b);
+    return changed || a >= 0;
+}
+void pfa_route_two_opt(int n, const double *d, int m, int *x, double end) { while (path_two_opt(n, d, m, (PathSeq){x}, 0, end)) {} }
+
 static void path_sum(RPath *p, const int *q) {
     p->sum[0] = 0;
     for (int i = 1; i <= p->len; i++) p->sum[i] = p->sum[i-1] + abs(q[p->x[i]]);
@@ -16,19 +49,8 @@ static int path_intra(int n, const double *d, RPath *p) {
     int *x = p->x;
     const int m = p->len;
     for (int pass = 0; pass <= m && (pass == 0 || !route_late()); pass++) {
-        int a = 0, b = 0, h = 0;
-        double gain = 1e-7;
-        for (int i = 1; i < m; i++) {
-            const double fst = PATH_D(x[i-1], x[i]);
-            for (int j = i+1; j <= m; j++) {
-                double g = fst + PATH_D(x[j], x[j+1]) - PATH_D(x[i-1], x[j]) - PATH_D(x[i], x[j+1]);
-                if (g > gain) gain = g, a = i, b = j;
-            }
-        }
-        if (a) {
-            while (a < b) { int c = x[a]; x[a++] = x[b]; x[b--] = c; }
-            continue;
-        }
+        if (path_two_opt(n, d, m, (PathSeq){.x=x+1, .end=x[m+1]}, 1, 0)) continue;
+        int a = 0, b = 0, h = 0; double gain = 1e-7;
         for (int i = 1; i <= m; i++) for (int l = 1; l <= 3 && i+l <= m+1; l++) {
             const double cut = PATH_D(x[i-1], x[i]) + PATH_D(x[i+l-1], x[i+l]) - PATH_D(x[i-1], x[i+l]);
             for (int j = 1; j <= m+1; j++) if (j < i || j > i+l) {

@@ -7,7 +7,6 @@
 #include <math.h>
 #include <string.h>
 
-typedef struct { int v, x; } SdVisit;   // customer, amount
 typedef struct { SdVisit *a; size_t cap; } SdVisits;
 
 typedef struct {
@@ -250,26 +249,9 @@ static void sd_drop(Sd *s, int v, int *rs, double *sv) {
     }
 }
 
-static void sd_two_opt(Sd *s, int r) {   // first improvement until none
-    SdVisit *c = s->row[r].a;
-    int n = s->len[r];
-    for (int more = 1; more; ) {
-        more = 0;
-        for (int i = 0; i < n - 1; i++) {
-            if (n >= 64 && !(i & 63) && sd_expired(s)) return;
-            for (int j = i + 1; j < n; j++) {
-                if (!i && j == n - 1) continue;   // reversing a whole route preserves every undirected edge
-                int p = i ? c[i - 1].v : 0, q = j + 1 < n ? c[j + 1].v : 0;
-                const double edge[] = {SDD(s, p, c[j].v), SDD(s, c[i].v, q), -SDD(s, p, c[i].v), -SDD(s, c[j].v, q)};
-                double dl = edge[0] + edge[1] + edge[2] + edge[3];
-                if (dl < -1e-9 && seg_gain(dl, edge, 4)) {
-                    sd_touch(s, r);
-                    for (int x = i, y = j; x < y; x++, y--) { SdVisit t = c[x]; c[x] = c[y]; c[y] = t; }
-                    s->dist[r] += dl; s->cost += dl; more = 1;
-                }
-            }
-        }
-    }
+static void sd_two_opt(Sd *s, int r) {   // called only on touched routes, already saved
+    PathSeq p = {.vis=s->row[r].a, .dist=s->dist+r, .cost=&s->cost};
+    while (path_two_opt(s->N, s->D, s->len[r], p, 0, s->deadline)) {}
 }
 
 static void sd_redist(Sd *s, int r) {   // route r's length and load recomputed after a move between routes

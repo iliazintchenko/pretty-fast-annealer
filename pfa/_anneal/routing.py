@@ -2193,17 +2193,9 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         return sum(d[a][b] for a, b in zip([0] + rt, rt + [0]))
 
     def two_opt(rt):
-        s, better = [0] + rt + [0], True
-        while better:
-            better = False
-            for a in range(len(s) - 3):
-                if deadline and time.process_time() >= deadline:
-                    return s[1:-1]
-                for b in range(a + 2, len(s) - 1):
-                    if d[s[a]][s[b]] + d[s[a + 1]][s[b + 1]] < d[s[a]][s[a + 1]] + d[s[b]][s[b + 1]] - 1e-9:
-                        s[a + 1:b + 1] = s[a + 1:b + 1][::-1]
-                        better = True
-        return s[1:-1]
+        x = np.array(rt, dtype=np.int32)
+        _lib.pfa_route_two_opt(n, D, len(x), x, deadline)
+        return x.tolist()
 
     def total(mask, R):   # (routing + holding + const, overload, supply excess)
         L = sum(length(rt) for Rt in R for rt in Rt)
