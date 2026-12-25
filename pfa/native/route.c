@@ -1431,6 +1431,93 @@ static void split_slide(int nc, const double *in, double *out, int *op, const lo
 #else
 #define CC_L(x) (x)
 #endif
+typedef struct {
+    const double *x, *y, *DM, *tw; const int *rep;
+    int w, round_mode, nc, nd; double lambda, mu;
+    const double *dq, *dn, *dh, *arcs;
+    int last; long load; double inner; Seg C;
+} SplitScan;
+#define MD_D(i, j) (S->DM ? S->DM[(long)((i) + 1) * S->w + (j) + 1] : tour_dist(S->x, S->y, S->round_mode, i, j))
+static inline void mds_append(SplitScan *S, int c, int demand, int first) {
+    double dc = first ? 0.0 : MD_D(S->last, c);
+    S->inner = first ? 0.0 : S->inner + dc;
+    S->load = first ? demand : S->load + demand;
+    if (S->tw) S->C = first ? sg_city(S->tw, c + 1, c) : sg_join(S->C, sg_city(S->tw, c + 1, c), dc);
+    S->last = c;
+}
+static inline double mds_price(const SplitScan *S, int first, int d) {
+    int dn = S->rep[d], cp = dn - S->nc;
+    double a = MD_D(dn, first), b = MD_D(S->last, dn), v = a + S->inner + b;
+    if (S->tw) v += S->mu * sg_join(sg_join(sg_city(S->tw, 0, dn), S->C, a), sg_city(S->tw, 0, dn), b).warp;
+    if (hf_cq) v = v * (hf_ca ? hf_ca[cp] : 1.0) + hf_cf[cp] + S->lambda * (S->load > hf_cq[cp] ? S->load - hf_cq[cp] : 0);
+    return v;
+}
+static inline void mds_cost(void *ctx, int first, int pass, Choice *out) {
+    const SplitScan *S = ctx;
+    for (int d = 0; d < S->nd; d++) if (S->rep[d] >= 0)
+        choice_offer(out, d, 0, mds_price(S, first, d), NULL);
+}
+#undef MD_D
+
+// Position i indexes a row of costs. A segment advances one route-count column, one depot digit,
+// or just the position when unrestricted. Price it once, retaining the order of floating additions.
+static inline void split_scan(SplitScan *S, const int *order, const int *demand, int Q, long cap,
+                              int a, int end, double *best, int *prev, int *cnt, int rows,
+                              int labels, int *via, const int *left) {
+    const long di = rows ? rows + 1 : labels;
+    const int nc = S->nc;
+    const double *tw = S->tw;
+    for (int i = a; i < end; i++) {
+        const int vt = !rows ? 1 : i - a < rows ? i - a + 1 : rows;
+        int lo = 0;
+        if (!via) while (lo < vt && best[i * di + lo] == INFINITY) lo++;
+        if (lo == vt) continue;
+        double len = 0.0, fa[2] = {0};
+        Seg A = tw && !S->rep ? sg_city(tw, 0, nc) : (Seg){0};
+        S->load = 0;
+        for (int j = i + 1; j <= end; j++) {
+            const int c = order[j - 1];
+            if (S->rep) mds_append(S, c, demand[c], j == i + 1);
+            else S->load += demand[c];
+            if (S->load > cap) break;
+            const double pen = S->load > Q && !(S->rep && hf_cq) ? S->lambda * (S->load - Q) : 0.0;
+            if (via) {
+                for (int d = 0, stride = 1; d < S->nd; stride *= left[d++] + 1) if (left[d]) {
+                    double price = mds_price(S, order[i], d);
+                    if (pen) price += pen;
+                    for (int s = 0; s < labels; s++) if (s / stride % (left[d] + 1) < left[d]) {
+                        int src = i * labels + s, b = j * labels + s + stride;
+                        if (best[src] + price < best[b]) {
+                            best[b] = best[src] + price; prev[b] = src; via[b] = d;
+                        }
+                    }
+                }
+                continue;
+            }
+            double rc, rw = 0.0;
+            if (S->rep) rc = choice_complete(S, order[i], 0, 1, mds_cost, NULL).cost;
+            else if (S->arcs) rc = arc_reach(S->arcs, nc, order, i, j, fa);
+            else {
+                const double dc = j == i + 1 ? S->dq[j - 1] : S->dn[j - 1];
+                len += dc;
+                rc = CC_L(S->dh[j - 1]);
+                if (tw) {
+                    A = sg_join(A, sg_city(tw, c + 1, c), dc);
+                    rw = S->mu * sg_join(A, sg_city(tw, 0, nc), S->dh[j - 1]).warp;
+                }
+            }
+            for (int v = lo; v < vt; v++) {
+                const long at = j * di + v + (rows != 0);
+                double cost = best[i * di + v] + CC_L(len) + rc + pen + rw;
+                if (cost < best[at]) {
+                    best[at] = cost;
+                    prev[rows ? (long)j * rows + v : j] = i - a;
+                    if (cnt) cnt[j] = cnt[i] + 1;
+                }
+            }
+        }
+    }
+}
 int pfa_route_split(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                     const int *order, int *tour_out, const double *tw, double mu, const double *arcs) {
     Tour T = {nc + m, 0, round_mode, x, y};   // for tour_d only
@@ -1469,34 +1556,13 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
     const double base = lin ? C[nc > 0 ? nc - 1 : 0] + 2.0 * dmax + lambda * ((double)L[nc] + 2.0 * Q) : 0.0;
     int *qa = lin ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL, *qb = qa ? qa + nc + 1 : NULL;
     double *ka = lin ? malloc(sizeof(double) * 2 * (nc + 1)) : NULL, *kb = ka ? ka + nc + 1 : NULL;
+    SplitScan S = {.nc=nc, .tw=tw, .mu=mu, .lambda=lambda, .dq=dq, .dn=dn, .dh=dh, .arcs=arcs};
     best[0] = 0.0; cnt[0] = 0;
     for (int i = 1; i <= nc; i++) best[i] = INFINITY;
     if (lin) {
         split_slide(nc, best, best, prev, L, C, dq, dh, Q, 2L * Q, lambda, (sb + base) * 0x1p-36, qa, qb, ka, kb);
         for (int j = 1; j <= nc; j++) if (best[j] < INFINITY) cnt[j] = cnt[prev[j]] + 1;
-    } else
-    for (int i = 0; i < nc; i++) {   // a route from order[i] .. order[j - 1]
-        if (best[i] == INFINITY) continue;
-        int load = 0;
-        double len = 0.0;
-        Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
-        double fa[2] = {0.0, 0.0};
-        for (int j = i + 1; j <= nc; j++) {
-            int c = order[j - 1];
-            load += demand[c];
-            if (load > 2L * Q) break;
-            if (arcs) {   // the route's least length through c in each orientation, then home
-                const double cost = best[i] + arc_reach(arcs, nc, order, i, j, fa) + lambda * (load > Q ? load - Q : 0);
-                if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
-                continue;
-            }
-            const double dc = j == i + 1 ? dq[j - 1] : dn[j - 1];
-            len += dc;
-            double cost = best[i] + CC_L(len) + CC_L(dh[j - 1]) + lambda * (load > Q ? load - Q : 0);
-            if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); cost += mu * sg_join(A, sg_city(tw, 0, depot), dh[j - 1]).warp; }
-            if (cost < best[j]) { best[j] = cost; prev[j] = i; cnt[j] = cnt[i] + 1; }
-        }
-    }
+    } else split_scan(&S, order, demand, Q, 2L * Q, 0, nc, best, prev, cnt, 0, 1, NULL, NULL);
     int R = isfinite(best[nc]) ? cnt[nc] : -1;
     if (R > m) {
         // Save costs every B routes. Keep predecessors for one block and replay earlier blocks only up
@@ -1537,38 +1603,7 @@ int pfa_route_split(int nc, int m, const double *x, const double *y, int round_m
                     b2[i * di] = start[i];
                     for (int v = 1; v <= rows; v++) b2[i * di + v] = INFINITY;
                 }
-            }
-            // Price a segment only once per block. All offers to position i are final before it is read.
-            for (int i = a; !lin && i < end; i++) {
-                const int vt = i - a < rows ? i - a + 1 : rows;
-                int lo = 0;
-                while (lo < vt && b2[i * di + lo] == INFINITY) lo++;
-                if (lo == vt) continue;
-                double len = 0.0;
-                Seg A = tw ? sg_city(tw, 0, depot) : (Seg){0};
-                double fa[2] = {0.0, 0.0};
-                for (int j = i + 1; j <= end; j++) {
-                    int c = order[j - 1];
-                    const long load = L[j] - L[i];
-                    if (load > cap) break;
-                    const double pen = lambda * (load > Q ? load - Q : 0);
-                    double rc, rw = 0.0;
-                    if (arcs) {
-                        rc = arc_reach(arcs, nc, order, i, j, fa);
-                    } else {
-                        const double dc = j == i + 1 ? dq[j - 1] : dn[j - 1];
-                        len += dc;
-                        rc = CC_L(dh[j - 1]);
-                        if (tw) { A = sg_join(A, sg_city(tw, c + 1, c), dc); rw = mu * sg_join(A, sg_city(tw, 0, depot), dh[j - 1]).warp; }
-                    }
-                    for (int v = lo; v < vt; v++) {
-                        const long at = j * di + v + 1;
-                        const double bi = b2[i * di + v];
-                        double cost = arcs ? bi + rc + pen : bi + CC_L(len) + rc + pen;
-                        if (tw && !arcs) cost += rw;
-                        if (cost < b2[at]) { b2[at] = cost; p2[(long)j * rows + v] = i - a; }
-                    }
-                }
+                split_scan(&S, order, demand, Q, cap, a, end, b2, p2, NULL, rows, 1, NULL, NULL);
             }
             if (!back) {
                 for (int v = 1; v <= rows; v++) {
@@ -1610,38 +1645,12 @@ done:
 // cdep: per copy its depot (0 .. nd - 1), the copies at their depots' coordinates in x, y (cycle numbering).
 // Small fleets track unused copies exactly. Larger products assign the cheapest available copy in route order.
 // DM: the kernel's matrix over the cities shifted by one (city i at row i + 1, rows of w), or NULL (from x, y)
-typedef struct {
-    const double *x, *y, *DM, *tw; const int *rep;
-    int w, round_mode, nc, nd; double lambda, mu;
-    int last, load; double inner; Seg C;
-} MdSplit;
-#define MD_D(i, j) (S->DM ? S->DM[(long)((i) + 1) * S->w + (j) + 1] : tour_dist(S->x, S->y, S->round_mode, i, j))
-static inline void mds_append(MdSplit *S, int c, int demand, int first) {
-    double dc = first ? 0.0 : MD_D(S->last, c);
-    S->inner = first ? 0.0 : S->inner + dc;
-    S->load = first ? demand : S->load + demand;
-    if (S->tw) S->C = first ? sg_city(S->tw, c + 1, c) : sg_join(S->C, sg_city(S->tw, c + 1, c), dc);
-    S->last = c;
-}
-static inline double mds_price(const MdSplit *S, int first, int d) {
-    int dn = S->rep[d], cp = dn - S->nc;
-    double a = MD_D(dn, first), b = MD_D(S->last, dn), v = a + S->inner + b;
-    if (S->tw) v += S->mu * sg_join(sg_join(sg_city(S->tw, 0, dn), S->C, a), sg_city(S->tw, 0, dn), b).warp;
-    if (hf_cq) v = v * (hf_ca ? hf_ca[cp] : 1.0) + hf_cf[cp] + S->lambda * (S->load > hf_cq[cp] ? S->load - hf_cq[cp] : 0);
-    return v;
-}
-static inline void mds_cost(void *ctx, int first, int pass, Choice *out) {
-    const MdSplit *S = ctx;
-    for (int d = 0; d < S->nd; d++) if (S->rep[d] >= 0)
-        choice_offer(out, d, 0, mds_price(S, first, d), NULL);
-}
-#undef MD_D
 int pfa_route_split_md(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                        const int *order, int *tour_out, const double *tw, double mu, const int *cdep, int nd, const double *DM, int w) {
     int *rep = malloc(sizeof(int) * nd), *left = calloc(nd, sizeof(int));
     for (int d = 0; d < nd; d++) rep[d] = -1;
     for (int r = 0; r < m; r++) { if (rep[cdep[r]] < 0) rep[cdep[r]] = nc + r; left[cdep[r]]++; }
-    MdSplit S = {x, y, DM, tw, rep, w, round_mode, nc, nd, lambda, mu};
+    SplitScan S = {x, y, DM, tw, rep, w, round_mode, nc, nd, lambda, mu};
     // One mixed-radix digit per depot counts used copies. Bound the additional relaxations
     // per restart, including every possible segment, before forming the product.
     int labels = 1, limit = 4096 / nd / nc / (nc + 1);
@@ -1655,30 +1664,7 @@ int pfa_route_split_md(int nc, int m, const double *x, const double *y, int roun
     if (!best || !prev || (labels > 1 && !via)) abort();
     best[0] = 0.0;
     for (int i = 1; i < cells; i++) best[i] = INFINITY;
-    for (int i = 0; i < nc; i++) {
-        if (!via && best[i] == INFINITY) continue;
-        for (int j = i + 1; j <= nc; j++) {
-            const int c = order[j - 1];
-            mds_append(&S, c, demand[c], j == i + 1);
-            if (!via && S.load > 2L * Q) break;
-            if (via) {
-                for (int d = 0, stride = 1; d < nd; stride *= left[d++] + 1) if (left[d]) {
-                    double price = mds_price(&S, order[i], d);
-                    if (!hf_cq && S.load > Q) price += lambda * (S.load - Q);
-                    for (int s = 0; s < labels; s++) if (s / stride % (left[d] + 1) < left[d]) {
-                        int a = i * labels + s, b = j * labels + s + stride;
-                        if (best[a] + price < best[b]) {
-                            best[b] = best[a] + price; prev[b] = a; via[b] = d;
-                        }
-                    }
-                }
-                continue;
-            }
-            double cost = best[i] + choice_complete(&S, order[i], 0, 1, mds_cost, NULL).cost;
-            if (!hf_cq) cost += lambda * (S.load > Q ? S.load - Q : 0);
-            if (cost < best[j]) { best[j] = cost; prev[j] = i; }
-        }
-    }
+    split_scan(&S, order, demand, Q, via ? LONG_MAX : 2L * Q, 0, nc, best, prev, NULL, 0, labels, via, left);
     // Backtrack into the unused suffix of prev, then allocate copies in route order.
     int R = 0, k = 0, from = 0;
     int last = nc * labels;
