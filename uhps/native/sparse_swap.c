@@ -322,6 +322,46 @@ static void ss_cut(SS *S, int w) {
     }
 }
 
+// The weight toward a of the variables at b that r is coupled to: their leaves in the class b -> a.
+static inline double ss_coupled(const SS *S, int r, int a, int b) {
+    double coupled = 0.0;
+    for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
+        if (S->x[S->idx[e]] == b) coupled += S->L.w[ss_leaf(S, S->idx[e], a)];
+    return coupled;
+}
+
+// Whether the variables at b that r is not coupled to keep 2^-20 or more of the class's sum Zba (coupled: the rest,
+// ss_coupled): their weight is then Zba - coupled, else their own sum (ss_mark, ss_free).
+static inline int ss_leaves(double coupled, double Zba) { return coupled <= (1.0 - 0x1p-20) * Zba; }
+
+// Marks the variables r is coupled to, for ss_free.
+static inline void ss_mark(SS *S, int r) {
+    S->ntick++;
+    for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++) S->nmark[S->idx[e]] = S->ntick;
+}
+
+// The weight toward a of the variables at b left unmarked (ss_mark), by their own sum: in the class's frame (m NULL),
+// or relative to their largest x, set in *m (-inf: none, and the weight 0); per variable in out where given.
+static double ss_free(SS *S, int a, int b, double *m, double *out) {
+    if (m) {
+        *m = -__builtin_inf();
+        for (int u = 0; u < S->count[b]; u++) {
+            const int s = S->pos[S->start[b] + u];
+            if (S->nmark[s] != S->ntick && S->L.x[ss_leaf(S, s, a)] > *m) *m = S->L.x[ss_leaf(S, s, a)];
+        }
+    }
+    double tot = 0.0;
+    for (int u = 0; u < S->count[b]; u++) {
+        const int s = S->pos[S->start[b] + u];
+        const long k = ss_leaf(S, s, a);
+        const double w = S->nmark[s] == S->ntick || (m && *m == -__builtin_inf()) ? 0.0
+                       : m ? ss_w(S->beta0, S->L.x[k], *m) : S->L.w[k];
+        tot += w;
+        if (out) out[u] = w;
+    }
+    return tot;
+}
+
 // The uncoupled weight of block blk summed directly (see the top), as R e^T: returns R, sets *T, and the terms per
 // variable r at a, relative to e^T, in rweight (the enumeration's, for block blk). T is 0 unless that sum is below
 // SS_TINY: then every term is taken from the x's, as w_r(b) times the uncoupled weight at b, each in its own frame.
@@ -336,26 +376,16 @@ __attribute__((noinline, cold)) static double ss_uncoupled(SS *S, int blk, doubl
         tot = 0.0;
         for (int t = 0; t < S->count[a]; t++) {
             const int r = S->pos[S->start[a] + t];
-            double coupled = 0.0, rest, m = ss_M(S, ba);
-            for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
-                if (S->x[S->idx[e]] == b) coupled += S->L.w[ss_leaf(S, S->idx[e], a)];
-            if (coupled <= (1.0 - 0x1p-20) * Zba) rest = pass ? log(Zba - coupled) : Zba - coupled;
+            const double coupled = ss_coupled(S, r, a, b);
+            double rest, m = ss_M(S, ba);
+            if (ss_leaves(coupled, Zba)) rest = pass ? log(Zba - coupled) : Zba - coupled;
             else {   // all but 2^-20 of b's weight is r's neighbours': the others' own sum
-                S->ntick++;
-                for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++) S->nmark[S->idx[e]] = S->ntick;
-                m = pass ? -__builtin_inf() : S->x0c[ba];
-                if (pass)
-                    for (int u = 0; u < S->count[b]; u++) {
-                        const int s = S->pos[S->start[b] + u];
-                        if (S->nmark[s] != S->ntick && S->L.x[ss_leaf(S, s, a)] > m) m = S->L.x[ss_leaf(S, s, a)];
-                    }
-                rest = 0.0;
-                if (m > -__builtin_inf())
-                    for (int u = 0; u < S->count[b]; u++) {
-                        const int s = S->pos[S->start[b] + u];
-                        if (S->nmark[s] != S->ntick) rest += pass ? ss_w(beta, S->L.x[ss_leaf(S, s, a)], m) : S->L.w[ss_leaf(S, s, a)];
-                    }
-                if (pass) rest = m > -__builtin_inf() ? beta * (m - S->x0c[ba]) + log(rest) : -__builtin_inf();
+                ss_mark(S, r);
+                if (!pass) rest = ss_free(S, a, b, NULL, NULL);
+                else {
+                    rest = ss_free(S, a, b, &m, NULL);
+                    rest = m > -__builtin_inf() ? beta * (m - S->x0c[ba]) + log(rest) : -__builtin_inf();
+                }
             }
             if (!pass) { tot += S->rweight[t] = S->L.w[ss_leaf(S, r, b)] * rest; continue; }
             const double x = S->L.x[ss_leaf(S, r, b)];   // log of w_r(b) and of the term
@@ -551,10 +581,8 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
         double tot = 0.0; int t = 0;
         for (; t < S->count[a]; t++) {
             const int r = S->pos[S->start[a] + t];
-            double coupled = 0.0;
-            for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++)
-                if (S->x[S->idx[e]] == b) coupled += S->L.w[ss_leaf(S, S->idx[e], a)];
-            if (__builtin_expect(coupled > (1.0 - 0x1p-20) * Zba, 0)) break;
+            const double coupled = ss_coupled(S, r, a, b);
+            if (__builtin_expect(!ss_leaves(coupled, Zba), 0)) break;
             tot += S->rweight[t] = S->L.w[ss_leaf(S, r, b)] * (Zba - coupled);
         }
         if (t < S->count[a] || !(tot >= SS_TINY)) { double T, bound; ss_uncoupled(S, blk, &T, &bound); }
@@ -566,24 +594,11 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
     int tr = S->count[a] - 1;
     for (int t = 0; t < S->count[a]; t++) { if (u < S->rweight[t]) { tr = t; break; } u -= S->rweight[t]; }
     const int r = S->pos[S->start[a] + tr];
-    S->ntick++;
-    for (int64_t e = S->ptr[r]; e < S->ptr[r + 1]; e++) S->nmark[S->idx[e]] = S->ntick;
-    tot = 0.0;
-    for (int t = 0; t < S->count[b]; t++) {
-        const int s = S->pos[S->start[b] + t];
-        tot += S->scratch[t] = S->nmark[s] == S->ntick ? 0.0 : S->L.w[ss_leaf(S, s, a)];
-    }
+    ss_mark(S, r);
+    tot = ss_free(S, a, b, NULL, S->scratch);
     if (!(tot >= SS_TINY)) {   // their weights below the class's range: again from their x's, against their largest
-        double m = -__builtin_inf();
-        for (int t = 0; t < S->count[b]; t++) {
-            const int s = S->pos[S->start[b] + t];
-            if (S->nmark[s] != S->ntick && S->L.x[ss_leaf(S, s, a)] > m) m = S->L.x[ss_leaf(S, s, a)];
-        }
-        tot = 0.0;
-        for (int t = 0; t < S->count[b]; t++) {
-            const int s = S->pos[S->start[b] + t];
-            tot += S->scratch[t] = S->nmark[s] == S->ntick || m == -__builtin_inf() ? 0.0 : ss_w(S->beta0, S->L.x[ss_leaf(S, s, a)], m);
-        }
+        double m;
+        tot = ss_free(S, a, b, &m, S->scratch);
     }
     if (!(tot > 0.0)) return 0;
     u = sums_uniform(rng) * tot;
