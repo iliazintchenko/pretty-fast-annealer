@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _lib, _native
 from .drive import _CALL
 from .loop import _Elite, _report
 
@@ -72,7 +72,7 @@ class _Labels:
         self.split_steps = 0   # moves that build levels, separate from the search's stopping clock
         self.chained = self.U.shape[1] <= 1
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
-        self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
+        self.ptr, self.idx = _native(A.indptr, "the coupling offsets"), _native(A.indices, "the coupling columns")
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.all = q <= LABEL_ALL   # every value a candidate of every move
         # a factor of both signs: a variable alone at its value may lower the energy by joining a value no neighbour
