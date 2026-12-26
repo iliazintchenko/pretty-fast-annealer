@@ -21,7 +21,7 @@
 
 typedef struct {
     Tc c;                                // the walk (c.mix: the Kempe chain's share)
-    int C, R, D, H, P, L, Q, T;          // courses, rooms, days, periods a day, periods, lectures, curricula, teachers
+    int C, R, D, H, P, L;                // courses, rooms, days, periods a day, periods, lectures
     const int *teacher, *nlec, *mwd, *stud, *cap;
     int *cq_off, *cq;                    // curricula of each course
     unsigned char *avail;                // C x P available
@@ -390,11 +390,11 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
                     const int *cap, const int *q_off, const int *q_courses, const unsigned char *avail, uint64_t seed,
                     double T0, double T1, double TR, double kempe, long cycle) {
     TT *S = calloc(1, sizeof(TT));
-    S->C = C; S->R = R; S->D = D; S->H = H; S->P = D * H; S->Q = Q;
+    S->C = C; S->R = R; S->D = D; S->H = H; S->P = D * H;
     S->teacher = teacher; S->nlec = nlec; S->mwd = mwd; S->stud = stud; S->cap = cap;
-    int T = 0, L = 0, P = S->P;
+    int T = 0, L = 0, P = S->P;   // teachers, lectures
     for (int c = 0; c < C; c++) { if (teacher[c] + 1 > T) T = teacher[c] + 1; L += nlec[c]; }
-    S->T = T; S->L = L;
+    S->L = L;
     tc_init(&S->c, L, 1, seed, T0, T1, TR, kempe, cycle);
     S->c.put = tt_put; S->c.lift = tt_lift; S->c.keep = tt_keep; S->c.restore = tt_restore; S->c.cross = tt_cross;
     S->c.eject = tt_eject; S->c.move = tt_direct; S->c.move2 = tt_kempe; S->c.links = tt_conflicts; S->c.search = tt_search;

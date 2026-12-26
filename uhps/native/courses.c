@@ -69,7 +69,6 @@ static inline long cs_price(const CS *S, int dec) { return (dec ? 0 : S->obj) + 
 static inline int cs_dec(const CS *S) { return S->nhard && S->c.cycles && S->c.beste >= CS_H; }
 
 // option index -> its data
-#define TW(S, t) ((S)->tw[t])
 static inline int cs_end(const CS *S, int t) { return S->ts[t] + S->tl[t]; }
 static inline int cs_room(const CS *S, int i) { return S->cr[i] < 0 ? -1 : S->rid[S->cr[i]]; }
 static inline long cs_travel(const CS *S, int a, int b) { return a < 0 || b < 0 ? 0 : S->trav[(long)a * S->R + b]; }
@@ -428,7 +427,7 @@ static int cs_clear(CS *S, int t, int r, int mode) {
     if (mode == CS_LOG) S->c.work += S->rmn[q];
     for (int k = S->rmn[q] - 1; k >= 0; k--) {
         int o = S->rm[S->rmoff[q] + k];
-        if (o >= S->n || !cs_ovl(S, S->ct[o], t)) continue;
+        if (!cs_ovl(S, S->ct[o], t)) continue;
         int to = S->ct[o];
         if (mode == CS_LOG) tc_lift_log(&S->c, o); else cs_lift(S, o);
         if (mode == CS_EJECT) S->c.tabu[(long)o * S->maxt + to - S->toff[o]] = S->c.moves + 10 + rng_below(&S->c.rng, 10);
@@ -720,7 +719,6 @@ static void cs_ifs(CS *S) {
     cs_keep(S);
 }
 
-static double cs_search(void *h) { return cs_energy(h); }
 static long cs_book(void *h) { return cs_energy(h); }
 
 // the fold: a drawn half of the classes placed differently in (fp, fr) take those places (classes in the way lifted),
@@ -900,7 +898,7 @@ void *uhps_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *t
     long ws = S->wt + S->wr + S->wd + S->ws;
     tc_init(&S->c, n, 1, seed, T0 * ws, T1 * ws, TR * ws, mix, cycle);
     S->c.put = cs_put; S->c.lift = cs_lift; S->c.keep = cs_keep; S->c.restore = cs_restore; S->c.cross = cs_cross;
-    S->c.eject = cs_eject; S->c.move = cs_step; S->c.move2 = cs_swap; S->c.search = cs_search; S->c.book = cs_book;
+    S->c.eject = cs_eject; S->c.move = cs_step; S->c.move2 = cs_swap; S->c.book = cs_book;
     S->c.release = cs_free;
     S->cdoff = calloc(n + 1, sizeof(int));
     for (int k = 0; k < doff[m]; k++) S->cdoff[dmem[k] + 1]++;
