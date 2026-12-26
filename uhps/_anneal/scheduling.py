@@ -18,7 +18,8 @@ from .tours import ATSP_REGION, ATSP_SCHEDULE, _atsp
 SHOP_POOL = 30          # the loop's pool of schedules
 SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a new best; the short one a 25th of it
 SHOP_WINDOWS = 5000     # operations from which (with machines at least half the jobs) the search is one trajectory in time windows; a restart is SHOP_CUTOFF iterations
-SHOP_STARTS = 8         # non-delay Giffler-Thompson draws; the first schedule is the best of them
+SHOP_STARTS = ctypes.c_int.in_dll(_lib, "uhps_shop_starts").value   # non-delay draws; the first schedule is the best
+                        # of them (shop.c's SHOP_STARTS, which the relinks use too)
 SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs)
 SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic in sixteenths of a 64-byte line, shop.c's SHOP_C_*) in the loop's nominal second
 SHOP_FIT = 10           # the relink's pool fitted to the budget: at most num_steps / SHOP_FIT members (at least SHOP_FIT_MIN), so filling it
@@ -41,6 +42,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
     long search. A second pass starts from its best schedule with a fresh tabu list. The initial pool holds
     at most six schedules.
     After as many rejections in a row as there are pairs, the pool keeps its best, doubles up to its limit and refills.
+    The run ends at the lower bound (the longest job, the most loaded machine), proven there.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU from the
     call, read after each sixteenth of a slice (in time windows, inside the trajectory); a search cut there offers its
     best to the pool.
@@ -55,7 +57,11 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
         raise ValueError("every job must visit every machine once")
     if not ((durations > 0) & (durations < 2**31 - 1) & (durations == np.floor(durations))).all():
         raise ValueError("durations must be positive integers fitting native times")
-    problem = _Shop(machines, durations, min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL)
+    d64 = durations.astype(np.int64)
+    bound = int(max(d64.sum(1).max(), np.bincount(machines.ravel(), weights=d64.ravel(), minlength=m).max()))
+    if bound >= 2**31:
+        raise ValueError("a job's or a machine's total duration does not fit native times")
+    problem = _Shop(machines, durations, _shop_pool(num_steps))
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
         problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
@@ -64,30 +70,34 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
                                             end=lambda: problem.done or cpu())), num_steps=num_steps, seed=rng)
     else:
         R = _lib.uhps_shop_relink_new(n, m, problem.mach, problem.dur, SHOP_CUTOFF, problem.P, problem.pool, problem.cost)
+        problem.bound = bound
+        _lib.uhps_shop_relink_bound(R, bound)
         problem.relink(R, n, rng, num_steps, cpu_limit, t0)
     return problem.best()
 
 
-class _Relink:
-    """Path relinking over a native pool (uhps_<pre>_relink_*) as a cut move of the loop: R the restart
-    object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
-    pre, R, cost, restarts, budget, pull, seeded = "shop", None, None, 0, 0, 10, -1
-    bound = 0
+def _shop_pool(num_steps):
+    """The relink's pool size at a budget of num_steps restarts (SHOP_FIT)."""
+    return min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
 
-    def _f(self, nm):
-        return getattr(_lib, f"uhps_{self.pre}_relink_{nm}")
+
+class _Relink:
+    """Path relinking over a native pool (uhps_shop_relink_*, any of the three shops) as a cut move of the loop: R the
+    restart object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
+    R, cost, restarts, budget, pull, seeded = None, None, 0, 0, 10, -1
+    bound = 0
 
     def advance(self, rng, left):
         """Resume the same restart after a cut. Seed only the start of a fresh pull."""
-        work = self._f("work")
+        work = _lib.uhps_shop_relink_work
         w0 = work(self.R)
         until = w0 + max(1, int(left))
         while self.restarts < self.budget and work(self.R) < until:
-            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not self._f("busy")(self.R):
-                self._f("seed")(self.R, int(rng.integers(1, 2**63)))   # a pull begins
+            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not _lib.uhps_shop_relink_busy(self.R):
+                _lib.uhps_shop_relink_seed(self.R, int(rng.integers(1, 2**63)))   # a pull begins
                 self.seeded = self.restarts
             k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
-            finished = self._f("run")(self.R, k, until)
+            finished = _lib.uhps_shop_relink_run(self.R, k, until)
             if finished < 0:
                 raise RuntimeError("cyclic schedule in path relinking")
             self.restarts += finished
@@ -186,7 +196,7 @@ def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float
     offers its best to the pool. Returns (makespan, orders): orders[k] the (job, operation index) pairs on machine k
     in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     _check_budget(num_steps, seed, cpu_limit)
     alt = [a for ops in jobs for a in ops]
     if not alt or not all(map(len, jobs)) or not all(map(len, alt)):
@@ -200,7 +210,7 @@ def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float
             pd[o * m + int(k)] = int(p)
     if pd.reshape(N, m).max(1).sum(dtype=np.int64) >= 2**30:
         raise ValueError("durations too large")
-    P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
+    P = _shop_pool(num_steps)
     pool, cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
     R = _lib.uhps_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost)
     rl = _Relink()
@@ -295,7 +305,7 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     N = n * m
     pp = np.ascontiguousarray(p.reshape(-1), dtype=np.int32)
     lb = int(max(p.sum(1, dtype=np.int64).max(), p.sum(0, dtype=np.int64).max()))
-    P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
+    P = _shop_pool(num_steps)
     rls = []
     initial, lcg = None, None
     if N <= OSP_LCG:
@@ -320,7 +330,7 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     def lane(k):   # lane k: a fresh relink over its own pool
         rl = _Relink()
         rl.pool, rl.cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
-        rl.pre, rl.budget, rl.pull = "openshop", num_steps, min(10, num_steps)
+        rl.budget, rl.pull = num_steps, min(10, num_steps)
         rl.R = _lib.uhps_openshop_relink_new(n, m, pp, OSP_CUTOFF, P, rl.pool, rl.cost)
         rls.append(rl)
 
@@ -375,11 +385,11 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
         _report(sum(r.restarts for r in rls))
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
-            _lib.uhps_openshop_relink_stats(r.R, st); tot += st
+            _lib.uhps_shop_relink_stats(r.R, st); tot += st
         c, state = best()
     finally:
         for r in rls:
-            _lib.uhps_openshop_relink_free(r.R)
+            _lib.uhps_shop_relink_free(r.R)
         if lcg is not None:
             _lib.uhps_openshop_lcg_free(lcg)
     start = np.zeros(N, dtype=np.int32)
@@ -404,6 +414,49 @@ PROJECT_GROW = 2        # lane k's GA holds up to PROJECT_GROW^k times the first
 PROJECT_MAXPOP = 3200   # upper limit on the population of a lane
 PROJECT_CUT = 0.1       # mmproject(): the share of lists whose modes are walked by critical-path cut moves while the
                         # best ends at its modes' path, halved per walked list in a row above the best; 0 none
+
+# project()'s finish: the last schedules of the budget repair the best list across lanes, by project.c's block search
+# (uhps_project_blocks) and paired walk (uhps_project_pair), whose own staging is project.c's PJ_* constants. Its size
+# by budget (schedules; cp the critical path, mk0 the first list's makespan, load the mean resource workload):
+#   - none below PROJECT_FINISH_SLOTS schedules per population member or when mk0 is cp;
+#   - compact projects (project.c's uhps_project_compact): PROJECT_FINISH_PCT percent, at most PROJECT_FINISH_MAX;
+#     others num_steps (mk0 - cp) / (PROJECT_FINISH_GAP mk0), at most PROJECT_FINISH_LOOSE (the base reserve, which
+#     also sizes the lanes' populations and the block search);
+#   - staged (the full PROJECT_FINISH_MAX and PROJECT_STAGED_SLOTS per activity), when the GA keeps more than
+#     PROJECT_FIT: from PROJECT_RIVALS_FROM, one rival population per PROJECT_RIVAL_STEP above PROJECT_RIVALS_BASE (at
+#     most PROJECT_RIVALS_MAX) and PROJECT_RIVALS_RESERVE plus PROJECT_RIVAL_STEP per rival; below it, with load above
+#     cp, PROJECT_STAGED_PCT percent (the second when heavy: load above PROJECT_HEAVY cp, which also reverses larger
+#     populations);
+#   - compact projects of at most PROJECT_SMALL_N activities, load above cp, from PROJECT_SMALL_FROM schedules with the
+#     GA's share within PROJECT_FIT: PROJECT_SMALL_RIVALS rivals and PROJECT_SMALL_FINISH.
+# The rivals' race: each rival population (staged: pop, else at most PROJECT_RACE_POP) runs PROJECT_RACE_RUN schedules
+# (staged, else), then each rival and the best get PROJECT_RACE_PAIRS paired slots per round (staged: two rounds, the
+# PROJECT_RACE_TOP best going to the second); with load above cp the next PROJECT_RACE_TOP are kept as tied lists, or,
+# with load above PROJECT_TIGHT cp, one rival tied with the best. After the block search each tied list still at the
+# best's makespan gets PROJECT_TIED_SLOTS paired slots until one improves; the rest goes to the winner's paired walk.
+PROJECT_FINISH_SLOTS = 200
+PROJECT_FINISH_PCT = 30
+PROJECT_FINISH_MAX = 75_000
+PROJECT_FINISH_GAP = 6
+PROJECT_FINISH_LOOSE = 20_000
+PROJECT_STAGED_SLOTS = 500
+PROJECT_STAGED_PCT = (30, 40)
+PROJECT_HEAVY = 1.25
+PROJECT_TIGHT = 1.5
+PROJECT_RIVALS_FROM = 300_000
+PROJECT_RIVALS_BASE = 250_000
+PROJECT_RIVAL_STEP = 25_000
+PROJECT_RIVALS_MAX = 10
+PROJECT_RIVALS_RESERVE = 200_000
+PROJECT_SMALL_N = 64
+PROJECT_SMALL_FROM = 50_000
+PROJECT_SMALL_RIVALS = 3
+PROJECT_SMALL_FINISH = 42_000
+PROJECT_RACE_POP = 40
+PROJECT_RACE_RUN = (15_000, 8000)
+PROJECT_RACE_PAIRS = ((8000, 20_000), (2500,))
+PROJECT_RACE_TOP = 3
+PROJECT_TIED_SLOTS = 20_000
 
 
 @_clocked
@@ -433,58 +486,20 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     evolve lists on the reversed graph. They run three generations in that direction per generation in
     the other direction and halve the non-peak share when peaks are enabled. Each new best exported
     from a reversed population costs two schedules to decode and justify forward.
-    With at least 200 schedules per population member, a final search from the best list joins left-
-    and right-justified schedules at a random time, propagating precedence and compulsory resource use.
-    Some activities outside the join can move a few time units. With at least 200 schedules per
-    activity left for repair, it searches wider windows. When the average resource workload in
-    periods exceeds the target by over a quarter, some of these joins push an activity outside
-    both its justified starts. A failed placement rules out that start and tightens the
-    remaining windows before the next decision. On equal makespans the search
-    favours schedules with slack spread over many activities. With at least 500 repair slots
-    per activity the compact search follows wide joins with a mixture of shorter joins and
-    fixed-start block repairs around a core activity. With up to 64 activities, if mean workload
-    exceeds the target, 100 slots per activity suffice for both wide joins and the mixture.
-    The base reserve is 30% of the budget up to 75,000 schedules. From 50,000 schedules
-    while the GA allowance fits within PROJECT_FIT, compact projects of up to 64 activities
-    with mean workload above the critical path reserve 42,000 instead. Three populations
-    of at most 40 run for 8,000 schedules each. Their best lists and the best across
-    lanes get 2,500 paired repair slots apiece, leaving 8,000 for the winner.
-    Paired repair releases two groups at different times to exchange activities. When mean
-    workload exceeds the target by over a quarter it can shift the intervening activities
-    together and skips replays of placements within the current left and right starts.
-    Above 1.5 times the target, paired walks with over 64 activities and fewer than 200
-    slots per activity favour two-window exchanges and prune incomplete branches that
-    can only place jobs within those starts at the same makespan.
-    With the full base reserve and at least 500 slots per activity, a final paired walk
-    can follow the block search. Below 300,000 schedules this requires mean workload
-    above the critical path. The two searches then share 30% of the budget, or 40%
-    for projects eligible for larger reversed populations.
-    From 300,000 schedules the finish reserves 200,000 plus 25,000 per extra population,
-    one per 25,000 schedules above 250,000, up to ten. Each runs for 15,000 schedules.
-    Their best lists and the best across lanes get 8,000 paired slots apiece. The top
-    three get another 20,000 each before the winner enters the block search. If mean
-    workload exceeds the critical path, up to three unextended lists still tied for
-    the lead get 20,000 slots apiece from the final walk until one improves. If none
-    qualify and workload exceeds 1.5 critical paths, try one tied finalist instead.
-    Restart sizes use the base reserve. With at least 500 slots per activity, if at
-    least two thirds of the interior requests
-    are nonzero and the handoff exceeds 1.5 times the target, wide joins get four attempts per
-    five slots up to 60,000 attempts. Otherwise each failed wide join reserves a slot for the mixture.
-    Resource prices use the peak cumulative deficits of the latest-start schedule at the
-    critical path. The sum of interior start times marks recent neighbours to avoid revisiting
-    on a plateau.
-    For larger projects or resource profiles it reschedules blocks in time windows or packs them by
-    resource use.
-    num_steps counts schedules generated over all lanes, every decoder pass one. The compact search
-    counts complete placements separately from their justification. The two-stage search
-    limits incomplete trees separately. Other searches also charge failed repairs. The GA
+    With a large enough budget the last schedules repair the best list across lanes (the finish): rival populations
+    raced by paired repairs, then a block search from the best list (joins of its left- and right-justified schedules
+    at a random time, block repairs around a core activity, or for larger projects and resource profiles blocks
+    rescheduled in time windows or packed by resource use), then a paired walk (two groups released at different times
+    to exchange activities). Its size by budget is the PROJECT_FINISH_* staging beside the tunables.
+    num_steps counts schedules generated over all lanes, every decoder pass one; the finish's searches also count
+    complete placements and failed repairs. The GA
     ranks its population at each slice's end, so results depend on PROJECT_UNIT. cpu_limit > 0 also ends the run after
     that many seconds of process CPU from the call, read within slices.
     Stops at the largest of the critical path, the resource workload and capacity threshold bounds
     and target, an optional integer lower bound the caller guarantees.
     Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()
     problem = _Project(durations, requests, capacities, successors)
     # Every earliest start is on the grid of the durations' common divisor.
     scale = int(np.gcd.reduce(problem.dur)) or 1
@@ -520,8 +535,8 @@ def msproject(durations, needs, levels, successors, *, num_steps: int | None = N
     Returns (makespan, starts, workers): one start and one worker per activity, checked against every arc, every
     skill and every worker's overlaps.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
-    dur, nd, lv = np.asarray(durations), np.asarray(needs), np.asarray(levels)
+    t0 = _entry_t0()   # the setup counts against cpu_limit
+    dur, nd, lv =np.asarray(durations), np.asarray(needs), np.asarray(levels)
     n = len(dur)
     if dur.ndim != 1 or n == 0 or nd.shape != (n, 2) or lv.ndim != 2 or lv.shape[0] == 0:
         raise ValueError("durations must be n values, needs n x 2 and levels W x Q with W > 0")
@@ -594,8 +609,8 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     Returns (makespan, starts, modes): one start and one mode (an index into the activity's modes) per activity,
     checked against every arc, resource and stock.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
-    cap, stk = np.asarray(capacities), np.asarray(stock).reshape(-1)
+    t0 = _entry_t0()   # the setup counts against cpu_limit
+    cap, stk =np.asarray(capacities), np.asarray(stock).reshape(-1)
     n, K, Kn = len(durations), len(cap), len(stk)
     if n == 0 or len(requests) != n or len(consumption) != n or cap.ndim != 1 or K == 0:
         raise ValueError("durations, requests and consumption must hold n activities, capacities K > 0 values")
@@ -673,9 +688,9 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int | None =
     Returns (makespan, starts), checked against every lag and resource. Raises ValueError on a positive cycle of lags,
     RuntimeError when no schedule within the lags is found.
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()
     dur, req, cap = np.asarray(durations), np.asarray(requests), np.asarray(capacities)
-    arcs = np.asarray(lags).reshape(-1, 3)
+    arcs =np.asarray(lags).reshape(-1, 3)
     if not arcs.size:   # An empty list has no dtype to infer for the index columns.
         arcs = np.empty((0, 3), dtype=np.int64)
     n = len(dur)
@@ -727,6 +742,13 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int | None =
         raise RuntimeError(f"the best decodes to {mk}, its schedule ends at {T}")
     _report(proven=T == lb)
     return T, st
+
+
+class _Finish:
+    """A project's finish (_Project._finish): blocks the schedules the last slice keeps for it, reserve the block
+    search's first pass, staged, heavy (larger populations reversed), rivals the rival populations raced, load the mean
+    resource workload."""
+    blocks, reserve, staged, heavy, rivals, load = 0, 0, False, False, 0, None
 
 
 class _Project:
@@ -839,37 +861,12 @@ class _Project:
         gr = PROJECT_GROW if grow is None else grow
         pops = []   # each lane's population
         pop = PROJECT_POP if not PROJECT_FIT or num_steps >= PROJECT_FIT else max(2, round(PROJECT_POP * (num_steps / PROJECT_FIT) ** 0.5))
-        # Fit the population to the whole budget. Reserve part of the last slice for the best across lanes.
-        blocks = 0
-        if alt is None and modes is None and lag is None and n >= 4 and mk0 > self.cp and num_steps >= 200 * pop:
-            compact = n <= 256 and self.K <= 8 and self.cap.max() < 128
-            if compact:
-                blocks = min(75_000, 3 * num_steps // 10)
-            else:
-                blocks = min(20_000, num_steps * (mk0 - self.cp) // (6 * mk0))
-
-        reserve = blocks   # size restarts and the first search before funding the second
-        staged = reserve == 75_000 and reserve >= 500 * n
         # No schedule can use more than capacity times makespan. Use this only
         # for stopping, since the block search also uses target to choose moves.
-        stop, heavy, workload, rivals = target, False, None, 0
+        stop, workload = target, None
         if alt is None:
             if modes is None:
                 work = self.dur.astype(np.int64) @ self.req.reshape(n, self.K)
-                if blocks and gr > 1 and PROJECT_FIT and num_steps - blocks > PROJECT_FIT:
-                    load = (work / self.cap).mean()
-                    heavy = load > 1.25 * self.cp
-                    if staged and num_steps >= 300_000:
-                        # Leave the lanes at least 50k. Each extra start
-                        # pays for its first repair and adds 2k to the finish.
-                        rivals = min(10, (num_steps - 250_000) // 25_000)
-                        blocks = 200_000 + 25_000 * rivals
-                    elif staged and load > self.cp:
-                        blocks = (4 if heavy else 3) * num_steps // 10
-                elif (0 < blocks < 75_000 and compact and n <= 64 and num_steps >= 50_000
-                      and num_steps - blocks <= PROJECT_FIT and (work / self.cap).mean() > self.cp):
-                    # Four short walks leave enough time to repack the winner.
-                    rivals, blocks = 3, 42_000
             else:
                 area = md[1].astype(np.int64)[:, None] * md[2].reshape(-1, self.K)
                 work = np.minimum.reduceat(area, md[0][:-1]).sum(axis=0)
@@ -881,6 +878,9 @@ class _Project:
                         o = o[r[o] > 0]
                         workload = max(workload, _capacity_bound(r[o], C, np.r_[0, np.cumsum(self.dur[o])]))
                 stop = max(target, workload)
+        # Fit the population to the whole budget. Reserve part of the last slice for the best across lanes.
+        fin = (self._finish(num_steps, pop, mk0, gr, work) if alt is None and modes is None and lag is None
+               else _Finish())
 
         def total():   # the schedules of all lanes, the field's count less the first state's decode
             return sum(int(_lib.uhps_project_count(g)) for g in hs)
@@ -894,7 +894,7 @@ class _Project:
         def population(u, p):
             h = _lib.uhps_project_new(*a, u, p, PROJECT_PMUT, PROJECT_PEAK, slack,
                                      PROJECT_BIAS, PROJECT_DROP, *av, *mv, lv)
-            if heavy and p > pop:
+            if fin.heavy and p > pop:
                 _lib.uhps_project_reverse(h)
             _lib.uhps_project_deadline(h, end)
             if lag is not None:   # an added sink cannot set the real activities' makespan
@@ -910,10 +910,12 @@ class _Project:
         def compete(m, bl, i, tied):
             # A slightly worse list can have more room for repair. Compare
             # independent populations after a short walk. With a large
-            # reserve, extend the leading three before the final search.
-            size, steps, rounds = (pop, 15_000, (8000, 20_000)) if staged else (min(pop, 40), 8000, (2500,))
+            # reserve, extend the leading ones before the final search.
+            staged = fin.staged
+            size, steps, rounds = (pop if staged else min(pop, PROJECT_RACE_POP), PROJECT_RACE_RUN[not staged],
+                                   PROJECT_RACE_PAIRS[not staged])
             pool = [(int(seed) + (1 << 48), i, bl)]
-            pool.extend((int(seed) + (j << 48), None, None) for j in range(2, rivals + 2))
+            pool.extend((int(seed) + (j << 48), None, None) for j in range(2, fin.rivals + 2))
             for count in rounds:
                 scores = []
                 for u, slot, y in pool:
@@ -934,20 +936,46 @@ class _Project:
                     scores.append((v, u + 1, slot, y))
                 if staged and count == rounds[0]:
                     scores.sort()
-                    pool = [item[1:] for item in scores[:3]]
-                    if load > self.cp:
-                        tied.extend(scores[3:6])
-                elif staged and load > 1.5 * self.cp and (not tied or tied[0][0] > m):
+                    pool = [item[1:] for item in scores[:PROJECT_RACE_TOP]]
+                    if fin.load > self.cp:
+                        tied.extend(scores[PROJECT_RACE_TOP:2 * PROJECT_RACE_TOP])
+                elif staged and fin.load > PROJECT_TIGHT * self.cp and (not tied or tied[0][0] > m):
                     tied[:] = [s for s in scores if s[0] == m and s[-1] is not bl][:1]
             return m, bl
+
+        def finish(h, i, m, bl, remaining):
+            """The finish in lane i (its GA h) from the best list bl of makespan m with `remaining` schedules: the
+            rivals' race, the block search, the tied lists, the winner's paired walk. Returns (m, bl, the rivals'
+            work)."""
+            tied, extra = [], 0
+            if fin.rivals:
+                start = len(hs)
+                m, bl = compete(m, bl, i, tied)
+                extra = sum(_lib.uhps_project_work(g) for g in hs[start:])
+                remaining = num_steps - 1 - total()
+            if not done(m):
+                first_pass = min(remaining, fin.reserve)
+                m = _lib.uhps_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
+                remaining -= first_pass
+                # If the leader stalls, try another packing at the same length.
+                for v, u, _, y in tied:
+                    if v != m or remaining < PROJECT_TIED_SLOTS or done(m):
+                        break
+                    v = _lib.uhps_project_pair(h, PROJECT_TIED_SLOTS, u, int(target or 0), y)
+                    remaining -= PROJECT_TIED_SLOTS
+                    if v < m:
+                        m, bl = v, y
+                if remaining > 0 and not done(m):
+                    m = _lib.uhps_project_pair(h, remaining, int(seed), int(target or 0), bl)
+            return m, bl, extra
 
         def lane(k):   # lane k's move: a fresh GA of seed + k * 2^32, its population grown with k
             left = rest()
             fit = int(PROJECT_POP * left / (_LOOP_SLOTS * PROJECT_FIT)) if PROJECT_FIT else PROJECT_MAXPOP
             # On resource-bound projects a few lanes can consume most of the search.
             # Let both population and generations grow with the available GA budget.
-            if heavy and left > blocks:
-                fit = max(fit, int(pop * ((left - reserve) / PROJECT_FIT) ** 0.5))
+            if fin.heavy and left > fin.blocks:
+                fit = max(fit, int(pop * ((left - fin.reserve) / PROJECT_FIT) ** 0.5))
             p = max(pop, min(pop * gr ** min(k, 32), PROJECT_MAXPOP, fit))
             h = population(int(seed) + (int(k) << 32), p)
             i = len(hs) - 1
@@ -956,35 +984,16 @@ class _Project:
                 bl = np.zeros(len(first), dtype=np.int32); w0 = _lib.uhps_project_work(h)
                 before = int(_lib.uhps_project_count(h))
                 remaining = num_steps - 1 - total()
-                cap = before + max(0, remaining - blocks)
+                cap = before + max(0, remaining - fin.blocks)
                 m = _lib.uhps_project_slice(h, max(1, int(left)), cap, bl)
                 remaining -= int(_lib.uhps_project_count(h)) - before
                 extra = 0
-                if 0 < remaining <= blocks and not done(min(m, e)):
+                if 0 < remaining <= fin.blocks and not done(min(m, e)):
                     if e <= m:
                         bl[:] = x
                         m = e
-                    tied = []
-                    if rivals:
-                        start = len(hs)
-                        m, bl = compete(m, bl, i, tied)
-                        extra = sum(_lib.uhps_project_work(g) for g in hs[start:])
-                        remaining = num_steps - 1 - total()
-                    if not done(m):
-                        first_pass = min(remaining, reserve)
-                        m = _lib.uhps_project_blocks(h, first_pass, int(seed), int(target or 0), bl)
-                        remaining -= first_pass
-                        # If the leader stalls, try another packing at the same length.
-                        for v, u, _, y in tied:
-                            if v != m or remaining < 20_000 or done(m):
-                                break
-                            v = _lib.uhps_project_pair(h, 20_000, u, int(target or 0), y)
-                            remaining -= 20_000
-                            if v < m:
-                                m, bl = v, y
-                        if remaining > 0 and not done(m):
-                            m = _lib.uhps_project_pair(h, remaining, int(seed), int(target or 0), bl)
-                work = int(_lib.uhps_project_work(h) - w0) + extra
+                    m, bl, extra = finish(h, i, m, bl, remaining)
+                work =int(_lib.uhps_project_work(h) - w0) + extra
                 if m < (1 << 30) and m < owns[i]:   # 2^30: the GA's best before its population exists
                     owns[i] = float(m)
                 return (float(m), bl, work) if m < e else (e, x, work)
@@ -1035,6 +1044,35 @@ class _Project:
             raise RuntimeError(f"the best list decodes to {mk}, its check to {self.check(start)}, the loop's best {e}")
         return mk, start, info
 
+    def _finish(self, num_steps, pop, mk0, grow, work):
+        """The plain project's finish by budget (the PROJECT_FINISH_* staging): num_steps schedules, the first lane's
+        population pop, the first list's makespan mk0, lane growth grow, work each resource's total work."""
+        f, n = _Finish(), self.n
+        if n < 4 or mk0 <= self.cp or num_steps < PROJECT_FINISH_SLOTS * pop:
+            return f
+        compact = bool(_lib.uhps_project_compact(n, self.K, self.cap))
+        if compact:
+            f.blocks = min(PROJECT_FINISH_MAX, PROJECT_FINISH_PCT * num_steps // 100)
+        else:
+            f.blocks = min(PROJECT_FINISH_LOOSE, num_steps * (mk0 - self.cp) // (PROJECT_FINISH_GAP * mk0))
+        f.reserve = f.blocks   # size restarts and the first search before funding the second
+        f.staged = f.reserve == PROJECT_FINISH_MAX and f.reserve >= PROJECT_STAGED_SLOTS * n
+        f.load = (work / self.cap).mean()
+        if f.blocks and grow > 1 and PROJECT_FIT and num_steps - f.blocks > PROJECT_FIT:
+            f.heavy = bool(f.load > PROJECT_HEAVY * self.cp)
+            if f.staged and num_steps >= PROJECT_RIVALS_FROM:
+                # Leave the lanes at least the rest. Each extra start
+                # pays for its first repair and adds to the finish.
+                f.rivals = min(PROJECT_RIVALS_MAX, (num_steps - PROJECT_RIVALS_BASE) // PROJECT_RIVAL_STEP)
+                f.blocks = PROJECT_RIVALS_RESERVE + PROJECT_RIVAL_STEP * f.rivals
+            elif f.staged and f.load > self.cp:
+                f.blocks = PROJECT_STAGED_PCT[f.heavy] * num_steps // 100
+        elif (0 < f.blocks < PROJECT_FINISH_MAX and compact and n <= PROJECT_SMALL_N and num_steps >= PROJECT_SMALL_FROM
+              and num_steps - f.blocks <= PROJECT_FIT and f.load > self.cp):
+            # A few short walks leave enough time to repack the winner.
+            f.rivals, f.blocks = PROJECT_SMALL_RIVALS, PROJECT_SMALL_FINISH
+        return f
+
     def check(self, start):
         """the makespan of `start` (inner labels) after checking every arc and every resource at every time"""
         fin = start.astype(np.int64) + self.dur
@@ -1058,15 +1096,14 @@ class _Project:
 
 FLOW_D = 1              # jobs taken out by the destruction-construction kick
 FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10
-FLOW_REACH = 10         # the descent with don't-look bits, a move clearing them within this many positions; 0 none
+FLOW_REACH = 10         # the three flow shops' descent with don't-look bits, a move clearing them within this many
+                        # positions; 0 none
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
 BFSP_D = 8              # bfsp(): jobs taken out by the kick
 BFSP_TP = 0.5           # bfsp(): the acceptance's temperature, as FLOW_TP's
-BFSP_REACH = 10         # bfsp(): the descent with don't-look bits, a move clearing them within this many positions; 0 none
 FT_D = 12               # flowtime(): jobs taken out by the kick
 FT_TP = 0.1             # flowtime(): the acceptance's temperature, as FLOW_TP's
-FT_REACH = 10           # flowtime(): don't-look bits as BFSP_REACH's; 0 none
-FT_SWAP = 10            # flowtime(): the exchange descent's pairs at most this many positions apart
+FT_SWAP = 10           # flowtime(): the exchange descent's pairs at most this many positions apart
 
 
 @_clocked
@@ -1107,7 +1144,7 @@ def bfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 
     departure from i + 1); the schedule is a max-plus linear function of the machines' free times, so the tails (the
     longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
     The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
-    bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
+    bits (a job that gained nothing skipped until a move lands within FLOW_REACH positions; after a kick it looks first
     near the jobs put back). One walk, no fold. Above 200 jobs the walk starts from PF_NEH(20): the
     profile-fitting order (each next job the one leaving the least idle and blocked time), its last 19 jobs put back
     by NEH, then the descent; at 200 jobs and below from PF_NEH(n) (every job after the profile-fitting order's first
@@ -1128,7 +1165,7 @@ def flowtime(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     homogeneous (max-plus), so down the sequence the least delay never falls and the greatest never rises. A
     position's pricing stops once its partial sum plus the rest at the least delay reaches the best position so far,
     and is exact at once when the delays are equal (the rest shift by it). NEH by increasing total time; the kick
-    takes FT_D jobs out, accepted at FT_TP; the descent with don't-look bits (FT_REACH), and when an insertion pass
+    takes FT_D jobs out, accepted at FT_TP; the descent with don't-look bits (FLOW_REACH), and when an insertion pass
     gains nothing the exchange of two jobs at most FT_SWAP positions apart, priced from the first by the same bound.
     Lanes and the fold as flowshop()'s: a walk that has stopped falling is joined by a fresh one. Same arguments,
     books and return as flowshop(): (flowtime, order), the flowtime recomputed.
@@ -1149,7 +1186,7 @@ def nwfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float =
     num_steps is atsp()'s budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many
     seconds of process CPU. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 3 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least three jobs and one machine")
@@ -1207,7 +1244,7 @@ class _FlowOrder(_Order):
         self.fold = "perm" if self.lanes else None
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move, and for flowshop() and flowtime() the fold move
-        cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if self.blocking else (FT_D, FT_TP, 0, FT_REACH) if self.sum_ else
+        cf = ((BFSP_D, BFSP_TP, 1, FLOW_REACH) if self.blocking else (FT_D, FT_TP, 0, FLOW_REACH) if self.sum_ else
               (FLOW_D, FLOW_TP, 0, FLOW_REACH))
         counted = not (cpu_limit and num_steps == UNBOUNDED)
         h = _lib.uhps_flow_new(self.n, self.m, self.pf, seed, *cf, self.sum_, FT_SWAP if self.sum_ else 0,
@@ -1234,7 +1271,9 @@ def _rcmax_vol(W, F, lam, iters, goal, end=0.0):
     """The load rows' Lagrangian dual of R||Cmax's LP: L(lam) = lam . F + sum_j min_i lam_i W[j, i], lam on the simplex
     (W inf on pairs left out; F the fixed loads). Volume steps from lam: the direction the averaged primal's loads less
     their mean, the step toward goal (1 per cent above the best L when not above it), its scale up 1.1 on a rise, down
-    0.66 after 20 steps without, until the process CPU passes end (> 0). Returns (best L, its prices, x-bar)."""
+    0.66 after 20 steps without, until the process CPU passes end (> 0). Returns (best L, its prices, x-bar).
+    The step control (scale, averaging 0.1, the aim above the best) is cflp.c's lg_solve's; here the prices are projected
+    on the simplex and the subproblem is NumPy's."""
     nf, m = W.shape
     r, Wz = np.arange(nf), np.where(np.isfinite(W), W, 0.0)
     best, lb, xb, sc, red, lc = -np.inf, lam, None, 0.1, 0, lam

@@ -20,13 +20,13 @@
 //     generation's end and at each slice's end (on a partial generation: the result depends on where the loop cuts the
 //     slices);
 //   - the initial population by regret-based biased random sampling on the latest finish times (alpha > 0; uniform at 0).
-// Driven from anneal.py as one move of loop.c's loop: uhps_project_new(), uhps_project_slice() (a slice of counted work,
+// Driven from scheduling.py's _Project as one move of loop.c's loop: uhps_project_new(), uhps_project_slice() (a slice of counted work,
 // capped at a count of schedules), uhps_project_take() (the hand-over), uhps_project_free(); the first state, the
 // latest-finish-time priority list and its decode, uhps_project_first(); a list's schedule, uhps_project_decode().
 // The clock is counted work: profile cells read and written, arcs read, list entries placed. The generator is the
 // handle's own (xorshift), so two runs in one process share nothing. The activities must be labelled in a
-// topological order (anneal.py relabels them) and the first and the last of every list must be fixed: a unique
-// source and a unique sink (anneal.py adds them where the project has none), at least three activities.
+// topological order (_Project relabels them) and the first and the last of every list must be fixed: a unique
+// source and a unique sink (_Project adds them where the project has none), at least three activities.
 // Alternatives (as, al: CSR, NULL none): an activity with a list holds one unit of one listed resource over its run
 // (the multi-skill project: workers of capacity 1, each able to do some activities); the SGS gives it the listed
 // resource free earliest, ties to the one left least idle just before, then the first listed; the decoder clears only
@@ -216,6 +216,7 @@ static int pj_relax(PjP *p, int a, int es, int t, PjProfile profile) {
 // A packed profile is valid only before mk. Beyond it each slot starts empty.
 static int pj_serial(PjP *p, const int *list, int back, int *start, int *finish, PjProfile profile) {
     int ordinary = !profile.packed && !profile.over;
+    if (!ordinary && (p->lag || p->as)) abort();   // relaxed and packed decodes read neither lags nor alternatives
     const int *as = ordinary ? p->as : NULL;
     if (ordinary && p->lag) return pj_lag_ssgs(p, list, back, start, finish);
     const int *bs = back ? p->ss : p->ps, *bl = back ? p->sl : p->pl;
@@ -261,34 +262,62 @@ static int pj_ssgs(PjP *p, const int *list, int *start, int *finish) {
     return pj_serial(p, list, 0, start, finish, (PjProfile){0});
 }
 
-// A random precedence-feasible list: each next activity drawn among the eligible ones.
-static void pj_random_list(PjP *p, int *list) {
-    int n = p->n; int *np = malloc(sizeof(int) * n), *el = malloc(sizeof(int) * n), ne = 0;
-    for (int a = 0; a < n; a++) { np[a] = p->ps[a + 1] - p->ps[a]; if (!np[a]) el[ne++] = a; }
+// A precedence-feasible list: each next activity picked among the eligible ones el[0 .. ne) (every predecessor
+// listed), pick returning its place in el; an eligible activity listed leaves el's last in its place. work, when
+// given, is charged 1 + 2 per activity eligible after each pick.
+typedef int (*PjPick)(void *ctx, const int *el, int ne);
+static void pj_eligible_list(int n, const int *ps, const int *ss, const int *sl, int *list, PjPick pick, void *ctx,
+                             long *work) {
+    int *np = malloc(sizeof(int) * n), *el = malloc(sizeof(int) * n), ne = 0;
+    for (int a = 0; a < n; a++) { np[a] = ps[a + 1] - ps[a]; if (!np[a]) el[ne++] = a; }
     for (int i = 0; i < n; i++) {
-        int j = pj_below(p, ne), a = el[j]; el[j] = el[--ne]; list[i] = a;
-        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (--np[p->sl[e]] == 0) el[ne++] = p->sl[e];
+        int j = pick(ctx, el, ne), a = el[j]; el[j] = el[--ne]; list[i] = a;
+        for (int e = ss[a]; e < ss[a + 1]; e++) if (--np[sl[e]] == 0) el[ne++] = sl[e];
+        if (work) *work += 1 + 2 * ne;
     }
     free(np); free(el);
 }
 
+// A random list: each next activity drawn uniformly among the eligible ones.
+static int pj_pick_uniform(void *ctx, const int *el, int ne) { (void)el; return pj_below(ctx, ne); }
+static void pj_random_list(PjP *p, int *list) { pj_eligible_list(p->n, p->ps, p->ss, p->sl, list, pj_pick_uniform, p, NULL); }
+
 // A biased random list: each next activity drawn among the eligible ones with probability proportional to
 // (1 + the largest latest finish among them less its own)^alpha (regret-based biased random sampling on the latest
 // finish times lf).
+typedef struct { PjP *p; const int *lf; double alpha, *w; } PjBias;
+static int pj_pick_biased(void *ctx, const int *el, int ne) {
+    PjBias *b = ctx;
+    const int *lf = b->lf;
+    double *w = b->w, tot = 0;
+    int mx = 0;
+    for (int j = 0; j < ne; j++) if (lf[el[j]] > mx) mx = lf[el[j]];
+    for (int j = 0; j < ne; j++) { w[j] = b->alpha == 1 ? 1.0 + mx - lf[el[j]] : pow(1.0 + mx - lf[el[j]], b->alpha); tot += w[j]; }
+    double u = rng_unit(b->p->rs) * tot; int j = 0;
+    while (j < ne - 1 && (u -= w[j]) >= 0) j++;
+    return j;
+}
 static void pj_biased_list(PjP *p, int *list, const int *lf, double alpha) {
-    int n = p->n; int *np = malloc(sizeof(int) * n), *el = malloc(sizeof(int) * n), ne = 0; double *w = malloc(sizeof(double) * n);
-    for (int a = 0; a < n; a++) { np[a] = p->ps[a + 1] - p->ps[a]; if (!np[a]) el[ne++] = a; }
-    for (int i = 0; i < n; i++) {
-        int mx = 0; double tot = 0;
-        for (int j = 0; j < ne; j++) if (lf[el[j]] > mx) mx = lf[el[j]];
-        for (int j = 0; j < ne; j++) { w[j] = alpha == 1 ? 1.0 + mx - lf[el[j]] : pow(1.0 + mx - lf[el[j]], alpha); tot += w[j]; }
-        double u = rng_unit(p->rs) * tot; int j = 0;
-        while (j < ne - 1 && (u -= w[j]) >= 0) j++;
-        int a = el[j]; el[j] = el[--ne]; list[i] = a;
-        for (int e = p->ss[a]; e < p->ss[a + 1]; e++) if (--np[p->sl[e]] == 0) el[ne++] = p->sl[e];
-        p->work += 1 + 2 * ne;
-    }
-    free(np); free(el); free(w);
+    PjBias b = {p, lf, alpha, malloc(sizeof(double) * p->n)};
+    pj_eligible_list(p->n, p->ps, p->ss, p->sl, list, pj_pick_biased, &b, &p->work);
+    free(b.w);
+}
+
+// The least latest finish among the eligible ones, ties to the least activity.
+static int pj_pick_latest(void *ctx, const int *el, int ne) {
+    const int *lf = ctx;
+    int j = 0;
+    for (int i = 1; i < ne; i++) if (lf[el[i]] < lf[el[j]] || (lf[el[i]] == lf[el[j]] && el[i] < el[j])) j = i;
+    return j;
+}
+
+// The earliest finish (into ef) and latest finish (into lf, from the critical path backward) of every activity of
+// a topologically labelled project; the critical path returned.
+static int pj_latest_finish(int n, const int *dur, const int *ps, const int *pl, const int *ss, const int *sl, int *ef, int *lf) {
+    int T = 0;
+    for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
+    for (int a = n - 1; a >= 0; a--) { lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (lf[sl[e]] - dur[sl[e]] < lf[a]) lf[a] = lf[sl[e]] - dur[sl[e]]; }
+    return T;
 }
 
 // shift: the activity at a random inner position to a random position in its precedence window
@@ -454,6 +483,9 @@ static int pj_fill(PjGA *g, int m, int top, int *left) {
     return 0;
 }
 
+#define PJ_WINDOW_NODES 80   // pj_window's search nodes
+#define PJ_PACK_NEAR 0.7     // pj_pack's draw: among the fits weighing at least this share of the heaviest
+
 // Release the activities nearest the core interval. Keep the early prefix and the
 // right-justified suffix, leaving their intervening slack available to the block.
 static int pj_window(PjGA *g, const int *start, const int *right, int size, int *list) {
@@ -481,7 +513,7 @@ static int pj_window(PjGA *g, const int *start, const int *right, int size, int 
             if (a != n - 1) pj_hold(p, a, s[a], 1);   // the sink starts where the windows end
         }
     }
-    int left = 80;
+    int left = PJ_WINDOW_NODES;
     if (!pj_fill(g, m, top, &left)) return 0;
     pj_start_order(g, s, list);
     return 1;
@@ -543,7 +575,7 @@ static int pj_pack(PjGA *g, const int *start, int size, int *list) {
             }
             if (!r) break;
             int q = 0;
-            for (int j = 0; j < r; j++) if (w[pool[j]] >= 0.7 * best) pool[q++] = pool[j];
+            for (int j = 0; j < r; j++) if (w[pool[j]] >= PJ_PACK_NEAR * best) pool[q++] = pool[j];
             int a = pool[pj_below(p, q)]; take[a] = 1;
             for (int k = 0; k < K; k++) room[k] -= p->req[a * K + k];
             p->work += m + r + K;
@@ -852,20 +884,54 @@ static int pj_close(PjGA *g, PjRepair *r, int *lo, int *list) {
     return 1;
 }
 
+// The finish's staging (pj_blocks), by its repair slots (count) per activity and the resources' workload against the
+// target (load: each resource's work over its capacity, summed over the K resources, against K times the target):
+#define PJ_COMPACT_N 256        // compact (one word of bytes per time): at most this many activities,
+#define PJ_COMPACT_K 8          //   resources,
+#define PJ_COMPACT_CAP 128      //   capacities below this
+#define PJ_STAGED_SLOTS 500     // staged: a pair walk, or this many slots per activity
+#define PJ_SMALL_N 64           // small: at most this many activities with PJ_SMALL_SLOTS per activity and load above
+#define PJ_SMALL_SLOTS 100      //   K target (staged too)
+#define PJ_SHORT_SLOTS 200      // below this many per activity (not small): the narrow window; a tight shift walk's left
+#define PJ_HEAVY 1.25           // heavy: load above this many K target
+#define PJ_TIGHT 1.5            // tight: load above this many K target; dense: a best above this many targets and
+#define PJ_DENSE_NUM 2          //   at least PJ_DENSE_NUM / PJ_DENSE_DEN of the interior requests nonzero, which get
+#define PJ_DENSE_DEN 3          //   4 wide joins per 5 slots,
+#define PJ_JOINS 60000          //   at most this many
+#define PJ_MISS_LEFT 60         // failed joins in a row before a forced shift: two-window exchanges,
+#define PJ_MISS_SHIFT 30        //   shift walks,
+#define PJ_MISS 18              //   others
+#define PJ_CORE_LEFT 45         // shift walks: failed joins in a row before the core (two-window exchanges, others)
+#define PJ_CORE 12
+#define PJ_SEEN_WIDE 12         // recent start sums refused on a plateau: wide joins, block repairs
+#define PJ_SEEN 24
+#define PJ_FBI_BAND 1.03        // a block repair above the best by at most this share is justified
+// The windows (span, release, radius, nodes, displace): narrow, small, heavy, plain; the wide join's after the switch.
+static const PjWindow PJ_WIN_NARROW = {3, 18, 8, 96, 0}, PJ_WIN_SMALL = {6, 28, 18, 1024, 0},
+                      PJ_WIN_HEAVY = {4, 22, 12, 304, 1}, PJ_WIN_PLAIN = {4, 22, 11, 192, 0},
+                      PJ_WIN_JOIN = {3, 18, 9, 88, 1};
+#define PJ_JOIN_NODES_SHIFT 40  // the wide join's nodes in a shift walk
+
+// A project pj_blocks packs (compact), as scheduling.py's _Project reads it.
+int uhps_project_compact(int n, int K, const int *cap) {
+    if (n > PJ_COMPACT_N || K > PJ_COMPACT_K) return 0;
+    for (int k = 0; k < K; k++) if (cap[k] >= PJ_COMPACT_CAP) return 0;
+    return 1;
+}
+
 // Finish the last slice from the best list across lanes. Count every complete
 // placement and each decoder pass separately. With enough repair slots,
 // limit failed trees independently so they leave room for narrower blocks.
 static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, int pair) {
     PjGA *g = h; PjP *p = &g->p; int n = p->n, K = p->K;
-    long cap = p->count + count, tabu[24] = {0};
+    long cap = p->count + count, tabu[PJ_SEEN] = {0};
     int *cur = malloc(5L * n * sizeof(int)), *ch = cur + n, *mut = ch + n, *saved = mut + n, *right = saved + n;
     g->rs = seed * 0x9E3779B97F4A7C15ULL + 1; if (!g->rs) g->rs = 1;
     int best = pj_ssgs(p, list, cur, g->fi);
     PjRepair r = {0};
-    int *bounds = NULL, compact = n <= 256 && K <= 8 && best > 0;
-    int dense = 0, shift = 0, ns = 0, misses = 0, staged = pair || count >= 500L * n;
-    long joins = count < 75000 ? 4 * count / 5 : 60000, wide = cap;
-    for (int k = 0; k < K; k++) if (p->cap[k] >= 128) compact = 0;
+    int *bounds = NULL, compact = best > 0 && uhps_project_compact(n, K, p->cap);
+    int dense = 0, shift = 0, ns = 0, misses = 0, staged = pair || count >= (long)PJ_STAGED_SLOTS * n;
+    long joins = 4 * count / 5 < PJ_JOINS ? 4 * count / 5 : PJ_JOINS, wide = cap;
     g->weight = NULL;
     if (compact) {
         r.use = malloc(p->H * sizeof(*r.use));
@@ -885,22 +951,22 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         }
         // A large handoff gap with dense requests leaves room to repack
         // the same activities against several bottlenecks.
-        dense = staged && target > 0 && best > 1.5 * target && 3 * requests >= 2 * K * (n - 2);
+        dense = staged && target > 0 && best > PJ_TIGHT * target && PJ_DENSE_DEN * requests >= PJ_DENSE_NUM * K * (n - 2);
         // On small resource-bound projects even a short search can afford
         // wide joins. Spend the slots left by failed trees on priced moves.
-        int small = n <= 64 && count >= 100L * n && target > 0 && load > K * (double)target;
-        int heavy = target > 0 && load > 1.25 * K * target;
+        int small = n <= PJ_SMALL_N && count >= (long)PJ_SMALL_SLOTS * n && target > 0 && load > K * (double)target;
+        int heavy = target > 0 && load > PJ_HEAVY * K * target;
         shift = pair && heavy;
         // In short walks on tight packings, spend more attempts exchanging
         // two groups before falling back to changes around a single activity.
-        if (shift && n > 64 && count < 200L * n && load > 1.5 * K * target) {
+        if (shift && n > PJ_SMALL_N && count < (long)PJ_SHORT_SLOTS * n && load > PJ_TIGHT * K * target) {
             r.left = cur; r.right = right;
         }
         staged |= small;
-        if (!small && count < 200L * n) r.window = (PjWindow){3, 18, 8, 96, 0};
-        else if (n <= 64) r.window = (PjWindow){6, 28, 18, 1024, heavy};
-        else if (heavy) r.window = (PjWindow){4, 22, 12, 304, 1};
-        else r.window = (PjWindow){4, 22, 11, 192, 0};
+        if (!small && count < (long)PJ_SHORT_SLOTS * n) r.window = PJ_WIN_NARROW;
+        else if (n <= PJ_SMALL_N) { r.window = PJ_WIN_SMALL; r.window.displace = heavy; }
+        else if (heavy) r.window = PJ_WIN_HEAVY;
+        else r.window = PJ_WIN_PLAIN;
         bounds = malloc((r.window.nodes + PJ_MOBILE) * 3 * n * sizeof(int));
     } else {
         g->weight = calloc(n, sizeof(double));
@@ -944,10 +1010,12 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
             if (staged && !ns && (pair || (dense ? joins-- == 0 : p->count >= wide))) {
                 ns = 1;
                 pj_prices(p, &r);
-                r.window = (PjWindow){3, 18, 9, shift ? 40 : 88, 1, pair, shift};
+                r.window = PJ_WIN_JOIN;
+                if (shift) r.window.nodes = PJ_JOIN_NODES_SHIFT;
+                r.window.pair = pair; r.window.shift = shift;
             }
             // In a tight packing, try the smaller core only after a run of failed joins.
-            int core = ns && (shift ? misses >= (r.left ? 45 : 12) : !pj_below(p, pair ? 5 : 3));
+            int core = ns && (shift ? misses >= (r.left ? PJ_CORE_LEFT : PJ_CORE) : !pj_below(p, pair ? 5 : 3));
             int width = !ns ? 0 : pair ? 4 + pj_below(p, 10) : 5 + pj_below(p, 14);
             if (core) pj_core(g, &r, pj_below(p, 2) ? cur : right, bounds, width);
             else pj_join(g, &r, cur, right, bounds);
@@ -957,7 +1025,7 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
             } else {
                 if (!staged) { p->count++; continue; }
                 if (!ns) { wide--; continue; }
-                if (++misses < (r.left ? 60 : shift ? 30 : 18)) continue;
+                if (++misses < (r.left ? PJ_MISS_LEFT : shift ? PJ_MISS_SHIFT : PJ_MISS)) continue;
                 // Guarantee progress even if every attempted block is infeasible.
                 pj_start_order(g, cur, ch);
                 pj_shift(p, ch, g->pos);
@@ -969,9 +1037,9 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
             if (ns) {
                 long sum = 0; int seen = 0;
                 for (int a = 1; a < n - 1; a++) sum += g->st[a];
-                for (int j = 0; j < 12; j++) seen |= tabu[j] == sum;
+                for (int j = 0; j < PJ_SEEN_WIDE; j++) seen |= tabu[j] == sum;
                 if (slack >= 0 && seen) continue;
-                tabu[accepted++ % 12] = sum;
+                tabu[accepted++ % PJ_SEEN_WIDE] = sum;
             }
             memcpy(cur, g->st, sizeof(int) * n); fresh = 1;
             continue;
@@ -989,7 +1057,7 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         }
         if (!ok) { p->count++; continue; }
         int v = pj_ssgs(p, ch, g->st, g->fi);
-        if (p->count + 2 <= cap && v > best && v <= best * 1.03) v = pj_fbi(g, ch, v);
+        if (p->count + 2 <= cap && v > best && v <= best * PJ_FBI_BAND) v = pj_fbi(g, ch, v);
         if (p->count + 3 <= cap && !pj_below(p, 5)) {   // cancel a worsening mutation, including its start times
             memcpy(saved, g->st, n * sizeof(int)); memcpy(mut, ch, n * sizeof(int));
             for (int i = 0; i < n; i++) g->pos[mut[i]] = i;
@@ -1003,11 +1071,11 @@ static int pj_blocks(void *h, long count, uint64_t seed, int target, int *list, 
         long sum = 0;
         for (int a = 0; a < n; a++) sum += g->st[a];
         int seen = 0;
-        for (int i = 0; i < 24; i++) seen |= sum == tabu[i];
+        for (int i = 0; i < PJ_SEEN; i++) seen |= sum == tabu[i];
         if (seen && v == best) continue;
         if (v < best) { best = v; memcpy(list, ch, n * sizeof(int)); stall = 0; }
         memcpy(cur, g->st, n * sizeof(int)); fresh = 1;
-        tabu[accepted++ % 24] = sum;
+        tabu[accepted++ % PJ_SEEN] = sum;
     }
     free(bounds); free(r.use); free(r.trail); free(g->weight); free(cur);
     return best;
@@ -1256,7 +1324,9 @@ void *uhps_project_new(int n, int K, const int *dur, const int *req, const int *
                       const int *as, const int *al, const int *ms, const int *mdur, const int *mreq, int Kn, const int *mnr,
                       const int *stock, const int *m0, const int *lag) {
     PjGA *g = calloc(1, sizeof(PjGA));
-    g->p = (PjP){n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &g->rs, as, al, malloc(sizeof(int) * n), ms, mdur, mreq, mnr, stock, Kn};
+    g->p = (PjP){.n = n, .K = K, .dur = dur, .req = req, .cap = cap, .ps = ps, .pl = pl, .ss = ss, .sl = sl, .rs = &g->rs,
+                 .as = as, .al = al, .res = malloc(sizeof(int) * n), .ms = ms, .mdur = mdur, .mreq = mreq, .mnr = mnr,
+                 .stock = stock, .Kn = Kn};
     for (int a = 0; a < n; a++) {   // the horizon: each activity at its longest mode
         int d = dur[a];
         if (ms) for (int q = ms[a]; q < ms[a + 1]; q++) if (mdur[q] > d) d = mdur[q];
@@ -1282,11 +1352,7 @@ void *uhps_project_new(int n, int K, const int *dur, const int *req, const int *
     g->used = malloc(n);
     g->S = malloc(sizeof(int) * n * pop * 2); g->S2 = malloc(sizeof(int) * n); g->ru = malloc(sizeof(double) * (g->p.H + 1));
     g->alpha = alpha; g->lf = malloc(sizeof(int) * n);
-    if (alpha > 0) {   // latest finish times from the critical path backward
-        int *ef = g->st, T = 0;
-        for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
-        for (int a = n - 1; a >= 0; a--) { g->lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (g->lf[sl[e]] - dur[sl[e]] < g->lf[a]) g->lf[a] = g->lf[sl[e]] - dur[sl[e]]; }
-    }
+    if (alpha > 0) pj_latest_finish(n, dur, ps, pl, ss, sl, g->st, g->lf);   // g->st as scratch
     g->drop = as || ms || lag ? 0 : drop;
     g->cbest = -1;
     g->slack = slack; g->lam = 2.0; g->cw = malloc(sizeof(double) * (g->p.H + 1));
@@ -1455,19 +1521,13 @@ int uhps_project_slice(void *h, long left, long cap, int *best_list) {
 int uhps_project_first(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl, const int *ss,
                       const int *sl, const int *as, const int *al, const int *lag, int *list, int *start,
                       long *work, double end) {
-    int *ef = malloc(sizeof(int) * n), *lf = malloc(sizeof(int) * n), *np = malloc(sizeof(int) * n), *done = calloc(n, sizeof(int)), T = 0;
-    for (int a = 0; a < n; a++) { ef[a] = 0; for (int e = ps[a]; e < ps[a + 1]; e++) if (ef[pl[e]] > ef[a]) ef[a] = ef[pl[e]]; ef[a] += dur[a]; if (ef[a] > T) T = ef[a]; }
-    for (int a = n - 1; a >= 0; a--) { lf[a] = T; for (int e = ss[a]; e < ss[a + 1]; e++) if (lf[sl[e]] - dur[sl[e]] < lf[a]) lf[a] = lf[sl[e]] - dur[sl[e]]; }
-    for (int a = 0; a < n; a++) np[a] = ps[a + 1] - ps[a];
-    for (int i = 0; i < n; i++) {
-        int b = -1;
-        for (int a = 0; a < n; a++) if (!done[a] && np[a] == 0 && (b < 0 || lf[a] < lf[b])) b = a;
-        list[i] = b; done[b] = 1;
-        for (int e = ss[b]; e < ss[b + 1]; e++) np[sl[e]]--;
-    }
-    free(ef); free(lf); free(np); free(done);
+    int *ef = malloc(sizeof(int) * n), *lf = malloc(sizeof(int) * n);
+    pj_latest_finish(n, dur, ps, pl, ss, sl, ef, lf);
+    pj_eligible_list(n, ps, ss, sl, list, pj_pick_latest, lf, NULL);
+    free(ef); free(lf);
     uint64_t r = 1;
-    PjP p = {n, K, 0, dur, req, cap, ps, pl, ss, sl, NULL, 0, 0, &r, as, al, malloc(sizeof(int) * n)};
+    PjP p = {.n = n, .K = K, .dur = dur, .req = req, .cap = cap, .ps = ps, .pl = pl, .ss = ss, .sl = sl, .rs = &r, .as = as,
+             .al = al, .res = malloc(sizeof(int) * n)};
     for (int a = 0; a < n; a++) p.H += dur[a];
     if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); p.end = end;
@@ -1481,7 +1541,7 @@ int uhps_project_first(int n, int K, const int *dur, const int *req, const int *
 int uhps_project_decode(int n, int K, const int *dur, const int *req, const int *cap, const int *ps, const int *pl,
                        const int *as, const int *al, const int *lag, const int *list, int *start, int *res) {
     uint64_t r = 1;
-    PjP p = {n, K, 0, dur, req, cap, ps, pl, NULL, NULL, NULL, 0, 0, &r, as, al, res};
+    PjP p = {.n = n, .K = K, .dur = dur, .req = req, .cap = cap, .ps = ps, .pl = pl, .rs = &r, .as = as, .al = al, .res = res};
     for (int a = 0; a < n; a++) p.H += dur[a];
     if (lag) pj_lag_on(&p, lag);
     p.use = calloc((size_t)K * (p.H + 1), sizeof(int)); int *fi = malloc(sizeof(int) * n);

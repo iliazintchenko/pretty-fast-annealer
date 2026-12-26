@@ -107,8 +107,8 @@ static int osp_first(Osp *O, const int *p, uint64_t *rng, int *t, int *state) {
 }
 
 // One relink step toward B (its positions on the machines posM and in the jobs posJ): drawn uniformly among the adjacent
-// pairs, on a machine or in a job, that B orders the other way and that fjsp.c's O(1) test passes; swapped. Returns 0
-// when nothing is left.
+// pairs, on a machine or in a job, that B orders the other way and that fjsp.c's O(1) test passes; swapped. Returns 1
+// after a step, 0 when nothing is left or when the swap drawn closes a cycle (undone; the walk is blocked there).
 static int osp_relink_step(Osp *O, const int *posM, const int *posJ, uint64_t *rng) {
     const int N = O->N;
     *O->F->work += 2 * SHOP_C_STEP * (uint64_t)N;
@@ -156,18 +156,19 @@ static void osp_put(Osp *O, int x, int a, int b) {
 // A region supplies exact reachability instead and may collect all places below its cutoff.
 static inline Choice osp_pairs(const Osp *O, int x, const int *mk, const int *jb, int U, int *c, int *nc, uint64_t *rng) {
     const Fj *F = O->F, *T = O->T;
+    const ShopN7 V = fj_n7(F);
     const int k = F->mach[x], j = T->mach[x], ck = F->cnt[k], cj = T->cnt[j], *sm = F->seq[k], *sj = T->seq[j];
     Choice best = CHOICE_EMPTY;
     int cnt = 0;
     for (int a = 0; a <= ck; a++) {
-        const int am = a ? sm[a - 1] : -1, bmo = a < ck ? sm[a] : -1, h1 = fj_end(F, am), q1 = fj_tail(F, bmo);
+        const int am = a ? sm[a - 1] : -1, bmo = a < ck ? sm[a] : -1, h1 = n7_end(&V, am), q1 = n7_tail(&V, bmo);
         if (h1 + F->dur[x] + q1 >= U) continue;
         for (int b = 0; b <= cj; b++) {
             const int aj = b ? sj[b - 1] : -1, bjo = b < cj ? sj[b] : -1;
             if (!mk && a == F->pos[x] && b == T->pos[x]) continue;
-            if (am >= 0 && bjo >= 0 && (mk ? mk[bjo] < a : fj_end(F, bjo) <= F->r[am])) continue;
-            if (aj >= 0 && bmo >= 0 && (jb ? jb[bmo] < b : fj_end(F, bmo) <= F->r[aj])) continue;
-            const int h2 = fj_end(F, aj), q2 = fj_tail(F, bjo);
+            if (am >= 0 && bjo >= 0 && (mk ? mk[bjo] < a : n7_end(&V, bjo) <= F->r[am])) continue;
+            if (aj >= 0 && bmo >= 0 && (jb ? jb[bmo] < b : n7_end(&V, bmo) <= F->r[aj])) continue;
+            const int h2 = n7_end(&V, aj), q2 = n7_tail(&V, bjo);
             const int len = (h1 > h2 ? h1 : h2) + F->dur[x] + (q1 > q2 ? q1 : q2);
             if (len >= U) continue;
             choice_offer(&best, a, b, len, rng);

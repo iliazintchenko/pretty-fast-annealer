@@ -18,9 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "perm.c"
-#ifdef WT_CHECK
-#include <stdio.h>
-#endif
 
 typedef struct {
     Perm P;                  // first: a Perm * is a Wt *
@@ -258,12 +255,6 @@ static void wt_apply(void *ctx, Choice c, long cost) {
     WtMoves *m = ctx;
     perm_block(m->seq, c.value, c.detail, m->kind);
     m->fresh = 0;
-#ifdef WT_CHECK
-    Wt check = *m->W;
-    check.P.work = 0; check.P.end = LONG_MAX;
-    long e = wt_scan(&check, m->seq, check.P.n);
-    if (e != cost) { fprintf(stderr, "wt_vnd: cost %ld, kept %ld (v %d kind %d)\n", e, cost, m->walk.v, m->kind); abort(); }
-#endif
 }
 
 // Subramanian and Farias's randomised descent and learned setup filter.

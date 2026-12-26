@@ -60,13 +60,14 @@ def test_waiting_keys():
 
 
 def test_singleton_pool():
-    # A single schedule can seed another restart but cannot supply two distinct parents.
+    # A single schedule can seed another restart but cannot supply two distinct parents. The optimum, 3, lies above
+    # the lower bound, 2, so the run does not end at it.
     subprocess.run([sys.executable, "-c", """
 import uhps
 uhps.anneal.SHOP_POOL = 1
 books = {}
-ms, _ = uhps.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=2, books=books)
-assert ms == 2 and books["record"]["spent"] == 2
+ms, _ = uhps.shop([[0, 1], [0, 1]], [[1, 1], [1, 1]], num_steps=2, books=books)
+assert ms == 3 and books["record"]["spent"] == 2
 """], check=True, timeout=10)
 
 
@@ -86,8 +87,7 @@ def test_cyclic_parent():
     h = lib.uhps_shop_relink_new(2, 2, mach, dur, 10, 2, pool, costs)
     try:
         lib.uhps_shop_relink_seed(h, 1)
-        with np.testing.assert_raises_regex(RuntimeError, "cyclic schedule"):
-            lib.uhps_shop_relink_run(h, 1, 1)
+        assert lib.uhps_shop_relink_run(h, 1, 1) == -1   # _Relink.advance raises on it
     finally:
         lib.uhps_shop_relink_free(h)
     print("cyclic restart parent rejected at path setup")

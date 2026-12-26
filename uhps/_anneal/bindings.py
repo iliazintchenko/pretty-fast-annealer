@@ -455,12 +455,6 @@ _lib.uhps_pair_loop.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, _i32, _i
 _lib.uhps_pair_loop.restype = ctypes.c_int
 
 
-def _restarts(ended, func, args):
-    if ended < 0:
-        raise RuntimeError("cyclic schedule during job-shop relinking")
-    return ended
-
-
 # open shop's decision form by lazy clause generation: n, m, durations; run(T, the orders to start from, work, orders found) -> makespan, -1 cut, -2 none
 _lib.uhps_openshop_lcg_new.argtypes = [ctypes.c_int, ctypes.c_int, _i32]
 _lib.uhps_openshop_lcg_new.restype = ctypes.c_void_p
@@ -696,6 +690,8 @@ _lib.uhps_project_blocks.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_ui
 _lib.uhps_project_blocks.restype = ctypes.c_int
 _lib.uhps_project_pair.argtypes = _lib.uhps_project_blocks.argtypes
 _lib.uhps_project_pair.restype = ctypes.c_int
+_lib.uhps_project_compact.argtypes = [ctypes.c_int, ctypes.c_int, _i32]   # activities, resources, capacities: the blocks' packed form
+_lib.uhps_project_compact.restype = ctypes.c_int
 _lib.uhps_project_take.argtypes = [ctypes.c_void_p, _i32]
 _lib.uhps_project_take.restype = ctypes.c_int
 _lib.uhps_project_first.argtypes = _PJ + [ctypes.c_void_p] * 3 + [_i32, _i32, ctypes.POINTER(ctypes.c_long), ctypes.c_double]
@@ -714,14 +710,14 @@ def _bind(pre, *entries):
             f.restype = r[0]
 
 
-# Shop pools have one clock and restart interface. The open shop also accepts decision-search offers.
+# Shop pools (job, flexible and open shops) have one clock and restart interface, uhps_shop_relink_*. The open shop
+# also accepts decision-search offers.
 _relink_new = [_I, _I, _i32, _i32, _L, _I, _i32, _i32]
 _bind("fjsp", ("relink_new", _relink_new, _V), ("makespan", [_I, _I, _i32, _i32, _i32], _I))
-_RELINK = (("seed", [_V, ctypes.c_uint64], None), ("work", [_V], ctypes.c_uint64), ("run", [_V, _L, ctypes.c_uint64], _L),
-           ("free", [_V], None), ("busy", [_V], _I), ("stats", [_V, _i64], None))
-_bind("shop_relink", *_RELINK, ("new", _relink_new, _V), ("flush", [_V], None), ("bound", [_V, _I], None))
-_lib.uhps_shop_relink_run.errcheck = _restarts
-_bind("openshop_relink", *_RELINK, ("new", [_I, _I, _i32, _L, _I, _i32, _i32], _V), ("offer", [_V, _i32, _I], _I),
+_bind("shop_relink", ("seed", [_V, ctypes.c_uint64], None), ("work", [_V], ctypes.c_uint64), ("run", [_V, _L, ctypes.c_uint64], _L),
+      ("free", [_V], None), ("busy", [_V], _I), ("stats", [_V, _i64], None), ("new", _relink_new, _V), ("flush", [_V], None),
+      ("bound", [_V, _I], None))
+_bind("openshop_relink", ("new", [_I, _I, _i32, _L, _I, _i32, _i32], _V), ("offer", [_V, _i32, _I], _I),
       ("best", [_V, _i32], _I), ("adopt", [_V, _i32, _I], _I))
 _bind("openshop", ("schedule", [_I, _I, _i32, _i32, _i32], _I))
 
