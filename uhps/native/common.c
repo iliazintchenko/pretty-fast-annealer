@@ -222,10 +222,15 @@ static inline double inc_steer(double price, double share, double target, double
 #define MEM_LINE 16ULL
 static double wall_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // seconds
 static inline double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // process CPU seconds
-// The enclosing solve's absolute process CPU limit, inherited by nested searches on this thread.
-static _Thread_local double cpu_deadline;
+// The enclosing solve's absolute process CPU limit, inherited by nested searches on this thread, and the current
+// walk's or level's (uhps_swap_deadline); 0: none. cpu_end() is the earlier of the two, cpu_expired() whether it passed.
+static _Thread_local double cpu_deadline, walk_deadline;
 void uhps_cpu_deadline(double end) { cpu_deadline = end; }
-static inline int cpu_expired(void) { return cpu_deadline > 0 && cpu_now() >= cpu_deadline; }
+void uhps_swap_deadline(double end) { walk_deadline = end; }
+static inline double cpu_end(void) {
+    return cpu_deadline > 0 && !(walk_deadline > 0 && walk_deadline < cpu_deadline) ? cpu_deadline : walk_deadline;
+}
+static inline int cpu_expired(void) { const double end = cpu_end(); return end > 0 && cpu_now() >= end; }
 // A nominal slice can take longer than the time left. Check the clock at work boundaries inside it.
 typedef struct { double end; uint64_t tick; } WorkClock;
 static inline int work_late(WorkClock *clock, uint64_t work) {

@@ -266,7 +266,8 @@ _lib.uhps_anneal_swap_sep.restype = None
 # draws, steps enumerated, steps, and the entries the zero-temperature steps read, since the last read (out)
 _lib.uhps_swap_sep_stats.argtypes = [_i64]
 _lib.uhps_swap_sep_stats.restype = None
-_lib.uhps_swap_deadline.argtypes = [ctypes.c_double]   # the exchange walks' process-CPU deadline (0: none)
+_lib.uhps_swap_deadline.argtypes = [ctypes.c_double]   # the walk's or level's process-CPU deadline (0: none); the
+# kernels stop at the earlier of it and the solve's (uhps_cpu_deadline)
 _lib.uhps_swap_deadline.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.uhps_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]

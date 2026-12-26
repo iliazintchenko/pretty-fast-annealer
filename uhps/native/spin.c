@@ -104,7 +104,7 @@ PINNED double uhps_spin_cold(const int8_t *J, const double *h, int n, int *work,
     int i = 0, si = 0, at_best = 1;
     int t = 0;
     for (; t < flips; t++) {
-        if (cpu_deadline && !(t & 31) && cpu_expired()) break;
+        if (!(t & 31) && cpu_expired()) break;
         const int8_t *row = J + i * n;
         // A tabu move is allowed only if its gain beats this gap, whatever its rank.
         double gap = (E - low) / 2;
@@ -178,7 +178,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
     double low = E < asp ? E : asp;   // aspiration (drawn tenure only): the lowest energy a tabu flip must go below
     long t = 0;
     for (; t < nflips; t++) {
-        if (cpu_deadline && !(t & 31) && cpu_expired()) break;
+        if (!(t & 31) && cpu_expired()) break;
         half_mark(&lows, t, E);
         int i = bi; double si = (double)s[i];
         double phii = phi[i] + si * pen[i];   // true local field of i

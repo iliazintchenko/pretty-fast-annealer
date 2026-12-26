@@ -470,14 +470,12 @@ __attribute__((noinline, cold)) static void ss_refer(SS *S) {
     tree_levels(&S->C);
 }
 
-static inline int ss_late(void) { return ss_cpu_end > 0 && cpu_now() >= ss_cpu_end; }
-
 // All weights at beta, from the x's. On expiry the walk ends before using the partial trees.
 static int ss_rebuild(SS *S, double beta) {
     const int q = S->q;
     S->beta0 = beta; S->rejected = 0; S->rblk = -1; S->rebuilds++;
     for (int c = 0; c < q * (q - 1); c++) {
-        if (!(c & 8191) && ss_late()) return 0;
+        if (!(c & 8191) && cpu_expired()) return 0;
         double m = -__builtin_inf();
         for (long k = S->off[c]; k < S->off[c] + ss_size(S, c); k++) if (S->L.x[k] > m) m = S->L.x[k];
         S->x0c[c] = m > -__builtin_inf() ? m : 0.0;
@@ -491,7 +489,7 @@ static int ss_rebuild(SS *S, double beta) {
     for (int id = 0; id < S->np; id++) if (S->C.s.x[id] > X0) X0 = S->C.s.x[id];
     S->X0 = X0;
     for (int c = 0; c < q * (q - 1); c++) {
-        if (!(c & 8191) && ss_late()) return 0;
+        if (!(c & 8191) && cpu_expired()) return 0;
         for (long k = S->off[c]; k < S->off[c] + ss_size(S, c); k++) {
             S->L.w[k] = ss_w(beta, S->L.x[k], S->x0c[c]); S->L.mx[k] = S->L.x[k];
         }
@@ -503,14 +501,14 @@ static int ss_rebuild(SS *S, double beta) {
     tree_levels(&S->C);
     for (int blk = 0; blk < S->K.s.n; blk++) S->S[blk] = 0.0;
     for (int id = 0; id < S->np; id++) {
-        if (!(id & 8191) && ss_late()) return 0;
+        if (!(id & 8191) && cpu_expired()) return 0;
         const int r = S->pr[id], s = S->ps[id];
         S->fterm[id] = ss_fterm(S, r, s);
         S->fblk[id] = S->x[r] != S->x[s] ? ss_blk(S, S->x[r], S->x[s]) : 0;
         S->S[S->fblk[id]] += S->fterm[id];
     }
     for (int blk = 0; blk < S->K.s.n; blk++) {
-        if (!(blk & 8191) && ss_late()) return 0;
+        if (!(blk & 8191) && cpu_expired()) return 0;
         const int ab = ss_cls(S, S->ba[blk], S->bb[blk]), ba = ss_cls(S, S->bb[blk], S->ba[blk]);
         S->fac[blk] = S->count[S->ba[blk]] && S->count[S->bb[blk]] ? exp(beta * (S->x0c[ab] + S->x0c[ba] - X0)) : 0.0;
         const double inf = __builtin_inf();
@@ -602,7 +600,7 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
 static int ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
     S->rblk = -1;   // the state changed since the last draw
     for (int tries = 0; ; tries++) {
-        if ((tries & 255) == 255 && ss_late()) return 0;
+        if ((tries & 255) == 255 && cpu_expired()) return 0;
         if (tries == SS_BATCH || S->rejected * S->levels >= S->leaves) {
             if (!ss_rebuild(S, beta)) return 0;
             tries = 0;
@@ -641,7 +639,7 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
     Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, moved);
     long step = 0;
     for (; step < nsteps; step++) {
-        if ((q >= 128 || !(step & 15)) && ss_late()) break;
+        if ((q >= 128 || !(step & 15)) && cpu_expired()) break;
         beta += dbeta;
         int r, s;
         if (!ss_draw(S, beta, &rng, &r, &s)) break;
@@ -701,7 +699,7 @@ void uhps_sparse_swap_mirror(const int64_t *ptr, const int *idx, int n, int64_t 
 static int ss_open(SS *Sp, const int64_t *ptr, const int *idx, const double *val, const int64_t *mirror,
                     const int *pid, int np, const int *pr, const int *ps, const double *B, int n, int q,
                     const int *val_pos, int *pos, double *F, double beta, Ws *w) {
-    if (ss_late()) return 0;
+    if (cpu_expired()) return 0;
     SS S = {0};
     S.n = n; S.q = q; S.ptr = ptr; S.idx = idx; S.val = val; S.pid = pid; S.pr = pr; S.ps = ps; S.np = np; S.B = B;
     S.pos = pos; S.F = F; S.mirror = mirror;
@@ -737,7 +735,7 @@ static int ss_open(SS *Sp, const int64_t *ptr, const int *idx, const double *val
     S.top = ws_take(w, sizeof(long) * nc, 0);
     long nL = 0, nleaf = 1;
     for (int c = 0; c < nc; c++) {
-        if (!(c & 8191) && ss_late()) return 0;
+        if (!(c & 8191) && cpu_expired()) return 0;
         int b = c / (q - 1);
         const SSShape *s = S.shape[c] = shapes + (S.count[b] ? ss_src(&S, c) : b);
         if (s->size) {
@@ -772,7 +770,7 @@ static int ss_open(SS *Sp, const int64_t *ptr, const int *idx, const double *val
     S.levels = 2;
     for (long cnt = (((long)nc << 3 * S.lP) + 7) & ~7L; cnt > 8; cnt = ((cnt >> 3) + 7) & ~7L) S.levels++;
     for (int w = 0; w < n; w++) {
-        if (!(w & 63) && ss_late()) return 0;
+        if (!(w & 63) && cpu_expired()) return 0;
         for (int b = 0; b < q; b++) if (b != S.x[w] && S.count[b]) S.L.x[ss_leaf(&S, w, b)] = ss_xleaf(&S, w, b);
     }
     for (int id = 0; id < np; id++) S.C.s.x[id] = ss_xpair(&S, pr[id], ps[id], ss_Ars(&S, pr[id], ps[id]));

@@ -272,10 +272,6 @@ static void swap_tabu(Swap *S, Tabu *tb, long *out, int t, int u, long step, dou
         if (tabu_push(tb, left[i], from[i], step)) swap_pen(S, left[i], from[i], (float)(lambda / beta));
 }
 
-static _Thread_local double ss_cpu_end;   // process CPU deadline for the current walk or level (0: none)
-
-void uhps_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
-
 ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noise, long nsteps, double beta_start,
                                   double beta_max, double *E_io, double *best_io, int *best_pos, double *late_io,
                                   int *late_pos, double *marks, uint64_t seed, double lambda) {
@@ -287,7 +283,7 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
     long step = 0;
     uint64_t read = 0;   // pairs scored since the deadline was last read
     for (; step < nsteps; step++) {
-        if (ss_cpu_end > 0 && (!(step & 63) || read >= 1ULL << 17)) { read = 0; if (cpu_now() >= ss_cpu_end) break; }
+        if (cpu_end() > 0 && (!(step & 63) || read >= 1ULL << 17)) { read = 0; if (cpu_expired()) break; }
         read += P;
         half_mark(&lows, step, E);
         beta += dbeta;
@@ -447,7 +443,7 @@ void uhps_anneal_swap_sep(const double *A, const double *B, int n, int q, const 
     long step = 0;
     long read = 0, since = 0;      // zero temperature: the entries read in the call; work of any step since the deadline was read
     for (; step < nsteps && nb > 0; step++) {
-        if (ss_cpu_end > 0 && (!(step & 63) || since >= 1L << 17)) { since = 0; if (cpu_now() >= ss_cpu_end) break; }
+        if (cpu_end() > 0 && (!(step & 63) || since >= 1L << 17)) { since = 0; if (cpu_expired()) break; }
         half_mark(&lows, step, E);
         sep_stat[2]++;
         const long tp = period > 0 ? walk.step % period : 0, osc = tp > 0 ? ruler[(tp - 1) * 15 / period] : 1;
