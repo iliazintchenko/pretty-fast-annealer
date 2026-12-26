@@ -63,6 +63,7 @@ typedef struct {
     uint32_t *freq;   // with a growing budget, each vertex's moves
     double cpu_end;   // process CPU seconds at which a slice ends (read every KD_TICK steps); 0: none
     long cend; int capped;   // the slice's end (cap_open; LONG_MAX outside a slice); a step refused in this slice
+    int greedy;   // the sets serve the reductions' greedy growth (uhps_kd_reduce), which needs only a best addition
 } KDC;
 
 static int kd_fits(void *p, int64_t cost) { KDC *R = p; return cap_try(R->work, cost, R->cend, &R->capped); }
@@ -104,9 +105,9 @@ static int kd_sets(void *p) {
     int nca = red_candidates(&R->g, kk, 0, R->V, R, kd_fits);
     // An addition can miss the entire clipped sample. Complete a partial scan in that case.
     if (nca >= 0 && nca < R->V - R->g.nc && R->g.nc >= kk && kadd - R->miss >= kk) {
-        // Greedy starts only need a best addition. An unseen vertex has at most nc - kk neighbours.
+        // Greedy growth only needs a best addition. An unseen vertex has at most nc - kk neighbours.
         int i = 0;
-        if (!R->step) while (i < nca && R->g.cnt[R->g.cand[i]] <= R->g.nc - kk) i++;
+        if (R->greedy) while (i < nca && R->g.cnt[R->g.cand[i]] <= R->g.nc - kk) i++;
         if (i == nca) nca = red_candidates(&R->g, kk, 0, 0, R, kd_fits);
     }
     if (nca < 0) return 0;
@@ -413,6 +414,7 @@ int uhps_kd_reduce(int V, const int64_t *kb, const int64_t *off, const int32_t *
     }
     if (L == upper) goto solved;
     KDC *R = uhps_kd_open(V, kb, off, adj, seed, edge_bound);
+    R->greedy = 1;
     // Beyond the sample, try the peeling incumbent too if even a non-neighbour can enter.
     for (int s = L >= KD_SAMPLE && kb[L+1] >= L ? -1 : 0; L < upper && s < starts && s < V; s++) {
         while (R->g.nc > 0) kd_drop(R, R->g.S[R->g.nc - 1]);
