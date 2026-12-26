@@ -5,10 +5,27 @@ the instance: each class takes a time and a room from its lists, no two classes 
 at an unavailable time, every required distribution holds, each student has one configuration of each of his courses
 with one class of each of its subparts, parents taken, seats kept; and the cost returned equals the weighted time,
 room, distribution and student penalties recounted. A seed and budget give the same result; bad input raises.
+Sections:
+- day_masks: days past 32 or a day bit past the week raise; bit 31 is honoured in class and room closure masks.
+- distribution_range: a MinGap gap past 32 bits raises; the largest 32-bit required gap is a hard violation.
+- empty: with no enrolment no phase builds the student conflict matrix.
+- exchange: with both labs full, an exchange of two students' sections reaches cost 0.
+- parent_beam: the only lecture with a lab, fewer seats than a full beam of alternatives, is found.
+- parent_seats: a lecture with seats left need not have a free lab under it; every lecture-lab pair is distinct.
+- penalty_range: time, room, distribution penalties and weights past 32 bits, a weight past 30 bits and a fractional
+  penalty raise; the largest 32-bit time penalty is the cost.
+- phase_work: books' spent is the sum of every phase's work, lanes open in order, an immediate target included.
+- precedence: hard and soft Precedence compare first meeting days (8 and 9) before slots.
+- travel: travel past 32 bits raises; the largest 32-bit travel between consecutive SameAttendees classes is a hard
+  violation.
+- without_rooms: a timetable with no room options assigns room -1 at penalty 0.
 Usage: PYTHONPATH=. python tests/test_courses.py"""
+from unittest.mock import patch
+
 import numpy as np
 
 import uhps
+from uhps._anneal import timetabling
 
 from instances import CS_PAIRWISE as PAIRWISE
 from instances import cs_instance as instance
@@ -139,8 +156,176 @@ def test_bad_input():
     raises(put(7, dists + [("Nearby", False, 1, [0, 1], ())]))   # an unknown kind
 
 
+def day_masks():
+    """A shared high day bit cannot disappear from a class or a room closure."""
+    def place(days, meeting, closed):
+        return uhps.courses(days, 1, [1] * 4, [[(1, meeting, 0, 1, 0)]], [[(0, 0)]], [[0]],
+                            [[(1, closed, 0, 1)]], [], [[[[0]]]], [-1], [1], [[0]], num_steps=1)
+
+    high = 1 << 32
+    for args in ((33, high, high), (32, high | 1, 2), (32, 2, high | 1)):
+        with np.testing.assert_raises_regex(ValueError, "day"):
+            place(*args)
+
+    with np.testing.assert_raises_regex(RuntimeError, "no feasible timetable"):
+        place(32, high >> 1, high >> 1)
+    assert place(32, high >> 1, 1)[0] == 0
+    print("courses rejects unsupported days and honours bit 31 in both masks")
+
+
+def distribution_range():
+    """A required gap must survive both conversion and addition to each end time."""
+    def place(gap):
+        times = [[(1, 1, start, 1, 0)] for start in (0, 1)]
+        return uhps.courses(1, 1, [1] * 4, times, [[], []], np.empty((0, 0), int), [],
+                            [("MinGap", True, 0, [0, 1], (gap,))], [[[[0], [1]]]], [-1, -1], [1, 1], [],
+                            num_steps=1)
+
+    with np.testing.assert_raises_regex(ValueError, "distribution"):
+        place(2**32)
+    with np.testing.assert_raises_regex(RuntimeError, "hard violations"):
+        place(2**31 - 1)
+    assert place(0)[0] == 0
+    print("required MinGap checked before and after conversion")
+
+
+def empty():
+    """Empty enrolment needs no student conflict matrix in any phase."""
+    n = 64
+    with patch.object(timetabling, "_cs_conflicts", wraps=timetabling._cs_conflicts) as conflicts:
+        cost, t, r, secs = uhps.courses(1, 1, [1]*4, [[(1, 1, 0, 1, 0)]]*n, [[]]*n, np.empty((0, 0), int), [],
+                                      [], [[[[i]]] for i in range(n)], [-1]*n, [1]*n, [], num_steps=3)
+        assert cost == 0 and not secs and (t == 0).all() and (r == -1).all()
+        conflicts.assert_not_called()
+
+
+def exchange():
+    """Both labs are full. An exchange frees both students' seats together."""
+    times = [[(1, 1, s, 1, 0)] for s in (0, 1, 2, 2, 0, 1, 3, 3)]
+    cost, _, _, sections = uhps.courses(
+        1, 1, [1] * 4, times, [[]] * 8, [[0]], [[]], [],
+        [[[[0, 1], [2, 3]]], [[[4, 5], [6, 7]]]], [-1, -1, 0, 1, -1, -1, 4, 5],
+        [2, 1, 1, 1] * 2, [[0, 1]] * 2, num_steps=100_000)
+    assert cost == 0 and sorted(map(tuple, sections)) == [(0, 2, 5, 7), (1, 3, 4, 6)], (cost, sections)
+
+
+def parent_beam():
+    """The only lecture with a lab has fewer seats than a full beam of alternatives."""
+    times = [[(1, 1, 0, 1, 0)]] * 17 + [[(1, 1, 1, 1, 0)]]
+    cost, _, _, sections = uhps.courses(
+        1, 1, [1] * 4, times, [[]] * 18, np.empty((0, 0), int), [], [],
+        [[[np.arange(17), [17]]]], [-1] * 17 + [16], [2] * 16 + [1, 1], [[0]], num_steps=1)
+    assert cost == 0 and sections[0].tolist() == [16, 17]
+    print("cost", cost, "lecture and lab", sections[0])
+
+
+def parent_seats():
+    """A lecture with seats left need not have a free lab under it."""
+    n = 17
+    times = [[(1, 1, slot, 1, 0)] for slot in (0, 1) for _ in range(n)]
+    cost, _, _, sections = uhps.courses(
+        1, 1, [1] * 4, times, [[]] * (2 * n), np.empty((0, 0), int), [], [],
+        [[[np.arange(n), np.arange(n, 2 * n)]]], [-1] * n + list(range(n)),
+        [3] * (n - 1) + [1] * (n + 1), [[0]] * n, num_steps=1)
+    assert cost == 0 and sorted(map(tuple, sections)) == [(i, n + i) for i in range(n)]
+    print("cost", cost, "distinct lecture and lab pairs", len(sections))
+
+
+def penalty_range():
+    """Check course penalties and weights before the walk and checker can both narrow them."""
+    def place(time=0, room=0, dist=0, weight=1):
+        return uhps.courses(1, 1, [weight, 1, 1, 1], [[(1, 1, 0, 1, time)]], [[(0, room)]], [[0]], [[]],
+                            [("MaxDays", False, dist, [0], (0,))] if dist else [], [[[[0]]]], [-1], [1], [],
+                            num_steps=1)[0]
+
+    for key in ("time", "room", "dist", "weight"):
+        with np.testing.assert_raises_regex(ValueError, "penalt|weight"):
+            place(**{key: 2**32})
+    with np.testing.assert_raises_regex(ValueError, "weight"):
+        place(weight=2**30)
+    with np.testing.assert_raises_regex(ValueError, "penalt"):
+        place(time=0.5)
+    assert place(time=2**31 - 1) == 2**31 - 1
+    print("course penalties checked at the signed 32-bit boundary")
+
+
+def phase_work():
+    """Course work includes every phase, including starts that reach the target immediately."""
+    def solve(cost, steps):
+        books = {}
+        penalty, *_ = uhps.courses(
+            1, 1, [1] * 4, [[(1, 1, 0, 1, cost)]], [[]], [[0]], [[]], [], [[[[0]]]],
+            [-1], [1], [[0]], num_steps=steps, books=books)
+        assert penalty == cost
+        work = [w["work"] for w in books["walks"]]
+        assert books["record"]["spent"] == books["spent"] == sum(work), books
+        opened = [lane["opened"] for lane in books["lanes"]]
+        assert len(opened) == len(work) and opened == sorted(opened)
+        return work, opened
+
+    assert solve(0, 100) == ([6, 10, 10], [0, 6, 16])
+    work, opened = solve(1, 100_000)
+    assert len(work) > 3, "no extra lane opened"
+    print("course phases and lane starts", work, opened)
+
+
+def precedence():
+    """Precedence compares first meeting days before within-day slots, including long weeks."""
+    def schedule(days, required=True):
+        times = [[(1, days[0], 0, 1, 0)], [(1, days[1], 2, 1, 0)]]
+        return uhps.courses(10, 1, [1] * 4, times, [[], []], np.zeros((0, 0)), [],
+                            [("Precedence", required, 7, [0, 1], ())], [[[[0]]], [[[1]]]],
+                            [-1, -1], [1, 1], [], num_steps=1000)[0]
+
+    try:
+        schedule([512, 256])
+    except RuntimeError as e:
+        assert "no feasible timetable" in str(e)
+    else:
+        raise AssertionError("day 9 precedes day 8")
+    assert schedule([512, 256], False) == 7
+    assert schedule([256, 512]) == schedule([512, 512]) == 0
+    print("hard and soft precedence on days 8 and 9")
+
+
+def travel():
+    """Consecutive compulsory classes leave no travel time."""
+    def place(travel):
+        times = [[(1, 1, i, 1, 0)] for i in range(2)]
+        return uhps.courses(1, 1, [1]*4, times, [[(0, 0)], [(1, 0)]], [[0, travel], [travel, 0]], [[], []],
+                            [("SameAttendees", True, 0, [0, 1], ())], [[[[0]]], [[[1]]]], [-1]*2, [1]*2, [],
+                            num_steps=1)
+
+    with np.testing.assert_raises_regex(ValueError, "travel"):
+        place(2**32)
+    with np.testing.assert_raises_regex(RuntimeError, "hard violations"):
+        place(2**31 - 1)
+    assert place(0)[0] == 0
+
+
+def without_rooms():
+    """An entire timetable may have no room options."""
+    penalty, times, rooms, sections = uhps.courses(
+        1, 1, [1] * 4, [[(1, 1, 0, 1, 0)]], [[]], [[0]], [[]], [], [[[[0]]]],
+        [-1], [1], [[0]], num_steps=1)
+    assert penalty == 0 and times.tolist() == [0] and rooms.tolist() == [-1]
+    assert len(sections) == 1 and sections[0].tolist() == [0]
+    print("no room assigned, penalty", penalty)
+
+
 if __name__ == "__main__":
     test_recount()
     test_seed()
     test_bad_input()
+    day_masks()
+    distribution_range()
+    empty()
+    exchange()
+    parent_beam()
+    parent_seats()
+    penalty_range()
+    phase_work()
+    precedence()
+    travel()
+    without_rooms()
     print("ok: every test passed")
