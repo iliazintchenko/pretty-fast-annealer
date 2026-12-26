@@ -54,6 +54,7 @@
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, uhps_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
 //   hils.c                 weighted vertex cover: independent-set local search, uhps_hils_*()
+//   red_graph.c            the clique walks' vertex set: neighbour counts, candidates, peeling of the live vertices
 //   clique.c               maximum weight clique: greedy bound and peeling, clique walk, configuration-checking walk
 //   setpart.c              set partitioning: the partial form with weighted rows and ejection, uhps_sp_*()
 //   kplex.c                maximum k-plex: walk, greedy bound and core peeling, uhps_kp_*()
@@ -269,6 +270,7 @@ uint64_t uhps_route_tries(void) { return route_tries; }
 #include "cover_region.c"
 #include "wcover.c"
 #include "hils.c"
+#include "red_graph.c"     // clique.c's, kplex.c's and kdc.c's vertex sets
 #include "clique.c"
 #include "kplex.c"
 #include "mcs.c"
