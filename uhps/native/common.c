@@ -146,6 +146,26 @@ static void order_rank(int *a, int n, OrderKeys k) {
     free(tmp);
 }
 
+// qsort's comparison of two longs, ascending.
+static int long_cmp(const void *a, const void *b) {
+    long x = *(const long *)a, y = *(const long *)b;
+    return (x > y) - (x < y);
+}
+
+// The next stamp of the counter *s whose stamps mark the n entries of a. Before the counter reaches INT_MAX the
+// entries are cleared and it starts again at 1.
+static inline int stamp_next(int *a, int *s, size_t n) {
+    if (++*s == INT_MAX) { memset(a, 0, sizeof(int) * n); *s = 1; }
+    return *s;
+}
+
+// Whether the process CPU time is at or past end (0: no deadline). The clock is read on every `every`-th call only
+// (a power of two), the calls counted in *tick.
+static inline double cpu_now(void);
+static inline int cpu_late_every(double end, unsigned *tick, unsigned every) {
+    return end > 0 && !(++*tick & (every - 1)) && cpu_now() >= end;
+}
+
 // Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].
 // Align the 53-bit signed significand to a bin of 40 exponents. Even 2^32 terms
 // in one bin need at most 53 + 39 + 32 = 124 magnitude bits before carrying.

@@ -101,6 +101,7 @@
 //   fas.c                  feedback arc set: sparse insertion over a keyed order, windows on lop.c, uhps_fas_*()
 //   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, BP-guided
 //                          decimation, uhps_fvs_*()
+//   feedback.c             (included by dfvs.c and fvs.c) their reduction graph and set of removed vertices
 //   tdepth.c               treedepth: nested dissection with exact small parts, uhps_tdp_*(); its kernel, uhps_td_kernel()
 //   treewidth.c            treewidth: elimination orderings under the decision form, uhps_tw_*()
 //   twinwidth.c            twin-width: greedy contraction sequences under the decision form, uhps_twin_*()
