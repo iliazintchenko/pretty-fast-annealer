@@ -67,13 +67,11 @@ static double sop_link(int n, const double *C, int K, const int *out, const int 
             const int rc = pos[c] - pa;
             if (rc < rb1 || pos[c] > n - 2) continue;
             const int c1 = t[pos[c] + 1];
-            const double d = dsum + C[(long)a * n + b1] + C[(long)c * n + a1] + C[(long)b * n + c1]
-                           - C[(long)a * n + a1] - C[(long)b * n + b1] - C[(long)c * n + c1];
-            if ((left == 1 && d >= -1e-9) || !sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1)) continue;
             // Keep the original edges of every link, since cancellation can span links.
             double *e = edge + 6 * (SOP_DEPTH - left);
-            e[0] = C[(long)a * n + b1]; e[1] = C[(long)c * n + a1]; e[2] = C[(long)b * n + c1];
-            e[3] = -C[(long)a * n + a1]; e[4] = -C[(long)b * n + b1]; e[5] = -C[(long)c * n + c1];
+            seg_edges(C, n, a, a1, b, b1, c, c1, e);
+            const double d = dsum + e[0] + e[1] + e[2] + e[3] + e[4] + e[5];
+            if ((left == 1 && d >= -1e-9) || !sop_feasible(F, t, pos, pa + 1, rb1 - 1, rc - rb1 + 1)) continue;
             if (d < -1e-9 && !seg_gain(d, edge, 6 * (SOP_DEPTH - left + 1))) continue;
             const int l1 = rb1 - 1, l2 = rc - rb1 + 1;
             seg_swap(n, t, pos, buf, pa + 1, l1, l2);

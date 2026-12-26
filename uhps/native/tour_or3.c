@@ -26,9 +26,15 @@ static int seg_gain(double d, const double *edge, int n) {
     return exact_negative(sum);
 }
 
+// The move's six edges (see seg_descend): the three added, then the three removed negated; their sum is its price.
+static inline void seg_edges(const double *C, int n, int a, int a1, int b, int b1, int c, int c1, double *e) {
+    e[0] = C[(long)a * n + b1]; e[1] = C[(long)c * n + a1]; e[2] = C[(long)b * n + c1];
+    e[3] = -C[(long)a * n + a1]; e[4] = -C[(long)b * n + b1]; e[5] = -C[(long)c * n + c1];
+}
+
 static int seg_shorter(double d, const double *C, int n, int a, int a1, int b, int b1, int c, int c1) {
-    const double edge[] = {C[(long)a * n + b1], C[(long)c * n + a1], C[(long)b * n + c1],
-                          -C[(long)a * n + a1], -C[(long)b * n + b1], -C[(long)c * n + c1]};
+    double edge[6];
+    seg_edges(C, n, a, a1, b, b1, c, c1, edge);
     return seg_gain(d, edge, 6);
 }
 
@@ -165,7 +171,7 @@ static inline int seg_oropt(int m, const double *C, int nc, int *t, int *pos, in
 
 // kicks iterations of: the best tour (t_io, the city at each position; L its length on C) cut at three random places and
 // its four segments reconnected A C B D (the double bridge), descended, kept when not longer. out, in: n x K cities by
-// C[i, j] ascending (out) and C[j, i] ascending (in). work: chains of the descent plus cities moved, added to. unit:
+// C[i, j] ascending (out) and C[j, i] ascending (in). work: the descents' pairs tried plus cities moved, added to. unit:
 // the work of one of the run's counts: no pair is tried nor city moved past the run's end (common.c's cap, in units).
 double uhps_tour_or3(int n, const double *C, int K, const int *out, const int *in, int *t_io, double L, int kicks,
                     uint64_t seed, long *work, long unit) {
@@ -174,10 +180,6 @@ double uhps_tour_or3(int n, const double *C, int K, const int *out, const int *i
     uint64_t rng = seed | 1;
     long cap = cap_open(0);
     seg_end = cap < LONG_MAX / unit ? *work + cap * unit + unit - 1 : LONG_MAX; seg_over = 0;   // work // unit <= cap
-    if (kicks == 0) {   // a descent of the given tour
-        for (int i = 0; i < n; i++) pos[t_io[i]] = i;
-        L += seg_descend(n, C, K, out, in, NULL, t_io, pos, &queue, buf, work);
-    }
     for (int it = 0; it < kicks && !tour_late(); it++) {
         int p[3];
         for (int q = 0; q < 3; q++) p[q] = 1 + rng_below(&rng, n - 1);
