@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "common.c"
 
 typedef struct {
     int m, n, nu, nbest;
@@ -91,13 +92,13 @@ static void sp_restore(SetPart *P) {   // the walk back to the best partition
 void *uhps_sp_open(int m, int n, const int64_t *roff, const int32_t *rcol, const int64_t *coff, const int32_t *crow,
                   const int64_t *c, const int64_t *w0, int64_t inc, int64_t smooth, int64_t rho, int64_t target, int64_t stall, int64_t tt, int64_t ttd,
                   double end, uint64_t seed) {
-    SetPart *P = calloc(1, sizeof(SetPart));
+    SetPart *P = xcalloc(1, sizeof(SetPart));
     P->clock.end = end;
     P->m = m; P->n = n; P->roff = roff; P->rcol = rcol; P->coff = coff; P->crow = crow; P->c = c;
     P->inc = inc; P->smooth = smooth; P->rho = rho; P->target = target; P->stall = stall; P->tt = tt; P->ttd = ttd; P->rng = seed;
-    P->w = malloc(sizeof(*P->w) * m); P->v = malloc(sizeof(*P->v) * n); P->tabu = calloc(n, sizeof(int64_t));
-    P->x = calloc(n, sizeof(int32_t)); P->cov = malloc(sizeof(int32_t) * m); P->U = malloc(sizeof(int32_t) * m);
-    P->upos = malloc(sizeof(int32_t) * m); P->bx = malloc(sizeof(int32_t) * (m + 1)); P->mark = calloc(n, sizeof(int32_t));
+    P->w = xmalloc(sizeof(*P->w) * m); P->v = xmalloc(sizeof(*P->v) * n); P->tabu = xcalloc(n, sizeof(int64_t));
+    P->x = xcalloc(n, sizeof(int32_t)); P->cov = xmalloc(sizeof(int32_t) * m); P->U = xmalloc(sizeof(int32_t) * m);
+    P->upos = xmalloc(sizeof(int32_t) * m); P->bx = xmalloc(sizeof(int32_t) * (m + 1)); P->mark = xcalloc(n, sizeof(int32_t));
     for (int r = 0; r < m; r++) { P->w[r] = w0[r]; sp_out(P, r); }
     sp_reprice(P);
     return P;
@@ -191,6 +192,7 @@ typedef struct {
     double *rdse;
     uint8_t *fixr, *fix;
     int tag, rtag, infeasible, fractional;
+    int cliques;            // 0: the cut rows not yet checked; 1: each a clique of distinct columns meeting pairwise; -1: not
     int64_t last;
     __int128 root, *loss;   // exact bound and extra cost of including each column
 } SpLP;
@@ -241,21 +243,21 @@ static int spl_common(void *ctx, int sz, double *cd) {
 // `rounds` rounds at the root, `per` a round at most. Returns the LP.
 void *uhps_splp_open(int m, int n, const int64_t *roff, const int32_t *rcol, const int64_t *coff, const int32_t *crow,
                     const int64_t *c, uint64_t seed, int cuts, int rounds, int per) {
-    SpLP *S = calloc(1, sizeof(SpLP));
-    Mt *L = S->tree.L = calloc(1, sizeof(Mt));
+    SpLP *S = xcalloc(1, sizeof(SpLP));
+    Mt *L = S->tree.L = xcalloc(1, sizeof(Mt));
     S->last = -1;
     L->m = L->m0 = m; L->cap = m + cuts; L->n = n; L->roff = roff; L->rcol = rcol; L->coff = coff; L->crow = crow;
     L->rounds = rounds; L->per = per;
     int M = L->cap;
-    L->c = malloc(sizeof(double) * n);
+    L->c = xmalloc(sizeof(double) * n);
     mt_workspace(L, M);
-    S->rhead = malloc(sizeof(int32_t) * M); S->rpos = malloc(sizeof(int32_t) * (n + M));
-    L->W = malloc(sizeof(int32_t) * n); S->cand = malloc(sizeof(*S->cand) * (M + 1));
-    S->rdse = malloc(sizeof(double) * M);
-    L->ban = calloc(n, 1); L->inW = calloc(n, 1); S->fixr = calloc(M, 1); S->fix = calloc(n, 1);
-    L->jhead = malloc(sizeof(int32_t) * n); L->cbeg = calloc(M - m + 1, sizeof(int32_t));
-    S->cnt = calloc(n, sizeof(int32_t)); S->marks = calloc(n, sizeof(int32_t));
-    S->tch = malloc(sizeof(int32_t) * n); S->rs = calloc(m, sizeof(int32_t));
+    S->rhead = xmalloc(sizeof(int32_t) * M); S->rpos = xmalloc(sizeof(int32_t) * (n + M));
+    L->W = xmalloc(sizeof(int32_t) * n); S->cand = xmalloc(sizeof(*S->cand) * (M + 1));
+    S->rdse = xmalloc(sizeof(double) * M);
+    L->ban = xcalloc(n, 1); L->inW = xcalloc(n, 1); S->fixr = xcalloc(M, 1); S->fix = xcalloc(n, 1);
+    L->jhead = xmalloc(sizeof(int32_t) * n); L->cbeg = xcalloc(M - m + 1, sizeof(int32_t));
+    S->cnt = xcalloc(n, sizeof(int32_t)); S->marks = xcalloc(n, sizeof(int32_t));
+    S->tch = xmalloc(sizeof(int32_t) * n); S->rs = xcalloc(m, sizeof(int32_t));
     for (int j = 0; j < n; j++) L->jhead[j] = -1;
     uint64_t s = seed;
     double cm = 1; for (int j = 0; j < n; j++) if ((double)c[j] > cm) cm = (double)c[j];
@@ -328,22 +330,25 @@ double uhps_splp_root(void *p, const int64_t *cost, double end, double *out, dou
     return isfinite(lb) ? lb : NAN;
 }
 
-// Certified integer bound on this branch (-1 for exact infeasibility). Columns banned
-// globally by reduced costs need their own bound from the unrestricted root prices.
+// Certified integer bound on this branch (-1 for exact infeasibility); 0 when nothing is certified. The cut rows are
+// checked once to be cliques (the bound holds only then); a deadline during the check leaves it for the next call.
+// Columns banned globally by reduced costs need their own bound from the unrestricted root prices, so their extra
+// costs are kept at the root call; with no certified root bound they certify nothing.
 int64_t uhps_splp_check(void *p, const int64_t *cost, int nb, const int32_t *ban, double end) {
     SpLP *S = p;
     Mtree *T = &S->tree;
     Mt *L = T->L;
-    if (!T->nodes) {
+    if (!S->cliques) {
         for (int k = 0; k < L->nc; k++)
             for (int i = L->cbeg[k]; i < L->cbeg[k + 1]; i++) {
                 if (end && cpu_now() >= end) return 0;
                 for (int j = L->cbeg[k]; j < i; j++)
-                    if (L->ecol[i] == L->ecol[j] || !spl_meet(S, L->ecol[i], L->ecol[j])) return 0;
+                    if (L->ecol[i] == L->ecol[j] || !spl_meet(S, L->ecol[i], L->ecol[j])) { S->cliques = -1; return 0; }
             }
-        S->loss = malloc(L->n * sizeof(*S->loss));
+        S->cliques = 1;
     }
-    if (!S->loss) return 0;
+    if (S->cliques < 0) return 0;
+    if (!T->nodes && !S->loss) S->loss = xmalloc(L->n * sizeof(*S->loss));
     if (S->infeasible && !nb) return -1;
     __int128 cap = ((__int128)INT64_MAX << 32) + 1;
     __int128 b = S->infeasible ? cap : mt_incidence_certificate(L, cost, L->y, 1, 0, T->nodes ? NULL : S->loss, end);
@@ -403,7 +408,7 @@ int uhps_splp_dive(void *p, int top, uint64_t seed, double end, int32_t *x) {
         mt_duals(L);
     }
     memset(x, 0, sizeof(int32_t) * n);
-    int32_t *cov = calloc(L->m0, sizeof(int32_t)); int ok = 1;
+    int32_t *cov = xcalloc(L->m0, sizeof(int32_t)); int ok = 1;
     for (int j = 0; j < n; j++)
         if (S->fix[j]) {
             x[j] = 1;
@@ -453,7 +458,7 @@ double uhps_splp_node(void *p, const int64_t *cost, int nf, const int32_t *fx, i
     // current basis, allowing the new optimum to be fractional. An unresolved leaf cannot close the tree.
     if (!st && spl_unproven_leaf(L, cost)) {
         double *perturbed = L->c;
-        L->c = malloc(sizeof(double) * n);
+        L->c = xmalloc(sizeof(double) * n);
         for (int j = 0; j < n; j++) L->c[j] = (double)cost[j];
         L->plim = L->piv + pivots;
         mt_duals(L);

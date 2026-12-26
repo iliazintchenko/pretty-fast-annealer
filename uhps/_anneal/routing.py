@@ -11,6 +11,7 @@ from scipy.spatial import cKDTree as _cKDTree
 from .bindings import _lib, _native
 from .choice import _check_choices
 from .drive import _Move
+from .highs import _highs_model, _highs_run
 from .location import _NoAssignment, _exact_distances, cflp
 from .loop import (_Phase, _Rate, _check_budget, _clocked, _cpu_end, _departure, _end, _entry_t0,
     _exact_time, _report, _resume, _stop_of, _whole, _within)
@@ -2758,16 +2759,10 @@ def _path_cover(paths, d, back, fleet, best, deadline):
     Pickup paths run backwards. A delivery end can connect straight to the depot. Only the path
     columns need branching: once integral, the remaining problem is an assignment."""
     from scipy.optimize import linear_sum_assignment
-    try:
-        from scipy.optimize._highspy._core import _Highs, HighsStatus
-    except ImportError:   # older SciPy without the incremental simplex interface
-        return None
 
     n, p = len(d), len(paths)
     # Row zero counts delivery paths, 1 .. n-1 cover customers, n+c balances paths and links at c.
-    lp = _Highs()
-    for key, value in (("output_flag", False), ("presolve", "off"), ("threads", 1), ("simplex_strategy", 1)):
-        lp.setOptionValue(key, value)
+    lp = _highs_model(output_flag=False, presolve="off", threads=1, simplex_strategy=1)
     rhs = np.r_[fleet, np.ones(n - 1), np.zeros(n)]
     lp.addRows(2*n, rhs, rhs, 0, np.zeros(2*n+1, np.int32), np.empty(0, np.int32), np.empty(0))
     end = np.array([r[-1] for r in paths])
@@ -2793,20 +2788,12 @@ def _path_cover(paths, d, back, fleet, best, deadline):
         for cut in range(13):
             if nodes >= 256 or depth >= 64:
                 return
-            if deadline:
-                left = deadline - time.process_time()
-                if left <= 0:
-                    return
-                lp.setOptionValue("time_limit", lp.getRunTime() + left)
             lp.setOptionValue("objective_bound", best + 1e-5)
-            if lp.run() == HighsStatus.kError:
-                # An earlier LP may have initialized a process-wide scheduler with more
-                # threads. Accept that scheduler but continue to use serial dual simplex.
-                lp.setOptionValue("threads", 0)
-                lp.setOptionValue("parallel", "off")
-                lp.run()
+            status = _highs_run(lp, deadline)
+            if status is None:
+                return
             nodes += 1
-            if lp.modelStatusToString(lp.getModelStatus()) != "Optimal" or lp.getObjectiveValue() >= best - 1e-7:
+            if status != "Optimal" or lp.getObjectiveValue() >= best - 1e-7:
                 return
             x = np.asarray(lp.getSolution().col_value)[offset:]
             if depth or cut == 12 or not _path_cuts(lp, cover, x, offset):

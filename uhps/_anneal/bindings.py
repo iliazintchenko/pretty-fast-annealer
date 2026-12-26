@@ -903,7 +903,7 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
       ("random", [_V]),   # a random open set loaded
       ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
-      ("relink", [_V, _V], _L), ("relink_run", [_V, _V, _I, _I], _L),   # path alone or with descent
+      ("relink_run", [_V, _V, _I, _I], _L),   # the path toward b and its final descent: stall, cap
       ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
 # the p-median (uflp.c): the swap tabu search on the same state with its extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure

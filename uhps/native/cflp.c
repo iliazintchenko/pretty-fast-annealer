@@ -30,8 +30,8 @@ typedef struct {
     double P, target, deadline; long wst, wfe; uint64_t rs;
     long end; int capon, capped;   // common.c's cap: the count this call may reach (LONG_MAX: none), on, a unit refused
 } Cf;
-#define CF_OPEN(u) long w0_ = (u)->work; (u)->end = (u)->capon ? cap_open((u)->work) : LONG_MAX; (u)->capped = 0
-#define CF_CLOSE(u) do { if ((u)->capon) cap_close((u)->work - w0_); (u)->end = LONG_MAX; (u)->capped = 0; } while (0)
+#define CF_OPEN(u) CAP_OPEN(u, end, (u)->capon)
+#define CF_CLOSE(u) CAP_CLOSE(u, end, (u)->capon)
 static inline int cf_fits(Cf *u, long cost) { return cap_try(u->work, cost, u->end, &u->capped); }
 #define CF_BIG (1L << 60)
 #define CF_STOPPED(u) ((u)->stop && (u)->work >= (u)->stop)
@@ -69,7 +69,7 @@ static void cf_keep(Cf *u) { if (!u->O && u->F + u->C < u->best) { u->best = u->
 // fit, over the demand taken; one of the CF_TOP least is opened at random and takes them. 0 if a round does not fit.
 #define CF_TOP 3
 static int cf_pick(Cf *u, unsigned char *op, long tot) {
-    int n = u->n, m = u->m; unsigned char *as = calloc(m, 1); long left = tot, dmin = CF_BIG;
+    int n = u->n, m = u->m; unsigned char *as = xcalloc(m, 1); long left = tot, dmin = CF_BIG;
     for (int j = 0; j < m; j++) if (u->d[j] < dmin) dmin = u->d[j];
     while (left > 0) {
         int top[CF_TOP], nt = 0, nc = 0; double tv[CF_TOP];
@@ -96,8 +96,8 @@ static int cf_pick(Cf *u, unsigned char *op, long tot) {
 // A start: cf_pick's open set; the customers, largest demand first, each to its cheapest open facility with room, else
 // its cheapest open one. 0 (the state unchanged) if a part does not fit.
 static int cf_random(Cf *u) {
-    int n = u->n, m = u->m, no = 0, ok = 0; unsigned char *op = calloc(n, 1); long tot = 0; int *ix = malloc(sizeof(int) * m), *a = malloc(sizeof(int) * m);
-    long *L = calloc(n, sizeof(long));
+    int n = u->n, m = u->m, no = 0, ok = 0; unsigned char *op = xcalloc(n, 1); long tot = 0; int *ix = xmalloc(sizeof(int) * m), *a = xmalloc(sizeof(int) * m);
+    long *L = xcalloc(n, sizeof(long));
     for (int j = 0; j < m; j++) tot += u->d[j];
     if (!cf_pick(u, op, tot)) goto out;
     for (int i = 0; i < n; i++) no += op[i];
@@ -119,15 +119,14 @@ out:
 }
 void *uhps_cflp_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *near, int K, int Ks,
                    const int *rnp, const int *rn, const int *byf, uint64_t seed, int tmin, int tmax, double target, double deadline) {
-    Cf *u = calloc(1, sizeof(Cf));
+    Cf *u = xcalloc(1, sizeof(Cf));
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->near = near; u->K = K; u->Ks = Ks; u->rnp = rnp; u->rn = rn; u->byf = byf;
     u->tmin = tmin; u->tmax = tmax; u->target = target; u->end = LONG_MAX; u->deadline = deadline;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 5; if (!u->rs) u->rs = 1;
-    u->a = malloc(sizeof(int) * m); u->ba = malloc(sizeof(int) * m); u->nx = malloc(sizeof(int) * m); u->pv = malloc(sizeof(int) * m);
-    u->cnt = calloc(n, sizeof(int)); u->hd = malloc(sizeof(int) * n); u->load = calloc(n, sizeof(long)); u->ftabu = calloc(n, sizeof(int));
-    u->tabu = calloc((size_t)n * m, sizeof(int)); u->lj = malloc(sizeof(int) * (m + 1)); u->li = malloc(sizeof(int) * (m + 1));
-    u->sj = malloc(sizeof(int) * (m + 1)); u->si = malloc(sizeof(int) * (m + 1));
-    if (!u->tabu) abort();
+    u->a = xmalloc(sizeof(int) * m); u->ba = xmalloc(sizeof(int) * m); u->nx = xmalloc(sizeof(int) * m); u->pv = xmalloc(sizeof(int) * m);
+    u->cnt = xcalloc(n, sizeof(int)); u->hd = xmalloc(sizeof(int) * n); u->load = xcalloc(n, sizeof(long)); u->ftabu = xcalloc(n, sizeof(int));
+    u->tabu = xcalloc((size_t)n * m, sizeof(int)); u->lj = xmalloc(sizeof(int) * (m + 1)); u->li = xmalloc(sizeof(int) * (m + 1));
+    u->sj = xmalloc(sizeof(int) * (m + 1)); u->si = xmalloc(sizeof(int) * (m + 1));
     double sc = 0, sd = 0, sf = 0, ss = 0; for (int j = 0; j < m; j++) { sc += (double)c[(long)near[(long)j * K] * m + j]; sd += (double)d[j]; }
     for (int i = 0; i < n; i++) { sf += (double)f[i]; ss += (double)s[i]; }
     u->P = sc / sd + sf / ss; if (!(u->P > 0)) u->P = 1.0;   // the first penalty: a unit's mean cheapest serving cost plus the mean opening cost a unit of capacity
@@ -147,7 +146,7 @@ static void cf_loadbest(Cf *u, const int *a) {   // an assignment loaded and mad
 void uhps_cflp_load(void *h, const int *a) { Cf *u = h; CF_OPEN(u); cf_loadbest(u, a); CF_CLOSE(u); }
 void uhps_cflp_random(void *h) {
     Cf *u = h; CF_OPEN(u);
-    if (cf_random(u)) { int *a = malloc(sizeof(int) * u->m); memcpy(a, u->a, sizeof(int) * u->m); cf_loadbest(u, a); free(a); }
+    if (cf_random(u)) { int *a = xmalloc(sizeof(int) * u->m); memcpy(a, u->a, sizeof(int) * u->m); cf_loadbest(u, a); free(a); }
     CF_CLOSE(u);
 }
 static void cf_undo(Cf *u, int from) { while (u->nl > from) { u->nl--; cf_shift(u, u->lj[u->nl], u->li[u->nl]); } }
@@ -287,8 +286,8 @@ int uhps_cflp_kick(void *h, int kmin, int kmax) {
 double uhps_cflp_fold(void *h, const int *b, int *ng, int *nt) {
     Cf *u = h; CF_OPEN(u);
     if (!cf_fits(u, 2L * u->m + u->n)) { if (ng) *ng = 0; if (nt) *nt = 0; CF_CLOSE(u); return 0; }   // its pass and the load
-    int n = u->n, m = u->m, *p = malloc(sizeof(int) * n), *cb = calloc(n, sizeof(int)), *mark = calloc(n, sizeof(int));
-    long *lb = calloc(n, sizeof(long)); double *sum = calloc(n, sizeof(double)); int g = 0, t = 0;
+    int n = u->n, m = u->m, *p = xmalloc(sizeof(int) * n), *cb = xcalloc(n, sizeof(int)), *mark = xcalloc(n, sizeof(int));
+    long *lb = xcalloc(n, sizeof(long)); double *sum = xcalloc(n, sizeof(double)); int g = 0, t = 0;
     for (int i = 0; i < n; i++) p[i] = i;
     for (int j = 0; j < m; j++) { lb[b[j]] += u->d[j]; cb[b[j]]++; if (u->a[j] != b[j]) { int x = uf_find(p, u->a[j]), y = uf_find(p, b[j]); if (x != y) p[x] = y; mark[u->a[j]] = mark[b[j]] = 1; } }
     u->work += m;
@@ -299,7 +298,7 @@ double uhps_cflp_fold(void *h, const int *b, int *ng, int *nt) {
     }
     double gain = 0;
     for (int i = 0; i < n; i++) if (mark[i] && uf_find(p, i) == i) { g++; if (sum[i] < -1e-9) { gain += sum[i]; t++; } }
-    int *x = malloc(sizeof(int) * m);
+    int *x = xmalloc(sizeof(int) * m);
     for (int j = 0; j < m; j++) x[j] = (u->a[j] != b[j] && sum[uf_find(p, b[j])] < -1e-9) ? b[j] : u->a[j];
     cf_loadbest(u, x);
     free(x); free(p); free(cb); free(mark); free(lb); free(sum);
@@ -400,14 +399,14 @@ typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *e
 // The cap lives in the walk's u (its work, end, capped): ms_eval's solve reads it in t's count; capped after a refusal.
 static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() + (M->hard ? M->last : 0) >= M->end; }
 void *uhps_cflms_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *byf, uint64_t seed, int tmin, int tmax, int R) {
-    Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R; u->end = LONG_MAX;
+    Ms *M = xcalloc(1, sizeof(Ms)); Cf *u = xcalloc(1, sizeof(Cf)); M->u = u; M->R = R; u->end = LONG_MAX;
     M->best = INFINITY;   // the first transportation can be interrupted
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->byf = byf; u->tmin = tmin; u->tmax = tmax;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 9; if (!u->rs) u->rs = 1;
     Tr *t = &M->t; t->n = n; t->m = m; t->f = f; t->s = s; t->d = d; t->c = c;
-    t->x = malloc(sizeof(long) * (size_t)n * m); t->L = malloc(sizeof(long) * n); t->pi = malloc(sizeof(double) * (n + m)); t->dist = malloc(sizeof(double) * (n + m));
-    t->prev = malloc(sizeof(int) * (n + m)); t->done = malloc(sizeof(int) * (n + m)); t->heap = malloc(sizeof(int) * (n + m)); t->hp = malloc(sizeof(int) * (n + m)); t->opl = malloc(sizeof(int) * n);
-    M->open = calloc(n, 1); M->bopen = calloc(n, 1); M->est = malloc(sizeof(double) * n); M->ftabu = calloc(n, sizeof(int)); M->ix = malloc(sizeof(int) * n);
+    t->x = xmalloc(sizeof(long) * (size_t)n * m); t->L = xmalloc(sizeof(long) * n); t->pi = xmalloc(sizeof(double) * (n + m)); t->dist = xmalloc(sizeof(double) * (n + m));
+    t->prev = xmalloc(sizeof(int) * (n + m)); t->done = xmalloc(sizeof(int) * (n + m)); t->heap = xmalloc(sizeof(int) * (n + m)); t->hp = xmalloc(sizeof(int) * (n + m)); t->opl = xmalloc(sizeof(int) * n);
+    M->open = xcalloc(n, 1); M->bopen = xcalloc(n, 1); M->est = xmalloc(sizeof(double) * n); M->ftabu = xcalloc(n, sizeof(int)); M->ix = xmalloc(sizeof(int) * n);
     for (int j = 0; j < m; j++) M->tot += d[j];
     return M;
 }
@@ -425,7 +424,7 @@ static void ms_keep(Ms *M, int k) {   // the flows just solved (t.x) into kf[k]
     Tr *t = &M->t; Kf *K = &M->kf[k]; int m = M->u->m; K->n = 0;
     for (int q = 0; q < t->no; q++) { long b = (long)t->opl[q] * m;
         for (int j = 0; j < m; j++) if (t->x[b + j]) {
-            if (K->n == K->cap) { K->cap = 2 * K->cap + M->u->n + m; K->i = realloc(K->i, sizeof(int) * K->cap); K->x = realloc(K->x, sizeof(long) * K->cap); }
+            if (K->n == K->cap) { K->cap = 2 * K->cap + M->u->n + m; K->i = xrealloc(K->i, sizeof(int) * K->cap); K->x = xrealloc(K->x, sizeof(long) * K->cap); }
             K->i[K->n] = (int)(b + j); K->x[K->n++] = t->x[b + j]; } }
 }
 static void ms_best(Ms *M) {   // the current set solved (unless late under a hard deadline) and made the walk's best (kept if refused)
@@ -442,7 +441,7 @@ static void ms_load(Ms *M, const unsigned char *open) {
 }
 void uhps_cflms_load(void *h, const unsigned char *open) { Ms *M = h; CF_OPEN(M->u); ms_load(M, open); CF_CLOSE(M->u); }   // an open set (capacity covering the demand) loaded as the walk's best
 void uhps_cflms_random(void *h) {   // cf_pick's open set
-    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1); CF_OPEN(u);
+    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = xcalloc(n, 1); CF_OPEN(u);
     if (cf_pick(u, o, M->tot)) ms_load(M, o);
     free(o); CF_CLOSE(u);
 }
@@ -529,8 +528,8 @@ typedef struct {
     double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap, end; long work, cend; int capon, capped;
 } Lg;   // end: the process CPU deadline (0: none); cend, capon, capped: common.c's cap as Cf's (an evaluation n x m)
 static inline int lg_fits(Lg *L) { return cap_try(L->work, (long)L->n * L->m, L->cend, &L->capped); }
-#define LG_OPEN(L) long w0_ = (L)->work; (L)->cend = (L)->capon ? cap_open((L)->work) : LONG_MAX; (L)->capped = 0
-#define LG_CLOSE(L) do { if ((L)->capon) cap_close((L)->work - w0_); (L)->cend = LONG_MAX; (L)->capped = 0; } while (0)
+#define LG_OPEN(L) CAP_OPEN(L, cend, (L)->capon)
+#define LG_CLOSE(L) CAP_CLOSE(L, cend, (L)->capon)
 // the knapsack's fill: items it[0..k) (ratio, index) taken least ratio first up to room, by weighted selection; the
 // taken fractions into xi, the value added to *val
 static void lg_fill(Lg *L, double *it, int k, double room, double *xi, double *val) {
@@ -573,12 +572,12 @@ static double lg_eval(Lg *L, const double *u, double *x, double *v) {   // L(u);
     return tot;
 }
 void *uhps_cflg_new(int n, int m, const long *f, const long *s, const long *d, const long *c) {
-    Lg *L = calloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c; L->cend = LONG_MAX;
-    L->u = malloc(sizeof(double) * m); L->ub = malloc(sizeof(double) * m); L->g = malloc(sizeof(double) * m);
-    L->x = malloc(sizeof(double) * (size_t)n * m); L->xb = malloc(sizeof(double) * (size_t)n * m);
-    L->yb = malloc(sizeof(double) * n); L->v = malloc(sizeof(double) * n); L->vb = malloc(sizeof(double) * n);
-    L->it = malloc(sizeof(double) * 2 * (m + 1));
-    L->ix = malloc(sizeof(int) * n); L->fix = calloc(n, 1);
+    Lg *L = xcalloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c; L->cend = LONG_MAX;
+    L->u = xmalloc(sizeof(double) * m); L->ub = xmalloc(sizeof(double) * m); L->g = xmalloc(sizeof(double) * m);
+    L->x = xmalloc(sizeof(double) * (size_t)n * m); L->xb = xmalloc(sizeof(double) * (size_t)n * m);
+    L->yb = xmalloc(sizeof(double) * n); L->v = xmalloc(sizeof(double) * n); L->vb = xmalloc(sizeof(double) * n);
+    L->it = xmalloc(sizeof(double) * 2 * (m + 1));
+    L->ix = xmalloc(sizeof(int) * n); L->fix = xcalloc(n, 1);
     for (int j = 0; j < m; j++) L->D += (double)d[j];
     for (int i = 0; i < n; i++) L->cap += (double)s[i];
     for (int j = 0; j < m; j++) {   // u_j: the cheapest service plus its share of an opening cost
@@ -630,7 +629,7 @@ void uhps_cflg_read(void *h, double *out) { Lg *L = h; memcpy(out, L->vb, sizeof
 // is short). Returns the rounds. A solve the run's end refuses ends the dive there (its set from the fixing so far).
 int uhps_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, uint64_t seed, unsigned char *open) {
     Lg *L = h; LG_OPEN(L); size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
-    double *u0 = malloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
+    double *u0 = xmalloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
     memset(L->fix, 0, n);
     for (;;) {
         lg_solve(L, iters, ub); rounds++;
@@ -683,6 +682,93 @@ typedef struct {
     double unit, demand; long slack;
 } CfPack;
 #define CF_CELLS 4000000
+// The packing's tuning. A "unit" packing is a cover's (cf_pack_sites with cover: integer prices on a unit grid);
+// ROOT values hold at the tree's root (depth 0), the others below it.
+// cf_pack_tree: the price rounds before branching, the depth reached, the subgradient step and its decay a round, the
+// shift of every price together toward the open set's slack, the nudge of a contested price, the extra rounds of
+// arc elimination before branching, and the binary grid the unit prices are rounded to.
+#define CF_TREE_DEPTH 64
+#define CF_TREE_DEPTH_UNIT 160
+#define CF_TREE_ROUNDS_ROOT 500
+#define CF_TREE_ROUNDS 32
+#define CF_TREE_ROUNDS_UNIT_ROOT 800
+#define CF_TREE_ROUNDS_UNIT 26
+#define CF_TREE_STEP .08            // the first step: this times the mean |price - cost| over the arcs,
+#define CF_TREE_STEP_DEEP 1.5       // divided by this below the root
+#define CF_TREE_STEP_UNIT_ROOT .14  // a unit packing's first step, in units
+#define CF_TREE_STEP_UNIT .042
+#define CF_TREE_DECAY_ROOT .991
+#define CF_TREE_DECAY .9
+#define CF_TREE_DECAY_UNIT_ROOT .994
+#define CF_TREE_DECAY_UNIT .91
+#define CF_TREE_SHIFT_ROOT .36
+#define CF_TREE_SHIFT .06
+#define CF_TREE_NUDGE .25
+#define CF_TREE_NUDGE_UNIT .23
+#define CF_TREE_TIGHTEN_ROOT 5
+#define CF_TREE_TIGHTEN 1
+#define CF_TREE_TIGHTEN_UNIT_ROOT 8
+#define CF_TREE_TIGHTEN_UNIT 2
+#define CF_TREE_GAP .9              // a whole packing must beat the cutoff by this (a unit packing: by 1)
+#define CF_GRID 65536
+// cf_decide: the depth reached, the message rounds before arcs are pruned, the probability below which an arc is
+// pruned, the clamp on the odds sent to a site, and the floor added to a site's variance in the branching score
+// (rule 1, other rules)
+#define CF_DECIDE_DEPTH 256
+#define CF_DECIDE_SETTLE_ROOT 14
+#define CF_DECIDE_SETTLE 1
+#define CF_DECIDE_PRUNE .0005
+#define CF_DECIDE_ODDS_MIN 1e-12
+#define CF_DECIDE_ODDS_MAX 1e8
+#define CF_DECIDE_VAR_RULE1 .1
+#define CF_DECIDE_VAR .01
+// cf_balance, over its 5 passes (warm: 3 and 4, wide: 4): the reduced-cost window of an arc, the weights' temperature
+// and log-noise, the branching noise, the trials a pass (with slack, without) and the trials without an improvement,
+// the share of the best kept when polishing, the nodes a trial, and its share of the work (one over this)
+#define CF_BAL_WINDOW 1.5
+#define CF_BAL_WINDOW_WARM 2
+#define CF_BAL_WINDOW_WIDE 2.5
+#define CF_BAL_TEMP .10
+#define CF_BAL_TEMP_WARM .14
+#define CF_BAL_TEMP_WIDE .155
+#define CF_BAL_JITTER .5
+#define CF_BAL_JITTER_WIDE 1.5
+#define CF_BAL_NOISE .35
+#define CF_BAL_NOISE_WARM 1
+#define CF_BAL_TRIALS_SLACK 192
+#define CF_BAL_TRIALS 512
+#define CF_BAL_TRIES 24
+#define CF_BAL_TRIES_WIDE 32
+#define CF_BAL_KEEP_SLACK .45
+#define CF_BAL_KEEP .25
+#define CF_BAL_NODES 500
+#define CF_BAL_NODES_WIDE 900
+#define CF_BAL_SHARE 3
+// cf_pack_sites: a cover's unit (this times the mean serving cost, at least 1); the cutoff above the transportation
+// cost (units for a cover, mean costs otherwise); the facilities an arc list covers per customer (not a cover);
+// when cf_balance runs (slack at most, customers per open facility at least, arcs at most, work at least); the arc
+// windows of passes 0, 1-4, 5 and 6 (mean costs) and a cover's (units, passes 0-4 and 5-6); the least window; the
+// margin a pass (mean costs; a cover's: units); the work of pass 6 (times work) and a cover's (work over this,
+// passes 0-1 and 2-6)
+#define CF_SITES_UNIT .5
+#define CF_SITES_LIMIT_UNITS 64
+#define CF_SITES_LIMIT_MEANS 4
+#define CF_SITES_ARCS 16
+#define CF_SITES_BAL_SLACK 16
+#define CF_SITES_BAL_RATIO 10
+#define CF_SITES_BAL_ARCS 32768
+#define CF_SITES_BAL_WORK (1L << 34)
+#define CF_SITES_WIDTH0 .44
+#define CF_SITES_WIDTH .65
+#define CF_SITES_WIDTH5 .15
+#define CF_SITES_WIDTH6 .30
+#define CF_SITES_TOL_UNITS 12
+#define CF_SITES_TOL_UNITS_KEEP 1.5
+#define CF_SITES_TOL_MIN .9
+#define CF_SITES_MARGIN .25
+#define CF_SITES_LAST_WORK 5
+#define CF_SITES_COVER_SHARE0 8
+#define CF_SITES_COVER_SHARE 4
 static double cf_pack_row(CfPack *g, CfArc *e, int k, int h, double *u, int *x, double *grad, int record) {
     const long *c = g->t->c + (long)e->i * g->t->m, *d = g->t->d;
     if (h >= CF_CELLS || (g->deadline && cpu_now() >= g->deadline)) { g->left = 0; return 0; }
@@ -720,12 +806,11 @@ static double cf_pack_row(CfPack *g, CfArc *e, int k, int h, double *u, int *x, 
 // Branch on a large demand taken intermittently by a knapsack. Retain the best whole assignment
 // even when the work or CPU allowance runs out. Each child owns its reduced list of arcs and prices.
 static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *price, long paid, int depth) {
-    Tr *t = g->t; int m = t->m, n = t->n, rounds = depth ? 32 : 500;
-    if (depth > (g->unit ? 160 : 64) || g->left <= 0) return;
-    CfArc *e = malloc(sizeof(CfArc) * (k + 1));
-    int *a = malloc(sizeof(int) * (3 * m + n));
-    double *u = calloc(5 * m, sizeof(double));
-    if (!e || !a || !u) { g->left = 0; goto done; }
+    Tr *t = g->t; int m = t->m, n = t->n, rounds = depth ? CF_TREE_ROUNDS : CF_TREE_ROUNDS_ROOT;
+    if (depth > (g->unit ? CF_TREE_DEPTH_UNIT : CF_TREE_DEPTH) || g->left <= 0) return;
+    CfArc *e = xmalloc(sizeof(CfArc) * (k + 1));
+    int *a = xmalloc(sizeof(int) * (3 * m + n));
+    double *u = xcalloc(5 * m, sizeof(double));
     int *b = a + m, *x = b + m, *room = x + m;
     double *best = u + m, *one = best + m, *two = one + m, *zero = two + m;
     memcpy(a, assign, m * sizeof(int)); memcpy(u, price, m * sizeof(double));
@@ -735,23 +820,23 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
     for (int q = 0; q < k; q++) {
         int i = arcs[q].i, j = arcs[q].j;
         if (a[j] < 0 && room[i] >= t->d[j]) {
-            e[count++] = (CfArc){i, j, 0, 0}; step += fabs(u[j] - t->c[i * m + j]);
+            e[count++] = (CfArc){i, j, 0, 0}; step += fabs(u[j] - t->c[(long)i * m + j]);
         }
     }
     k = count;
-    step = .08 * step / (k + 1) / (depth ? 1.5 : 1);
-    int tighten = depth ? 1 : 5;
+    step = CF_TREE_STEP * step / (k + 1) / (depth ? CF_TREE_STEP_DEEP : 1);
+    int tighten = depth ? CF_TREE_TIGHTEN : CF_TREE_TIGHTEN_ROOT;
     if (g->unit) {
-        rounds = depth ? 26 : 800;
-        step = g->unit * (depth ? .042 : .14);
-        tighten = depth ? 2 : 8;
+        rounds = depth ? CF_TREE_ROUNDS_UNIT : CF_TREE_ROUNDS_UNIT_ROOT;
+        step = g->unit * (depth ? CF_TREE_STEP_UNIT : CF_TREE_STEP_UNIT_ROOT);
+        tighten = depth ? CF_TREE_TIGHTEN_UNIT : CF_TREE_TIGHTEN_UNIT_ROOT;
     }
     for (int it = 0;; it++) {
         if ((g->left -= k + m) < 0 || (g->deadline && cpu_now() >= g->deadline)) { g->left = 0; goto done; }
         int pricing = it < rounds;
         if (it == rounds) memcpy(u, best, m * sizeof(double));
         // A fine binary grid keeps ties stable when many arcs cost the same.
-        if (g->unit) for (int j = 0; j < m; j++) u[j] = round(u[j] * 65536) / 65536;
+        if (g->unit) for (int j = 0; j < m; j++) u[j] = round(u[j] * CF_GRID) / CF_GRID;
         double lb = (double)paid;
         for (int j = 0; j < m; j++) {
             if (a[j] < 0) lb += u[j];
@@ -764,7 +849,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
             if (sum <= room[i] && (!g->unit || room[i] <= g->slack)) {
                 for (int r = q; r < end; r++) {
                     int j = e[r].j;
-                    e[r].delta = t->c[i * m + j] - u[j];
+                    e[r].delta = t->c[(long)i * m + j] - u[j];
                     if (e[r].delta < 0) {
                         lb += e[r].delta;
                         if (pricing) { x[j] = i; one[j]--; e[r].hits += it >= rounds / 2; }
@@ -777,7 +862,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
             q = end;
         }
         if (!depth && it == rounds && g->margin) g->cutoff = (g->unit ? ceil(high) : high) + g->margin;
-        double gap = fmin(g->best, g->cutoff) - lb - (g->unit ? 1 : .9);
+        double gap = fmin(g->best, g->cutoff) - lb - (g->unit ? 1 : CF_TREE_GAP);
         if (gap < 0) goto done;
         if (pricing) {   // one is the assignment deficit, two its running average
             if (lb > high) { high = lb; memcpy(best, u, m * sizeof(double)); }
@@ -786,7 +871,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
             double shortfall = 0, shift = 0;
             if (g->unit && g->slack) {
                 for (int j = 0; j < m; j++) shortfall += one[j] * t->d[j];
-                if (shortfall) shift = copysign(step * (depth ? .06 : .36) * m / g->demand, shortfall);
+                if (shortfall) shift = copysign(step * (depth ? CF_TREE_SHIFT : CF_TREE_SHIFT_ROOT) * m / g->demand, shortfall);
             }
             int mismatch = 0;
             for (int j = 0; j < m; j++) if (a[j] < 0) {
@@ -794,10 +879,10 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
                 two[j] = .8 * two[j] + .2 * one[j]; u[j] += step * two[j] + shift * t->d[j];
             }
             if (!mismatch) {
-                for (int j = 0; j < m; j++) if (a[j] < 0) paid += t->c[x[j] * m + j];
+                for (int j = 0; j < m; j++) if (a[j] < 0) paid += t->c[(long)x[j] * m + j];
                 memcpy(a, x, m * sizeof(int)); break;
             }
-            step *= g->unit ? (depth ? .91 : .994) : (depth ? .9 : .991);
+            step *= g->unit ? (depth ? CF_TREE_DECAY_UNIT : CF_TREE_DECAY_UNIT_ROOT) : (depth ? CF_TREE_DECAY : CF_TREE_DECAY_ROOT);
             continue;
         }
         // Serving j at i excludes it everywhere else. Add i's delta to the cost of excluding it everywhere.
@@ -811,11 +896,11 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
         for (int j = 0; j < m; j++) if (a[j] < 0) {
             if (zero[j] + one[j] > gap) goto done;
             if (zero[j] + two[j] > gap) {
-                forced++; a[j] = b[j]; paid += t->c[a[j] * m + j];
+                forced++; a[j] = b[j]; paid += t->c[(long)a[j] * m + j];
                 if ((room[a[j]] -= t->d[j]) < 0) goto done;
             } else {
                 if (branch < 0 || zero[j] + one[j] > zero[branch] + one[branch]) branch = j;
-                if (one[j] > 0 || two[j] < 0) u[j] += (g->unit ? .23 : .25) * (one[j] + two[j]);
+                if (one[j] > 0 || two[j] < 0) u[j] += (g->unit ? CF_TREE_NUDGE_UNIT : CF_TREE_NUDGE) * (one[j] + two[j]);
             }
         }
         if (branch < 0) break;
@@ -833,13 +918,13 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
         }
         int i = b[branch];
         if (g->margin) {
-            a[branch] = i; cf_pack_tree(g, e, k, a, u, paid + t->c[i * m + branch], depth + 1); a[branch] = -1;
+            a[branch] = i; cf_pack_tree(g, e, k, a, u, paid + t->c[(long)i * m + branch], depth + 1); a[branch] = -1;
         }
         count = 0;
         for (int q = 0; q < k; q++) if (e[q].i != i || e[q].j != branch) e[count++] = e[q];
         cf_pack_tree(g, e, count, a, u, paid, depth + 1);
         if (!g->margin) {
-            a[branch] = i; cf_pack_tree(g, e, count, a, u, paid + t->c[i * m + branch], depth + 1);
+            a[branch] = i; cf_pack_tree(g, e, count, a, u, paid + t->c[(long)i * m + branch], depth + 1);
         }
         goto done;
     }
@@ -882,11 +967,10 @@ static int cf_mass(CfPack *g, CfChoice *e, int k, int h) {
 static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) {
     CfPack *g = b->g; Tr *t = g->t;
     int n = t->n, m = t->m + g->slack;
-    if (--b->nodes < 0 || g->left <= 0 || depth > 256) return;
-    CfChoice *e = malloc((k + 1) * sizeof(CfChoice));
-    int *x = malloc((3 * m + n) * sizeof(int));
-    double *sum = malloc((m + n) * sizeof(double));
-    if (!x || !e || !sum) { g->left = 0; goto done; }
+    if (--b->nodes < 0 || g->left <= 0 || depth > CF_DECIDE_DEPTH) return;
+    CfChoice *e = xmalloc((k + 1) * sizeof(CfChoice));
+    int *x = xmalloc((3 * m + n) * sizeof(int));
+    double *sum = xmalloc((m + n) * sizeof(double));
     int *count = x + m, *site = count + m, *room = site + m;
     double *var = sum + m;
     memcpy(e, arcs, k * sizeof(CfChoice)); memcpy(x, assign, m * sizeof(int));
@@ -910,7 +994,7 @@ static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) 
         }
         if (!free_count) {
             long cost = 0;
-            for (int j = 0; j < t->m; j++) cost += t->c[x[j] * t->m + j];
+            for (int j = 0; j < t->m; j++) cost += t->c[(long)x[j] * t->m + j];
             if (cost < g->best) { g->best = cost; memcpy(g->out, x, m * sizeof(int)); }
             b->nodes = 0; goto done;
         }
@@ -925,14 +1009,14 @@ static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) 
         for (int q = 0; q < k; q++) sum[e[q].j] += e[q].z;
         // Exactly one site serves j. Damp its reply in log space and discard
         // very unlikely arcs only once the messages have had time to settle.
-        int prune = it++ >= (depth ? 1 : 14);
+        int prune = it++ >= (depth ? CF_DECIDE_SETTLE : CF_DECIDE_SETTLE_ROOT);
         l = 0;
         for (int q = 0; q < k; q++) {
             int j = e[q].j;
             if (!(sum[j] > 0)) goto done;
             double p = e[q].z / sum[j], other = sum[j] - e[q].z;
-            if (!p || (prune && p < .0005)) continue;
-            double odds = other > 0 ? fmin(1e8, fmax(1e-12, e[q].v / other)) : 1e8;
+            if (!p || (prune && p < CF_DECIDE_PRUNE)) continue;
+            double odds = other > 0 ? fmin(CF_DECIDE_ODDS_MAX, fmax(CF_DECIDE_ODDS_MIN, e[q].v / other)) : CF_DECIDE_ODDS_MAX;
             e[q].w = sqrt(e[q].w * odds);
             var[e[q].i] += p * (1 - p);
             e[l++] = e[q];
@@ -944,7 +1028,7 @@ static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) 
         for (int q = 0; q < k; q++) {
             int j = e[q].j; double p = e[q].z / sum[j];
             double score = b->rule == 0 ? p : (b->rule == 1 ? p : p * (1 - p)) * cf_size(t, j);
-            score /= var[e[q].i] + (b->rule == 1 ? .1 : .01);
+            score /= var[e[q].i] + (b->rule == 1 ? CF_DECIDE_VAR_RULE1 : CF_DECIDE_VAR);
             score *= 1 + b->noise * rng_unit(&b->rng);
             if (score > high) { high = score; pick = q; }
         }
@@ -963,37 +1047,36 @@ done:
 // fill exactly, and two sites can no longer spend the same slack.
 static void cf_balance(CfPack *g, double peak, long work) {
     Tr *t = g->t; int m = t->m + g->slack;
-    CfChoice *e = malloc(m * t->no * sizeof(CfChoice));
-    int *x = malloc(2 * m * sizeof(int)), *out = g->out;
-    if (!e || !x) { free(x); free(e); return; }
+    CfChoice *e = xmalloc(m * t->no * sizeof(CfChoice));
+    int *x = xmalloc(2 * m * sizeof(int)), *out = g->out;
     long limit = g->best;
     g->out = x + m;
-    g->left = work / 3;
+    g->left = work / CF_BAL_SHARE;
     // Start near the transportation optimum. Widen the reduced cost window
     // and perturb the weights more strongly to escape repeated packings.
     for (int pass = 0; pass < 5 && g->left > 0; pass++) {
         int warm = pass >= 3, wide = pass == 4;
-        CfDive b = {g, 1, 0, pass < 3 ? pass : 5 - pass, warm ? 1 : .35};
-        double window = wide ? 2.5 : warm ? 2 : 1.5;
+        CfDive b = {g, 1, 0, pass < 3 ? pass : 5 - pass, warm ? CF_BAL_NOISE_WARM : CF_BAL_NOISE};
+        double window = wide ? CF_BAL_WINDOW_WIDE : warm ? CF_BAL_WINDOW_WARM : CF_BAL_WINDOW;
         long before = g->best;
         // After improving, keep a random part of the assignment and cool
         // the other choices to search for cheaper ways to finish it.
-        for (int trial = 0; trial < (g->slack ? 192 : 512) && g->left > 0; trial++) {
+        for (int trial = 0; trial < (g->slack ? CF_BAL_TRIALS_SLACK : CF_BAL_TRIALS) && g->left > 0; trial++) {
             int k = 0, polish = !wide && g->best < before;
-            if (!polish && trial >= (wide ? 32 : 24)) break;
-            double temp = wide ? .155 : warm && !polish ? .14 : .10;
+            if (!polish && trial >= (wide ? CF_BAL_TRIES_WIDE : CF_BAL_TRIES)) break;
+            double temp = wide ? CF_BAL_TEMP_WIDE : warm && !polish ? CF_BAL_TEMP_WARM : CF_BAL_TEMP;
             for (int j = 0; j < m; j++)
-                x[j] = polish && rng_unit(&b.rng) < (g->slack ? .45 : .25) ? g->out[j] : -1;
+                x[j] = polish && rng_unit(&b.rng) < (g->slack ? CF_BAL_KEEP_SLACK : CF_BAL_KEEP) ? g->out[j] : -1;
             for (int q = 0; q < t->no; q++) {
                 int i = t->opl[q];
                 for (int j = 0; j < m; j++) {
-                    double v = j < t->m ? t->c[i * t->m + j] + (t->pi[t->n + j] - t->pi[i]) * t->d[j] : peak - t->pi[i];
+                    double v = j < t->m ? t->c[(long)i * t->m + j] + (t->pi[t->n + j] - t->pi[i]) * t->d[j] : peak - t->pi[i];
                     if (v > window + 1e-8 || cf_size(t, j) > t->s[i]) continue;
-                    double w = exp(-v / temp + (rng_unit(&b.rng) - .5) * (wide ? 1.5 : .5));
+                    double w = exp(-v / temp + (rng_unit(&b.rng) - .5) * (wide ? CF_BAL_JITTER_WIDE : CF_BAL_JITTER));
                     e[k++] = (CfChoice){i, j, w, w, 0};
                 }
             }
-            b.nodes = wide ? 900 : 500;
+            b.nodes = wide ? CF_BAL_NODES_WIDE : CF_BAL_NODES;
             cf_decide(&b, e, k, x, 0);
         }
     }
@@ -1009,19 +1092,18 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
     long fixed = 0; double peak = 0, service = 0;
     for (int q = 0; q < t->no; q++) {
         int i = t->opl[q]; fixed += t->f[i]; peak = fmax(peak, t->pi[i]);
-        for (int j = 0; j < m; j++) service += t->x[i * m + j] * tr_cu(t, i, j);
+        for (int j = 0; j < m; j++) service += t->x[(long)i * m + j] * tr_cu(t, i, j);
     }
     double mean = service / m;
-    double unit = cover ? fmax(1, .5 * mean) : 0;
-    long limit = (long)fmin(ub - fixed, floor(service + (cover ? 64 * unit : 4 * mean) + 1));
+    double unit = cover ? fmax(1, CF_SITES_UNIT * mean) : 0;
+    long limit = (long)fmin(ub - fixed, floor(service + (cover ? CF_SITES_LIMIT_UNITS * unit : CF_SITES_LIMIT_MEANS * mean) + 1));
     if (limit <= service) return ub;
-    CfPack g = {t, out, malloc(sizeof(double) * CF_CELLS), M->end, 0, 0, 0, limit, unit, M->tot, -M->tot};
+    CfPack g = {t, out, xmalloc(sizeof(double) * CF_CELLS), M->end, 0, 0, 0, limit, unit, M->tot, -M->tot};
     for (int q = 0; q < t->no; q++) g.slack += t->s[t->opl[q]];
-    int maxarcs = m * (cover || t->no < 16 ? t->no : 16);
-    CfArc *e = malloc(sizeof(CfArc) * maxarcs);
-    int *a = malloc(sizeof(int) * m), *count = malloc(sizeof(int) * (n + m));
-    double *price = malloc(sizeof(double) * m);
-    if (!g.dp || !e || !a || !count || !price) goto done;
+    int maxarcs = m * (cover || t->no < CF_SITES_ARCS ? t->no : CF_SITES_ARCS);
+    CfArc *e = xmalloc(sizeof(CfArc) * maxarcs);
+    int *a = xmalloc(sizeof(int) * m), *count = xmalloc(sizeof(int) * (n + m));
+    double *price = xmalloc(sizeof(double) * m);
     for (int j = 0; j < m; j++) price[j] = (peak - t->pi[n + j]) * t->d[j];
     if (cover) {
         // Price only arcs that can carry the full demand. Quantize the capacity
@@ -1029,40 +1111,41 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
         for (int j = 0; j < m; j++) price[j] = INFINITY;
         for (int q = 0; q < t->no; q++) {
             int i = t->opl[q];
-            double v = round((peak - t->pi[i]) * 65536) / 65536;
+            double v = round((peak - t->pi[i]) * CF_GRID) / CF_GRID;
             for (int j = 0; j < m; j++) if (t->s[i] >= t->d[j])
-                price[j] = fmin(price[j], t->c[i * m + j] + v * t->d[j]);
+                price[j] = fmin(price[j], t->c[(long)i * m + j] + v * t->d[j]);
         }
         for (int j = 0; j < m; j++) if (!isfinite(price[j])) goto done;
     }
     // Reserve the dives for large budgets and dense, nearly full packs with small integer costs.
-    if (cover && unit == 1 && g.slack <= 16 && m >= 10 * t->no && maxarcs <= 32768 && work >= (1L << 34))
+    if (cover && unit == 1 && g.slack <= CF_SITES_BAL_SLACK && m >= CF_SITES_BAL_RATIO * t->no && maxarcs <= CF_SITES_BAL_ARCS
+            && work >= CF_SITES_BAL_WORK)
         cf_balance(&g, peak, work);
     for (int pass = cover || out[0] < 0 ? 0 : 5; pass < 7; pass++) {
         if (pass >= 5 && out[0] < 0) break;
-        double width = pass < 5 ? (pass ? .65 : .44) : (pass == 5 ? .15 : .30);
-        double tol = fmin(g.best - service, cover ? unit * (pass < 5 ? 12 : 1.5) : width * mean);
-        if (tol < .9 || (M->end && cpu_now() >= M->end)) continue;
+        double width = pass < 5 ? (pass ? CF_SITES_WIDTH : CF_SITES_WIDTH0) : (pass == 5 ? CF_SITES_WIDTH5 : CF_SITES_WIDTH6);
+        double tol = fmin(g.best - service, cover ? unit * (pass < 5 ? CF_SITES_TOL_UNITS : CF_SITES_TOL_UNITS_KEEP) : width * mean);
+        if (tol < CF_SITES_TOL_MIN || (M->end && cpu_now() >= M->end)) continue;
         int k = 0;
         memset(count, 0, m * sizeof(int));
         for (int q = 0; q < t->no; q++) {
             int i = t->opl[q];
             for (int j = 0; j < m; j++) if ((!cover || t->d[j] <= t->s[i]) && ((pass >= 5 && out[j] == i) ||
-                    t->c[i * m + j] + (peak - t->pi[i]) * t->d[j] - price[j] <= tol)) {
+                    t->c[(long)i * m + j] + (peak - t->pi[i]) * t->d[j] - price[j] <= tol)) {
                 if (k == maxarcs) goto done;
                 e[k++] = (CfArc){i, j, 0, 0}; count[j]++; a[j] = i;
             }
         }
         long paid = 0;
         for (int j = 0; j < m; j++) {
-            if (count[j] == 1) paid += t->c[a[j] * m + j];
+            if (count[j] == 1) paid += t->c[(long)a[j] * m + j];
             else a[j] = -1;
         }
-        g.cutoff = limit; g.margin = pass < 5 ? mean * (pass + 1) * .25 : 0;
-        g.left = pass == 6 ? 5 * work : work;
+        g.cutoff = limit; g.margin = pass < 5 ? mean * (pass + 1) * CF_SITES_MARGIN : 0;
+        g.left = pass == 6 ? CF_SITES_LAST_WORK * work : work;
         if (cover) {
             g.margin = pass < 5 ? unit * (pass + 1) : 0;
-            g.left = work / (pass < 2 ? 8 : 4);
+            g.left = work / (pass < 2 ? CF_SITES_COVER_SHARE0 : CF_SITES_COVER_SHARE);
         }
         cf_pack_tree(&g, e, k, a, price, paid, 0);
         if (cover && (pass >= 5 || g.best < limit || (g.left > 0 && g.cutoff >= limit))) break;

@@ -111,7 +111,7 @@ print("perfect packings: 40 bins on 3 of 3")
 
 # First fit leaves the twos in a seventh bin. Pair the odd items, then split the remaining even items.
 w = np.array([13, 5, 2, 11, 3, 6, 12, 8] * 2)
-with patch.object(uhps.anneal, "_bin_rf", side_effect=AssertionError("LP after perfect packing")):
+with patch.object(uhps.anneal, "_BinRF", side_effect=AssertionError("LP after perfect packing")):
     k, x = uhps.binpack(w, 20, num_steps=1_000_000)
     check(w, 20, k, x)
     assert k == 6
@@ -164,11 +164,11 @@ sz, d = np.unique(w.astype(np.int64), return_counts=True)
 start = A._ffd_types(sz, d, 30000)
 bound = A._bin_bound(w, 30000)
 assert sum(c for _, c in start) > bound   # the relax-and-fix's case
-best, work = A._bin_rf(sz, d, 30000, start, bound, 1e12, time.process_time() - 1.0)
+best, work = A._BinRF(sz, d, 30000, start, bound, 1e12, time.process_time() - 1.0).search()
 assert work == 0 and sum(c for _, c in best) == sum(c for _, c in start), ("relax-and-fix past its end", work)
 for limit in (0.02, 0.05, 0.2):
     t = time.process_time()
-    best, work = A._bin_rf(sz, d, 30000, start, bound, 1e12, t + limit)
+    best, work = A._BinRF(sz, d, 30000, start, bound, 1e12, t + limit).search()
     over = time.process_time() - (t + limit)
     k = sum(c for _, c in best)
     assert sum(c * a for a, c in best).tolist() == d.tolist(), "a packing of the sizes"

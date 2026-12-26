@@ -9,6 +9,11 @@
 #include <string.h>
 #include <time.h>
 
+// malloc, calloc and realloc that abort when the memory is not there (a request of zero bytes may return NULL)
+static inline void *xmalloc(size_t n) { void *p = malloc(n); if (!p && n) abort(); return p; }
+static inline void *xcalloc(size_t k, size_t n) { void *p = calloc(k, n); if (!p && k && n) abort(); return p; }
+static inline void *xrealloc(void *q, size_t n) { void *p = realloc(q, n); if (!p && n) abort(); return p; }
+
 // xorshift64*: the state steps and the output is the state times the multiplier
 static inline uint64_t rng_next(uint64_t *s) { *s ^= *s >> 12; *s ^= *s << 25; *s ^= *s >> 27; return *s * 2685821657736338717ULL; }
 static inline int rng_below(uint64_t *s, int n) { return (int)(((rng_next(s) >> 32) * (uint64_t)n) >> 32); }   // in [0, n)
@@ -399,6 +404,11 @@ static inline int cap_try_clock(WorkClock *clock, uint64_t work, long cost, long
     if (!*capped && work_late(clock, work)) *capped = 1;
     return cap_try((long)work, cost, end, capped);
 }
+// A counted kernel call on a walk u with a long work count, an end field and a capped flag: CAP_OPEN sets the end the
+// call may reach (LONG_MAX, no cap, while on is 0) and clears capped; CAP_CLOSE, in the same block, charges the cap
+// what the call counted.
+#define CAP_OPEN(u, field, on) long w0_ = (u)->work; (u)->field = (on) ? cap_open((u)->work) : LONG_MAX; (u)->capped = 0
+#define CAP_CLOSE(u, field, on) do { if (on) cap_close((u)->work - w0_); (u)->field = LONG_MAX; (u)->capped = 0; } while (0)
 
 static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
 // the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)

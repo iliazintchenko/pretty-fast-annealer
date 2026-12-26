@@ -66,7 +66,7 @@ static void bin_put(Bin *B, int i) {
     B->bin[i] = b; B->load[b] += B->w[i];
 }
 
-// ord <- the items of `cnt` in ord sorted by decreasing size (insertion sort on a short list, shell for long ones)
+// the `cnt` items of a sorted by decreasing size (Shell sort, gaps halving)
 static void bin_sort_desc(const Bin *B, int *a, int cnt) {
     for (int gap = cnt / 2; gap > 0; gap /= 2)
         for (int x = gap; x < cnt; x++) {
@@ -76,26 +76,31 @@ static void bin_sort_desc(const Bin *B, int *a, int cnt) {
         }
 }
 
-// zero overflow: keep the packing, drop the lightest bin (its items put back largest first by bin_put), k one less
-static void bin_drop_partial(Bin *B);
-static void bin_found(Bin *B) {
-    if (B->partial) { bin_drop_partial(B); return; }
-    if (B->k < B->kb) { B->kb = B->k; memcpy(B->best, B->bin, sizeof(int) * B->n); }
-    if (B->k <= 1) return;
-    int lb = 0;
+// the lightest bin dropped: its items put back largest first by bin_put, the last bin taking its index, k one less;
+// 0 (nothing changed) when the drop would pass the end
+static int bin_drop_lightest(Bin *B) {
+    int n = B->n, lb = 0, cnt = 0;
     for (int b = 1; b < B->k; b++) if (B->load[b] < B->load[lb]) lb = b;
-    int cnt = 0;
-    for (int i = 0; i < B->n; i++) if (B->bin[i] == lb) B->tmp[cnt++] = i;
-    if (!BIN_FITS(B, (long)cnt * (B->k - 1) + B->n)) return;   // the drop past the end: the packing stays at k bins
-    int last = B->k - 1;   // the last bin takes the dropped bin's index
-    for (int i = 0; i < B->n; i++) if (B->bin[i] == last) B->bin[i] = lb;
+    for (int i = 0; i < n; i++) if (B->bin[i] == lb) B->tmp[cnt++] = i;
+    if (!BIN_FITS(B, (long)cnt * (B->k - 1) + n)) return 0;
+    int last = B->k - 1;
+    for (int i = 0; i < n; i++) if (B->bin[i] == last) B->bin[i] = lb;
     B->load[lb] = B->load[last]; B->load[last] = 0;
     B->k--;
     bin_sort_desc(B, B->tmp, cnt);
     for (int x = 0; x < cnt; x++) bin_put(B, B->tmp[x]);
-    B->Fb = B->F;
     B->drops++;
-    B->work += B->n;
+    B->work += n;
+    return 1;
+}
+
+// zero overflow: keep the packing, drop the lightest bin, k one less (past the end the packing stays at k bins)
+static void bin_drop_partial(Bin *B);
+static void bin_found(Bin *B) {
+    if (B->partial) { bin_drop_partial(B); return; }
+    if (B->k < B->kb) { B->kb = B->k; memcpy(B->best, B->bin, sizeof(int) * B->n); }
+    if (B->k <= 1 || !bin_drop_lightest(B)) return;
+    B->Fb = B->F;
 }
 
 // The fullest subset of S that fits, skipping the latest item on ties. The pack and split charge
@@ -106,8 +111,7 @@ static int bin_subset(Bin *B, const int *S, int m, uint8_t *take) {
     if (total <= C) { memset(take, 1, m); return total; }
     if (m > B->dp_items) {
         free(B->dp);
-        B->dp = malloc(sizeof(uint64_t) * (m + 1) * words);
-        if (!B->dp) abort();
+        B->dp = xmalloc(sizeof(uint64_t) * (m + 1) * words);
         B->dp_items = m;
     }
     uint64_t *dp = B->dp;
@@ -156,25 +160,10 @@ static int bin_split(Bin *B) {
 // below the fewest bins found (two bins for the trash, one fewer in all)
 static void bin_drop_partial(Bin *B) {
     int n = B->n, used = 0;
-    if (B->F == 0) used = 0;
-    else if (!(used = bin_split(B))) return;
+    if (B->F != 0 && !(used = bin_split(B))) return;
     if (B->k + used < B->kb) { B->kb = B->k + used; memcpy(B->best, B->bin, sizeof(int) * n); }
     for (int i = 0; i < n; i++) if (B->bin[i] >= B->k) B->bin[i] = -1;
-    while (B->k > 0 && B->k > B->kb - 3) {
-        int lb = 0;
-        for (int b = 1; b < B->k; b++) if (B->load[b] < B->load[lb]) lb = b;
-        int cnt = 0;
-        for (int i = 0; i < n; i++) if (B->bin[i] == lb) B->tmp[cnt++] = i;
-        if (!BIN_FITS(B, (long)cnt * (B->k - 1) + n)) break;   // this drop past the end: the packing stays
-        int last = B->k - 1;
-        for (int i = 0; i < n; i++) if (B->bin[i] == last) B->bin[i] = lb;
-        B->load[lb] = B->load[last]; B->load[last] = 0;
-        B->k--;
-        bin_sort_desc(B, B->tmp, cnt);
-        for (int x = 0; x < cnt; x++) bin_put(B, B->tmp[x]);
-        B->drops++;
-        B->work += n;
-    }
+    while (B->k > 0 && B->k > B->kb - 3 && bin_drop_lightest(B)) {}   // past the end the packing stays
     if (!B->stop && B->k == 0 && (used = bin_split(B))) {   // no bin left: the split is the whole search
         if (used < B->kb) { B->kb = used; memcpy(B->best, B->bin, sizeof(int) * n); }
         for (int i = 0; i < n; i++) B->bin[i] = -1;
@@ -432,8 +421,7 @@ static void bin_pstep(Bin *B) {
 int uhps_bin_fill(int n, const int *w, int C, const int *ord, int *bin, int *load) {
     size_t base = 1;
     while (base < n) base *= 2;
-    int *room = calloc(2 * base, sizeof(int));
-    if (!room) abort();
+    int *room = xcalloc(2 * base, sizeof(int));
     int k = 0;
     memset(load, 0, sizeof(int) * n);
     for (int i = 0; i < n; i++) if (bin[i] >= 0) {
@@ -459,27 +447,25 @@ int uhps_bin_fill(int n, const int *w, int C, const int *ord, int *bin, int *loa
 
 // first fit decreasing, then drops while the overflow is zero
 void *uhps_bin_new(int n, const int *w, int C, uint64_t seed, int tmin, int trange, int partial, int goal, int pack, int rise) {
-    Bin *B = calloc(1, sizeof(Bin));
+    Bin *B = xcalloc(1, sizeof(Bin));
     B->end = cap_open(0);   // first fit decreasing is feasible before the first drop
     B->goal = goal; B->partial = partial != 0; B->pack = pack; B->rise = rise;
     if (B->partial) {
         int m = n < BIN_PACK_MAX ? n : BIN_PACK_MAX, npair = m * (m - 1) / 2 + 1;
-        B->ub = malloc(sizeof(int) * n); B->head = malloc(sizeof(int) * n); B->nxt = malloc(sizeof(int) * n);
-        B->ps = malloc(sizeof(long) * npair); B->pi = malloc(sizeof(int) * npair); B->pj = malloc(sizeof(int) * npair);
-        B->pw = malloc(sizeof(long) * npair); B->pmp = malloc(sizeof(int) * npair); B->pm = malloc(sizeof(int) * n);
-        B->wt = malloc(sizeof(long) * n);
-        if (!B->ub || !B->head || !B->nxt || !B->ps || !B->pi || !B->pj || !B->pw || !B->pmp || !B->pm || !B->wt) abort();
+        B->ub = xmalloc(sizeof(int) * n); B->head = xmalloc(sizeof(int) * n); B->nxt = xmalloc(sizeof(int) * n);
+        B->ps = xmalloc(sizeof(long) * npair); B->pi = xmalloc(sizeof(int) * npair); B->pj = xmalloc(sizeof(int) * npair);
+        B->pw = xmalloc(sizeof(long) * npair); B->pmp = xmalloc(sizeof(int) * npair); B->pm = xmalloc(sizeof(int) * n);
+        B->wt = xmalloc(sizeof(long) * n);
         for (int i = 0; i < n; i++) B->wt[i] = w[i];
     } else {
-        B->ov_items = malloc(sizeof(int) * n);
-        if (!B->ov_items) abort();
+        B->ov_items = xmalloc(sizeof(int) * n);
     }
     B->n = n; B->w = w; B->C = C; B->tmin = tmin; B->trange = trange > 0 ? trange : 1;
     B->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&B->rng);
-    B->bin = malloc(sizeof(int) * n); B->load = malloc(sizeof(int) * n); B->best = malloc(sizeof(int) * n);
-    B->keep = malloc(sizeof(int) * n); B->tabu = calloc(n, sizeof(long));
-    B->tmp = malloc(sizeof(int) * n); B->used = malloc(sizeof(int) * n); B->ord = malloc(sizeof(int) * n);
+    B->bin = xmalloc(sizeof(int) * n); B->load = xmalloc(sizeof(int) * n); B->best = xmalloc(sizeof(int) * n);
+    B->keep = xmalloc(sizeof(int) * n); B->tabu = xcalloc(n, sizeof(long));
+    B->tmp = xmalloc(sizeof(int) * n); B->used = xmalloc(sizeof(int) * n); B->ord = xmalloc(sizeof(int) * n);
     for (int i = 0; i < n; i++) { B->ord[i] = i; B->bin[i] = -1; }
     rng_shuffle(&B->rng, B->ord, n);
     bin_sort_desc(B, B->ord, n);
@@ -608,9 +594,9 @@ static inline int knap_taken(const uint64_t *row, long c) { return row[c >> 6] >
 double uhps_lp_knap(int m, const int64_t *s, const double *v, const int64_t *cap, int C, int64_t *a) {
     int parts = 0, words = C / 64 + 1;
     for (int j = 0; j < m; j++) if (v[j] > 1e-12) for (long k = 1, left = cap[j]; left > 0; left -= k, k *= 2) parts++;
-    double *V = calloc(C + 1, sizeof(double));
-    uint64_t *take = malloc((size_t)(parts ? parts : 1) * words * sizeof *take);
-    int *pj = malloc(sizeof(int) * (parts ? parts : 1)); long *pq = malloc(sizeof(long) * (parts ? parts : 1));
+    double *V = xcalloc(C + 1, sizeof(double));
+    uint64_t *take = xmalloc((size_t)(parts ? parts : 1) * words * sizeof *take);
+    int *pj = xmalloc(sizeof(int) * (parts ? parts : 1)); long *pq = xmalloc(sizeof(long) * (parts ? parts : 1));
     int x = 0;
     for (int j = 0; j < m; j++) {
         if (v[j] <= 1e-12) continue;
@@ -730,7 +716,7 @@ static void rf_rec(RfPrice *k, int i, int res, double val) {   // val: 1 - v . t
     if (i <= 0 || res == 0) {
         if (val >= -RF_EPS) return;
         if (k->off[k->nc] + k->non > k->cap) {
-            k->cap = 2 * k->cap + k->non; k->ct = realloc(k->ct, sizeof(int) * k->cap); k->cc = realloc(k->cc, sizeof(int) * k->cap);
+            k->cap = 2 * k->cap + k->non; k->ct = xrealloc(k->ct, sizeof(int) * k->cap); k->cc = xrealloc(k->cc, sizeof(int) * k->cap);
         }
         int o = k->off[k->nc];
         for (int j = 0; j < k->non; j++) { k->ct[o + j] = k->on[j]; k->cc[o + j] = (int)k->cur[k->on[j]]; }
@@ -759,10 +745,10 @@ static void rf_rec(RfPrice *k, int i, int res, double val) {   // val: 1 - v . t
     if (k->dp[(long)i * (k->C + 1) + res] + val < -RF_EPS) rf_rec(k, i, res, val);
 }
 
-static const double *rf_sort_rc;
-static int rf_cmp(const void *a, const void *b) {
-    double x = rf_sort_rc[*(const int *)a], y = rf_sort_rc[*(const int *)b];
-    return x < y ? -1 : x > y ? 1 : *(const int *)a - *(const int *)b;
+typedef struct { double rc; int r; } RfFound;   // a pattern found: its reduced cost, its index
+static int rf_cmp(const void *a, const void *b) {   // by reduced cost, then index
+    const RfFound *x = a, *y = b;
+    return x->rc < y->rc ? -1 : x->rc > y->rc ? 1 : x->r - y->r;
 }
 
 int uhps_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, int C, int ra, int maxc, int mf,
@@ -770,7 +756,7 @@ int uhps_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, 
                  int64_t *work, double cpu_end) {
     int N = 0;
     for (int j = 0; j < m; j++) if (cap[j] > 0) N += cap[j] < C / s[j] ? (int)cap[j] : (int)(C / s[j]);
-    int *it = malloc(sizeof(int) * (N + 1)), x = 1;
+    int *it = xmalloc(sizeof(int) * (N + 1)), x = 1;
     it[0] = -1;
     for (int j = 0; j < m; j++) {
         int q = cap[j] <= 0 ? 0 : cap[j] < C / s[j] ? (int)cap[j] : (int)(C / s[j]);
@@ -785,27 +771,27 @@ int uhps_rf_price(int m, const int64_t *s, const double *v, const int64_t *cap, 
     *best = 1.0 + dp[(long)N * (C + 1) + C];
     int *cs = NULL, *cl = NULL, *sc = NULL;
     if (nk > 0) {   // each size's cuts
-        cs = calloc(m + 1, sizeof(int)); cl = malloc(sizeof(int) * 3 * nk); sc = calloc(nk, sizeof(int));
+        cs = xcalloc(m + 1, sizeof(int)); cl = xmalloc(sizeof(int) * 3 * nk); sc = xcalloc(nk, sizeof(int));
         for (int e = 0; e < 3 * nk; e++) cs[ks[e] + 1]++;
         for (int j = 0; j < m; j++) cs[j + 1] += cs[j];
-        int *at = malloc(sizeof(int) * m);
+        int *at = xmalloc(sizeof(int) * m);
         memcpy(at, cs, sizeof(int) * m);
         for (int e = 0; e < 3 * nk; e++) cl[at[ks[e]]++] = e / 3;
         free(at);
     }
-    RfPrice k = {m, C, mf, 0, (long)N * C / 20, (long)N * C / 5, it, s, v, dp, cf, mu, cs, cl, sc, calloc(m, sizeof(int64_t)), calloc(m, sizeof(int)),
-                 malloc(sizeof(int) * (m + 1)), 0, malloc(sizeof(double) * RF_CANDS), calloc(RF_CANDS + 1, sizeof(int)),
-                 malloc(sizeof(int) * 4096), malloc(sizeof(int) * 4096), 4096, cpu_end, 0};
+    RfPrice k = {m, C, mf, 0, (long)N * C / 20, (long)N * C / 5, it, s, v, dp, cf, mu, cs, cl, sc, xcalloc(m, sizeof(int64_t)),
+                 xcalloc(m, sizeof(int)), xmalloc(sizeof(int) * (m + 1)), 0, xmalloc(sizeof(double) * RF_CANDS),
+                 xcalloc(RF_CANDS + 1, sizeof(int)), xmalloc(sizeof(int) * 4096), xmalloc(sizeof(int) * 4096), 4096, cpu_end, 0};
     if (*best < -RF_EPS) rf_rec(&k, N, C, 1.0);
     *work = (int64_t)(N + 1) * (C + 1) + (int64_t)N * C / 5 - (k.most > 0 ? k.most : 0);
-    int *ord = malloc(sizeof(int) * (k.nc + 1)), nout = 0;
-    for (int r = 0; r < k.nc; r++) ord[r] = r;
-    rf_sort_rc = k.rc;
-    qsort(ord, k.nc, sizeof(int), rf_cmp);
+    RfFound *ord = xmalloc(sizeof(RfFound) * (k.nc + 1));
+    int nout = 0;
+    for (int r = 0; r < k.nc; r++) ord[r] = (RfFound){k.rc[r], r};
+    qsort(ord, k.nc, sizeof(RfFound), rf_cmp);
     memset(k.freq, 0, sizeof(int) * m);
     memset(out, 0, sizeof(int64_t) * (long)maxc * m);
     for (int q = 0; q < k.nc && nout < maxc; q++) {
-        int r = ord[q], ok = 1;
+        int r = ord[q].r, ok = 1;
         for (int e = k.off[r]; e < k.off[r + 1] && ok; e++) if (k.freq[k.ct[e]] >= mf) ok = 0;
         if (!ok) continue;
         for (int e = k.off[r]; e < k.off[r + 1]; e++) { k.freq[k.ct[e]]++; out[(long)nout * m + k.ct[e]] = k.cc[e]; }
@@ -867,8 +853,8 @@ int uhps_bin_fold(void *h, const int *other, int kb_o, long left) {
     memcpy(B->keep, B->bin, sizeof(int) * n);
     // candidate bins: 0 .. k0 - 1 the current's (feasible ones), k0 .. k0 + kb_o - 1 the other's
     int nc = k0 + kb_o;
-    int *lo = malloc(sizeof(int) * nc), *cand = malloc(sizeof(int) * nc), *take = malloc(sizeof(int) * nc);
-    long *key = malloc(sizeof(long) * nc);
+    int *lo = xmalloc(sizeof(int) * nc), *cand = xmalloc(sizeof(int) * nc), *take = xmalloc(sizeof(int) * nc);
+    long *key = xmalloc(sizeof(long) * nc);
     memset(lo, 0, sizeof(int) * nc);
     for (int i = 0; i < n; i++) { if (B->bin[i] >= 0) lo[B->bin[i]] += B->w[i]; lo[k0 + other[i]] += B->w[i]; }
     int m = 0;
@@ -923,7 +909,7 @@ int uhps_bin_fold(void *h, const int *other, int kb_o, long left) {
 
 // the bins of a packing (-1 when an item has no bin in 0 .. n - 1 or a bin overflows); loads into scratch
 int uhps_bin_check(int n, const int *w, int C, const int *bin) {
-    int *l = calloc(n, sizeof(int)), k = 0;
+    int *l = xcalloc(n, sizeof(int)), k = 0;
     for (int i = 0; i < n; i++) {
         if (bin[i] < 0 || bin[i] >= n) { free(l); return -1; }
         l[bin[i]] += w[i];

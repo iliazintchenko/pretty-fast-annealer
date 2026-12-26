@@ -23,10 +23,12 @@ typedef struct {
     long before; int forcing;    // work before the attempt, and which cost to refresh after repricing
     const int *iw, *ih;
     long *area, *wt, abin;
-    int64_t *used;                // bin loads, or pair stamps in a skyline repair
-    long *miss;
+    int64_t *used;                // the rectangle decode's bin loads
+    long *miss;                   // the rectangle decode's failed fit's work for an omitted item
+    int64_t *stamp;               // the skyline repair's tabu stamps (bp2_tabu)
+    long *wsave;                  // the weights before a force, put back after it
     int *seq2;                    // a scratch order
-    int *pl, *tq;                  // a decode's placement, with the failed fit's work for an omitted item; a tabu swap's order
+    int *pl, *tq;                  // a decode's placement; a tabu swap's order
     Bp2Rect **fr;                  // maximal free rectangles per bin
     int *fcp, *nf;                 // fcp[b] of room, nf[b] held
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
@@ -52,8 +54,7 @@ static Bp2Rect *bp2_room(Bp2 *B, int b, int need) {
     if (need > B->fcp[b]) {
         int c = B->fcp[b] ? B->fcp[b] : 16;
         while (c < need) c *= 2;
-        B->fr[b] = realloc(B->fr[b], sizeof(Bp2Rect) * c); B->fcp[b] = c;
-        if (!B->fr[b]) abort();
+        B->fr[b] = xrealloc(B->fr[b], sizeof(Bp2Rect) * c); B->fcp[b] = c;
     }
     return B->fr[b];
 }
@@ -139,7 +140,7 @@ typedef struct Bp2Sky {
 } Bp2Sky;
 
 #define BP2_GROW(ptr, cap, need) do { if ((need) > (cap)) { int c_ = (cap) ? (cap) : 16; while (c_ < (need)) c_ *= 2; \
-    (ptr) = realloc((ptr), sizeof(*(ptr)) * c_); (cap) = c_; if (!(ptr)) abort(); } } while (0)
+    (ptr) = xrealloc((ptr), sizeof(*(ptr)) * c_); (cap) = c_; } } while (0)
 
 static inline int bp2_imin(int a, int b) { return a < b ? a : b; }
 static inline int bp2_imax(int a, int b) { return a > b ? a : b; }
@@ -281,8 +282,7 @@ static long bp2_sky(Bp2 *B, const int *seq, int k, int ff, int *out) {
     long work = 0;
     if (ff > k) ff = k;
     if ((long)K * k > B->memcap) {
-        B->mem = realloc(B->mem, sizeof(int) * (long)K * k);
-        if (!B->mem) abort();
+        B->mem = xrealloc(B->mem, sizeof(int) * (long)K * k);
         memset(B->mem + B->memcap, 0, sizeof(int) * ((long)K * k - B->memcap)); B->memcap = (long)K * k;
     }
     int *SW = B->sw, *SH = B->sh;
@@ -503,7 +503,7 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
         long c = bp2_sky(B, seq, m, ff, B->fq);
         if (best < 0 || c < best) { best = c; for (int q = 0; q < m; q++) memcpy(out + 4 * seq[q], B->fq + 4 * seq[q], 4 * sizeof(int)); }
         // Store only committed unordered pairs in the permutation scratch (iter <= m).
-        TabuWalk walk = {.stamp = B->used};
+        TabuWalk walk = {.stamp = B->stamp};
         while (walk.step < iter && best != 0 && m >= 2) {
             TabuMove move = TABU_EMPTY;
             int made = 0;
@@ -709,18 +709,19 @@ static int bp2_sky_first(Bp2 *B, const int *ord, int lb) {
 // lb: the bound; Tp: the acceptance's temperature in units of the mean item area; shot: see below.
 void *uhps_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int lb, uint64_t seed, double Tp, int shuffle,
                   double ffr, int shot) {
-    Bp2 *B = calloc(1, sizeof(Bp2));
+    Bp2 *B = xcalloc(1, sizeof(Bp2));
     Perm *P = &B->P;
     perm_init(P, n, 1, seed);
     B->W = W; B->H = H; B->rot = rot; B->iw = w; B->ih = h; B->abin = (long)W * H; B->ffr = ffr;
-    B->used = malloc(sizeof(*B->used) * n);
-    B->area = malloc(sizeof(long) * n); B->wt = malloc(sizeof(long) * n); B->seq2 = malloc(sizeof(int) * n);
-    B->pl = malloc(sizeof(int) * 4 * n); B->miss = malloc(sizeof(long) * n); B->tq = malloc(sizeof(int) * n);
-    B->nf = malloc(sizeof(int) * n); B->fr = calloc(n, sizeof(Bp2Rect *)); B->fcp = calloc(n, sizeof(int));
-    if (ffr >= 0) {
-        B->priority = malloc(sizeof(*B->priority) * n);
-        B->sk = calloc(n, sizeof(Bp2Sky)); B->sw = malloc(sizeof(int) * n); B->sh = malloc(sizeof(int) * n);
-        B->done = malloc(n); B->seg2 = malloc(sizeof(Bp2Seg) * (2 * n + 4));
+    B->area = xmalloc(sizeof(long) * n); B->wt = xmalloc(sizeof(long) * n); B->seq2 = xmalloc(sizeof(int) * n);
+    B->pl = xmalloc(sizeof(int) * 4 * n); B->tq = xmalloc(sizeof(int) * n);
+    B->nf = xmalloc(sizeof(int) * n); B->fr = xcalloc(n, sizeof(Bp2Rect *)); B->fcp = xcalloc(n, sizeof(int));
+    if (ffr < 0) { B->used = xmalloc(sizeof(*B->used) * n); B->miss = xmalloc(sizeof(long) * n); }
+    else {
+        B->stamp = xmalloc(sizeof(*B->stamp) * n); B->wsave = xmalloc(sizeof(long) * n);
+        B->priority = xmalloc(sizeof(*B->priority) * n);
+        B->sk = xcalloc(n, sizeof(Bp2Sky)); B->sw = xmalloc(sizeof(int) * n); B->sh = xmalloc(sizeof(int) * n);
+        B->done = xmalloc(n); B->seg2 = xmalloc(sizeof(Bp2Seg) * (2 * n + 4));
     }
     double mean = 0;
     for (int i = 0; i < n; i++) { B->area[i] = (long)w[i] * h[i]; B->wt[i] = 1; mean += B->area[i]; }
@@ -741,10 +742,10 @@ void *uhps_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int
         if (bp2_decode(B, B->seq2, n, NULL) == 0) memcpy(P->ord, B->seq2, sizeof(int) * n);
         else B->K = k;
     }
-    B->solpl = malloc(sizeof(int) * 4 * n); B->fp = malloc(sizeof(int) * 4 * n); B->fq = malloc(sizeof(int) * 4 * n);
-    B->uq = malloc(sizeof(int) * n); B->iter = 1; B->sqnew = 1;
+    B->solpl = xmalloc(sizeof(int) * 4 * n); B->fp = xmalloc(sizeof(int) * 4 * n); B->fq = xmalloc(sizeof(int) * 4 * n);
+    B->uq = xmalloc(sizeof(int) * n); B->iter = 1; B->sqnew = 1;
     bp2_decode(B, P->ord, n, B->pl);
-    B->goal = (Decision){INFINITY, lb, 1, malloc(sizeof(int) * n), P->best, n};
+    B->goal = (Decision){INFINITY, lb, 1, xmalloc(sizeof(int) * n), P->best, n};
     int k = bp2_store(B, B->pl, B->K);   // both decoders use the first empty bin
     decision_record(&B->goal, k, P->ord);
     memcpy(P->cur, P->ord, sizeof(int) * n); memcpy(P->best, P->ord, sizeof(int) * n);
@@ -761,6 +762,7 @@ void uhps_bp2_free(void *h) {
     for (int b = 0; b < B->P.n; b++) free(B->fr[b]);
     perm_release(&B->P);
     free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->goal.saved); free(B->pl); free(B->miss); free(B->tq); free(B->nf);
+    free(B->stamp); free(B->wsave);
     free(B->fr); free(B->fcp); free(B->solpl); free(B->fp); free(B->fq); free(B->uq); free(B->priority);
     if (B->sk) {
         for (int b = 0; b < B->P.n; b++) { free(B->sk[b].s); free(B->sk[b].p); free(B->sk[b].c); free(B->sk[b].d); }
@@ -817,9 +819,9 @@ static int bp2_attempt(void *h, double target, long until, double *value) {
         int ff = brief || B->nforce % 3 == 0 ? 0 : B->nforce % 3 == 1 ? n / 2 : n;
         long c = bp2_sky(B, P->best, n, ff, B->fp);
         if (B->nforce == 0 && B->K > 2 && c) c = bp2_start_force(B, c);
-        memcpy(B->miss, B->wt, sizeof(long) * n);
+        memcpy(B->wsave, B->wt, sizeof(long) * n);
         int r = c == 0 ? 1 : bp2_force(B, &c);
-        memcpy(B->wt, B->miss, sizeof(long) * n);
+        memcpy(B->wt, B->wsave, sizeof(long) * n);
         B->nforce++;
         B->sqnew = 0;
         if (r < 0) { bp2_finish(B); return 0; }

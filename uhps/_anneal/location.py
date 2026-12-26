@@ -85,7 +85,7 @@ def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, c
     dict when given, gets "spent" (counted work), "log" ((work, cost) at each fall), "lanes" (the loop's books per
     lane) and "walks" (steps, evals, work per walk).
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()
     problem = _Locate(open_costs, costs, factor=True)
     cost, x, info = problem.run(int(num_steps), seed, float(cpu_limit), None if target is None else int(target),
                                 p=0, t0=t0)
@@ -112,7 +112,7 @@ def pmedian(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     The cost is recomputed and checked against the search's. As in locate's walk, books includes
     work and improvement history. There is no optimality certificate.
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()
     c = np.asarray(costs)
     if c.ndim != 2 or c.shape[0] < 2 or c.shape[1] == 0:
         raise ValueError("costs must be an n x m array, n > 1 and m > 0")
@@ -144,13 +144,18 @@ class _Live:
         return _lib.uhps_cap_refused() == self.r0 and (not self.deadline or time.process_time() < self.deadline)
 
 
+def _plain_lane(special, k):
+    """the index among the plain lanes of lane k (not special): k less the special lanes below it"""
+    return k - sum(j < k for j in special)
+
+
 def _lanes_with(special, walk):
-    """_drive's lanes(k) where special[k]() makes the moves of the special lanes and walk(j) those of the j-th other
-    lane (j: k less the special lanes below k)."""
+    """_drive's lanes(k) where special[k]() makes the moves of the special lanes and walk(j) those of the j-th plain
+    lane (_plain_lane)."""
     def lane(k):
         if k in special:
             return special[k]()
-        return walk(k - sum(j < k for j in special))
+        return walk(_plain_lane(special, k))
     return lane
 
 
@@ -489,7 +494,7 @@ def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     given, gets "spent", "log" ((work, rank or integer radius) at each fall), "walk" (steps, covers, bumps, fallback
     steps, work) and "optimal" (the radius is the lower bound).
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     c = np.asarray(costs)
     if c.ndim != 2 or c.shape[0] < 1 or c.shape[1] < 1:
         raise ValueError("costs must be an n x m array, n > 0 and m > 0")
@@ -500,10 +505,7 @@ def pcenter(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit
     n, m = c.shape
     if not isinstance(p, (int, np.integer)) or isinstance(p, bool) or not 1 <= p <= n:
         raise ValueError(f"p must be an integer in 1 .. n = {n}")
-    if num_steps < 1:
-        raise ValueError("num_steps must be at least 1")
-    if not 0 <= int(seed) < 2**32:
-        raise ValueError("seed must be in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     if c.dtype.kind in "iu" and c.max() < 2**31 - 1:   # integers are their own ranks, below pcenter.c's INT32_MAX (no radius yet)
         vals, R2 = None, np.ascontiguousarray(c, dtype=np.int32)
     else:
@@ -575,7 +577,7 @@ def maxmin(dist, m, *, num_steps: int | None = None, seed: int = 42, cpu_limit: 
     dict when given, gets "spent", "log" ((work, -rank) at each rise), "lanes", "walks" (covers found, steps per walk)
     and "optimal" (the bound reached).
     """
-    t0 = time.process_time()   # cpu_limit counts the whole call
+    t0 = _entry_t0()   # cpu_limit counts the whole call
     d = np.asarray(dist)
     if d.ndim != 2 or d.shape[0] != d.shape[1] or d.shape[0] < 2:
         raise ValueError("dist must be an n x n array, n >= 2")
@@ -718,7 +720,7 @@ CFLP_KMIN, CFLP_KMAX = 1, 3     # the kick's length: random facility closings an
 CFLP_STALL, CFLP_CAP = 50, 2000  # a descent ends after CFLP_STALL steps without a new best, or at CFLP_CAP steps
 CFLP_ELITE, CFLP_PAIR = 10, 2   # the fold lane's elite, and of every 4 iterations with it full, those that fold two members
 CFLP_EXACT = 4                  # multi-source: the screened flips solved exactly each step
-CFLP_RELAX = 0.5                # single source: > 0, a lane spends this share of its slices on the multi-source walk and descends from its open sets
+CFLP_RELAX = 0.5                # single source: a lane spends this share of its slices on the multi-source walk and descends from its open sets
 CFLP_RELAX_LANE = 3             # that lane (1 to 3)
 CFLP_MSTALL = 10                # multi-source: a descent's stall in steps
 CFLP_REPAIR = 40                # single source: a dive's repair, at most this many descents (CFLP_STALL each)
@@ -730,6 +732,16 @@ CFLP_LP_CPU = 0.3               # with cpu_limit, the dives stop at this share o
 CFLP_XWORK, CFLP_XSHARE = 3 * 10**7, 0.1   # single source: the start's exchanges searched while their count times n x m
                                            # is at most CFLP_XWORK and CFLP_XSHARE of num_steps
 CFLP_NODES, CFLP_NODE_ITERS = 360, 80   # opening decisions and volume steps per decision
+CFLP_BRANCH_CPU = 0.75          # with cpu_limit, the start's branching and packing (_cflp_branch) end at this share of it
+CFLP_BRANCH_MID = 0.55          # _cflp_branch: the share of its CPU for ranking open sets; the packing has the rest
+CFLP_COVER_SITES, CFLP_COVER_CELLS = 256, 2_000_000   # whole covers are ranked (_cflp_cover) with at most this many
+                                                      # facilities and (n + 1) x (demand + 1) knapsack cells, and when
+CFLP_COVER_FEES = 20            # this times the customers' least serving costs is below the demand times the least fee a unit of capacity
+CFLP_PACK_WORK, CFLP_PACK_SHARE = 6_000_000, 64   # a set's packing work: this per customer (at least 200 customers),
+                                                  # at most num_steps over CFLP_PACK_SHARE
+CFLP_REPACK_TMIN, CFLP_REPACK_TMAX = 2, 6   # _cflp_repack's walk at the transportation prices: its tenure,
+CFLP_REPACK_TARGET, CFLP_REPACK_SEED = 0.15, 3   # its share of feasible steps and its seed,
+CFLP_REPACK_SCALE, CFLP_REPACK_WORK = 10, 260_000_000   # its costs scaled by this before rounding, its work at most this
 
 
 def _cflp_arrays(f, s, d, c, ss):
@@ -810,7 +822,10 @@ def _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, best, budget, se
                                 return best
                             q = o.copy(); q[list(out)] = 0; q[list(into)] = 1
                             if int(s[q == 1].sum()) >= D:
-                                sets.append((_lib.uhps_cflms_flows(hm, q, fl), q))
+                                v = _lib.uhps_cflms_flows(hm, q, fl)
+                                if np.isnan(v):   # the deadline refused the solve
+                                    return best
+                                sets.append((v, q))
             for v, q in sorted(sets, key=lambda t: t[0]):
                 if (deadline and time.process_time() >= deadline) or v > best[0] - 1 + 1e-9 * abs(best[0]):
                     return best
@@ -836,13 +851,14 @@ def _cflp_repack(hm, f, s, d, c, sites, fl, a, work, end):
     r -= r.min(axis=0)
     if r.max() >= 2**36:
         return np.inf
-    cost = np.rint(10 * r).astype(np.int64)
+    cost = np.rint(CFLP_REPACK_SCALE * r).astype(np.int64)
     fees, caps = f[sites], s[sites]
     args = _cflp_arrays(fees, caps, d, cost, True)
-    h = _lib.uhps_cflp_new(*cost.shape, fees, caps, d, cost.ravel(), *args, 3, 2, 6, .15, end)
+    h = _lib.uhps_cflp_new(*cost.shape, fees, caps, d, cost.ravel(), *args, CFLP_REPACK_SEED,
+                           CFLP_REPACK_TMIN, CFLP_REPACK_TMAX, CFLP_REPACK_TARGET, end)
     try:
         _lib.uhps_cflp_load(h, fl.reshape(c.shape)[sites].argmax(axis=0).astype(np.int32))
-        _lib.uhps_cflp_slice(h, min(work, 260_000_000))
+        _lib.uhps_cflp_slice(h, min(work, CFLP_REPACK_WORK))
         if _lib.uhps_cflp_best(h, a.ctypes.data) >= 1 << 60:
             a.fill(-1)
             return np.inf
@@ -897,7 +913,7 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
     then pack customers whole for the cheapest sets. The prices only guide this search."""
     n, m, demand = len(s), len(d), int(d.sum())
     start = time.process_time()
-    mid = start + .55 * (end - start) if end else 0.
+    mid = start + CFLP_BRANCH_MID * (end - start) if end else 0.
     _lib.uhps_cflg_deadline(hl, mid)
     _lib.uhps_cflms_deadline(hm, end, 0)
     lb, prices, y = root
@@ -905,8 +921,8 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
     fl = np.empty(n * m, np.int64)
     # When opening dominates service, fractional openings can underestimate the
     # price of a few missing units. Rank whole covers in that case.
-    cover = (n <= 256 and (n + 1) * (demand + 1) <= 2_000_000 and
-             20 * int(c.min(axis=0).sum()) < demand * np.min(f / np.maximum(s, 1)))
+    cover = (n <= CFLP_COVER_SITES and (n + 1) * (demand + 1) <= CFLP_COVER_CELLS and
+             CFLP_COVER_FEES * int(c.min(axis=0).sum()) < demand * np.min(f / np.maximum(s, 1)))
     sets = _cflp_cover(hm, f, s, d, c, prices[n:], fl, nodes, mid) if cover else {}
     cutoff = np.inf
     for k in range(0 if sets else nodes):
@@ -948,7 +964,7 @@ def _cflp_branch(hl, hm, f, s, d, c, root, best, nodes, budget, end):
     # sets of the same size. Screen more of them against the incumbent.
     width = 24 if not cover and np.all(s == s[0]) and np.all(f == f[0]) else 6
     retry = None
-    work = min(6_000_000 * max(200, m), int(budget) // 64)
+    work = min(CFLP_PACK_WORK * max(200, m), int(budget) // CFLP_PACK_SHARE)
     for rank, key in enumerate(sorted(sets, key=sets.get)[:width]):
         if sets[key] >= best[0] or (end and time.process_time() >= end):
             break
@@ -1019,8 +1035,6 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None, budget=0, end=0.):
             e, y = _cflp_dive(hl, hm, hc, n, m, best[0], 1 if q == 0 else CFLP_DIVE_TOP, int(seed) * 7919 + q, stop, tight)
             if e < best[0]:
                 best = (e, y)
-        if CFLP_DIVES == 1 and np.isfinite(best[0]):
-            lb = _lib.uhps_cflg_solve(hl, CFLP_LP_ITERS, best[0])
         r = np.empty(n + m); _lib.uhps_cflg_read(hl, r); v = r[:n]
         # If the dives never found a feasible start, leave the remaining time to the repair walks.
         if root is not None and best[1] is not None and lb < best[0] - 1:
@@ -1039,7 +1053,6 @@ def _cflp_lp(f, s, d, c, ss, seed, stop, tight=None, budget=0, end=0.):
 def _cflp_proof(f, s, d, c, prices, bound, cost, x, flows=None):
     """Verify the price of every facility's fractional knapsack."""
     from fractions import Fraction
-    from .loop import _cpu_end
     # The integer load and cost sums fit in int64 with inputs below 2^40.
     if len(f) + len(d) >= 2**23 or bound > cost:
         return False
@@ -1088,7 +1101,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     descended and offered to an elite of distinct feasible states, each folded with a member both ways, pairs of
     members folded. The fold takes every group of differently assigned customers, grouped by the facilities they
     touch (so a group gives each of its facilities the other state's load and count exactly), that the other state
-    has lower; a hybrid is descended. Lane CFLP_RELAX_LANE (with CFLP_RELAX > 0) runs the multi-source walk below for
+    has lower; a hybrid is descended. Lane CFLP_RELAX_LANE runs the multi-source walk below for
     CFLP_RELAX of its slices; each new best open set's flows, each customer at its largest, are descended single-source,
     else a kick from the lane's own best. With tight capacities (a dive of the LP below needed its repair) that lane is
     a second kick lane instead, of its own stream. Every start is a greedy open set (facilities priced by opening cost
@@ -1142,7 +1155,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     deadline = t0 + cpu_limit if cpu_limit > 0 else 0.0
     tight = [False]   # set when a dive's rounded state reaches no feasible state and _cflp_dive's repair makes it
     lb, start, keep, prices = _cflp_lp(f, s, d, c, ss, seed, t0 + CFLP_LP_CPU * cpu_limit if cpu_limit > 0 else None,
-                                       tight, num_steps, t0 + .75 * cpu_limit if cpu_limit > 0 else 0.)
+                                       tight, num_steps, t0 + CFLP_BRANCH_CPU * cpu_limit if cpu_limit > 0 else 0.)
     f, s, c = (np.ascontiguousarray(v[keep]) for v in (f, s, c))
     goal = (math.ceil(lb - 1e-9 * abs(lb)) if ss else lb + 1e-9 * abs(lb)) if np.isfinite(lb) else None
     if goal is not None:
@@ -1153,8 +1166,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     hs, owns, hms, gone, held, h0 = [], [], [], [], [], []   # hs, owns: the special lanes' walks
-    pre = "uhps_cflp_" if ss else "uhps_cflms_"
-    L = lambda nm: getattr(_lib, pre + nm)
+    kind = "cflp" if ss else "cflms"
+    L = lambda nm: getattr(_lib, f"uhps_{kind}_{nm}")
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
     if ss and start[1] is not None:
         start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed, deadline)
@@ -1282,12 +1295,9 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
         return [_Move(go, cut=True, own=lambda: own[0])]
 
     if ss:   # the kick, the fold, the dives and the relaxation's open sets in lanes 1 to 4 (the relaxation's at
-             # CFLP_RELAX_LANE; with tight capacities a second kick there)
+             # CFLP_RELAX_LANE; with tight capacities a second kick there, of its own stream)
         moves = [kicker, folder, diver]
-        if CFLP_RELAX > 0:
-            moves.insert(CFLP_RELAX_LANE - 1, relaxer)
-        if tight[0]:   # tight capacities: a second kick lane, of its own stream, in the relaxation's place
-            moves[CFLP_RELAX_LANE - 1:CFLP_RELAX_LANE - 1 + (CFLP_RELAX > 0)] = [lambda: kicker(43)]
+        moves.insert(CFLP_RELAX_LANE - 1, (lambda: kicker(43)) if tight[0] else relaxer)
         special = {k + 1: g for k, g in enumerate(moves)}
     else:
         special = {1: kicker, 2: diver}
@@ -1309,7 +1319,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             _lib.uhps_cflms_free(g)
         for g in gone:
             g()
-    c_ = _CflpAssign(pre[4:-1], CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
+    c_ = _CflpAssign(kind, CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
     c_.first = (start[0], start[1], 0)
     bk = {}
     x = _run(assign=c_.n, cost=c_, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=bk)
@@ -1360,7 +1370,7 @@ class _CflpAssign(_Assign):
     def new(self, k, seed, num_steps, cpu_limit):   # the plain lanes' walks, numbered past the special lanes
         if k in self.special:
             return None
-        return self.walk(k - sum(j < k for j in self.special))
+        return self.walk(_plain_lane(self.special, k))
 
     def moves(self, k, mv):
         return self.special[k]() if k in self.special else mv
