@@ -663,16 +663,7 @@ static int mt_solve(Mt *L, clock_t end) {   // from the basis now; a numerical f
 static void mt_rows(Mt *L) {
     int m = L->m, n = L->n, nz = L->cb[n];
     L->rc = realloc(L->rc, sizeof(int) * (nz + 1)); L->rv = realloc(L->rv, sizeof(double) * (nz + 1));
-    for (int r = 0; r <= m; r++) L->rb[r] = 0;
-    for (int q = 0; q < nz; q++) L->rb[L->ci[q] + 1]++;
-    for (int r = 0; r < m; r++) L->rb[r + 1] += L->rb[r];
-    int *fill = malloc(sizeof(int) * (m + 1));
-    memcpy(fill, L->rb, sizeof(int) * (m + 1));
-    for (int j = 0; j < n; j++) for (int q = L->cb[j]; q < L->cb[j + 1]; q++) {
-        int a = fill[L->ci[q]]++;
-        L->rc[a] = j; L->rv[a] = L->cv[q]; L->ca[q] = a;
-    }
-    free(fill);
+    csr_transpose(n, m, L->cb, L->ci, L->cv, L->rb, L->rc, L->rv, NULL, L->ca);
     L->unit = 1;
     for (int q = 0; q < nz && L->unit; q++) L->unit = L->cv[q] == 1;
     L->work += 3 * (int64_t)nz + 2 * m;
@@ -1353,14 +1344,12 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
         sc[r] = a > 0 ? 1 / a : 1; L->rint[r] = (uint8_t)w;
     }
     L->rb = malloc(sizeof(int) * (m + 1)); L->rc = malloc(sizeof(int) * (nz + 1)); L->rv = malloc(sizeof(double) * (nz + 1));
-    L->cb = calloc(n + 1, sizeof(int)); L->ci = malloc(sizeof(int) * (nz + 1)); L->cv = malloc(sizeof(double) * (nz + 1));
+    L->cb = malloc(sizeof(int) * (n + 1)); L->ci = malloc(sizeof(int) * (nz + 1)); L->cv = malloc(sizeof(double) * (nz + 1));
     L->ca = malloc(sizeof(int) * (nz + 1));
     for (int r = 0; r <= m; r++) L->rb[r] = rb[r];
-    for (int q = 0; q < nz; q++) { L->rc[q] = rc[q]; L->cb[rc[q] + 1]++; }
+    for (int q = 0; q < nz; q++) L->rc[q] = rc[q];
     for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) L->rv[q] = rv[q] * sc[r];
-    for (int j = 0; j < n; j++) L->cb[j + 1] += L->cb[j];
-    int *fill = malloc(sizeof(int) * (n + 1)); memcpy(fill, L->cb, sizeof(int) * n);
-    for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) { int j = rc[q]; L->ci[fill[j]] = r; L->ca[fill[j]] = q; L->cv[fill[j]++] = L->rv[q]; }
+    csr_transpose(m, n, rb, rc, L->rv, L->cb, L->ci, L->cv, L->ca, NULL);
     L->unit = 1;
     for (int q = 0; q < nz && L->unit; q++) L->unit = L->cv[q] == 1;
     L->cost = malloc(sizeof(double) * n); L->c = malloc(sizeof(double) * n);
@@ -1390,7 +1379,6 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
         L->lb[j] = isinf(lo[j]) ? -MT_BIG : lo[j]; L->ub[j] = isinf(up[j]) ? MT_BIG : up[j];
     }
     if (!isint) {   // A restricted master does not propagate over an incomplete set of columns.
-        free(fill);
         T->olo = T->oup = NULL;
         mt_slack(L);
         return T;
@@ -1405,12 +1393,8 @@ static Mtree *mt_new(int n, int m, const int *rb, const int *rc, const double *r
     T->prb[m + 1] = nz + no;
     for (int r = 0; r < m; r++) { T->plo[r] = isinf(rlo[r]) ? -INFINITY : rlo[r] * sc[r]; T->pup[r] = isinf(rup[r]) ? INFINITY : rup[r] * sc[r]; }
     T->plo[m] = -INFINITY;
-    T->vb = calloc(n + 1, sizeof(int)); T->vr = malloc(sizeof(int) * (nz + no + 1)); T->va = malloc(sizeof(double) * (nz + no + 1));
-    for (int q = 0; q < nz + no; q++) T->vb[T->prc[q] + 1]++;
-    for (int j = 0; j < n; j++) T->vb[j + 1] += T->vb[j];
-    memcpy(fill, T->vb, sizeof(int) * n);
-    for (int r = 0; r <= m; r++) for (int q = T->prb[r]; q < T->prb[r + 1]; q++) { int j = T->prc[q]; T->vr[fill[j]] = r; T->va[fill[j]++] = T->prv[q]; }
-    free(fill);
+    T->vb = malloc(sizeof(int) * (n + 1)); T->vr = malloc(sizeof(int) * (nz + no + 1)); T->va = malloc(sizeof(double) * (nz + no + 1));
+    csr_transpose(m + 1, n, T->prb, T->prc, T->prv, T->vb, T->vr, T->va, NULL, NULL);
     T->pid = malloc(sizeof(int) * (n + 1)); T->plen = malloc(sizeof(int) * (m + 1)); T->pkd = calloc(m + 1, 1); T->g1 = calloc(m + 1, 1);
     T->gq = malloc(sizeof(int) * (nz + no + 1)); T->gst = calloc(m + 1, sizeof(*T->gst)); T->gct = malloc(sizeof(int) * (m + 1));
     T->gall = malloc(sizeof(int) * (m + 1)); T->gl = malloc(sizeof(int) * (m + 1)); T->gmn = malloc(sizeof(double) * (m + 1)); T->gmx = malloc(sizeof(double) * (m + 1));
@@ -2440,18 +2424,15 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     double *a = malloc(sizeof(double) * (nz + 1)), *rl = malloc(sizeof(double) * (m + 1)), *ru = malloc(sizeof(double) * (m + 1));
     double *l = malloc(sizeof(double) * n), *u = malloc(sizeof(double) * n), *fv = calloc(n, sizeof(double)), off = 0;
     uint8_t *rdead = calloc(m + 1, 1), *cdead = calloc(n, 1), *hold = calloc(n, 1);
-    int *cb = calloc(n + 1, sizeof(int)), *cq = malloc(sizeof(int) * (nz + 1)), *er = malloc(sizeof(int) * (nz + 1));
+    int *cb = malloc(sizeof(int) * (n + 1)), *cq = malloc(sizeof(int) * (nz + 1)), *cr = malloc(sizeof(int) * (nz + 1));   // the columns' entries: their places in the rows, their rows
     memcpy(a, rv, sizeof(double) * nz); memcpy(rl, rlo, sizeof(double) * m); memcpy(ru, rup, sizeof(double) * m);
     for (int j = 0; j < n; j++) {
         l[j] = lo[j]; u[j] = up[j];
         if (isint[j]) { if (!isinf(l[j])) l[j] = ceil(l[j] - 1e-6); if (!isinf(u[j])) u[j] = floor(u[j] + 1e-6); }
         bad |= l[j] > u[j] + 1e-6 * (1 + fabs(l[j]));
     }
-    for (int r = 0; r < m; r++) for (int q = rb[r]; q < rb[r + 1]; q++) { er[q] = r; cb[rc[q] + 1]++; if (fabs(a[q]) < 1e-12) a[q] = 0; }
-    for (int j = 0; j < n; j++) cb[j + 1] += cb[j];
-    int *fill = malloc(sizeof(int) * (n + 1)); memcpy(fill, cb, sizeof(int) * n);
-    for (int q = 0; q < nz; q++) cq[fill[rc[q]]++] = q;
-    free(fill);
+    for (int q = 0; q < nz; q++) if (fabs(a[q]) < 1e-12) a[q] = 0;
+    csr_transpose(m, n, rb, rc, NULL, cb, cr, NULL, cq, NULL);
     double *scr = calloc(n, sizeof(double));
     uint64_t (*hs)[2] = malloc(sizeof(uint64_t) * 2 * (m + 1));
     // clique groups: pid[j] the first row that holds binary j in an exactly-one (kind 2) or at-most-one (kind 1) row of
@@ -2595,7 +2576,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
             else {
                 int dn = 0, up1 = 0;
                 for (int t = cb[j]; t < cb[j + 1]; t++) {
-                    int q = cq[t], r = er[q];
+                    int q = cq[t], r = cr[t];
                     if (rdead[r] || a[q] == 0) continue;
                     if (a[q] > 0) { up1 += !isinf(ru[r]); dn += !isinf(rl[r]); } else { up1 += !isinf(rl[r]); dn += !isinf(ru[r]); }
                 }
@@ -2607,7 +2588,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
             if (isnan(v)) continue;
             if (hold[j]) { if (l[j] != u[j]) { l[j] = u[j] = v; ch = 1; } continue; }
             cdead[j] = 1; fv[j] = v; off += cost[j] * v; ch = 1;
-            for (int t = cb[j]; t < cb[j + 1]; t++) { int q = cq[t], r = er[q]; rl[r] -= a[q] * v; ru[r] -= a[q] * v; }
+            for (int t = cb[j]; t < cb[j + 1]; t++) { int q = cq[t], r = cr[t]; rl[r] -= a[q] * v; ru[r] -= a[q] * v; }
         }
         if (ch || bad || P->wide || dups == 2) continue;
         dups++;   // parallel rows: hashed by their columns and coefficients over the first's, compared, merged
@@ -2684,7 +2665,7 @@ static MpRed *mp_presolve(int n, int m, const int *rb, const int *rc, const doub
     }
     P->m = m2;
     *work += w + nz + n;
-    free(a); free(rl); free(ru); free(l); free(u); free(rdead); free(cdead); free(hold); free(cb); free(cq); free(er); free(scr); free(hs);
+    free(a); free(rl); free(ru); free(l); free(u); free(rdead); free(cdead); free(hold); free(cb); free(cq); free(cr); free(scr); free(hs);
     free(pid); free(plive); free(gq); free(gst); free(gl); free(gct); free(pkind); free(gmn); free(gmx);
     return P;
 }

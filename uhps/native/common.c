@@ -95,6 +95,28 @@ static inline void P##down(C ctx, I i) { P##sift_down(ctx, Data, Size, i, (Data)
 static int dbl_asc(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
 static int dbl_desc(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x < y) - (x > y); }
 
+// The transpose of a CSR matrix of `rows` rows over `cols` columns (off, idx, val): toff (cols + 1 offsets), tidx (each
+// entry's row), tval (its value), src (each target entry's position in idx) and dst (each source entry's position in
+// tidx). Filled row by row, so each target row lists its entries by ascending source row. Every output but toff, and
+// val, may be NULL.
+static void csr_transpose(int rows, int cols, const int *off, const int *idx, const double *val, int *toff, int *tidx,
+                          double *tval, int *src, int *dst) {
+    for (int c = 0; c <= cols; c++) toff[c] = 0;
+    for (int q = off[0]; q < off[rows]; q++) toff[idx[q] + 1]++;
+    for (int c = 0; c < cols; c++) toff[c + 1] += toff[c];
+    int *fill = malloc(sizeof(int) * ((size_t)cols + 1));
+    memcpy(fill, toff, sizeof(int) * (size_t)cols);
+    for (int r = 0; r < rows; r++)
+        for (int q = off[r]; q < off[r + 1]; q++) {
+            int e = fill[idx[q]]++;
+            if (tidx) tidx[e] = r;
+            if (tval) tval[e] = val[q];
+            if (src) src[e] = q;
+            if (dst) dst[q] = e;
+        }
+    free(fill);
+}
+
 // Set the tie order before ranking, either by index or by a single shuffle.
 static void order_init(int *a, int n, uint64_t *rng) {
     for (int i = 0; i < n; i++) a[i] = i;
