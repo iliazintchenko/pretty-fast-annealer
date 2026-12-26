@@ -75,11 +75,8 @@ s = np.array([0, 6, 5, 3, 2, 2, 2])
 veh = uhps.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=s)
 check(veh, np.zeros((7, 7)), q, 1, 2, 10, s)
 assert sorted(map(len, veh)) == [3, 3]
-try:
+with np.testing.assert_raises(RuntimeError, msg="three long trips need three vehicles"):
     uhps.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=[0, 6, 6, 6, 0, 0, 0])
-    raise AssertionError("three long trips need three vehicles")
-except RuntimeError:
-    pass
 
 n, Q, m = 7, 12, 2
 for seed in range(5):
@@ -106,16 +103,10 @@ print(f"service: {got:.1f}, trips per vehicle {[len(v) for v in veh]}")
 
 for bad in (dict(vehicles=0), dict(duration=0.0), dict(demands=np.r_[0, q[1:-1], 31])):   # input checks
     a = dict(points=pts, demands=q, capacity=30, vehicles=3, duration=1400.0) | bad
-    try:
+    with np.testing.assert_raises(ValueError, msg=bad):
         uhps.mtvrp(**a, num_steps=5)
-        raise AssertionError(bad)
-    except ValueError:
-        pass
-try:   # no vehicle can do the work in time
+with np.testing.assert_raises(RuntimeError, msg="infeasible accepted"):   # no vehicle can do the work in time
     uhps.mtvrp(pts, q, 30, 1, 50.0, num_steps=5)
-    raise AssertionError("infeasible accepted")
-except RuntimeError:
-    pass
 
 # every customer a trip of its own (two never share one): one vehicle, 50 trips, more than the demand's estimate of
 # the slots (1.3 x 25.5); the slots follow first fit decreasing's trips

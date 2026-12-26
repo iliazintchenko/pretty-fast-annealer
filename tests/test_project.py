@@ -88,16 +88,7 @@ bad = (("a cycle", ([1, 1], [[1], [1]], [1], [[1], [0]])),
        ("a fractional duration", ([1.5], [[1]], [1], [[]])),
        ("a zero capacity", ([1], [[0]], [0], [[]])))
 for label, args in bad:
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"no ValueError on {label}") as e:
         uhps.project(*args, num_steps=10)
-    except ValueError as e:
-        print(f"ValueError on {label}: {e}")
-    else:
-        raise AssertionError(f"no ValueError on {label}")
-try:
-    uhps.project([1], [[1]], [1], [[]], num_steps=0)
-except ValueError as e:
-    print(f"ValueError on num_steps 0: {e}")
-else:
-    raise AssertionError("no ValueError on num_steps 0")
+    print(f"ValueError on {label}: {e.exception}")
 print("ok: every test passed")

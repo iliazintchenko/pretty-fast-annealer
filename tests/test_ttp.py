@@ -5,7 +5,6 @@ schedule.
 Usage: PYTHONPATH=. python tests/test_ttp.py"""
 import ctypes
 import itertools
-import os
 
 import numpy as np
 
@@ -13,7 +12,6 @@ import uhps
 from uhps._anneal.bindings import _lib
 from uhps._anneal.tours import _ttp_cost
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 NL4 = np.array([[0, 745, 665, 929], [745, 0, 80, 337], [665, 80, 0, 380], [929, 337, 380, 0]], dtype=float)
 M = [((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))]
 

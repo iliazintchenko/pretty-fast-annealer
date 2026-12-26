@@ -114,20 +114,14 @@ assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all(), "not dete
 
 # no complete timetable: three exams sharing a student, two periods
 bad = dict(students=[[0], [0], [0]], durations=[60] * 3, period_days=[0, 0], period_durations=[60, 60], room_capacities=[5])
-try:
+with np.testing.assert_raises(RuntimeError, msg="an instance with no complete timetable returned one"):
     uhps.exams(**bad, num_steps=10**6)
-    raise AssertionError("an instance with no complete timetable returned one")
-except RuntimeError:
-    pass
 
 base = dict(students=[[0], [1]], durations=[60, 60], period_days=[0, 0], period_durations=[60, 60], room_capacities=[5])
 for kw in (dict(durations=[60]), dict(period_days=[1, 0]), dict(after=np.array([[0, 0]])), dict(exclusion=np.array([[0, 5]]))):
     d2 = dict(base); d2.update(kw)
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"accepted {kw}"):
         uhps.exams(**d2, num_steps=10**6)
-        raise AssertionError(f"accepted {kw}")
-    except ValueError:
-        pass
 
 
 def coincidence_pairs():
@@ -136,12 +130,8 @@ def coincidence_pairs():
         return uhps.exams([[7], [8], [7]], [60] * 3, [0], [60], [3], coincidence=pairs, num_steps=1)
 
     chain = [(0, 1), (1, 2)]
-    try:
+    with np.testing.assert_raises_regex(RuntimeError, "student", msg="student 7 is double booked for exams 0 and 2"):
         schedule(chain)
-    except RuntimeError as error:
-        assert "student" in str(error)
-    else:
-        raise AssertionError("student 7 is double booked for exams 0 and 2")
 
     penalty, period, room = schedule(chain + [(2, 0)])
     assert penalty == 0 and not period.any() and not room.any()
@@ -160,12 +150,9 @@ def group_rooms():
     assert cost == 2 and periods.tolist() == [1] * 4
     assert rooms[:2].tolist() == [1, 0] and sorted(rooms[2:]) == [0, 1]
 
-    try:
+    with np.testing.assert_raises_regex(RuntimeError, "unplaced",
+                                        msg="a room-exclusive exam cannot share the only room"):
         uhps.exams([[0], [1]], [60, 60], [0], [60], [2], room_exclusive=[0], coincidence=[(0, 1)], num_steps=1)
-    except RuntimeError as err:
-        assert "unplaced" in str(err)
-    else:
-        raise AssertionError("a room-exclusive exam cannot share the only room")
     print("coinciding exams share the available rooms")
 
 

@@ -127,11 +127,8 @@ def test_small():
     assert uhps.steiner(3, E, W, [1], num_steps=10000000000)[0] == 0
     for bad in (lambda: uhps.steiner(3, E, -W, [0, 2], num_steps=10000000000), lambda: uhps.steiner(3, E, W, [0, 3], num_steps=10000000000),
                 lambda: uhps.steiner(4, E, W, [0, 3], num_steps=10000000000), lambda: uhps.steiner(3, E[:, :1], W, [0, 2], num_steps=10000000000)):
-        try:
+        with np.testing.assert_raises(ValueError, msg="not refused"):
             bad()
-        except ValueError:
-            continue
-        raise AssertionError("not refused")
 
 
 if __name__ == "__main__":

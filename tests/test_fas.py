@@ -87,10 +87,6 @@ assert cpu <= 0.6 and acyclic(n, E, out) and c == len(out), (cpu, c)
 
 for bad in (lambda: uhps.fas(0, [(0, 0)], num_steps=10**12), lambda: uhps.fas(3, [(0, 3)], num_steps=10**12), lambda: uhps.fas(3, [(0, 1)], weights=[0], num_steps=10**12),
             lambda: uhps.fas(3, [(0, 1)], weights=[1, 1], num_steps=10**12), lambda: uhps.fas(3, [(0.5, 1)], num_steps=10**12)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="not refused"):
         bad()
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("not refused")
 print("ok: every test passed")

@@ -85,9 +85,6 @@ assert a == uhps.fjsp(jobs, num_steps=60, seed=3)
 check(jobs, *a)
 
 for bad in ([], [[]], [[[]]], [[[(0, 0)]]], [[[(0, 2), (0, 3)]]], [[[(-1, 2)]]]):
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"accepted {bad}"):
         uhps.fjsp(bad, num_steps=100)
-    except ValueError:
-        continue
-    raise AssertionError(f"accepted {bad}")
 print("validation: ok")

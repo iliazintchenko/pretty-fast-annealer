@@ -89,11 +89,8 @@ b = uhps.binpack2d(w, h, 30, 20, num_steps=5_000_000, seed=4)
 assert a[0] == b[0] and np.array_equal(a[1], b[1])
 print("a run is a function of the seed and the budget")
 for label, args in (("too wide", ([11], [1], 10, 10)), ("zero side", ([0], [1], 10, 10)), ("floats", ([1.5], [1], 10, 10))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         uhps.binpack2d(np.array(args[0]), np.array(args[1]), args[2], args[3], num_steps=1000)
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: an item fitting no bin, a zero side, non-integer sizes")
 # storage follows the free rectangles a bin holds, and the overlap check is a sweep: 30,000 unit squares in a
 # 30,000 x 1 bin (one bin, the area bound) packed in a child process held to 3 GB of address space and 60 s (room
@@ -105,11 +102,8 @@ code = ("import resource, numpy as np, uhps; resource.setrlimit(resource.RLIMIT_
 subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 one = np.array([2, 2]); touch = np.array([[0, 0, 0, 0], [0, 2, 0, 0]]); over = np.array([[0, 0, 0, 0], [0, 1, 1, 0]])
 _bp2_check(touch, one, one, 4, 4, False)
-try:
+with np.testing.assert_raises(RuntimeError, msg="an overlap passed the check"):
     _bp2_check(over, one, one, 4, 4, False)
-    raise AssertionError("an overlap passed the check")
-except RuntimeError:
-    pass
 print("30,000 unit squares in one bin within 3 GB and 60 s; the sweep's check refuses an overlap, passes a touch")
 # a put tests only the parts it cuts, against the free rectangles that stay and each other: 8,000 width-one items of
 # heights 8,000 down to 1 in an 8,000 x 8,001 bin (one bin, the area bound, each item leaving one more free rectangle)

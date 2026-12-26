@@ -123,10 +123,8 @@ print(f"60 customers: {len(r)} routes, length {check(r, pts, q, 30, st, 120.0):.
 for bad in (dict(capacity=5), dict(battery=10.0), dict(stations=np.zeros((0, 2)))):
     a = dict(points=pts[:10], demands=q[:10], capacity=30, stations=st, battery=120.0)
     a.update(bad)
-    try:
-        uhps.evrp(**a, num_steps=5); raise AssertionError(bad)
-    except ValueError:
-        pass
+    with np.testing.assert_raises(ValueError, msg=bad):
+        uhps.evrp(**a, num_steps=5)
 
 
 def battery_boundary():
@@ -152,12 +150,8 @@ def coordinates():
     """Rounding away a depot offset can hide an unreachable first leg."""
     t = 2**56
     points = [[t, 0]] + [[t + 6, y] for y in (1, 2, 3)]
-    try:
-        routes = uhps.evrp(points, [0, 1, 1, 1], 3, [[t + 5, 2]], 6, num_steps=1)
-    except ValueError as error:
-        assert "coordinates" in str(error)
-    else:
-        raise AssertionError(routes)
+    with np.testing.assert_raises_regex(ValueError, "coordinates"):
+        uhps.evrp(points, [0, 1, 1, 1], 3, [[t + 5, 2]], 6, num_steps=1)
 
 
 def fleet():

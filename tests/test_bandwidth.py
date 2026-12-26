@@ -3,13 +3,10 @@ grids and complete graphs reach their known bandwidths; the bandwidth recomputed
 result, a target ends the run once reached, bad input raises. No data.
 Usage: PYTHONPATH=. python tests/test_bandwidth.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def width(E, order):
@@ -76,9 +73,6 @@ print("target: bandwidth", w, "at", b["spent"], "work")
 
 assert uhps.bandwidth(np.zeros((0, 2), dtype=np.int64), n=5, num_steps=1000)[0] == 0
 for bad in ((np.array([[0, -1]]), None), (np.array([[0, 5]]), 3)):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("accepted", bad)):
         uhps.bandwidth(bad[0], n=bad[1], num_steps=1000)
-    except ValueError:
-        continue
-    raise AssertionError(("accepted", bad))
 print("ok: every test passed")

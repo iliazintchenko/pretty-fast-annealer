@@ -103,11 +103,8 @@ def larger():
 
 def validation():
     for bad in (lambda: uhps.treedepth(0, [], num_steps=10**12), lambda: uhps.treedepth(3, [(0, 3)], num_steps=10**12), lambda: uhps.treedepth(3, [(-1, 2)], num_steps=10**12)):
-        try:
+        with np.testing.assert_raises(ValueError, msg="refused input accepted"):
             bad()
-        except ValueError:
-            continue
-        raise AssertionError("refused input accepted")
     d, par = run(4, [(0, 0), (1, 2), (2, 1), (1, 2)], num_steps=10**6)
     assert d == 2
 

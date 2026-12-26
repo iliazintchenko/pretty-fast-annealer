@@ -95,10 +95,7 @@ assert s <= x[0] and len(b["walks"]) > 1, (s, x[0], b["walks"])
 assert all((w["decimations"] > 0) == (k % 2 == 1) for k, w in enumerate(b["walks"])), b["walks"]
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int)),
                    (3, np.ones((2, 3), dtype=int)), (3, np.ones((2, 2)))):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted invalid edges"):
         uhps.fvs(bad_n, bad, num_steps=100)
-        raise AssertionError("accepted invalid edges")
-    except ValueError:
-        pass
 print("determinism, target, validation: ok")
 print("ok: every test passed")

@@ -60,11 +60,8 @@ def test_larger():
 
 def test_bad_input():
     for bad in (np.ones((2, 3), dtype=int), np.ones(5, dtype=int), np.full((5, 2), 1.5), -np.ones((5, 2), dtype=int)):
-        try:
+        with np.testing.assert_raises(ValueError, msg=f"accepted {bad!r}"):
             uhps.nwfsp(bad, num_steps=10)
-        except ValueError:
-            continue
-        raise AssertionError(f"accepted {bad!r}")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from uhps._anneal.routing import _Routes
 from uhps._anneal.scheduling import _Project
 from uhps._anneal.tours import _Tour
 
+from budgets import cpu_within
 from cases import table
 
 
@@ -83,32 +84,31 @@ def audit():
     boundaries()
     public = {name for name, f in inspect.getmembers(uhps, inspect.isfunction)
               if not name.startswith("_") and "num_steps" in inspect.signature(f).parameters}
-    covered, overruns, work, completed = set(), [], [], []
+    covered, work, completed = set(), [], []
     for name, (solve, budgets) in CASES.items():
         entry, = public.intersection(solve.__code__.co_names)
         covered.add(entry)
-        times = []
+        times = {}
         for limit in (0.05, 0.25, 1, 5):
             t = time.process_time()
             solve(cpu_limit=limit)
-            cpu = time.process_time() - t
-            times.append(round(cpu, 6))
-            if cpu > 1.01 * limit + 0.02:
-                overruns.append((name, limit, cpu))
+            times[limit] = time.process_time() - t
 
         # The heterogeneous fleet needs several restarts to find a feasible assignment.
         n = 100 if name == "hfvrp" else budgets[0]
         record, ok = measured(name, solve, n)
         spent = record["spent"]
-        print(name, "cpu", *times, record["unit"], spent, "of", n, flush=True)
+        print(name, "cpu", *(round(cpu, 6) for cpu in times.values()), record["unit"], spent, "of", n, flush=True)
+        for limit, cpu in times.items():
+            cpu_within(cpu, limit, full=False)
         if not ok:
             work.append((name, spent, n))
         elif spent > n:
             completed.append((name, spent, n))
     print("Phases completed past num_steps (case, spent, requested)", completed)
-    print(len(covered), "entry points,", len(CASES), "cases,", len(overruns), "CPU failures,", len(work), "work failures")
+    print(len(covered), "entry points,", len(CASES), "cases,", len(work), "work failures")
     assert public == covered, public - covered
-    assert not (overruns or work), (overruns, work)
+    assert not work, work
 
 
 if __name__ == "__main__":

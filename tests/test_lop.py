@@ -68,11 +68,8 @@ b = a.copy(); np.fill_diagonal(b, 10**6)
 z = uhps.lop(b, num_steps=30_000_000, seed=3)
 assert z[0] == x[0] and (z[1] == x[1]).all(), "the diagonal changed the run"
 for bad in (np.zeros((3, 4), dtype=int), np.zeros((1, 1), dtype=int), np.ones((3, 3)), np.full((3, 3), 2**30)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted an invalid a"):
         uhps.lop(bad, num_steps=100)
-        raise AssertionError("accepted an invalid a")
-    except ValueError:
-        pass
 print("determinism, target, diagonal, validation: ok")
 
 # Check both sides of the documented switch independently of the setting.

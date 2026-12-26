@@ -86,11 +86,8 @@ x = uhps.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
 y = uhps.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 for bad in ((pins, offs, 1), (pins, offs, 65), (pins, offs[:-1], 2), (pins, offs + 1, 2)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted invalid input"):
         uhps.hypart(*bad, num_steps=100)
-        raise AssertionError("accepted invalid input")
-    except ValueError:
-        pass
 print("determinism, validation: ok")
 
 # Several levels with two-pin matches and a net above the default rating limit. Relabel vertices so the order of

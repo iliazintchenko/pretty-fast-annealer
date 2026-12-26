@@ -112,9 +112,6 @@ for trial in range(60):
 assert swapped > 0 and beyond > 0, (swapped, beyond)
 
 for bad in (lambda: uhps.cluster_edit([(0, 0)], 2, num_steps=10**12), lambda: uhps.cluster_edit([(0, 2)], 2, num_steps=10**12), lambda: uhps.cluster_edit([(0, 1)], 0, num_steps=10**12)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="bad input accepted"):
         bad()
-    except ValueError:
-        continue
-    raise AssertionError("bad input accepted")
 print(f"ok: {checked} optima of {checked}; planted {k1} <= {len(flips)}; swaps lowered {swapped} states, {beyond} past single moves")

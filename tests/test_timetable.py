@@ -84,19 +84,13 @@ for n, days, slots, rooms in ((8, 2, 4, 2), (64, 4, 5, 7), (1, 1, 1, 1)):
 
 # no complete timetable: three lectures of one course, two periods
 bad = dict(days=1, periods_per_day=2, capacities=[10], teachers=[0], lectures=[3], min_days=[1], students=[5], curricula=[])
-try:
+with np.testing.assert_raises(RuntimeError, msg="an instance with no complete timetable returned one"):
     uhps.timetable(**bad, num_steps=10**6)
-    raise AssertionError("an instance with no complete timetable returned one")
-except RuntimeError:
-    pass
 
 for kw in (dict(lectures=[1, -1]), dict(curricula=[np.array([0, 5])]), dict(unavailable=np.array([[0, 99]]))):
     d2 = dict(days=1, periods_per_day=2, capacities=[10], teachers=[0, 1], lectures=[1, 1], min_days=[1, 1], students=[5, 5],
               curricula=[np.array([0, 1])])
     d2.update(kw)
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"accepted {kw}"):
         uhps.timetable(**d2, num_steps=10**6)
-        raise AssertionError(f"accepted {kw}")
-    except ValueError:
-        pass
 print("test_timetable: ok", done, "optima")

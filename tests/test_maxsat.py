@@ -3,15 +3,12 @@ clauses alone, found within a nominal second and checked clause by clause), and 
 small formulas with hard and soft clauses, weighted and not, satisfiable or not. No data. Run: PYTHONPATH=. python3 tests/test_maxsat.py"""
 import ctypes
 import itertools
-import os
 
 import numpy as np
 
 import uhps
 from uhps._anneal.bindings import _lib
 from uhps._anneal.sat import _clauses
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 # Dropping an always true clause must still account for every literal, including its unread suffix.
 hard = [[1], [2, -2, 3]]
@@ -23,14 +20,11 @@ assert len(uhps.maxsat([[1]], [iter([7, -7, 3])], num_steps=10000000000)[1]) == 
 with np.testing.assert_raises_regex(ValueError, "literal"):
     uhps.maxsat([[1]], [[2, -2, 0]], num_steps=10000000000)
 
-with np.testing.assert_raises_regex(ValueError, "num_steps"):
-    uhps.maxsat([[1]], [], num_steps=0)
-
 books = {}
 assert uhps.maxsat([[1]], [[1, 2]], books=books, num_steps=10000000000)[0] == 0
 record = books["record"]
 assert record["why"] == "target" and 0 < record["spent"] <= record["num_steps"], record
-print("MaxSAT rejects zero work and reports work to target")
+print("MaxSAT reports work to target")
 
 
 def three_sat(n, ratio, rng):

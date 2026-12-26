@@ -41,10 +41,7 @@ assert t[0] <= a[0] * 2 and bk["spent"] < 10**9 and bk["record"]["why"] == "targ
 assert wt_cost(p, w, d, t[1], r=r) == t[0]
 
 for bad in (dict(release=np.full(n, -1)), dict(release=np.zeros(n - 1, dtype=np.int64)), dict(release=np.zeros(n))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=bad):
         uhps.wtardiness(p, w, d, num_steps=1000, **bad)
-    except ValueError:
-        continue
-    raise AssertionError(bad)
 print(cases, "optima by enumeration")
 print("ok: every test passed")

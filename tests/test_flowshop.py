@@ -61,9 +61,6 @@ assert mk == int(q.sum()), "one machine"
 print("determinism, target, one machine: ok")
 
 for bad in (np.zeros((1, 3), dtype=int), np.ones((3, 3)) * 1.5, -np.ones((3, 3), dtype=int), np.ones(4, dtype=int)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="bad input accepted"):
         uhps.flowshop(bad, num_steps=10)
-    except ValueError:
-        continue
-    raise AssertionError("bad input accepted")
 print("validation: ok")

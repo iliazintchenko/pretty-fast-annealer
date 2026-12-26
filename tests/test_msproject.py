@@ -78,10 +78,7 @@ assert uhps.msproject(dur, needs, levels, [[] for _ in range(7)], num_steps=2000
 for bad in ((np.ones(2, dtype=int), np.array([[0, 2], [0, 0]]), np.zeros((2, 1), dtype=int)),   # no able worker
             (np.ones(2), np.zeros((2, 2), dtype=int), np.zeros((2, 1), dtype=int)),   # float durations
             (np.ones(2, dtype=int), np.array([[1, 0], [0, 0]]), np.zeros((2, 1), dtype=int))):   # no such skill
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted an invalid instance"):
         uhps.msproject(*bad, [[], []], num_steps=100)
-        raise AssertionError("accepted an invalid instance")
-    except ValueError:
-        pass
 print("the bound, one able worker, validation: ok")
 print("ok: every test passed")

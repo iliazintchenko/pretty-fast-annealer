@@ -92,14 +92,8 @@ check((dur, req, cap, lags), mk, st)
 
 mk, st = uhps.lagproject([2, 3], [[1], [1]], [2], [(0, 1, 1), (1, 0, -1)], num_steps=10**12)   # no resource conflict: the bound returns
 assert mk == 4 and list(st) == [0, 1], (mk, st)
-try:
+with np.testing.assert_raises(ValueError, msg="a positive cycle accepted"):
     uhps.lagproject([1, 1], [[0], [0]], [1], [(0, 1, 2), (1, 0, -1)], num_steps=10**12)
-    raise AssertionError("a positive cycle accepted")
-except ValueError:
-    pass
-try:
+with np.testing.assert_raises(RuntimeError, msg="an infeasible project returned"):
     uhps.lagproject([2, 2], [[1], [1]], [1], [(0, 1, 0), (1, 0, 0)], num_steps=500)   # must start together on one unit
-    raise AssertionError("an infeasible project returned")
-except RuntimeError:
-    pass
 print("ok: every test passed")

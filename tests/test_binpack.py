@@ -191,9 +191,6 @@ for limit in (0.02, 0.05, 0.2):
 print("relax-and-fix within its end: ok")
 
 for bad in ((np.array([1.5, 2.0]), 10), (np.array([0, 3]), 10), (np.array([11, 3]), 10), (np.array([], dtype=int), 10)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="bad input accepted"):
         uhps.binpack(*bad, num_steps=10)
-    except ValueError:
-        continue
-    raise AssertionError("bad input accepted")
 print("validation: ok")

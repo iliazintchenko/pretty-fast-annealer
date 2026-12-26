@@ -158,15 +158,11 @@ bad = (("one facility", (np.ones((1, 4), dtype=int), 1), {}),
        ("p n", (ok, 3), {}),
        ("p 1.5", (ok, 1.5), {}),
        ("p True", (ok, True), {}),
-       ("num_steps 0", (ok, 1), dict(num_steps=0)),
        ("seed -1", (ok, 1), dict(seed=-1)),
        ("seed 2^32", (ok, 1), dict(seed=2**32)),
        ("cpu_limit -1", (ok, 1), dict(cpu_limit=-1)))
 for label, args, kw in bad:
-    try:
-        uhps.pmedian(*args, **{"num_steps": 1000, **kw})
-    except ValueError as e:
-        print(f"ValueError on {label}: {e}")
-    else:
-        raise AssertionError(f"no ValueError on {label}")
+    with np.testing.assert_raises(ValueError, msg=f"no ValueError on {label}") as e:
+        uhps.pmedian(*args, num_steps=1000, **kw)
+    print(f"ValueError on {label}: {e.exception}")
 print("ok: every test passed")

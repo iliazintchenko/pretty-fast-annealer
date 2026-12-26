@@ -7,6 +7,8 @@ import numpy as np
 import uhps
 from uhps._anneal.bindings import _lib
 
+from budgets import cpu_within
+
 
 n, m = 120_000, 1_000_000
 rng = np.random.default_rng(1)
@@ -34,7 +36,8 @@ t = time.process_time()
 cost, x = uhps.maxsat(tautologies, [], variables=4000, cpu_limit=.01)
 cpu = time.process_time() - t
 print("tautologies cpu", cpu, "limit", .01, flush=True)
-assert cpu <= .0601 and cost == -1 and len(x) == 4000
+assert cost == -1 and len(x) == 4000
+cpu_within(cpu, .01, full=False)
 
 hard = [[1, 2, -3]] * m
 books = {}
@@ -43,8 +46,9 @@ cost, x = uhps.maxsat(hard, [], variables=3, cpu_limit=1, books=books)
 cpu = time.process_time() - t
 print("public cpu", cpu, "limit", 1, "cost", cost, flush=True)
 assert cost == -1 and x.shape == (3,) and books["record"]["why"] == "cpu_limit", books
-assert cpu <= 1.06, cpu
-assert max(elapsed.values()) <= 1.01 * limit + 0.05, elapsed
+cpu_within(cpu, 1, full=False)
+for spent in elapsed.values():
+    cpu_within(spent, limit, full=False)
 
 # Eliminating 1 gives (2 or 3), so each copy of the last clause loses -3 from the same long list.
 hard = [[1, 2], [-1, 3], [-2, 3, -4]] + [[2, -3, 4]] * 70_000
@@ -52,7 +56,7 @@ t = time.process_time()
 cost, x = uhps.maxsat(hard, [], cpu_limit=.25)
 cpu = time.process_time() - t
 print("subsumption cpu", cpu, "limit", .25, "cost", cost, flush=True)
-assert cpu <= 1.01 * .25 + .02, cpu
+cpu_within(cpu, .25, full=False)
 if cost >= 0:
     assert cost == 0 and all(any(x[abs(v) - 1] == (v > 0) for v in c) for c in hard[:4])
 

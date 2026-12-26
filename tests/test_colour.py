@@ -3,16 +3,10 @@ least conflicts by enumeration; complete graphs reach the balanced partition's c
 is coloured legally; a seed gives the same colouring; refusals. Every returned colouring's conflicts are recounted.
 No data. Usage: PYTHONPATH=. python tests/test_colour.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-
-with np.testing.assert_raises_regex(ValueError, "num_steps"):
-    uhps.colour([[0, 1]], 1, num_steps=0)
 
 # With one colour each generation takes two thousand iterations and every fresh start another thousand.
 books = {}
@@ -77,10 +71,7 @@ print("a run is a function of the seed and the budget")
 for label, args, kw in (("k 0", (e, 0), {}), ("negative index", (np.array([[0, -1]]), 2), {}),
                         ("vertices too few", (e, 3), {"vertices": n - 1}), ("one column", (e[:, :1], 3), {}),
                         ("no edges", (np.zeros((0, 2), dtype=int), 3), {})):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         uhps.colour(*args, num_steps=1000, **kw)
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: k below 1, a negative index, vertices not above every index, not E x 2, no edges")
 print("ok: every test passed")

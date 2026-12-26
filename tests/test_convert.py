@@ -111,11 +111,8 @@ for label, call in (("couplings not symmetric", lambda: uhps.from_binary(Q + np.
                     ("a diagonal", lambda: uhps.from_binary(Q + np.eye(len(Q)))),
                     ("fields too short", lambda: uhps.from_binary(Q, fields=np.zeros(1))),
                     ("groups too short", lambda: uhps.anneal.from_one_hot(C, f, groups[:-1]))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         call()
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: couplings not symmetric or with a diagonal, fields too short, groups too short")
 
 path = uhps.simd_path()

@@ -4,7 +4,6 @@ the capacities and a seed gives the same result; on tight random instances (tota
 demand) the single-source cost is the optimum too, and the LP's dives enter their repair (a rounded state that reaches
 no feasible state) on some. No data. Usage: PYTHONPATH=. python tests/test_cflp.py"""
 import itertools
-import os
 
 import numpy as np
 from scipy.optimize import linprog
@@ -12,8 +11,6 @@ from scipy.optimize import linprog
 import uhps
 from uhps._anneal.bindings import _lib
 from uhps._anneal.location import _cflp_arrays, _cflp_cover, _cflp_lp
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def single(f, s, d, c):

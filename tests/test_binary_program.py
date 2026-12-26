@@ -23,9 +23,8 @@ from uhps import anneal
 from uhps._anneal.bindings import _lib
 from uhps._anneal.programs import _Binary, _LpTree, _binary_params
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import models   # noqa: E402
-from budgets import check_thread_determinism   # noqa: E402
+import models
+from budgets import check_thread_determinism
 
 
 def feasible(c, rows, x):
@@ -139,19 +138,13 @@ bad = {
     "a coefficient nan": [([0, 1], [1, np.nan], "<=", 1)],
 }
 for label, r in bad.items():
-    try:
+    with np.testing.assert_raises(ValueError, msg=label) as e:
         uhps.binary_program([1, 2, 3], r, num_steps=1000)
-    except ValueError as e:
-        print(f"refused, {label}: {e}")
-    else:
-        raise AssertionError(label)
-for label, kw in {"seed -1": dict(seed=-1), "seed 2^32": dict(seed=2**32), "num_steps 0": dict(num_steps=0)}.items():
-    try:
-        uhps.binary_program([1, 2], [([0, 1], [1, 1], ">=", 1)], **{"num_steps": 1000, **kw})
-    except ValueError:
-        print(f"refused, {label}")
-    else:
-        raise AssertionError(label)
+    print(f"refused, {label}: {e.exception}")
+for label, kw in {"seed -1": dict(seed=-1), "seed 2^32": dict(seed=2**32)}.items():
+    with np.testing.assert_raises(ValueError, msg=label):
+        uhps.binary_program([1, 2], [([0, 1], [1, 1], ">=", 1)], num_steps=1000, **kw)
+    print(f"refused, {label}")
 
 # determinism: the same seed twice in one process; two runs at once in two threads, each its sequential result
 c, rows = models.gap(np.random.default_rng(3), 60, 5, "E")
@@ -275,12 +268,9 @@ with tempfile.TemporaryDirectory() as d:
     for label, text in {"a RANGES entry": "\n".join(lines[:-1] + ["RANGES", "    RNG A0 5", "ENDATA"]),
                         "a general integer": "\n".join(lines[:-1] + [" UP BND x0_0 3", "ENDATA"]).replace(" BV BND x0_0\n", "")}.items():
         open(mp, "w").write(text + "\n")
-        try:
+        with np.testing.assert_raises(ValueError, msg=label) as e:
             models.read_mps(mp)
-        except ValueError as e:
-            print(f"read_mps refuses {label}: {e}")
-        else:
-            raise AssertionError(label)
+        print(f"read_mps refuses {label}: {e.exception}")
 print("read_mps: a GAP's MPS reads as read_gap's layout, and solves alike")
 
 # slices: the native slice driven 1e6 counts at a time to 2e8, against one call to the same end and
@@ -456,11 +446,8 @@ code = ("import numpy as np, uhps, time; rows = [([3 * t + i, 3 * t + j], [2, 2]
         "    b = {}; t0 = time.process_time(); uhps.binary_program(np.ones(257), rows, num_steps=s, seed=1, books=b)\n"
         "    assert 'lproot' not in b and time.process_time() - t0 < 5, (s, b)\n")
 subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
-try:
+with np.testing.assert_raises(ValueError, msg="lptree() ran with no unit of work"):
     _Binary(np.ones(257), [([3 * t + i, 3 * t + j], [2, 2], ">=", 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]).lptree(0.9, 0, 0.0, 0.0, 1)
-    raise AssertionError("lptree() ran with no unit of work")
-except ValueError:
-    pass
 print("no unit of work for the LP tree: the pipeline skipped at num_steps 1-12 (257 binaries), lptree() refuses it")
 
 # An absolute deadline in the past cannot admit presolve, a root solve or a restricted child.

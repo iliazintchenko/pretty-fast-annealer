@@ -105,22 +105,13 @@ x, y = uhps.twinwidth(n, E, num_steps=3_000_000, seed=3), uhps.twinwidth(n, E, n
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 check(n, E.tolist(), *x)
 bad = x[1].copy(); bad[-1] = bad[0]
-try:
+with np.testing.assert_raises(ValueError, msg="accepted a sequence with a dead vertex"):
     uhps.twinwidth_of(n, E, bad)
-    raise AssertionError("accepted a sequence with a dead vertex")
-except ValueError:
-    pass
-try:   # a survivor of 2^32 must not wrap to vertex 0
+with np.testing.assert_raises(ValueError, msg="accepted a survivor outside the graph"):   # 2^32 must not wrap to 0
     uhps.twinwidth_of(2, [], [[2**32, 1]])
-    raise AssertionError("accepted a survivor outside the graph")
-except ValueError:
-    pass
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int))):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted invalid edges"):
         uhps.twinwidth(bad_n, bad, num_steps=100)
-        raise AssertionError("accepted invalid edges")
-    except ValueError:
-        pass
 print("determinism, twinwidth_of, validation: ok")
 
 n, E, S = chain(40)

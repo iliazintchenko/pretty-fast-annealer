@@ -20,6 +20,8 @@ import uhps.anneal as A
 from uhps._anneal.bindings import _lib
 from uhps._anneal.programs import _sp_duals
 
+from budgets import cpu_within
+
 rng = np.random.default_rng(3)
 
 
@@ -135,7 +137,7 @@ t = time.process_time()
 c, x = uhps.setpartition(rows, costs=cost, cpu_limit=.05, seed=1)
 elapsed = time.process_time() - t
 print("setpartition limit 0.05 cpu", elapsed)
-assert elapsed <= 1.01 * .05 + .02, elapsed
+cpu_within(elapsed, .05, full=False)
 assert x is None or all(x[r].sum() == 1 for r in rows), c
 
 c, x = uhps.setpartition([[0], [0, 1], [2]], costs=[4, 1, 2], num_steps=100_000)
@@ -145,11 +147,8 @@ assert uhps.setpartition([[0, 1], [0]], costs=[3, 2], num_steps=100_000)[0] == 3
 c, _ = uhps.setpartition([[1], [0]], costs=[3, 2], num_steps=100_000)
 assert c == 5
 for label, args in (("empty row", ([[0], []], None)), ("negative cost", ([[0]], [-1])), ("negative id", ([[-1]], None))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         uhps.setpartition(args[0], costs=args[1], num_steps=1000)
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: an empty row, a negative cost, a negative id")
 # the setup within cpu_limit: 60 rows, 200,000 columns of 10 rows each (2M row-column pairs, sorted and deduplicated
 # by the setup) at 1 s

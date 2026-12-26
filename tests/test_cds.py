@@ -75,10 +75,7 @@ for bad in (lambda: uhps.cds(np.array([(0, 1), (2, 3)]), num_steps=10**14),     
             lambda: uhps.cds(path, weights=np.r_[np.ones(29), 0.0], num_steps=10**14),                  # a zero weight
             lambda: uhps.cds(path, vertices=10, num_steps=10**14),                              # an index past vertices
             lambda: uhps.cds(np.array([(0.5, 1.0)]), num_steps=10**14)):                        # non-integer edges
-    try:
+    with np.testing.assert_raises(ValueError, msg="not refused"):
         bad()
-    except ValueError:
-        continue
-    raise AssertionError("not refused")
 print("refusals: disconnected graphs, bad weights, bad indices")
 print("ok: every test passed")

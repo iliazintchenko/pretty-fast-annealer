@@ -80,11 +80,8 @@ assert a[0] == b[0] and np.array_equal(a[1], b[1]), "Q of zeros"
 print("Q of zeros: the linear program's run, bit for bit")
 c, rows, Q = qkp(6, 1)
 for label, kw in (("shape", dict(Q=Q[:5, :5])), ("bounds", dict(Q=Q, bounds=(np.zeros(6), np.full(6, 3))))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         uhps.binary_program(c, rows, num_steps=1000, **kw)
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: Q of the wrong shape, Q with integer bounds")
 Q = csr_matrix([[-1., -0.25], [-0.75, -1.]])
 cost, x, _ = uhps.binary_program([0, 0], [([0, 1], [1, 1], "<=", 2)], Q=Q, num_steps=1000)

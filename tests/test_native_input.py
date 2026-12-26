@@ -9,12 +9,9 @@ B = 2**32
 
 
 def refused(f, *args, **kw):
-    try:
-        out = f(*args, **kw)
-    except ValueError as e:
-        print(f.__name__, "refused:", e)
-        return
-    raise AssertionError(f"{f.__name__} accepted input it cannot hold: {out}")
+    with np.testing.assert_raises(ValueError, msg=f"{f.__name__} accepted input it cannot hold") as e:
+        f(*args, **kw)
+    print(f.__name__, "refused:", e.exception)
 
 
 # demands of 2^32 + 1 each: one vehicle of capacity 2^32 + 3 cannot carry three of them

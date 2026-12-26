@@ -4,14 +4,11 @@ cities by a shortest path round the cycle); a seed gives the same tour.
 Usage: PYTHONPATH=. python tests/test_gtsp.py"""
 import ctypes
 import itertools
-import os
 
 import numpy as np
 
 import uhps
 from uhps._anneal.bindings import _lib
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def insert(D, cl, t):

@@ -45,10 +45,7 @@ assert mk == books["bound"] == 15 and books["spent"] < 10**9
 p = rng.integers(1, 100, size=(9, 1))
 assert uhps.rcmax(p, num_steps=10_000)[0] == int(p.sum())
 for bad in (np.zeros((1, 3), dtype=int), np.ones((3, 2)), -np.ones((3, 2), dtype=int), np.ones(3, dtype=int)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted an invalid instance"):
         uhps.rcmax(bad, num_steps=100)
-        raise AssertionError("accepted an invalid instance")
-    except ValueError:
-        pass
 print("the bound, one machine, validation: ok")
 print("ok: every test passed")

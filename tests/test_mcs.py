@@ -117,10 +117,6 @@ assert s == 3 and abs(f[0] - f[1]) == 1 and min(abs(f[2] - f[0]), abs(f[2] - f[1
 for bad in (lambda: uhps.mcs(0, [], 3, [], num_steps=10**14), lambda: uhps.mcs(3, [[0, 0]], 3, [], num_steps=10**14), lambda: uhps.mcs(3, [[0, 3]], 3, [], num_steps=10**14),
             lambda: uhps.mcs(3, [], 3, [], labels1=[0, 1, 2], num_steps=10**14),
             lambda: uhps.mcs(3, [], 3, [], labels1=[0], labels2=[0], num_steps=10**14)):
-    try:
+    with np.testing.assert_raises(ValueError):
         bad()
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("no ValueError")
 print("ok: every test passed")

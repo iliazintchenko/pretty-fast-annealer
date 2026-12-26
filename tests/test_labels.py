@@ -74,20 +74,14 @@ assert all(x[i] != x[(i + 1) % 9] for i in range(9)), x
 print("odd cycle: proper 3-colouring")
 
 for bad in (dict(labels=0), dict(labels=3, fields=np.zeros(34)), dict(labels=3, sizes=np.full(34, 2))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=bad):
         uhps.anneal.run(-A, num_steps=20_000, **bad)
-        raise AssertionError(bad)
-    except ValueError:
-        pass
 for bad in (np.inf, np.nan):   # non-finite couplings or factors
     B = A.tocsr(copy=True)
     B.data[:2] = bad   # one coupling, both its entries
     for kw in (dict(couplings=-B), dict(couplings=-A, factors=np.where(np.arange(34) == 3, bad, 1.0)[:, None])):
-        try:
+        with np.testing.assert_raises(ValueError, msg=bad):
             uhps.anneal.run(kw.pop("couplings"), labels=34, num_steps=20_000, **kw)
-            raise AssertionError(bad)
-        except ValueError:
-            pass
 print("refusals: ok")
 
 # a finite factor whose energy overflows: the run ends (every state's energy is infinite) with a state

@@ -16,6 +16,8 @@ from uhps._anneal.graphs import _dom_walk
 from uhps._anneal.sat import (_LP_F_ASIS, _clauses, _setcover_clauses, _setcover_floor, _setcover_gate, _setcover_loopless,
                               _setcover_presolve, _setcover_swap_setup, _setcover_unfold)
 
+from budgets import cpu_within
+
 BIG = 1 << 62   # a budget no floor refuses
 
 
@@ -449,11 +451,8 @@ def basics():
     assert cost == 2 and int(np.asarray(x).sum()) == 2
     for bad, kw in (([[0], []], {}), ([[-1]], {}), ([[3]], {"columns": 2}), ([[0, 1]], {"costs": [1, 0]}), ([[0, 1]], {"costs": [1]}),
                     ([], {})):
-        try:
+        with np.testing.assert_raises(ValueError, msg=f"no error on {bad} {kw}"):
             uhps.setcover(bad, num_steps=1000, **kw)
-        except ValueError:
-            continue
-        raise AssertionError(f"no error on {bad} {kw}")
 
     # target: a cover within it
     rows, A, c = dense(g, 300, 600, 0.01, 1)
@@ -1001,7 +1000,7 @@ def parts_deadline():
     c, x = uhps.setcover(rows, seed=1, cpu_limit=0.05)
     spent = time.process_time() - t
     assert all(x[r].any() for r in rows) and c == x.sum(), "exact parts at cpu_limit: not a cover"
-    assert spent <= 1.01 * 0.05 + 0.02, spent
+    cpu_within(spent, 0.05, full=False)
     print(f"exact parts at cpu_limit 0.05: a cover of {c} in {spent:.6f} s")
 
     def timed_part(n, ri, cj):
@@ -1014,7 +1013,7 @@ def parts_deadline():
         finally:
             _lib.uhps_setcover_deadline(0.0)
         elapsed = time.process_time() - t
-        assert elapsed <= 1.01 * 0.05 + 0.02, elapsed
+        cpu_within(elapsed, 0.05, full=False)
         print(f"one exact part, {m} rows, {n} columns: {elapsed:.6f} s")
         return done
 

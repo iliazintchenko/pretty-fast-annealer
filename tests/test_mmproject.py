@@ -107,10 +107,7 @@ for bad in (lambda: uhps.mmproject([np.array([1])], [np.array([[9]])], [np.zeros
             lambda: uhps.mmproject([np.array([1]), np.array([1])], [np.zeros((1, 1), int)] * 2, [np.array([[3]])] * 2,
                                   np.array([5]), np.array([5]), [[1], []], num_steps=10**12),
             lambda: uhps.mmproject([np.array([1.5])], [np.zeros((1, 1), int)], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12)):
-    try:
+    with np.testing.assert_raises(ValueError):
         bad()
-        raise AssertionError("no error raised")
-    except ValueError:
-        pass
 
 print("ok: every test passed")

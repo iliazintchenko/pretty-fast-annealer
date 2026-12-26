@@ -58,9 +58,6 @@ assert acyclic(n, arcs.tolist(), set(out.tolist())) and s <= n
 assert b["record"]["why"] == "target" and b["spent"] < 10**12, b["record"]
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int)), (3, np.ones((2, 3), dtype=int)),
                    (3, np.ones((2, 2)))):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted invalid arcs"):
         uhps.dfvs(bad_n, bad, num_steps=100)
-        raise AssertionError("accepted invalid arcs")
-    except ValueError:
-        pass
 print("determinism, target, validation: ok")

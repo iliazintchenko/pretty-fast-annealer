@@ -3,13 +3,11 @@ before i; one with none but the ends', toured by atsp()) the path runs from city
 enumeration of the feasible orders; a seed gives the same path.
 Usage: PYTHONPATH=. python tests/test_sop.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 n = 9
 for seed in range(6):
     rng = np.random.default_rng(seed)

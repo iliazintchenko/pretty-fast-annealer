@@ -3,13 +3,10 @@ is the optimum found by enumerating every m-subset; exactly m chosen, the distan
 result, a target ends the run once reached, bad input raises. No data.
 Usage: PYTHONPATH=. python tests/test_maxmin.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(d, m):
@@ -44,9 +41,6 @@ assert r >= 0.05 and x.sum() == 30 and b["spent"] < 10**12, r
 print("target: least distance", round(r, 4), "at", b["spent"], "work")
 
 for bad in ((np.ones((3, 4)), 2), (np.array([[0, 1], [2, 0]]), 2), (np.zeros((4, 4)), 1), (np.zeros((4, 4)), 5)):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("accepted", bad[1])):
         uhps.maxmin(*bad, num_steps=1000)
-    except ValueError:
-        continue
-    raise AssertionError(("accepted", bad[1]))
 print("ok: every test passed")

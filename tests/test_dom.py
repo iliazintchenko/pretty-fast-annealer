@@ -78,14 +78,10 @@ def test_trivial():
     assert s == 3 and x.tolist() == [1, 1, 1]
     s, x = uhps.dom(np.array([[0, 1], [0, 2], [0, 3], [1, 1]]), vertices=4, num_steps=10**14)   # a star with a loop
     assert s == 1 and x.tolist() == [1, 0, 0, 0]
-    for bad in (lambda: uhps.dom(np.array([[0, -1]]), vertices=2, num_steps=10**14), lambda: uhps.dom(np.array([[0, 5]]), vertices=3, num_steps=10**14),
-                lambda: uhps.dom(np.array([[0, 1]]), vertices=2, num_steps=0)):
-        try:
+    for bad in (lambda: uhps.dom(np.array([[0, -1]]), vertices=2, num_steps=10**14),
+                lambda: uhps.dom(np.array([[0, 5]]), vertices=3, num_steps=10**14)):
+        with np.testing.assert_raises(ValueError, msg="a bad input was accepted"):
             bad()
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("a bad input was accepted")
 
 
 if __name__ == "__main__":

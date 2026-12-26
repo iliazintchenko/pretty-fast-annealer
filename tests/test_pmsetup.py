@@ -101,9 +101,6 @@ assert z[0] <= x[0] + 50
 assert books["record"]["why"] == "target" and books["spent"] < 10**12, books["record"]
 for bad in ((np.zeros((3, 2), dtype=int), np.zeros((2, 3, 4), dtype=int)), (np.ones((3, 2)), np.zeros((2, 3, 3), dtype=int)),
             (-np.ones((3, 2), dtype=int), np.zeros((2, 3, 3), dtype=int))):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted an invalid instance"):
         uhps.pmsetup(*bad, num_steps=100)
-        raise AssertionError("accepted an invalid instance")
-    except ValueError:
-        pass
 print("determinism, target, validation: ok")

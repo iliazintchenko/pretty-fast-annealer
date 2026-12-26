@@ -78,16 +78,10 @@ print("with setups, the strictest filter does not trap the run")
 
 for bad in (dict(p=[1], w=[1], d=[1]), dict(p=[1, -1], w=[1, 1], d=[1, 1]), dict(p=[1, 2], w=[1], d=[1, 1]),
             dict(p=[1.5, 2], w=[1, 1], d=[1, 1])):
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"accepted {bad}"):
         uhps.wtardiness(bad["p"], np.array(bad["w"]), np.array(bad["d"]), num_steps=10)
-    except ValueError:
-        continue
-    raise AssertionError(f"accepted {bad}")
-try:
+with np.testing.assert_raises(ValueError, msg="accepted first without setups"):
     uhps.wtardiness([1, 2], [1, 1], [1, 1], first=[0, 0], num_steps=10)
-    raise AssertionError("accepted first without setups")
-except ValueError:
-    pass
 print("validation")
 
 # A problem without setups needs only per-job data at the kernel boundary.

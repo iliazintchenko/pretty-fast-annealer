@@ -54,10 +54,8 @@ s, r = uhps.top(pts, sc, 3, 150.0, num_steps=50, seed=3, windows=win)
 assert 5 not in [c for x in r for c in x]
 
 for bad in (dict(windows=np.tile([10.0, 5.0], (40, 1))), dict(service=-np.ones(40))):
-    try:
-        uhps.top(pts, sc, 3, 150.0, num_steps=5, **bad); raise AssertionError(bad)
-    except ValueError:
-        pass
+    with np.testing.assert_raises(ValueError, msg=bad):
+        uhps.top(pts, sc, 3, 150.0, num_steps=5, **bad)
 # sums of scores closer than any score or difference of two: the far customer alone (21, length 10) against the two
 # near ones (10 + 10, length 4), which cannot share the route; every seed keeps the higher prize
 pts = np.array([[0.0, 0.0], [-5.0, 0.0], [1.0, 0.0], [2.0, 0.0]])

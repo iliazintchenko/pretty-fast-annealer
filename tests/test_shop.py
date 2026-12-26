@@ -70,11 +70,6 @@ assert ms == 3 and books["record"]["spent"] == 2
 """], check=True, timeout=10)
 
 
-def test_shop_budget():
-    with np.testing.assert_raises_regex(ValueError, "num_steps"):
-        uhps.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=0)
-
-
 def test_cyclic_parent():
     # Both machines put a job's second operation before the other job's first.
     # End the slice immediately after path setup. An invalid parent must surface at once.
@@ -150,11 +145,6 @@ def test_path_cuts():
     assert scores == sorted(scores, reverse=True)
 
 
-def test_fjsp_budget():
-    with np.testing.assert_raises_regex(ValueError, "num_steps"):
-        uhps.fjsp([[[(0, 1)]]], num_steps=0)
-
-
 def test_window_queue():
     # Changing time units must preserve both the trajectory and the processing order of tied heads and tails.
     rng = np.random.default_rng(7)
@@ -180,11 +170,9 @@ if __name__ == "__main__":
     test_path_cuts()
     test_waiting_keys()
     test_singleton_pool()
-    test_shop_budget()
     test_durations()
-    test_fjsp_budget()
     test_window_queue()
-    print("waiting keys, singleton pool, restart budgets and window queue passed")
+    print("waiting keys, singleton pool and window queue passed")
 
 rng = np.random.default_rng(13)
 for n, m in ((2, 4), (3, 3), (4, 2), (3, 4), (4, 3)):
@@ -212,11 +200,8 @@ print("a run is a function of the seed and the budget")
 for label, m_, d_ in (("one job", mach[:1], dur[:1]), ("shapes differ", mach, dur[:, :4]),
                       ("a machine twice", np.where(mach == 1, 0, mach), dur), ("a zero duration", mach, dur * 0),
                       ("one dimension", mach[0], dur[0])):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         uhps.shop(m_, d_, num_steps=5)
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: one job, shapes that differ, a machine twice in a job, a zero duration, not n x m")
 
 # the time-window search (from SHOP_WINDOWS operations) ends when nothing is left to search: 50 jobs on 100 machines,

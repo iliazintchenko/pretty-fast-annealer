@@ -16,8 +16,6 @@ import numpy as np
 import uhps
 from uhps._anneal.programs import _Binary, _aggregate
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-
 
 def value(c, rows, x):   # the cost, or None where a row is violated
     for cols, a, s, b in rows:
@@ -80,11 +78,9 @@ assert cost == opt, (cost, x, opt)
 print(f"unbounded above: the optimum {opt} at {x.tolist()}")
 
 for bad in [(np.zeros(2), np.full(2, -1.0)), (np.zeros(3), np.ones(3)), (np.full(2, np.inf), np.full(2, np.inf))]:
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"bounds {bad} accepted") as e:
         uhps.binary_program(c, rows, bounds=bad, num_steps=10000000000)
-        raise AssertionError(f"bounds {bad} accepted")
-    except ValueError as e:
-        print("refused:", e)
+    print("refused:", e.exception)
 
 # a run is a function of the seed and the budget: fresh processes with malloc's memory filled (glibc MALLOC_PERTURB_,
 # macOS MallocScribble), an integer program through the LP tree, the walk and the RINS rounds and a mixed program; the
@@ -217,12 +213,8 @@ def coefficients():
 
     # A verifier must detect a violation even when both sides round to the same double.
     problem = _Binary([1, 100], [([0, 1], [2**53, 1], ">=", 2**53 + 1)])
-    try:
+    with np.testing.assert_raises_regex(RuntimeError, "row 0", msg="accepted a row short by one"):
         problem.check(np.array([1, 0]))
-    except RuntimeError as e:
-        assert "row 0" in str(e)
-    else:
-        raise AssertionError("accepted a row short by one")
     print("ok: exact integer coefficients, substitutions, costs and bounds")
 
 

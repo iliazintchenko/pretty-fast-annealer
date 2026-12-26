@@ -84,11 +84,8 @@ assert books["record"]["why"] == "target" and books["record"]["spent"] < 200, bo
 print("10 x 10: the lower bound", mk, "reached")
 
 for bad in (np.ones((1, 3)), -np.ones((2, 2)), np.full((2, 2), 1.5)):
-    try:
+    with np.testing.assert_raises(ValueError, msg="accepted invalid input"):
         uhps.openshop(bad, num_steps=100)
-        raise AssertionError("accepted invalid input")
-    except ValueError:
-        pass
 # zero times are valid: all zero, the makespan 0, with the decision form (3 x 3) and without it (60 x 50, above
 # OSP_LCG operations); and one job of zeros beside positive times
 for z in (np.zeros((3, 3), dtype=np.int64), np.zeros((60, 50), dtype=np.int64)):

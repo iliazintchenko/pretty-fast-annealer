@@ -3,15 +3,11 @@ and on instances of about 10^5 pieces (the types alone) every plan cuts each typ
 the roll and the rolls are at least L2; where the pieces fill the rolls exactly (demands made from patterns that do)
 it reaches that count; a seed gives the same plan; a tree searched whole ends the run; duplicate sizes are refused.
 Usage: PYTHONPATH=. python tests/test_cutstock.py"""
-import os
-
 import numpy as np
 
 import uhps
 from uhps import anneal
 from uhps._anneal.packing import _bin_bound
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def check(k, P, c, s, q, C):
@@ -57,9 +53,6 @@ k, P, c = uhps.cutstock(np.array([1]), np.array([anneal.CUT_ITEMS + 1]), 1, targ
                        books=b)
 assert k == anneal.CUT_ITEMS + 1 and b["record"]["why"] == "done" and b["record"]["cpu"] < 5, b["record"]
 print("searched whole:", b["record"])
-try:
+with np.testing.assert_raises(ValueError, msg="duplicate sizes accepted"):
     uhps.cutstock(np.array([3, 3]), np.array([1, 1]), 10, num_steps=10**13)
-    raise AssertionError("duplicate sizes accepted")
-except ValueError:
-    pass
 print("ok")

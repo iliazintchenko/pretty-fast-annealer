@@ -272,12 +272,8 @@ for label, V, e, want in DEGENERATE:
         for seed in (1, 2, 3):
             size, x = whole(e, num_steps=5000, seed=seed, vertices=V, target=target)
             assert checked(ee, V, size, x) == want, f"{label}, target {target}, seed {seed}: {size}, the minimum {want}"
-try:
+with np.testing.assert_raises(ValueError, msg="no rows at all: no ValueError"):
     uhps.cover(np.zeros((0, 2), dtype=np.int64), num_steps=10, seed=1, vertices=3)
-except ValueError:
-    pass
-else:
-    raise AssertionError("no rows at all: no ValueError")
 print("1. degenerate graphs: the minimum at targets 0 and 1; no rows refused")
 
 # 2. the exchange opened on the empty set reaches the minimum on tiny graphs
@@ -314,12 +310,8 @@ print(f"3. 600 small graphs, searched whole and by cover(): every cover valid, a
 # 4. validation: bad edge arrays raise ValueError
 for label, args, kw in (("edges 1-D", (np.array([0, 1]),), {}), ("a negative index", (np.array([[0, -1]]),), {}),
                         ("vertices too few", (np.array([[0, 3]]),), dict(vertices=3))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"no ValueError on {label}"):
         uhps.cover(*args, num_steps=1000, **kw)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(f"no ValueError on {label}")
 print("4. validation: ValueError on bad input")
 
 # 5. uhps_cover_greedy equals the greedy scan set for set (ties to the lowest index)

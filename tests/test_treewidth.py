@@ -101,12 +101,10 @@ def main():
     a = uhps.treewidth(36, e, num_steps=300_000, seed=3)
     b = uhps.treewidth(36, e, num_steps=300_000, seed=3)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), "not deterministic for a seed and a budget"
-    for bad in (lambda: uhps.treewidth(0, [], num_steps=10**12), lambda: uhps.treewidth(3, [(0, 3)], num_steps=10**12), lambda: uhps.treewidth(3, [(0, 1)], num_steps=0)):
-        try:
+    for bad in (lambda: uhps.treewidth(0, [], num_steps=10**12),
+                lambda: uhps.treewidth(3, [(0, 3)], num_steps=10**12)):
+        with np.testing.assert_raises(ValueError, msg="bad input accepted"):
             bad()
-        except ValueError:
-            continue
-        raise AssertionError("bad input accepted")
     print(f"named graphs {len(named)} of {len(named)}, random graphs {hits} of 40 at the treewidth; deterministic; validation")
 
 

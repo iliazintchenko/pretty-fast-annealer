@@ -167,17 +167,11 @@ assert pen == -penalty(signed, x) < 0, pen
 # no roster meets the cover: two nurses needed, one nurse
 bad = draw(rng, 1, 1, 1)
 bad["cover_min"] = np.full((7, 1, 1), 2)
-try:
+with np.testing.assert_raises(RuntimeError, msg="an instance with no roster meeting the cover returned one"):
     uhps.roster(**bad, num_steps=10**6)
-    raise AssertionError("an instance with no roster meeting the cover returned one")
-except RuntimeError:
-    pass
 
 for kw in (dict(forbidden=np.zeros((3, 3), bool)), dict(requests=np.array([[0, 9, 0]])), dict(min_total=[1, 2, 3])):
     d2 = draw(rng, 1, 1, 1); d2.update(kw)
-    try:
+    with np.testing.assert_raises(ValueError, msg=f"accepted {kw}"):
         uhps.roster(**d2, num_steps=10**6)
-        raise AssertionError(f"accepted {kw}")
-    except ValueError:
-        pass
 print("test_roster: ok", done, "optima")

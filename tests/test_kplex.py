@@ -73,11 +73,8 @@ def test_clique_seed_refusals():
     print("a run is a function of the seed and the budget")
     for label, args in (("k 0", (e, 0)), ("negative index", (np.array([[0, -1]]), 2)),
                         ("floats", (e.astype(float), 2))):
-        try:
+        with np.testing.assert_raises(ValueError, msg=("not refused", label)):
             uhps.kplex(*args, num_steps=1000)
-            raise AssertionError(("not refused", label))
-        except ValueError:
-            pass
     print("refusals: k below 1, a negative index, float indices")
 
 

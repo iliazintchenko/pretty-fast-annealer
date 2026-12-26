@@ -69,9 +69,6 @@ assert uhps.ccvrp(pts, dem, Q, m, num_steps=30, seed=2) == uhps.ccvrp(pts, dem, 
 for bad in (dict(vehicles=0), dict(demands=np.concatenate([[1], dem[1:]]))):
     a = dict(points=pts, demands=dem, capacity=Q, vehicles=m, num_steps=10)
     a.update(bad)
-    try:
+    with np.testing.assert_raises(ValueError):
         uhps.ccvrp(**a)
-        raise AssertionError("ValueError expected")
-    except ValueError:
-        pass
 print("ok: every test passed")

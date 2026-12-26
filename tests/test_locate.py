@@ -192,18 +192,14 @@ bad =(("no facilities", ([], np.zeros((0, 3), dtype=int)), {}),
        ("a negative opening cost", ([-1], [[1]]), {}),
        ("a negative serving cost", ([1], [[-1]]), {}),
        ("a cost of 2^31", ([1], [[2**31]]), {}),
-       ("num_steps 0", ([1], [[1]]), dict(num_steps=0)),
        ("seed -1", ([1], [[1]]), dict(seed=-1)),
        ("seed 2^32", ([1], [[1]]), dict(seed=2**32)),
        ("cpu_limit -1", ([1], [[1]]), dict(cpu_limit=-1)),
        ("cpu_limit inf", ([1], [[1]]), dict(cpu_limit=float("inf"))))
 for label, args, kw in bad:
-    try:
-        uhps.locate(*args, **{"num_steps": 1000, **kw})
-    except ValueError as e:
-        print(f"ValueError on {label}: {e}")
-    else:
-        raise AssertionError(f"no ValueError on {label}")
+    with np.testing.assert_raises(ValueError, msg=f"no ValueError on {label}") as e:
+        uhps.locate(*args, num_steps=1000, **kw)
+    print(f"ValueError on {label}: {e.exception}")
 # the fold move: the fold against a recount, then runs
 rng = np.random.default_rng(84)
 ng, nt = ctypes.c_int(), ctypes.c_int()

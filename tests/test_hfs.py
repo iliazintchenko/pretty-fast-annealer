@@ -89,11 +89,8 @@ def test_larger_and_bound():
 
 def test_bad_input():
     for p, mc in ((np.ones((3, 2)), [1, 1]), (np.ones((3, 2), dtype=int), [1, 0]), (np.ones((3, 2), dtype=int), [1])):
-        try:
+        with np.testing.assert_raises(ValueError, msg="bad input accepted"):
             uhps.hfs(p, np.asarray(mc), num_steps=10**12)
-        except ValueError:
-            continue
-        raise AssertionError("bad input accepted")
 
 
 if __name__ == "__main__":

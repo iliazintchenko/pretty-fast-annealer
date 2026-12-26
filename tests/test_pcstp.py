@@ -127,9 +127,6 @@ print("large graph:", a[0], c2, "cpu_limit 0.5 s took", round(dt, 2))
 for bad in (lambda: uhps.pcstp(3, E[:1], W[:1], np.array([1, 2]), num_steps=10000000000),
             lambda: uhps.pcstp(3, np.array([[0, 1]]), np.array([1]), np.array([1, -1, 0]), num_steps=10000000000),
             lambda: uhps.pcstp(3, np.array([[0, 3]]), np.array([1]), np.array([1, 1, 0]), num_steps=10000000000)):
-    try:
+    with np.testing.assert_raises(ValueError):
         bad()
-        raise AssertionError("no error")
-    except ValueError:
-        pass
 print("ok: every test passed")

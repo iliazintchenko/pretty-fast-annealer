@@ -80,11 +80,8 @@ def test_determinism_and_target():
 
 def test_bad_input():
     for p in (np.ones((3, 2)), np.ones((1, 2), dtype=int), -np.ones((3, 2), dtype=int)):
-        try:
+        with np.testing.assert_raises(ValueError, msg="bad input accepted"):
             uhps.bfsp(p, num_steps=10**12)
-        except ValueError:
-            continue
-        raise AssertionError("bad input accepted")
 
 
 if __name__ == "__main__":

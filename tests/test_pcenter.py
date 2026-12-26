@@ -2,14 +2,11 @@
 optimum found by enumerating every p-subset; exactly p open, the radius recomputed, a seed gives the same result. No data.
 Usage: PYTHONPATH=. python tests/test_pcenter.py"""
 import itertools
-import os
 
 import numpy as np
 from scipy.sparse.csgraph import shortest_path
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(c, p):

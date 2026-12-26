@@ -39,10 +39,7 @@ assert a[0] == b[0] and np.array_equal(a[1], b[1])
 print("a run is a function of the seed and the budget")
 for label, args in (("gamma 0", (e, 0.0)), ("gamma above 1", (e, 1.5)),
                     ("negative index", (np.array([[0, -1]]), 0.9)), ("floats", (e.astype(float), 0.9))):
-    try:
+    with np.testing.assert_raises(ValueError, msg=("not refused", label)):
         uhps.qclique(*args, num_steps=1000)
-        raise AssertionError(("not refused", label))
-    except ValueError:
-        pass
 print("refusals: gamma outside (0, 1], a negative index, float indices")
 print("ok: every test passed")

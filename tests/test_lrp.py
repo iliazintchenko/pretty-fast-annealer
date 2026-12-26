@@ -81,9 +81,6 @@ pts, q, Q, k, W, O, F, D = instance(9, 3, 10, 15)
 for bad in (dict(depot_capacities=W[:2]), dict(open_costs=-O), dict(depot_capacities=W // 10)):
     args = dict(points=pts, demands=q, capacity=Q, depots=k, depot_capacities=W, open_costs=O, vehicle_cost=F)
     args.update(bad)
-    try:
+    with np.testing.assert_raises(ValueError, msg=bad):
         uhps.lrp(**args, num_steps=10)
-        raise AssertionError(bad)
-    except ValueError:
-        pass
 print("ok: every test passed")
