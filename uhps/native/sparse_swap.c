@@ -568,8 +568,8 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
     const int a = S->ba[blk], b = S->bb[blk], ab = ss_cls(S, a, b), ba = ss_cls(S, b, a);
     const double Zab = ss_Z(S, ab), Zba = ss_Z(S, ba);
     for (int tries = 0; tries < 16; tries++) {
-        const long kr = ss_walk(S, ab, sums_uniform(rng) * Zab);
-        const long ks = ss_walk(S, ba, sums_uniform(rng) * Zba);
+        const long kr = ss_walk(S, ab, rng_unit(rng) * Zab);
+        const long ks = ss_walk(S, ba, rng_unit(rng) * Zba);
         const int r = S->pos[S->start[a] + (int)(kr - S->off[ab])];
         const int s = S->pos[S->start[b] + (int)(ks - S->off[ba])];
         if (ss_Ars(S, r, s) != 0.0) continue;
@@ -590,7 +590,7 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
     }
     double tot = S->rtotal;
     if (!(tot > 0.0)) return 0;
-    double u = sums_uniform(rng) * tot;
+    double u = rng_unit(rng) * tot;
     int tr = S->count[a] - 1;
     for (int t = 0; t < S->count[a]; t++) { if (u < S->rweight[t]) { tr = t; break; } u -= S->rweight[t]; }
     const int r = S->pos[S->start[a] + tr];
@@ -601,7 +601,7 @@ __attribute__((noinline)) static int ss_block_pair(SS *S, int blk, uint64_t *rng
         tot = ss_free(S, a, b, &m, S->scratch);
     }
     if (!(tot > 0.0)) return 0;
-    u = sums_uniform(rng) * tot;
+    u = rng_unit(rng) * tot;
     int ts = S->count[b] - 1;
     for (int t = 0; t < S->count[b]; t++) { if (u < S->scratch[t]) { ts = t; break; } u -= S->scratch[t]; }
     const int s = S->pos[S->start[b] + ts];
@@ -626,7 +626,7 @@ static int ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
             WK = tree_total(&S->K); WC = tree_total(&S->C); W = WK + WC;
             if (!(W > 0.0 && W < __builtin_inf())) __builtin_trap();   // no exchange has a weight: a broken state
         }
-        const double u = sums_uniform(rng) * W;
+        const double u = rng_unit(rng) * W;
         int r, s; double xp;
         if (u < WK) {
             const int blk = (int)tree_walk(&S->K, S->K.s.top + 1, 0, u);
@@ -637,7 +637,7 @@ static int ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
         }
         const double X = tree_max(&S->K) > tree_max(&S->C) ? tree_max(&S->K) : tree_max(&S->C);
         double accept = beta == S->beta0 ? 1.0 : exp((beta - S->beta0) * (xp - X));
-        if (beta == S->beta0 || sums_uniform(rng) < accept) {
+        if (beta == S->beta0 || rng_unit(rng) < accept) {
             *r_out = r; *s_out = s;
             return 1;
         }
