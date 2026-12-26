@@ -912,7 +912,7 @@ _DecisionTry = ctypes.CFUNCTYPE(_I, _V, _D, _L, ctypes.POINTER(_D))
 _bind("decision", ("search", [_D, _D, _i32, _i32, _I, _L, _DecisionTry], _D))
 _bind("pop", ("nearest", [_I, _f64, _D, _f64], _I), ("contest", [_D, _D, _D], _I))
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
-_bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I], _V), *_WALK,
+_bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I, _I], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L, _I], _L), ("roots", [_I, _i32, _i32, _i32, _f64], None))
 # nurse rostering (roster.c): the data, then the annealing's walk, its fold and the check
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6

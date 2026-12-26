@@ -399,9 +399,10 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
     unit = min(BW_UNIT, max(20_000, n**3 / 2))
     anneal = 0
     # In a wide band with no dominant hub, many swaps can move slack.
-    # Leave more time for repairs on the full-sized lane schedule.
+    # Leave more time for repairs on the full-sized lane schedule; short repair phases anneal hotter.
+    hot = unit < BW_UNIT
     if initial > max(n // 3, 8 * degree):
-        anneal = n * (224 if unit < BW_UNIT else 4 * n)
+        anneal = n * (224 if hot else 4 * n)
     slope = initial > n // 3 and not anneal and not hub and degree <= n // 2 and (n > 256 or m <= 4 * n)
     if ranked is not None:
         unit = min(2e6, max(20_000, n**3 / 4))
@@ -445,7 +446,8 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
         # A narrower layout overall can lose the best order of a component.
         if count > 1 and (k or ranked is not None):
             starts.append(order)
-        h = _lib.uhps_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)), anneal, slope, pressure * hub)
+        h = _lib.uhps_bw_new(n, m, st, adj, eid, eu, ev, order, int(g.integers(1, 2**63)), anneal, hot, slope,
+                             pressure * hub)
         hs.append(h)
         pos = np.empty(n, dtype=np.int32)
         if k:

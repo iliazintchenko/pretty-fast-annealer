@@ -58,6 +58,7 @@ typedef struct {
     int *left, *right;   // first and last positions of each component
     long *w, *last, work, steps, rises, fell;   // fell: the step of the last fall of k
     long anneal;   // step to switch from repair to total excess, zero to keep repairing
+    int hot;       // the anneal's hotter, longer mixing schedule (for short repair phases)
     int slope, hub;
     long wmax, excess;
     WorkLimit limit;
@@ -206,9 +207,9 @@ static void bw_mix(Bw *B) {
 }
 
 void *uhps_bw_new(int n, int m, const int *st, const int *adj, const int *eid, const int *eu, const int *ev,
-                 const int *order, uint64_t seed, long anneal, int slope, int hub) {
+                 const int *order, uint64_t seed, long anneal, int hot, int slope, int hub) {
     Bw *B = calloc(1, sizeof(Bw));
-    B->anneal = anneal;
+    B->anneal = anneal; B->hot = hot;
     B->slope = slope; B->hub = hub;
     B->wmax = LONG_MAX / m / (slope ? 32L + n : 1);
     B->n = n; B->m = m; B->st = st; B->adj = adj; B->eid = eid; B->eu = eu; B->ev = ev;
@@ -253,7 +254,7 @@ static void bw_anneal(Bw *B) {
     long x, period = 5000L * B->n;
     double t = ((B->steps - B->fell) % period) / (double)period;
     // Give short repair phases a hotter and longer mixing window.
-    double beta = B->anneal == 4L * B->n * B->n ? 1 + 5 * t * t : 0.1 + 4.9 * t * t * t * t;
+    double beta = B->hot ? 0.1 + 4.9 * t * t * t * t : 1 + 5 * t * t;
     int u = B->at[p], z = B->at[q];
     bw_price(B, u, q, NULL, &x);
     if (x <= 0 || rng_unit(&B->rng) < exp(-beta * x)) {
