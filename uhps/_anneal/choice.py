@@ -11,8 +11,6 @@ def _offsets(rows):
 def _choice_rows(off, price, changes=None, steps=0, tenure=0, rng=None):
     """Flat choice per row (-1 if none). For coupled rows, changes prices all
     single replacements against the current assignment, returning None when feasible."""
-    if off is None:
-        off = np.array([0, len(price)], np.int32)
     if not len(off) or off[0] != 0 or off[-1] != len(price) or (off[1:] < off[:-1]).any():
         raise ValueError("invalid alternative offsets")
     n = len(off) - 1
@@ -33,8 +31,8 @@ def _choice_rows(off, price, changes=None, steps=0, tenure=0, rng=None):
             oldest = changed[np.isfinite(cost)].min(initial=step)
             tabu = (cost != 0) & (changed > oldest)
         cost[tabu] = np.inf
-        best = _choice_rows(None, cost)[0]
-        if best < 0:
+        best = int(np.argmin(cost))   # the first least
+        if cost[best] == np.inf:
             break
         j = rng.choice(np.flatnonzero(cost == cost[best]))
         x[owner[j]], last[owner[j]] = j, step

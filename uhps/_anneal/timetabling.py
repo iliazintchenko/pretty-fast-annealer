@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _native, _u64
-from .choice import _check_choices, _choice_rows, _offsets
+from .choice import _check_choices, _offsets
 from .drive import _opening
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books, _whole
 from .run import _Assign, _built_walks, _planned, _run
@@ -228,7 +228,7 @@ def _cs_section(order, owner, parent, limit, enrol, rng, conf=None, prev=None, e
                     options.append(rows[0]); prices.append(sc[0])
             if not options:
                 raise RuntimeError("no sections with compatible parents")
-            pick = 0 if len(options) == 1 else _choice_rows(None, np.asarray(prices))[0]
+            pick = int(np.argmin(prices))   # the first least
             base.extend(options[pick])
         new = np.array(sorted(base), dtype=np.int64)
         out[s] = new if prev is None or cost(new) < before else old
