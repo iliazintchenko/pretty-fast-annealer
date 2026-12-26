@@ -4,20 +4,17 @@ determinism in one process and across two threads; the smallest problems; valida
 Usage: PYTHONPATH=. python tests/test_pmedian.py"""
 import ctypes
 import itertools
-import os
 import resource
 import sys
-import threading
-import time
 
 import numpy as np
 
 import uhps
+from budgets import check_budget_contract, check_thread_determinism
 from uhps import anneal
 from uhps._anneal.bindings import _lib
 from uhps._anneal.location import _Locate
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 L = _lib
 BIG = 1 << 40   # uflp.c's d2 with one facility open
 
@@ -61,7 +58,8 @@ def test_swap_storage():
     print(f"{n} facilities, one user, peak resident growth {growth} bytes")
 
 
-test_swap_storage()
+if __name__ == "__main__":
+    test_swap_storage()
 
 # the kernel's exactness: random swaps, then walk slices; asymmetric, n != m, many tied costs
 rng = np.random.default_rng(5)
@@ -131,46 +129,14 @@ print(f"orientation, 14 x 14 asymmetric at p 4: the optimum {o} with rows as fac
 n, m, p = 150, 400, 12
 c = np.random.default_rng(21).integers(0, 10_000, (n, m))
 step = n + 2 * (n - p) * p + 8 * n * m   # a step's bound: the lists, every pair twice, two flips' users and lists
-for budget in (1, 50_000, 30_000_000):
-    b = books = {}
-    cost, x = uhps.pmedian(c, p, num_steps=budget, seed=2, books=b)
-    checked(c, p, cost, x)
-    assert budget - step < b["spent"] <= max(budget, b["log"][0][0]), (budget, b["spent"])
-    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (short of the budget by {budget - b['spent']:,} (< 0: the first state), under one step's bound "
-          f"{step:,}), cost {cost}")
-# target: the run without one, ended at the slice where the best reaches it; None or an unreached target changes nothing
-full = cost, x, books["spent"], books["log"]
-first = int(full[3][0][1])
-assert len(full[3]) >= 2 and full[3][-1][0] < 30_000_000, full[3]
-for label, t in (("None", None), ("-1, never reached", -1), ("the first fall's cost", first), ("one below the first fall's cost", first - 1)):
-    b = {}
-    cost, x = uhps.pmedian(c, p, num_steps=30_000_000, seed=2, target=t, books=b)
-    checked(c, p, cost, x)
-    k = None if t is None or t < full[0] else min(i for i, (_, e) in enumerate(full[3]) if e <= t)
-    if k is None:
-        assert (cost, x.tobytes(), b["spent"], b["log"]) == (full[0], full[1].tobytes(), full[2], full[3]), label
-        print(f"target {label}: the run without a target, bit for bit (cost {cost}, spent {b['spent']:,})")
-    else:
-        assert b["log"] == full[3][:k + 1] and b["spent"] == full[3][k][0] and cost == int(full[3][k][1]) <= t, label
-        print(f"target {label} ({t}): the run without a target to its fall {k + 1} of {len(full[3])}, ended there at "
-              f"{b['spent']:,} of 30,000,000, cost {cost}")
-# cpu_limit ends a run whose num_steps would not
-t0 = time.process_time()
-cost, x = uhps.pmedian(c, p, num_steps=10**15, seed=2, cpu_limit=0.3)
-dt = time.process_time() - t0
-checked(c, p, cost, x)
-assert 0.3 <= dt < 2.0, dt
-print(f"cpu_limit 0.3 s with num_steps 10^15: returned after {dt:.3f} s of process CPU, cost {cost}")
+# target: the run without one, ended at the slice where the best reaches it; None or an unreached target changes
+# nothing; cpu_limit ends a run whose num_steps would not
+check_budget_contract(lambda **kw: uhps.pmedian(c, p, **kw), lambda cost, x: checked(c, p, cost, x), step, seed=2)
 
 # determinism: the same seed twice; two threads, each equal to its sequential run
-a, b = uhps.pmedian(c, p, num_steps=3_000_000, seed=9), uhps.pmedian(c, p, num_steps=3_000_000, seed=9)
-assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
-seq = {s: uhps.pmedian(c, p, num_steps=10_000_000, seed=s) for s in (4, 5)}
-par = {}
-th = [threading.Thread(target=lambda s=s: par.__setitem__(s, uhps.pmedian(c, p, num_steps=10_000_000, seed=s))) for s in (4, 5)]
-[t.start() for t in th]; [t.join() for t in th]
-assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
-print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
+seq = check_thread_determinism(lambda **kw: uhps.pmedian(c, p, **kw), 3_000_000, 10_000_000, seed=9)
+print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs",
+      [seq[s][0] for s in (4, 5)], ")")
 
 # the smallest problems
 for label, c_, p_, want in (("two facilities, one user", [[3], [5]], 1, 3),

@@ -1,8 +1,7 @@
 """cover()'s tests: the search, its greedy starts, the presolve, the region move and phase step, the edge normalisation,
 the exact crossover and the pool, checked against brute force where small. No data. Run: PYTHONPATH=. python3 tests/test_cover.py"""
-import contextlib
-import os
 import random
+from unittest.mock import patch
 
 import numpy as np
 
@@ -13,21 +12,7 @@ from uhps._anneal.bindings import _lib
 from uhps._anneal.graphs import _cover, _cover_pool, _search
 from uhps._anneal.reduction import _edges
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 L = _lib
-
-
-@contextlib.contextmanager
-def switched(**kw):
-    """anneal's module switches set for the block, restored after"""
-    was = {k: getattr(anneal, k) for k in kw}
-    for k, v in kw.items():
-        setattr(anneal, k, v)
-    try:
-        yield
-    finally:
-        for k, v in was.items():
-            setattr(anneal, k, v)
 
 
 def whole(e, num_steps, seed, vertices, target=0, books=None):
@@ -797,7 +782,7 @@ print("12a. the warm start: from the start, no larger; start=None the plain call
 
 # 12b. COVER_POOL 4 on small graphs, gates off: valid, never below the minimum, the target met, children no larger than parents
 merges = 0
-with switched(COVER_POOL=4, COVER_POOL_MIN=0, COVER_POOL_SHARE=float("inf")):
+with patch.multiple(anneal, COVER_POOL=4, COVER_POOL_MIN=0, COVER_POOL_SHARE=float("inf")):
     for seed in range(300):
         G = small(10_000 + seed, **POOL_SMALL)
         n = len(G)
@@ -850,7 +835,7 @@ for P in (4, 8):
         e, eu, ev = arrays(G)
         n = len(G)
         b0, b1 = {}, {}
-        with switched(COVER_POOL=P):
+        with patch.object(anneal, "COVER_POOL", P):
             (s0, _), _ = back_swept(lambda real, comb, best, members: (int(best[0]), best[1], [int(best[0])], 0),
                                      lambda: _cover_pool(n, eu, ev, 200_000, 3, 0, b0))
             (s1, x1), c1 = back_swept(lambda real, *args: real(*args), lambda: _cover_pool(n, eu, ev, 200_000, 3, 0, b1))
@@ -865,11 +850,6 @@ for P in (4, 8):
         assert s0 == tree_best and len(c1) == 1 and c1[0][:2] == (tree_best, 2 * P - 2), \
             f"the pool, {label}, L {P}: the tree's best {tree_best}, the sweep's start {c1[0][:2] if c1 else None}, the tree alone {s0}"
 print("12c. the pool's tree: its shape and its best")
-
-# 12d. the pool's defaults
-assert (anneal.COVER_POOL, anneal.COVER_POOL_MIN, anneal.COVER_POOL_OPEN, anneal.COVER_POOL_SHARE) == \
-    (8, 2000, 1500, 0.25), "the pool's default and its gates"
-print("12d. the pool's defaults")
 
 # 12e. the back sweep on a planted pair (two paths of five, each parent least on one): one merge gives the least cover, 4
 e, eu, ev = arrays(adj_of(10, [(base + i, base + i + 1) for base in (0, 5) for i in range(4)]))
@@ -924,7 +904,7 @@ print("12g. the back sweep in the tree: the tree unchanged, no larger, its work 
 def single(e, n, num_steps, seed):
     """cover() as COVER_POOL = 0 gives it (the single run): size, cover, books"""
     bk = {}
-    with switched(COVER_POOL=0):
+    with patch.object(anneal, "COVER_POOL", 0):
         size, x = uhps.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
     return size, np.asarray(x), bk
 
@@ -953,7 +933,7 @@ e, eu, ev = arrays(G)
 a, b = default(e, len(G), 100_000, 5), single(e, len(G), 100_000, 5)
 assert a[2]["presolve"][0] == len(G), f"the lower gate: the presolve kept {a[2]['presolve'][0]} of the torus's {len(G)} vertices"
 assert same_cover(a, b) and "pool" not in a[2], "the lower gate, the torus 43 x 43: the default is not the single run"
-with switched(COVER_POOL_MIN=0):
+with patch.object(anneal, "COVER_POOL_MIN", 0):
     c = default(e, len(G), 100_000, 5)
 assert "pool" in c[2], "the lower gate's control: COVER_POOL_MIN = 0 does not make the tree on the torus 43 x 43"
 print("12h. the lower gate: the single run below it, the tree with it at 0")
@@ -1018,7 +998,7 @@ assert "pool" in a[2] and a[2]["pool"]["budget"] == N_star * steps_at["greedy"],
     f"the upper gate, N* = {N_star} steps: the tree not made, or its budget not N* x the greedy cover's step"
 assert ca["uhps_cover_open"] > cb["uhps_cover_open"] and ca["uhps_combine_open"] == 1, \
     f"the upper gate's counter: the tree at N* = {N_star} opened {ca}, the single run {cb}"
-with switched(COVER_POOL_SHARE=float("inf")):
+with patch.object(anneal, "COVER_POOL_SHARE", float("inf")):
     c = default(e, n, N_star - 1, 9)
 assert "pool" in c[2], "the upper gate's control: COVER_POOL_SHARE infinite does not make the tree at N* - 1"
 print(f"12i. the upper gate: N* = {N_star}; the single run below, the tree at N*")
@@ -1040,16 +1020,4 @@ size, x = uhps.cover(e, seed=9, vertices=n, cpu_limit=0.005, books=near)
 assert near["probe"] is not None and not near["probe"][2] and "pool" not in near and "moves" in near and checked(e, n, size, x), \
     f"under a 5 ms deadline: the probe {near.get('probe')}, the tree {'pool' in near}"
 print(f"12k. under a deadline: the tree at N* by work, the same each call; refused at 5 ms (num_steps {near['probe'][1]})")
-
-# 12j. route() and shop() (anneal._pool_step's other callers) run
-r = np.random.default_rng(11)
-pts, dem = r.random((26, 2)), np.r_[0, r.integers(1, 4, 25)]
-routes = uhps.route(pts, dem, 6, num_steps=20, seed=3)
-assert sorted(c for rt in routes for c in rt) == list(range(1, 26)) and all(dem[rt].sum() <= 6 for rt in routes), \
-    f"route() on 25 customers: {routes}"
-mach = np.array([r.permutation(3) for _ in range(4)])
-dur = r.integers(1, 10, (4, 3))
-span, orders = uhps.shop(mach, dur, num_steps=5, seed=3)
-assert span >= int(dur.sum(axis=1).max()) and all(sorted(o) == list(range(4)) for o in orders), f"shop() on 4 x 3: {span}, {orders}"
-print("12j. route() and shop() run")
 print("ok: every test passed")

@@ -1,11 +1,9 @@
 """locate()'s tests: the kernel's cost, gains and swap changes against a recount after random flips, loads and walk steps;
-the optimum on small instances by enumeration and on a UflLib instance; num_steps, cpu_limit and target; determinism in
-one process and across two threads; the kick; the sparse swap scan; the fold; the smallest problems; validation.
-Usage: UHPS_LOCATE_DATA=<folder holding UflLib's gs250a-1 and gs250a-1.opt> PYTHONPATH=. python tests/test_locate.py"""
+the optimum on small instances by enumeration; the kick; the sparse swap scan; the fold; the smallest problems;
+validation. No data (the UflLib instance, num_steps, cpu_limit, target and determinism: test_locate_ufllib.py).
+Usage: PYTHONPATH=. python tests/test_locate.py"""
+import ctypes
 import itertools
-import os
-import threading
-import time
 from unittest.mock import patch
 
 import numpy as np
@@ -15,10 +13,6 @@ from uhps import anneal
 from uhps._anneal.bindings import _lib
 from uhps._anneal.location import _Locate
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-D = os.environ.get("UHPS_LOCATE_DATA")
-if not D:
-    raise SystemExit("UHPS_LOCATE_DATA is not set: it names the folder holding UflLib's gs250a-1 and gs250a-1.opt")
 L = _lib
 
 
@@ -107,64 +101,6 @@ for t in range(6):
     assert checked(f, c, cost, x) == opt, f"instance {t}: {cost} against the optimum {opt}"
 print("the optimum by enumeration (4,095 open sets), 6 instances of 12 x 20: reached by every run at 2,000,000 counted work")
 
-# a UflLib instance's proven optimum (the .opt file ends with the cost)
-T = open(os.path.join(D, "gs250a-1")).read().split("\n")
-n, m = (int(v) for v in T[1].split()[:2])
-M = np.array([T[2 + i].split() for i in range(n)], dtype=np.int64)
-f, c = M[:, 1].copy(), M[:, 2:].copy()
-opt = int(open(os.path.join(D, "gs250a-1.opt")).read().split()[-1])
-books = {}
-cost, x = uhps.locate(f, c, num_steps=200_000_000, seed=1, books=books)
-assert checked(f, c, cost, x) == opt, f"gs250a-1: {cost} against the optimum {opt}"
-print(f"gs250a-1 (UflLib, proven optimum {opt}): reached at 200,000,000 counted work, seed 1; {len(books['walks'])} lanes, "
-      f"{len(books['log'])} falls")
-
-# num_steps alone ends at the budget, short of it by less than one step's work, past it only by the first state's (a
-# step: a flip, n scanned, m cities with up to three list walks of n each; with the swap: n x n pairs, the lists and
-# two flips)
-step = 2 * n + n * n + 2 * m + 6 * n * m
-# seed 3: a run that falls at least twice by 30,000,000
-for budget in (1, 50_000, 30_000_000):
-    b = books = {}
-    cost, x = uhps.locate(f, c, num_steps=budget, seed=3, books=b)
-    checked(f, c, cost, x)
-    assert budget - step < b["spent"] <= max(budget, b["log"][0][0]), (budget, b["spent"])
-    print(f"num_steps {budget:,} alone: spent {b['spent']:,} (short of the budget by {budget - b['spent']:,} (< 0: the first state), under one step's bound "
-          f"{step:,}), cost {cost}")
-# target: the run without one, ended at the slice where the best reaches it; None or an unreached target changes nothing
-full = cost, x, books["spent"], books["log"]
-first = int(full[3][0][1])
-assert len(full[3]) >= 2 and full[3][-1][0] < 30_000_000, full[3]
-for label, t in (("None", None), ("-1, never reached", -1), ("the first fall's cost", first), ("one below the first fall's cost", first - 1)):
-    b = {}
-    cost, x = uhps.locate(f, c, num_steps=30_000_000, seed=3, target=t, books=b)
-    checked(f, c, cost, x)
-    k = None if t is None or t < full[0] else min(i for i, (_, e) in enumerate(full[3]) if e <= t)
-    if k is None:
-        assert (cost, x.tobytes(), b["spent"], b["log"]) == (full[0], full[1].tobytes(), full[2], full[3]), label
-        print(f"target {label}: the run without a target, bit for bit (cost {cost}, spent {b['spent']:,})")
-    else:
-        assert b["log"] == full[3][:k + 1] and b["spent"] == full[3][k][0] and cost == int(full[3][k][1]) <= t, label
-        print(f"target {label} ({t}): the run without a target to its fall {k + 1} of {len(full[3])}, ended there at "
-              f"{b['spent']:,} of 30,000,000, cost {cost}")
-# cpu_limit ends a run whose num_steps would not
-t0 = time.process_time()
-cost, x = uhps.locate(f, c, num_steps=10**15, seed=2, cpu_limit=0.3)
-dt = time.process_time() - t0
-checked(f, c, cost, x)
-assert 0.3 <= dt < 2.0, dt
-print(f"cpu_limit 0.3 s with num_steps 10^15: returned after {dt:.3f} s of process CPU, cost {cost}")
-
-# determinism: the same seed twice; two threads, each equal to its sequential run
-a, b = uhps.locate(f, c, num_steps=5_000_000, seed=9), uhps.locate(f, c, num_steps=5_000_000, seed=9)
-assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
-seq = {s: uhps.locate(f, c, num_steps=20_000_000, seed=s) for s in (4, 5)}
-par = {}
-th = [threading.Thread(target=lambda s=s: par.__setitem__(s, uhps.locate(f, c, num_steps=20_000_000, seed=s))) for s in (4, 5)]
-[t.start() for t in th]; [t.join() for t in th]
-assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
-print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
-
 # the kick: the kick and its descent against scratch; then a run with the kick twice equal, its books; the kick's
 # length 0; pmedian has no kick
 r = np.random.default_rng(3); fk, ck = r.integers(50, 400, 90), r.integers(0, 1000, (90, 110))
@@ -192,9 +128,10 @@ assert k1[0] == k2[0] and (k1[1] == k2[1]).all() and b1["log"] == b2["log"] and 
 checked(f2, c2, *k1)
 assert len(b1["lanes"]) >= 2 and b1["kicks"] > 0 and 0 <= b1["kept"] <= b1["kicks"]
 print(f"the kick in a run: lane 1 opened at {b1['lanes'][1]['opened']:,.0f}; {b1['kicks']} kicks, {b1['kept']} kept; determinism")
-anneal.UFLP_KMIN = anneal.UFLP_KMAX = 0
-b = {}; checked(f2, c2, *uhps.locate(f2, c2, num_steps=W, seed=11, books=b)); assert b["kicks"] > 0
-anneal.UFLP_KMIN, anneal.UFLP_KMAX = 10, 20
+b = {}
+with patch.multiple(anneal, UFLP_KMIN=0, UFLP_KMAX=0):
+    checked(f2, c2, *uhps.locate(f2, c2, num_steps=W, seed=11, books=b))
+assert b["kicks"] > 0
 b = {}; uhps.pmedian(c2, 5, num_steps=2_000_000, seed=3, books=b); assert "kicks" not in b
 print("the kick's length 0 runs; pmedian has no kick")
 
@@ -268,15 +205,12 @@ for label, args, kw in bad:
     else:
         raise AssertionError(f"no ValueError on {label}")
 # the fold move: the fold against a recount, then runs
-from uhps import anneal as A
-L, rng = _lib, np.random.default_rng(84)
-
-import ctypes
+rng = np.random.default_rng(84)
 ng, nt = ctypes.c_int(), ctypes.c_int()
 for t in range(200):   # the fold: a takes b's lower groups; exact, so never above a, nor above b
     n, m = int(rng.integers(2, 40)), int(rng.integers(1, 60))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = _Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
+    P = _Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
     assert L.uhps_uflp_swapon(h)
     a, g = (rng.random((2, n)) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = g[rng.integers(n)] = 1
     L.uhps_uflp_load(h, a); x = np.zeros(n, dtype=np.uint8)
@@ -299,7 +233,7 @@ print(f"runs: locate {a1[0]} with {len(b['lanes'])} lanes, twice equal; pmedian 
 for t in range(100):
     n, m = int(rng.integers(2, 30)), int(rng.integers(1, 50))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = _Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
+    P = _Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
     assert L.uhps_uflp_swapon(h)
     a = (rng.random(n) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = 1; k = int(a.sum())
     v = low = L.uhps_uflp_wstart(h, a.ctypes.data, -1, int(rng.integers(-1, n)))   # target -1: the slices never end early

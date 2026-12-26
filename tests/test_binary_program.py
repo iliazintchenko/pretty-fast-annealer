@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 from unittest.mock import patch
 
 import numpy as np
@@ -18,8 +18,7 @@ from uhps._anneal.programs import _Binary, _LpTree, _binary_params
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import models   # noqa: E402
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from budgets import check_thread_determinism   # noqa: E402
 
 
 def feasible(c, rows, x):
@@ -149,13 +148,7 @@ for label, kw in {"seed -1": dict(seed=-1), "seed 2^32": dict(seed=2**32), "num_
 
 # determinism: the same seed twice in one process; two runs at once in two threads, each its sequential result
 c, rows = models.gap(np.random.default_rng(3), 60, 5, "E")
-a, b = uhps.binary_program(c, rows, num_steps=50_000_000, seed=3), uhps.binary_program(c, rows, num_steps=50_000_000, seed=3)
-assert a[0] == b[0] and a[2] == b[2] and (a[1] == b[1]).all(), "the same seed twice"
-seq = {s: uhps.binary_program(c, rows, num_steps=50_000_000, seed=s) for s in (4, 5)}
-par = {}
-th = [threading.Thread(target=lambda s=s: par.__setitem__(s, uhps.binary_program(c, rows, num_steps=50_000_000, seed=s))) for s in (4, 5)]
-[t.start() for t in th]; [t.join() for t in th]
-assert all(par[s][0] == seq[s][0] and par[s][2] == seq[s][2] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
+seq = check_thread_determinism(lambda **kw: uhps.binary_program(c, rows, **kw), 50_000_000, 50_000_000, seed=3)
 assert feasible(c, rows, seq[4][1]) == seq[4][0]
 print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
 
@@ -196,7 +189,6 @@ print(f"set partitioning with decimal costs: {k5} (integer costs / 1000)")
 
 # set covering goes to setcover(): the optimum by brute force on small covers, with a negated row, a row always met and
 # a variable of negative cost; cpu_limit kept
-import time
 met = lambda R, y: all((s == ">=" and np.dot(a, y[cols]) >= b) or (s == "<=" and np.dot(a, y[cols]) <= b) for cols, a, s, b in R)
 for t in range(20):
     g = np.random.default_rng(100 + t); n = 10
@@ -248,9 +240,8 @@ for k_, (w, t) in enumerate(((3, 0), (4, 1), (4, 2))):
             best = C[:n] @ y
     assert bk["path"] == "parity" and k == best and feasible(C, R, xx) == k and np.all(xx >= lo) and np.all(xx <= up), (w, t, k, best)
     if w == 3:
-        anneal.BINARY_PARITY = 0
-        assert uhps.binary_program(C, R, bounds=(lo, up), num_steps=2_000_000, seed=1)[0] == best
-        anneal.BINARY_PARITY = 16
+        with patch.object(anneal, "BINARY_PARITY", 0):
+            assert uhps.binary_program(C, R, bounds=(lo, up), num_steps=2_000_000, seed=1)[0] == best
 R = [([0, 1, 2], [1, 1, -2], "=", 0), ([0, 1, 3], [1, 1, -2], "=", 1)]
 bk = {}
 assert uhps.binary_program([1, 1, 0, 0], R, bounds=([0] * 4, [1, 1, 5, 5]), num_steps=10_000, books=bk) == (None, None, None) and bk["path"] == "parity"
@@ -365,11 +356,10 @@ bk, bk1, bk0 = {}, {}, {}
 rows = [([0, 1], [1, 1], "=", 1), ([0, 1], [1, 1], ">=", 2)]
 r = uhps.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk1)
 assert r == (None, None, None) and bk1["path"] == "tree" and bk1["tree"][0] and bk1["work"] < 2_000_000
-anneal.BINARY_TREE = 0
-r0 = uhps.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk0)
-anneal.BINARY_LPTREE = 0.0
-r = uhps.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk)
-anneal.BINARY_TREE, anneal.BINARY_LPTREE = 256, 0.05
+with patch.object(anneal, "BINARY_TREE", 0):
+    r0 = uhps.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk0)
+    with patch.object(anneal, "BINARY_LPTREE", 0.0):
+        r = uhps.binary_program([1, 1, 1], rows, num_steps=2_000_000, seed=1, books=bk)
 assert r0 == (None, None, None) and bk0["path"] == "lptree" and bk0["lproot"]["exhausted"]
 assert r == (None, None, None) and bk["work"] >= 2_000_000 and bk["path"] == "clauses"
 pool = [[0, 1], [1, 2], [0, 2, 3], [1, 3]]   # elements 0-3: no exact cover
@@ -397,9 +387,8 @@ for t in range(10):
          for k in range(n + 2)]
     C = g.integers(-6, 9, n)
     opt = min((C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y)), default=None)
-    anneal.BINARY_TREE = 0
-    k, xx, _ = uhps.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
-    anneal.BINARY_TREE = 256
+    with patch.object(anneal, "BINARY_TREE", 0):
+        k, xx, _ = uhps.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
     assert bk["path"] == "clauses" and k == opt and (k is None or feasible(C, R, xx) == k), (t, k, opt)
 print("independent sets by cover() and 0-1 programs of more rows than variables by the clause search: the optimum on 10 each")
 
@@ -429,12 +418,12 @@ for t in range(12):
     opt = min((C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y)), default=None)
     got = []
     for flips, merge in ((0, 0), (1, 0), (0, 1), (1, 1)):
-        anneal.BINARY_FLIPS, anneal.BINARY_MERGE = flips, merge
-        P = _Binary(C, R)
-        lp = P.lptree(10**12, 0, 0.0, 0.0, t)
-        assert lp[2]["exhausted"] and lp[0] == opt and (opt is None or feasible(C, R, lp[1]) == opt), (t, flips, merge, lp[0], opt)
-        got.append(len(P.merged[0]) - 1)
-    anneal.BINARY_FLIPS, anneal.BINARY_MERGE = 1, 1
+        with patch.multiple(anneal, BINARY_FLIPS=flips, BINARY_MERGE=merge):
+            P = _Binary(C, R)
+            lp = P.lptree(10**12, 0, 0.0, 0.0, t)
+            assert lp[2]["exhausted"] and lp[0] == opt and (opt is None or feasible(C, R, lp[1]) == opt), \
+                (t, flips, merge, lp[0], opt)
+            got.append(len(P.merged[0]) - 1)
     assert got[0] == got[1] == len(R) and got[2] == got[3] and (t % 2 == 0 or got[2] == len(R)), (t, got)
     shrunk = shrunk + (got[2] < len(R)) if t else int(got[2] < len(R))
 assert shrunk >= 3, shrunk
@@ -452,8 +441,8 @@ assert books["rins"] and all(fixed <= len(c) - 160 for fixed, *_ in books["rins"
 print("merged implications tighten the root and leave child choices open in RINS")
 
 # a budget too small for the LP tree's root probe (a unit of its work or less) skips the pipeline: on 257 binaries (85
-# disjoint triangles, 2 x_i + 2 x_j >= 2, unit costs; a fractional LP optimum) num_steps 1-12 return at once, where a
-# search given no unit of work once ran unlimited; and lptree() refuses work below one unit
+# disjoint triangles, 2 x_i + 2 x_j >= 2, unit costs; a fractional LP optimum) num_steps 1-12 return within 5 s of
+# CPU, with no root probe in the books; and lptree() refuses work below one unit
 code = ("import numpy as np, uhps, time; rows = [([3 * t + i, 3 * t + j], [2, 2], '>=', 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]\n"
         "rows[0] = ([0, 1, 255], [2, 2, -1], '>=', 2)\n"   # Keep the probe eligible outside pair cover.
         "for s in (1, 6, 12):\n"

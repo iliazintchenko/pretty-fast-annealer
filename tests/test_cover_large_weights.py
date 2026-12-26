@@ -23,6 +23,7 @@ for target in (9 * unit, 9 * unit - 1, 2**64):
     assert all(x[u] or x[v] for u, v in mixed)
     assert books["presolve"][:2] == (8, 12)
     assert (books["record"]["why"] == "target") == (cost <= target)
+    assert target < 2**64 or books["spent"] == 0   # a target every cover meets: the start ends the run, no search
 
 # Check the input total before presolve, and surviving weights before a minimum cut.
 with assert_raises_regex(ValueError, "64-bit"):

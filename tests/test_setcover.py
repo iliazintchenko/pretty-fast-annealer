@@ -3,9 +3,9 @@ compositions, determinism, degenerate inputs. No data. Run: PYTHONPATH=. python3
 import contextlib
 import ctypes
 import itertools
-import os
 import sys
 import time
+from unittest.mock import patch
 
 import numpy as np
 
@@ -16,28 +16,13 @@ from uhps._anneal.graphs import _dom_walk
 from uhps._anneal.sat import (_LP_F_ASIS, _clauses, _setcover_clauses, _setcover_floor, _setcover_gate, _setcover_loopless,
                               _setcover_presolve, _setcover_swap_setup, _setcover_unfold)
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 BIG = 1 << 62   # a budget no floor refuses
 
 
-@contextlib.contextmanager
-def pinned(**switches):
-    """anneal's switches set for the block; every SETCOVER_* name restored after"""
-    was = {k: getattr(anneal, k) for k in dir(anneal) if k.startswith("SETCOVER_")}
-    for k, v in switches.items():
-        assert k in was, k
-        setattr(anneal, k, v)
-    try:
-        yield
-    finally:
-        for k, v in was.items():
-            setattr(anneal, k, v)
-
-
 def section(**switches):
-    """run the decorated section at once, with these switches pinned"""
+    """run the decorated section at once, with these anneal switches set for it and restored after"""
     def run(f):
-        with pinned(**switches):
+        with patch.multiple(anneal, **switches) if switches else contextlib.nullcontext():
             f()
         return f
     return run
@@ -396,7 +381,7 @@ def basics():
         km, kn, kri, kcj, cols = kernel(rows, n, c)[:5]
         if km > 0 and _setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2):
             continue
-        with pinned(SETCOVER_WSWAP=0):
+        with patch.object(anneal, "SETCOVER_WSWAP", 0):
             got = uhps.setcover(rows, costs=c, num_steps=30_000_000, seed=11 + t, columns=n)
         assert same(got, *want), f"composition case {t}: refused by the gate and not the loop alone"
         refused += 1
@@ -413,7 +398,7 @@ def basics():
         return int(cost), best
     for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
         rows, A, c = dense(g, m, n, d, wmax)
-        with pinned(SETCOVER_WSWAP=0):
+        with patch.object(anneal, "SETCOVER_WSWAP", 0):
             got = uhps.setcover(rows, costs=c, num_steps=20_000_000, seed=3 + t, columns=n)
         K = kernel(rows, n, c)
         km, kn, kri, kcj, cols = K[:5]
@@ -437,7 +422,7 @@ def basics():
         assert books["record"]["spent"] == expected, (books, expected)
         ran += anneal.SETCOVER_SWAP_LAST[0] is not None
         assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum())
-        with pinned(SETCOVER_WSWAP=0):
+        with patch.object(anneal, "SETCOVER_WSWAP", 0):
             share = uhps.setcover(rows, costs=c, num_steps=40_000_000 * anneal.SETCOVER_SPLIT[0] // anneal.SETCOVER_SPLIT[1], seed=21 + t, columns=n)
         assert got[0] <= share[0], f"weighted exchange case {t}: {got[0]} above the loop's share alone {share[0]}"
     assert ran > 0, "the weighted exchange never ran"
@@ -581,7 +566,7 @@ def split():
         uhps.setcover(rows, costs=c, num_steps=N3, seed=100 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"window case {t}: refused at the defaults (share {N3 - nl_of(N3)}, floor {F})"
         f0 = anneal.SETCOVER_SWAP_FLOORED[0]
-        with pinned(SETCOVER_SPLIT=(1, 2)):
+        with patch.object(anneal, "SETCOVER_SPLIT", (1, 2)):
             old = uhps.setcover(rows, costs=c, num_steps=N3, seed=100 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"window case {t}: admitted at (1, 2) (half {N3 - N3 // 2}, floor {F})"
         cost, x = first_half(rows, n, c, N3, 100 + t)[:2]
@@ -595,7 +580,7 @@ def split():
     for t, (rows, A, c) in enumerate(offc):
         n = A.shape[1]
         got = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
-        with pinned(SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10)):
+        with patch.multiple(anneal, SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10)):
             old = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
         cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
         assert same(got, cost, x) and same(old, cost, x), f"gated-off case {t}: not the same loop-only run"
@@ -687,11 +672,11 @@ def loopless():
     assert not _setcover_loopless(4, 12, np.array([1, 1, 2, 1])), "band: unequal costs in the band"
     assert _setcover_loopless(4, 12, 3 * u), "band: equal costs other than 1 not in the band"
     assert not _setcover_loopless(0, 0, u[:0]), "band: no rows in the band"
-    with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
+    with patch.object(anneal, "SETCOVER_LOOPLESS_RHO", anneal.SETCOVER_SWAP_RHO):
         assert not any(_setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO"
     assert not _setcover_gate(4, 4, 9, u, BIG) and not _setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
     assert _setcover_gate(4, 4, 8, u, BIG) and _setcover_gate(4, 4, 17, u, BIG), "band: the gate refuses a kernel outside it"
-    with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
+    with patch.object(anneal, "SETCOVER_LOOPLESS_RHO", anneal.SETCOVER_SWAP_RHO):
         assert all(_setcover_gate(4, 4, k, u, BIG) for k in range(4, 40)), "band: emptied, the gate refuses an equal-cost kernel"
     b = _setcover_swap_setup(4, 4, 12)
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
@@ -747,7 +732,7 @@ def loopless():
     for t, (rows, A, c) in enumerate(inb):
         n = A.shape[1]
         anneal.SETCOVER_SWAP_LAST[0], s0 = None, anneal.SETCOVER_SWAP_SKIPPED[0]
-        with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO), Spy() as k:
+        with patch.object(anneal, "SETCOVER_LOOPLESS_RHO", anneal.SETCOVER_SWAP_RHO), Spy() as k:
             got = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
         ran = anneal.SETCOVER_SWAP_LAST[0] is not None or anneal.SETCOVER_SWAP_SKIPPED[0] > s0
         assert k.loops == 1 and ran and covers(A, got[1]), f"band off case {t}: emptied, a band kernel did not run the loop and the exchange"
@@ -766,7 +751,7 @@ def loopless():
     for t, (rows, A, c) in enumerate(low):
         n = A.shape[1]
         a = uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=50 + t, columns=n)
-        with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
+        with patch.object(anneal, "SETCOVER_LOOPLESS_RHO", anneal.SETCOVER_SWAP_RHO):
             b = uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=50 + t, columns=n)
         assert same(a, *b), f"band off case {t}: a kernel at or under SETCOVER_SWAP_RHO changed with the band"
 
@@ -803,7 +788,7 @@ def exchange():
         f"gate: the converted half: hx_of(10) {hx_of(10)}, hx_of(11) {hx_of(11)}, hx_of(2,000,000) {hx_of(2_000_000)}"
     u = np.ones(4, dtype=np.int64)
     assert _setcover_gate(4, 4, 9, u, BIG) and _setcover_gate(4, 4, 12, u, BIG)         # no band: 2.25 on; 3 on
-    with pinned(SETCOVER_LOOPLESS_RHO=4.0):
+    with patch.object(anneal, "SETCOVER_LOOPLESS_RHO", 4.0):
         assert _setcover_gate(400, 4, 800, u, BIG) and not _setcover_gate(400, 4, 801, u, BIG)   # the band's edges
         assert not _setcover_gate(400, 4, 1600, u, BIG) and _setcover_gate(400, 4, 1601, u, BIG)
     assert not _setcover_gate(4, 4, 8, np.array([1, 1, 2, 1]), BIG) and _setcover_gate(4, 4, 8, 3 * u, BIG)
@@ -950,7 +935,7 @@ def exchange():
             ran += 1
         h = (3 * bnd) // 2   # a half between one and two bounds: under a floor of 2, over a floor of 1
         want = first_half(rows, n, c, 2 * h, 90 + t)[:2]
-        with pinned(SETCOVER_SWAP_FLOOR=1):
+        with patch.object(anneal, "SETCOVER_SWAP_FLOOR", 1):
             got = uhps.setcover(rows, costs=c, num_steps=2 * h, seed=90 + t, columns=n)
         ctl += not same(got, *want)
     assert len(ond) >= 3 and ran >= 1, f"floor: refused {len(ond)}, ran {ran}"

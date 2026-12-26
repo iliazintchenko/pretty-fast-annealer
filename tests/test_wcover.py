@@ -1,31 +1,16 @@
 """cover(weights=)'s tests: the weighted search by cover() and on the whole graph, the tree, the presolve's lift and the
 crossover by minimum cut, against brute force on small graphs. No data. Run: PYTHONPATH=. python3 tests/test_wcover.py"""
-import contextlib
 import itertools
-import os
+from unittest.mock import patch
 
 import numpy as np
 
-import uhps
 from uhps import anneal
 from uhps._anneal.bindings import _lib
 from uhps._anneal.graphs import _search
 from uhps._anneal.reduction import _edges
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 L = _lib
-
-
-@contextlib.contextmanager
-def switched(**kw):
-    was = {k: getattr(anneal, k) for k in kw}
-    for k, v in kw.items():
-        setattr(anneal, k, v)
-    try:
-        yield
-    finally:
-        for k, v in was.items():
-            setattr(anneal, k, v)
 
 
 def optimum(V, e, w):
@@ -152,7 +137,7 @@ def test_tree():
         V = int(rng.integers(12, 19)); e = graph(rng, V, 0.25)
         w = rng.integers(1, 201, size=V).astype(np.int64)
         bk = {}
-        with switched(COVER_POOL_MIN=1, COVER_POOL_SHARE=1e9):
+        with patch.multiple(anneal, COVER_POOL_MIN=1, COVER_POOL_SHARE=1e9):
             got = checked(e, V, w, *whole(e, num_steps=40_000, seed=t, vertices=V, weights=w, books=bk))
         assert "pool" in bk and got == optimum(V, e, w), t
 
