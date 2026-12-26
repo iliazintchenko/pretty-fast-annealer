@@ -622,52 +622,70 @@ def _net_weights(w, weighted=True):
     return np.maximum(1, np.rint(w * 1e3 / w.mean())).astype(np.int64)
 
 
-def _graph_partition(problem, rng, until, *, weighted=True, x=None, share=1.0):
-    """Bisect positive couplings as two-pin nets, or refine x by pair flows with free vertices weightless."""
-    fresh, n, held = x is None, problem.n, np.flatnonzero(problem.counts)
-    k = len(held) if fresh else problem.q
+def _graph_nets(problem, k):
+    """problem's couplings above the diagonal as two-pin nets: (rows of all couplings, columns, the mask of those
+    above the diagonal, their weights); None when there is none, one is not positive or k > 64."""
     row, col, data = _entries(problem.A)
     up = row < col
     w = data[up]
-    if not len(w) or w.min() <= 0 or k > 64 or (fresh and k & (k - 1)):
-        return x
-    F, lmax = problem.fields, int(problem.counts.max())
-    free = np.zeros(n, bool) if fresh else (np.bincount(row, minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
-    mean = -(-n // k) if fresh else lmax - max(1, int(share * np.count_nonzero(free)) // len(held))
+    return None if not len(w) or w.min() <= 0 or k > 64 else (row, col, up, w)
+
+
+def _graph_walk(problem, rng, until, nets, k, free, weighted, need, alpha, pool, mean):
+    """A native graph partitioner (uhps_hp_graph) on nets into k blocks of at most the largest count, the free
+    vertices weightless, its seed from a child of rng; need: its bisections coarsen on past until."""
+    row, col, up, w = nets
     seed = int(rng.spawn(1)[0].integers(2**63))   # leave the parent's stream in place
-    y = np.empty(n, dtype=np.int32) if fresh else np.array(x, dtype=np.int32)
-    h = _lib.uhps_hp_graph(n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
-                          _net_weights(w, weighted), None, k, lmax, seed, until, fresh, HP_IDLE)
+    h = _lib.uhps_hp_graph(problem.n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
+                          _net_weights(w, weighted), None, k, int(problem.counts.max()), seed, until, need, HP_IDLE)
+    _lib.uhps_hp_set(h, int(HP_RATE), 0, float(alpha), int(pool), 5, mean)   # the first 5 start types (no round-robin)
+    return h
+
+
+def _bisected(problem, rng, until=0.0, weighted=True):
+    """Recursive bisection of positive couplings as two-pin nets into the values held (a power of two of them), with
+    LEVEL_POOL rounds of flat starts per split, the largest block to the largest count; then the counts restored
+    (_balanced). None when the couplings or the values do not allow it."""
+    n, held = problem.n, np.flatnonzero(problem.counts)
+    k = len(held)
+    nets = _graph_nets(problem, k)
+    if nets is None or k & (k - 1):
+        return None
+    y = np.empty(n, dtype=np.int32)
+    h = _graph_walk(problem, rng, until, nets, k, np.zeros(n, bool), weighted, 1, HP_ALPHA, LEVEL_POOL, -(-n // k))
     try:
-        _lib.uhps_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA if fresh else LEVEL_ALPHA), int(LEVEL_POOL) if fresh else 0,
-                         5, mean)   # the first 5 start types (no round-robin growing)
-        if fresh:
-            _lib.uhps_hp_initial(h, y)
-        else:
-            _lib.uhps_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
+        _lib.uhps_hp_initial(h, y)
     finally:
         _lib.uhps_hp_free(h)
-    if fresh:
-        value = np.empty(k, dtype=np.int32)
-        value[np.argsort(-np.bincount(y, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
-        return _balanced(problem, value[y], until)
+    value = np.empty(k, dtype=np.int32)
+    value[np.argsort(-np.bincount(y, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
+    return _balanced(problem, value[y], until)
+
+
+def _flowed(problem, x, rng, until=0.0, share=1.0):
+    """x refined by LEVEL_FLOW rounds of pair flows on positive couplings as two-pin nets, each block bounded by its
+    count, the free vertices (no couplings, constant fields) weightless and a share of them counted in the region
+    scale; then free vertices moved from overfull to underfull blocks. The refined state when not higher, else x."""
+    if until and time.process_time() >= until:
+        return x
+    n, k, held = problem.n, problem.q, np.flatnonzero(problem.counts)
+    nets = _graph_nets(problem, k)
+    if nets is None:
+        return x
+    F = problem.fields
+    free = (np.bincount(nets[0], minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
+    mean = int(problem.counts.max()) - max(1, int(share * np.count_nonzero(free)) // len(held))
+    y = np.array(x, dtype=np.int32)
+    h = _graph_walk(problem, rng, until, nets, k, free, True, 0, LEVEL_ALPHA, 0, mean)
+    try:
+        _lib.uhps_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
+    finally:
+        _lib.uhps_hp_free(h)
     over = np.bincount(y, minlength=k) - problem.counts
     if over.any():   # move free vertices from overfull blocks to underfull blocks
         out = np.concatenate([np.flatnonzero(free & (y == v))[:over[v]] for v in np.flatnonzero(over > 0)])
         y[out] = np.repeat(np.flatnonzero(over < 0), -over[over < 0])
     return y if problem.fields_of(y)[1] <= problem.fields_of(x)[1] else x
-
-
-def _bisected(problem, rng, until=0.0, weighted=True):
-    """Recursive bisection with LEVEL_POOL rounds of flat starts per split, then restore the counts."""
-    return _graph_partition(problem, rng, until, weighted=weighted)
-
-
-def _flowed(problem, x, rng, until=0.0, share=1.0):
-    """Refine block pairs for LEVEL_FLOW rounds. Count a share of the free vertices in the region scale."""
-    if until and time.process_time() >= until:
-        return x
-    return _graph_partition(problem, rng, until, x=x, share=share)
 
 
 def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1), greedy=False):
