@@ -190,7 +190,7 @@ class _Spins:
 
 def _cold(problem):
     """The cold move's copy of a spin problem: a tabu penalty of about 1e4 typical moves, and a tenure drawn at every
-    flip (negative: max(1, n // 100) + 1 to + 10 flips)."""
+    flip, c + 1 to c + 10 flips for c = max(1, n // 100), stored as -c."""
     cold = copy.copy(problem)
     cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)
     return cold
