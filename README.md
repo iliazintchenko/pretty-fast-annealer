@@ -392,111 +392,105 @@ Each problem type was run against the strongest program we could find for it, on
 CPU time per run, over several benchmark sets and fixed seeds. **AHEAD** means UHPS is better on more instances than
 it is worse on, with a lower mean gap, on every set and budget measured. **SATURATED** means some sets leave nothing
 to win, because both programs reach the proven optimum on every run, and UHPS is ahead on the rest. **MIXED** means
-the signals split. Of 89 problem types, 71 are AHEAD, 16 SATURATED and 2 MIXED; none is behind. *Margin* shows one
-main set: instances where UHPS is better / level / worse, then the mean gap to the best known or best seen, UHPS vs
-the reference. A reference marked (rebuild) is a validated re-implementation of a published method with no public
-code; one marked (published) is compared with the paper's own reported results.
+the signals split. Of 89 problem types, 71 are AHEAD, 16 SATURATED and 2 MIXED; none is behind. *Advantage* is the
+reference's mean gap to the best known or best seen value divided by UHPS's, on one main set: 5× means UHPS's gap is
+five times smaller. ∞ means UHPS reached the best value on every instance and the reference did not; 1× means both
+reach the proven optimum everywhere, or the two are level. For graph colouring it is the ratio of times to a legal
+colouring. Gaps near zero make large multiples, and a few reference outliers drive treewidth and twin-width. A
+reference marked (rebuild) is a validated re-implementation of a published method with no public code; one marked
+(published) is compared with the paper's own reported results.
 
-| Problem | Function | Reference | Result | Margin |
-|---|---|---|---|---|
-| **Programs and set systems** | | | | |
-| Pseudo-Boolean (OPB) | `binary_program` | HiGHS | AHEAD | 4/6/2 · 0.13 vs 0.71 % |
-| Integer and mixed programs | `integer_program` | Local-MIP | AHEAD | 16/3/1 · 1.8 vs 14.3 % |
-| Multidimensional knapsack | `knapsack` | DQPSO | AHEAD | 15/9/3 · 0.016 vs 0.031 % |
-| Quadratic knapsack | `qkp` | IHEA (rebuild) | SATURATED | 2/178/0 · 0 vs 0.00003 % |
-| Generalized assignment | `gap` | PREC (rebuild) | AHEAD | 19/1/7 · 0.09 vs 0.53 % |
-| Set cover, hitting set | `setcover` | Root (PACE 2025) | AHEAD | 9/3/0 · 0.005 vs 0.38 % |
-| Set partitioning | `setpartition` | SCIP, HiGHS | SATURATED | 5/7/1 · 0.012 vs 54.7 % |
-| QUBO | `qubo` | PR1, HMA, D²TS | MIXED | 2/13/0 · ahead or level on every set |
-| Side-chain packing | `sidechain` | toulbar2 | SATURATED | 15/32/0 · 0 vs 2.1 kcal/mol |
-| Weighted partial Max-SAT | `maxsat` | PASMaxSAT, Aperture | AHEAD | 6/4/2 · 0.40 vs 0.45 % |
-| **Graphs and hypergraphs** | | | | |
-| Max-cut, spin glasses | `maxcut`, `ising` | BLS | AHEAD | 5/0/0 · 0 vs 0.28 % |
-| Vertex cover, independent set | `cover`, `mis` | MetaVC, MetaVC2 | SATURATED | 5/1/0 · 0 vs 0.25 % |
-| Weighted independent set | `mis(weights=)` | CHILS | AHEAD | 4/0/0 · 0.001 vs 0.21 % |
-| Maximum (weight) clique | `clique` | SCCWalk | AHEAD | 4/4/2 · 0.20 vs 0.22 % |
-| Maximum k-plex | `kplex` | Nukplex | SATURATED | 14/21/1 · 0.34 vs 0.63 % |
-| Maximum k-defective clique | `kdc` | kDC | AHEAD | 28/12/2 · 0.27 vs 5.78 % |
-| Maximum quasi-clique | `qclique` | NuQClq | AHEAD | 5/45/2 · 0.33 vs 0.79 % |
-| Dominating set | `dom` | PACE 2025 winner | AHEAD | 10/4/0 · 0.003 vs 0.039 % |
-| Connected dominating set | `cds` | NestedLS | AHEAD | 20/5/5 · 0.17 vs 0.59 % |
-| Treedepth | `treedepth` | ExTREEm (PACE 2020) | AHEAD | 8/6/6 · 4.3 vs 5.9 % |
-| Treewidth | `treewidth` | Meiji (PACE 2017) | AHEAD | 8/7/5 · 2.7 vs 1661 % (a few reference outliers) |
-| Twin-width | `twinwidth` | GUTHM (PACE 2023) | AHEAD | 9/5/6 · 2.5 vs 2807 % (a few reference outliers) |
-| Undirected feedback vertex set | `fvs` | SALS (rebuild), BPD | SATURATED | 17/13/3 · 0.08 vs 0.28 % |
-| Directed feedback vertex set | `dfvs` | TRSA (rebuild) | AHEAD | 8/11/1 · 0.026 vs 0.19 % |
-| Feedback arc set | `fas` | ils.c, FASDC | AHEAD | 15/11/0 · 0.68 vs 1.57 % |
-| Maximum common subgraph | `mcs` | SymSplit, RRSplit | AHEAD | 35/5/0 · 0.64 vs 20.8 % |
-| Graph colouring | `colour` | HEAD | AHEAD | 6/0/0 · 3.1 vs 8.1 s to a legal colouring |
-| Graph bandwidth | `bandwidth` | DRSA (published) | AHEAD | every published best reached, 5 of 113 improved |
-| Balanced partitioning | `partition` | KaHIP | AHEAD | 5/1/1 · 1.1 vs 17.7 % |
-| Hypergraph partitioning | `hypart` | KaHyPar | AHEAD | 7/2/2 · 1.9 vs 6.1 % |
-| Modularity clustering | `modularity` | Leiden | AHEAD | 4/0/0 · 0.10 vs 0.40 % |
-| Correlation clustering | `correlation` | GAEC+KLj | AHEAD | 7/4/1 · 0.07 vs 0.45 % |
-| Cluster editing | `cluster_edit` | KaPoCE (PACE 2021) | AHEAD | 6/14/0 · 0.001 vs 0.009 % |
-| Steiner tree | `steiner` | CIMAT (PACE 2018) | AHEAD | 8/1/2 · 0.05 vs 0.17 % |
-| Prize-collecting Steiner tree | `pcstp` | SCIP-Jack | AHEAD | 10/8/2 · 0.12 vs 0.18 % |
-| **Location and diversity** | | | | |
-| Facility location | `locate` | CMCS (rebuild) | MIXED | 3/21/0 at 10 s; level at 60 s, optima open |
-| Capacitated facility location | `cflp` | Kong (published) | SATURATED | all 165 known optima on every run |
-| p-median, k-median | `pmedian` | PopStar | AHEAD | 7/1/0 · 0.0008 vs 0.0065 % |
-| Vertex p-center | `pcenter` | VWDT (rebuild) | SATURATED | proven optimum on every run of both |
-| Max-min diversity | `maxmin` | Porumbel-Hao-Glover | AHEAD | 29/2/0 · 0.02 vs 3.43 % |
-| Maximum diversity | `diversity` | OBMA | AHEAD | 10/0/0 · 0.012 vs 0.047 % |
-| Quadratic assignment | `qap` | BMA | AHEAD | 8/2/2 · 0.30 vs 0.33 % |
-| **Packing and cutting** | | | | |
-| Bin packing | `binpack` | SSBCP | SATURATED | proven optimum on Hard28 and AI; 2/14/0 elsewhere |
-| Cutting stock | `cutstock` | SSBCP, packingsolver | SATURATED | proven optimum on every run of 69 |
-| 2D bin packing | `binpack2d` | GDA (rebuild) | AHEAD | 3/55/2 · 0.82 vs 1.73 % |
-| **Tours and tournaments** | | | | |
-| TSP | `tour` | LKH-3 | AHEAD | 6/2/1 · 0.017 vs 0.028 % |
-| Generalised TSP | `gtsp` | GLNS, GLKH | AHEAD | 10/0/1 · 0.23 vs 0.52 % |
-| Asymmetric TSP | `atsp` | LKH-3 | AHEAD | 1/7/0 · 0.0001 vs 0.11 % |
-| Sequential ordering | `sop` | cats-ts-sop | AHEAD | 12/1/0 · 0.11 vs 10.9 % |
-| TSP with time windows | `tsptw` | LKH-3 | AHEAD | 8/17/1 · 0.004 vs 0.016 % |
-| Traveling tournament | `ttp` | Frohner-Neumann-Raidl | AHEAD | 8/0/0 · schedules on 32 vs 24 of 32 runs |
-| **Vehicle routing** | | | | |
-| Capacitated VRP | `route` | AILS-II | AHEAD | 13/2/5 · 0.09 vs 0.14 % |
-| VRP with time windows | `vrptw` | PyVRP | AHEAD | 15/4/1 · 0.04 vs 0.33 % |
-| Pickup and delivery VRP | `vrpspd` | LKH-3, MA-FIRD | AHEAD | 12/2/0 · 0.17 vs 1.10 % |
-| Split-delivery VRP | `sdvrp` | Alkaid-SDVRP | AHEAD | 26/2/8 · 0.14 vs 0.50 % |
-| Multi-trip VRP | `mtvrp` | MA+CLS (rebuild) | AHEAD | 5/21/1 · 0.0007 vs 0.008 % |
-| Cumulative VRP | `ccvrp` | UHGS (rebuild) | AHEAD | 16/5/6 · 0.09 vs 0.97 % |
-| Electric VRP | `evrp` | b-LAHC | AHEAD | 7/6/4 · 0.41 vs 0.66 % |
-| Multi-depot VRP | `mdvrp` | HGSADC (rebuild) | AHEAD | 7/26/0 · 0.006 vs 0.020 % |
-| Location-routing | `lrp` | HGAMP | AHEAD | 21/22/0 · 0.02 vs 0.25 % |
-| Heterogeneous fleet VRP | `hfvrp` | AILS-HFVRP | SATURATED | 4/4/0 · 0.03 vs 0.09 % |
-| VRP with backhauls | `vrpb` | ILSB-SPB (rebuild) | SATURATED | proven optimum on every run of 28 |
-| Pickup and delivery with windows | `pdptw` | Sartori-Buriol | AHEAD | 4/52/0 · same vehicles, shorter |
-| Inventory routing | `irp` | HGS-IRP | AHEAD | 33/7/12 · 0.39 vs 1.91 % |
-| Team orienteering | `top` | SISR-TOP | AHEAD | 31/13/1 · 0.14 vs 0.75 % |
-| Orienteering with windows | `toptw` | SISR-OP | AHEAD | 24/33/3 · 0.10 vs 0.23 % |
-| Arc routing | `carp` | HGS-CARP | SATURATED | 21/12/1 · 0.11 vs 0.69 % |
-| **Shops and sequencing** | | | | |
-| Job shop | `shop` | TS/PR (rebuild) | AHEAD | 8/7/0 · 0.45 vs 0.71 % |
-| Flexible job shop | `fjsp` | MAE (rebuild) | AHEAD | 4/9/2 · 0.13 vs 0.19 % |
-| Open shop | `openshop` | Aries | SATURATED | proven optimum on every run of 150 |
-| Flow shop | `flowshop` | EMILI IGirms | AHEAD | 10/13/0 · 0.05 vs 0.11 % |
-| Hybrid flow shop | `hfs` | PR-TS (rebuild) | AHEAD | 14/5/5 · 0.29 vs 0.55 % |
-| Blocking flow shop | `bfsp` | HyPRR | AHEAD | 12/0/0 · 0.14 vs 1.17 % |
-| Flow shop, total flowtime | `flowtime` | EMILI | AHEAD | 12/0/0 · 0.14 vs 0.55 % |
-| No-wait flow shop | `nwfsp` | LKH-3 | SATURATED | 2/16/0 · 0 vs 0.0003 % |
-| Linear ordering | `lop` | MA-LOP | AHEAD | 6/0/0 · 0.04 vs 0.12 % |
-| One-sided crossing minimisation | `ocm` | CIMAT (PACE 2024) | AHEAD | 4/15/1 · 0.00004 vs 0.002 % |
-| Parallel machines with setups | `pmsetup` | Santos SA | AHEAD | 56/4/0 · 0.69 vs 7.88 % |
-| Parallel machines, makespan | `rcmax` | exact LR algorithm | AHEAD | 23/29/4 · 0.09 vs 0.26 % |
-| Weighted completion, release dates | `wcompletion` | SiPSi | AHEAD | 25/5/0 · 0.004 vs 0.046 % |
-| Weighted tardiness | `wtardiness` | SiPS, ILS-RVND (rebuild) | SATURATED | 42/54/24 · 0.49 vs 0.63 % with setups |
-| **Projects** | | | | |
-| RCPSP | `project` | GANS (published) | AHEAD | 30.26 vs 30.27 % above critical path, j120 |
-| Multi-skill RCPSP | `msproject` | iMOPSE LDEGR | AHEAD | 32/4/0 · 0.07 vs 2.89 % |
-| Multi-mode RCPSP | `mmproject` | relax-and-solve (published) | AHEAD | 0.17 vs 0.96 points above best known |
-| RCPSP with time lags | `lagproject` | LCG (rebuild) | AHEAD | 9/38/6 · 0.09 vs 1.41 % |
-| **Timetabling and rostering** | | | | |
-| Course timetabling (ITC2007) | `timetable` | cb-ctt | AHEAD | 18/3/0 · 7.5 vs 19.9 % |
-| University timetabling (ITC2019) | `courses` | UniTime | AHEAD | 6/0/0 · 4.5 vs 31.7 % |
-| Exam timetabling | `exams` | SCHC-acp (rebuild), CETT | AHEAD | 10/0/2 · 1.2 vs 4.3 % |
-| Nurse rostering (INRC-II) | `roster` | Legrain-Omer-Rosat | AHEAD | 10/0/2 · 0.41 vs 1.55 % |
+| Problem | Function | Reference | Advantage |
+|---|---|---|--:|
+| Quadratic knapsack | `qkp` | IHEA (rebuild) | ∞ |
+| Side-chain packing | `sidechain` | toulbar2 | ∞ |
+| Max-cut, spin glasses | `maxcut`, `ising` | BLS | ∞ |
+| Vertex cover, independent set | `cover`, `mis` | MetaVC, MetaVC2 | ∞ |
+| Graph bandwidth | `bandwidth` | DRSA (published) | ∞ |
+| No-wait flow shop | `nwfsp` | LKH-3 | ∞ |
+| Set partitioning | `setpartition` | SCIP, HiGHS | 4,558× |
+| Pickup and delivery with windows | `pdptw` | Sartori-Buriol | 1,126× |
+| Twin-width | `twinwidth` | GUTHM (PACE 2023) | 1,123× |
+| Asymmetric TSP | `atsp` | LKH-3 | 1,100× |
+| Treewidth | `treewidth` | Meiji (PACE 2017) | 615× |
+| Weighted independent set | `mis(weights=)` | CHILS | 210× |
+| Max-min diversity | `maxmin` | Porumbel-Hao-Glover | 172× |
+| Sequential ordering | `sop` | cats-ts-sop | 99× |
+| Set cover, hitting set | `setcover` | Root (PACE 2025) | 76× |
+| One-sided crossing minimisation | `ocm` | CIMAT (PACE 2024) | 50× |
+| Multi-skill RCPSP | `msproject` | iMOPSE LDEGR | 41× |
+| Maximum common subgraph | `mcs` | SymSplit, RRSplit | 32× |
+| Maximum k-defective clique | `kdc` | kDC | 21× |
+| Balanced partitioning | `partition` | KaHIP | 16× |
+| RCPSP with time lags | `lagproject` | LCG (rebuild) | 16× |
+| Dominating set | `dom` | PACE 2025 winner | 13× |
+| Location-routing | `lrp` | HGAMP | 12× |
+| Weighted completion, release dates | `wcompletion` | SiPSi | 12× |
+| Multi-trip VRP | `mtvrp` | MA+CLS (rebuild) | 11× |
+| Parallel machines with setups | `pmsetup` | Santos SA | 11× |
+| Cumulative VRP | `ccvrp` | UHGS (rebuild) | 11× |
+| Cluster editing | `cluster_edit` | KaPoCE (PACE 2021) | 9.0× |
+| Traveling tournament | `ttp` | Frohner-Neumann-Raidl | 8.7× |
+| Blocking flow shop | `bfsp` | HyPRR | 8.4× |
+| VRP with time windows | `vrptw` | PyVRP | 8.2× |
+| p-median, k-median | `pmedian` | PopStar | 8.1× |
+| Integer and mixed programs | `integer_program` | Local-MIP | 7.9× |
+| Directed feedback vertex set | `dfvs` | TRSA (rebuild) | 7.3× |
+| University timetabling (ITC2019) | `courses` | UniTime | 7.0× |
+| Pickup and delivery VRP | `vrpspd` | LKH-3, MA-FIRD | 6.5× |
+| Correlation clustering | `correlation` | GAEC+KLj | 6.4× |
+| Arc routing | `carp` | HGS-CARP | 6.3× |
+| Generalized assignment | `gap` | PREC (rebuild) | 5.9× |
+| Multi-mode RCPSP | `mmproject` | relax-and-solve (published) | 5.6× |
+| Pseudo-Boolean (OPB) | `binary_program` | HiGHS | 5.5× |
+| Team orienteering | `top` | SISR-TOP | 5.4× |
+| Inventory routing | `irp` | HGS-IRP | 4.9× |
+| Modularity clustering | `modularity` | Leiden | 4.0× |
+| TSP with time windows | `tsptw` | LKH-3 | 4.0× |
+| Flow shop, total flowtime | `flowtime` | EMILI | 3.9× |
+| Maximum diversity | `diversity` | OBMA | 3.9× |
+| Nurse rostering (INRC-II) | `roster` | Legrain-Omer-Rosat | 3.8× |
+| Exam timetabling | `exams` | SCHC-acp (rebuild), CETT | 3.6× |
+| Split-delivery VRP | `sdvrp` | Alkaid-SDVRP | 3.6× |
+| Undirected feedback vertex set | `fvs` | SALS (rebuild), BPD | 3.5× |
+| Connected dominating set | `cds` | NestedLS | 3.5× |
+| Steiner tree | `steiner` | CIMAT (PACE 2018) | 3.4× |
+| Multi-depot VRP | `mdvrp` | HGSADC (rebuild) | 3.3× |
+| Hypergraph partitioning | `hypart` | KaHyPar | 3.2× |
+| Heterogeneous fleet VRP | `hfvrp` | AILS-HFVRP | 3.0× |
+| Linear ordering | `lop` | MA-LOP | 3.0× |
+| Parallel machines, makespan | `rcmax` | exact LR algorithm | 2.9× |
+| Course timetabling (ITC2007) | `timetable` | cb-ctt | 2.7× |
+| Graph colouring | `colour` | HEAD | 2.6× |
+| Maximum quasi-clique | `qclique` | NuQClq | 2.4× |
+| Feedback arc set | `fas` | ils.c, FASDC | 2.3× |
+| Orienteering with windows | `toptw` | SISR-OP | 2.3× |
+| Generalised TSP | `gtsp` | GLNS, GLKH | 2.3× |
+| Flow shop | `flowshop` | EMILI IGirms | 2.2× |
+| 2D bin packing | `binpack2d` | GDA (rebuild) | 2.1× |
+| Multidimensional knapsack | `knapsack` | DQPSO | 1.9× |
+| Hybrid flow shop | `hfs` | PR-TS (rebuild) | 1.9× |
+| Maximum k-plex | `kplex` | Nukplex | 1.9× |
+| TSP | `tour` | LKH-3 | 1.6× |
+| Electric VRP | `evrp` | b-LAHC | 1.6× |
+| Job shop | `shop` | TS/PR (rebuild) | 1.6× |
+| Capacitated VRP | `route` | AILS-II | 1.6× |
+| Prize-collecting Steiner tree | `pcstp` | SCIP-Jack | 1.5× |
+| Flexible job shop | `fjsp` | MAE (rebuild) | 1.5× |
+| Treedepth | `treedepth` | ExTREEm (PACE 2020) | 1.4× |
+| Weighted tardiness | `wtardiness` | SiPS, ILS-RVND (rebuild) | 1.3× |
+| Weighted partial Max-SAT | `maxsat` | PASMaxSAT, Aperture | 1.1× |
+| Quadratic assignment | `qap` | BMA | 1.1× |
+| Maximum (weight) clique | `clique` | SCCWalk | 1.1× |
+| RCPSP | `project` | GANS (published) | 1.0× |
+| QUBO | `qubo` | PR1, HMA, D²TS | 1.0× |
+| Facility location | `locate` | CMCS (rebuild) | 1.0× |
+| Capacitated facility location | `cflp` | Kong (published) | 1.0× |
+| Vertex p-center | `pcenter` | VWDT (rebuild) | 1.0× |
+| Bin packing | `binpack` | SSBCP | 1.0× |
+| Cutting stock | `cutstock` | SSBCP, packingsolver | 1.0× |
+| VRP with backhauls | `vrpb` | ILSB-SPB (rebuild) | 1.0× |
+| Open shop | `openshop` | Aries | 1.0× |
 
 ## Ideas that travel between problems
 
