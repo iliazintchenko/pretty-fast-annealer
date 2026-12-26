@@ -438,9 +438,9 @@ static void ex_cross(void *h) {
     S->c.work += S->E;
 }
 
-static void ex_restore(void *h) {   // from the walk's best once it has a feasible one
+static void ex_restore(void *h) {   // from the walk's best (the greedy start's state is kept as the first)
     EX *S = h;
-    if (S->c.beste < EX_W * (S->E + 1)) ex_set(S, S->c.bp, S->c.br);
+    ex_set(S, S->c.bp, S->c.br);
 }
 static long ex_book(void *h) { return ex_energy(h); }
 
@@ -549,7 +549,7 @@ void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int
     }
     free(key); free(ord);
     S->c.nlog = 0;
-    S->c.partial = 1; S->c.beste = EX_W * (E + 1);
+    tc_unset(&S->c);
     ex_eject(S, 500L * E);
     ex_keep(S);
     // the temperatures' unit: the mean rise of a sample of refused moves

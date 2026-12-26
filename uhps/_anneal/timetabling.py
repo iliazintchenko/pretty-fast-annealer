@@ -872,7 +872,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     warm = min(horizon, initial) if dl and initial is not None else horizon
     parts = [] if plan or expired() else _ro_parts(nsk)
     hs, owns = [], []
-    NONE = 1 << 60
+    NONE = 1 << 60   # roster.c's RO_NONE: a walk with no roster missing no cover, a roster failing the check
 
     def roster_best(h):
         bx = np.empty(N * D, dtype=np.int32)

@@ -20,6 +20,9 @@
 #include "tc.c"
 
 #define RO_W 100000L   // the weight of a nurse missing below a minimum cover
+// The walk's best is a roster with no cover missing (kept as feasible, c.partial 0); until it has one its penalty is
+// RO_NONE, which uhps_ro_check also returns on a hard violation (timetabling.py's NONE).
+#define RO_NONE (1L << 60)
 
 static clock_t ro_until(void) { return (clock_t)ceil(cpu_deadline * CLOCKS_PER_SEC); }
 
@@ -206,7 +209,7 @@ static void ro_cross(void *h) {   // a drawn half of the nurses take the other r
 
 static void ro_restore(void *h) {   // from the walk's best once it has one with no cover missing
     RO *S = h;
-    if (S->c.beste < (1L << 60)) for (int n = 0; n < S->N; n++) ro_set_row(S, n, S->c.bp + (long)n * S->D);
+    if (S->c.beste < RO_NONE) for (int n = 0; n < S->N; n++) ro_set_row(S, n, S->c.bp + (long)n * S->D);
 }
 static long ro_book(void *h) { return ((RO *)h)->miss; }
 
@@ -1284,12 +1287,12 @@ void *uhps_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const in
     }
     free(cnt); free(ord); free(left);
     long end = cap_open(0);
+    S->c.beste = RO_NONE;
     if (!cap_fits(0, ND, end)) {   // only the greedy start, scored by the final checker
         memcpy(S->c.bp, S->x, sizeof(int) * ND);
         return S;
     }
     for (int n = 0; n < N; n++) { S->rc[n] = ro_row(S, n); S->soft += S->rc[n]; }
-    S->c.beste = 1L << 60;
     ro_keep(S);
     double sum = 0; long m = 0;   // the temperatures' unit: the mean rise of a sample of moves
     S->c.temp = 1e-12;
@@ -1335,5 +1338,5 @@ long uhps_ro_check(int N, int D, int Sn, int K, int NR, const int *smin, const i
         out += w[0] * ro_under(copt[i], S->cov[i]);
     }
     ro_free(S);
-    return valid ? out : 1L << 60;
+    return valid ? out : RO_NONE;
 }

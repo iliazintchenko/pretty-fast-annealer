@@ -462,7 +462,7 @@ void *uhps_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const i
         Choice b = choice_complete(S, lecture.value, 0, 1, tt_places, NULL);
         if (b.value >= 0) tt_take(S, lecture.value, b);
     }
-    S->c.partial = 1; S->c.beste = LONG_MAX;
+    tc_unset(&S->c);
     tt_eject(S, 200L * L);
     tt_keep(S);
     return S;

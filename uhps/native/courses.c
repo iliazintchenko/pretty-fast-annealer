@@ -930,7 +930,7 @@ void *uhps_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *t
     free(key);
     tc_repair(&S->c, n, 0, ord, 0, NULL, CS_FREE, CS_FREE + 1, cs_places, cs_take);
     free(ord);
-    S->c.partial = 1; S->c.beste = CS_U * (n + 1);
+    tc_unset(&S->c);
     cs_eject(S, 200L * n);
     cs_keep(S);
     return S;
@@ -941,7 +941,7 @@ void uhps_cs_load(void *h, const int *T, const int *Rm) {
     CS *S = h;
     cs_set(S, T, Rm);
     cs_eject(S, 200L * S->n);
-    S->c.partial = 1; S->c.beste = CS_U * (S->n + 2);
+    tc_unset(&S->c);
     cs_keep(S);
 }
 

@@ -148,6 +148,8 @@ static int tc_record(Tc *W, Rank rank) {
     return 1;
 }
 static void tc_keep(Tc *W, int ok, long e) { tc_record(W, (Rank){!ok, e}); }
+// no best yet: the next state kept, partial or not, becomes it
+static void tc_unset(Tc *W) { W->partial = 1; W->beste = LONG_MAX; }
 
 static inline int tc_accept(Tc *W, double d) {
     W->priced++;
