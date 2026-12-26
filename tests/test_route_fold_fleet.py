@@ -1,9 +1,5 @@
 """Whole-route crossover respects slot count, ownership and aggregate limits."""
-from pathlib import Path
-import subprocess
-import tempfile
-
-import uhps
+from native import run_c
 
 
 probe = r"""
@@ -55,8 +51,4 @@ int main(void) {
     check(m, e,f, 34,1,1, (int[]){6,0,7,1,3,8,2,4,9,5});
 }
 """
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
-                    "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
-    subprocess.run([exe], check=True)
+run_c(probe, "-O0", "-DTEST_SCALAR")

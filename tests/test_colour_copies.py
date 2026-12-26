@@ -1,9 +1,5 @@
 """Moving a single conflict around an odd cycle keeps the last tie with one full copy."""
-from pathlib import Path
-import subprocess
-import tempfile
-
-import uhps
+from native import run_c
 
 
 probe = r"""
@@ -24,8 +20,4 @@ int main(void) {
     return cost != 1 || stats[2] != 500 || memcmp(best, col, sizeof(col)) || copied > sizeof(col);
 }
 """
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O2", "-I", Path(uhps.__file__).parent / "native", "-x", "c", "-", "-lm", "-o", exe],
-                   input=probe, text=True, check=True)
-    subprocess.run([exe], check=True)
+run_c(probe, "-O2")

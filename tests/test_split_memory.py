@@ -1,9 +1,9 @@
 """Limited fleets. A singleton costs two, each extra customer in the same route costs three."""
 import ctypes as ct
-import sys
 
 import numpy as np
 
+from memory import UNCHECKED, peak_kib
 from uhps._anneal.bindings import _lib
 
 
@@ -24,17 +24,13 @@ def split(n, m, windows):
     assert np.array_equal(np.diff(np.r_[np.flatnonzero(tour >= n), n + m]) - 1, sizes)
 
 
-def peak():
-    with open("/proc/self/status") as f:
-        return next(int(s.split()[1]) for s in f if s.startswith("VmPeak:"))
-
-
-if sys.platform == "linux":
-    before = peak()
+before = peak_kib()
 for windows in (False, True):
     split(4096, 2400, windows)
     split(503, 173, windows)
-if sys.platform == "linux":
-    growth = peak() - before
+if before is None:
+    print(UNCHECKED)
+else:
+    growth = peak_kib() - before
     print(f"4096 customers, 2400 vehicles, peak address space grew by {growth} KiB")
     assert growth < 32 * 1024, growth

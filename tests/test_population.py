@@ -1,11 +1,7 @@
 """Ties, identity and eligibility across the shared population policies."""
-from pathlib import Path
-import subprocess
-import tempfile
-
 import numpy as np
 
-import uhps
+from native import run_c
 from uhps._anneal.loop import _Elite
 
 
@@ -90,9 +86,5 @@ int main(void) {
     assert(pop_renew(values, 2, &mean, &still, 1) && !still && mean == 2);
 }
 """
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "population"
-    subprocess.run(["cc", "-O2", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
-                    "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
-    subprocess.run([exe], check=True)
+run_c(probe, "-O2")
 print("population ties, identity, parent eligibility and renewal passed")

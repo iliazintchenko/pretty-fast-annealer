@@ -6,20 +6,13 @@ path), with x in levels thousands of 1/beta apart, the exchange draw at two to f
 two best single moves a coupled pair whose exchange is poor, so that its block's uncoupled weight cancels below Z Z's
 rounding. Checks: every case within 5 sigma of its degrees of freedom; the exchange draw at a fixed beta builds its
 weights once, as do two rising-beta draws where the best single moves would form an impossible pair. No data.
-Usage: python3 tests/test_sampling.py (from the repository root; needs cc)."""
-import os
-import platform
-import subprocess
+Usage: PYTHONPATH=. python3 tests/test_sampling.py (needs cc)."""
+from pathlib import Path
 import sys
-import tempfile
 
-root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-with tempfile.TemporaryDirectory() as d:
-    exe = os.path.join(d, "check")
-    arch = "-march=native" if platform.machine() == "x86_64" else "-mcpu=native"   # as the Makefile
-    subprocess.run(["cc", "-O2", "-ffp-contract=off", arch, "-I", os.path.join(root, "uhps", "native"),
-                    "-o", exe, os.path.join(root, "tests", "sampling_check.c"), "-lm"], check=True)
-    out = subprocess.run([exe], check=True, stdout=subprocess.PIPE, text=True).stdout
+from native import ARCH, run_c
+
+out = run_c(Path(__file__).resolve().parent / "sampling_check.c", "-O2", ARCH, capture=True)
 bad = 0
 for line in out.strip().splitlines():
     name, draws, cells, x2, df, builds = line.split()

@@ -3,9 +3,10 @@ each pair on one route with its pickup first, within the windows and the capacit
 optimum found by enumeration (fewest routes, then the least length: every order of the customers cut into routes);
 a seed gives the same routes; at budgets too short for a descent to end feasible (25 pairs without windows, 20 with,
 one or three restarts) the routes are still feasible; cpu_limit (alone, or with a num_steps it cuts) ends a run of
-100 pairs within 0.1 s of it, the routes feasible. No data; with PDPTW_LILIM, a directory of Li & Lim's files, also lc106 at seed 2, whose
-descent once cycled on moves priced below zero within the rounding of a high time-warp penalty (the strict-improvement
-guard ends it): it must return, feasible, within two minutes. Usage: PYTHONPATH=. python tests/test_pdptw.py"""
+100 pairs within 0.1 s of it, the routes feasible. No data; with PDPTW_LILIM, a directory of Li & Lim's files, also
+lc106 at seed 2, whose descent meets moves priced below zero within the rounding of a high time-warp penalty (only a
+strict improvement is taken): it must return, feasible, within two minutes. Without PDPTW_LILIM that case is skipped,
+with a message. Usage: PYTHONPATH=. python tests/test_pdptw.py"""
 import itertools
 import os
 import signal
@@ -14,9 +15,6 @@ import time
 import numpy as np
 
 import uhps
-from uhps import anneal
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(npairs, seed):
@@ -108,11 +106,13 @@ for kw in (dict(cpu_limit=1.0), dict(num_steps=10**6, cpu_limit=1.0)):
     assert sorted(c for r in routes for c in r) == list(range(1, len(pts))), kw
     assert all(route_ok(r, dem, tw, D, cap, before) is not None for r in routes), ("infeasible", kw)
     print(f"100 pairs, {kw}: {len(routes)} routes in {cpu:.2f} s CPU")
-if os.environ.get("PDPTW_LILIM"):
+if not os.environ.get("PDPTW_LILIM"):
+    print("lc106 skipped: PDPTW_LILIM is not set (a directory of Li & Lim's files)")
+else:
     rows = [l.split() for l in open(os.path.join(os.environ["PDPTW_LILIM"], "lc106.txt")) if l.strip()]
     R = np.array([[float(z) for z in r] for r in rows[1:]])
     pairs = np.array([(int(r[0]), int(r[8])) for r in R if r[8] > 0])
-    signal.alarm(120)   # the cycle never returned
+    signal.alarm(120)   # a descent that cycles is ended by SIGALRM's default action, even inside native code
     routes = uhps.pdptw(R[:, 1:3], R[:, 3].astype(int), int(rows[0][1]), pairs, windows=R[:, 4:7], num_steps=30000, seed=2)
     signal.alarm(0)
     D = np.sqrt(((R[:, None, 1:3] - R[None, :, 1:3]) ** 2).sum(-1))

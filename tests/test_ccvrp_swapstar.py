@@ -1,9 +1,5 @@
 """A SWAP* exchange can repair overload at the expense of later arrivals."""
-from pathlib import Path
-import subprocess
-import tempfile
-
-import uhps
+from native import run_c
 
 
 probe = r"""
@@ -27,8 +23,4 @@ int main(void) {
     return !moved || arrival != 4 || penalty != 0;
 }
 """
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
-                    "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
-    subprocess.run([exe], check=True)
+run_c(probe, "-O0", "-DTEST_SCALAR")

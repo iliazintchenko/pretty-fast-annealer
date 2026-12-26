@@ -1,9 +1,5 @@
 """Measure prize workspace separately from the shared route kernel on a fleet of singleton routes."""
-from pathlib import Path
-import subprocess
-import tempfile
-
-import uhps
+from native import run_c
 
 
 probe = r"""
@@ -40,8 +36,4 @@ int main(void) {
     return cost != 0 || ist[3] != 0 || c != 0 || split > 64*n || ils > 64*n || largest > 64*n;
 }
 """
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
-                    "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
-    subprocess.run([exe], check=True)
+run_c(probe, "-O0", "-DTEST_SCALAR")

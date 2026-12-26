@@ -3,8 +3,7 @@ vertices), a planted partition with no cut net recovered at k = 8, determinism f
 returned partition's cost and balance are recomputed here.
 Usage: PYTHONPATH=. python tests/test_hypart.py"""
 import itertools
-import subprocess
-import sys
+import signal
 
 import numpy as np
 
@@ -48,15 +47,13 @@ def optimum(pins, offs, ew, vw, k, eps):
 
 
 # Isolated vertices incur no net work. Four of weight two cannot fit in three blocks of capacity three.
-subprocess.run([sys.executable, "-c", """
-import numpy as np
-import uhps
-
-cost, part = uhps.hypart([], [0], 3, epsilon=0, vertex_weights=[1, 1, 1], num_steps=1)
-assert cost == 0 and sorted(part) == [0, 1, 2]
+# A run that never ends is ended by SIGALRM's default action, even inside native code.
+signal.alarm(30)
+cost0, part0 = uhps.hypart([], [0], 3, epsilon=0, vertex_weights=[1, 1, 1], num_steps=1)
+assert cost0 == 0 and sorted(part0) == [0, 1, 2]
 with np.testing.assert_raises_regex(RuntimeError, "no partition within the balance bound"):
     uhps.hypart([], [0], 3, epsilon=0, vertex_weights=[2] * 4, cpu_limit=0.01)
-"""], check=True, timeout=5)
+signal.alarm(0)
 print("isolated vertices: balanced and infeasible cases passed")
 
 rng = np.random.default_rng(5)

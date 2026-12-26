@@ -1,9 +1,5 @@
 """A child with an unfinished LP has no cutoff proof, even with a negative incumbent."""
-from pathlib import Path
-import subprocess
-import tempfile
-
-import uhps
+from native import run_c
 
 
 probe = r"""
@@ -14,7 +10,7 @@ int main(void) {
     int rb[] = {0, 2}, rc[] = {0, 1};
     double a[] = {1, 1}, b[] = {.5}, c[] = {-2, -1}, lo[] = {0, 0}, up[] = {1, 1}, inc[] = {0, .5};
     uint8_t integer[] = {1, 0};
-    Mtree *t = mt_new(2, 1, rb, rc, a, b, b, c, lo, up, integer, -.5, inc, 1e-6, 0, 0);
+    Mtree *t = mt_new(2, 1, rb, rc, a, b, b, c, lo, up, integer, -.5, inc, 1e-6, 0, 0, MT_TREE);
     Mt *l = t->L;
     double z, capped[2], failed[2];
     if (mt_lp(t, 0, &z)) return 1;
@@ -28,8 +24,4 @@ int main(void) {
     return capped[0] != -1 || failed[0] != -1 || !isinf(capped[1]) || !isinf(failed[1]);
 }
 """
-with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
-                    "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
-    subprocess.run([exe], check=True)
+run_c(probe, "-O0", "-DTEST_SCALAR")

@@ -1,6 +1,5 @@
 """The one loop (_drive) with two Python moves (A lowers the energy, B never does): the hand-over, the stall, the shares,
 A alone equal to its pulls in a row, the yield's evidence and the lead. No data. Usage: PYTHONPATH=. python tests/test_drive.py"""
-import os
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -11,8 +10,6 @@ from uhps._anneal.bindings import _lib
 from uhps._anneal.drive import _Move, _loop, _refused
 from uhps._anneal.loop import _Phase, _Split, _clocked, _drive, _end, _resume, _tree_move
 from uhps._anneal.run import _walk_over, _walks_until
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def callback_errors():
@@ -137,6 +134,9 @@ ok3 = abs(b["share"] - 0.125) < 1e-12 and abs(a["share"] - 0.875) < 1e-12
 print(f"1. the hand-over: {'holds' if ok1 else 'FAILS'}")
 print(f"2. the stall: {'holds' if ok2 else 'FAILS'}")
 print(f"3. the shares: {'holds' if ok3 else 'FAILS'}")
+assert ok1, "the hand-over"
+assert ok2, "the stall"
+assert ok3, "the shares"
 
 V = World()
 books1 = {}
@@ -147,6 +147,7 @@ while spent < 4000:
     spent += w
 ok4 = e1 == er and books1["spent"] == spent
 print(f"4. one move: _drive {e1:.0f} at {books1['spent']}, pulls in a row {er:.0f} at {spent}: {'holds' if ok4 else 'FAILS'}")
+assert ok4, "one move"
 
 
 def alternate(evidence):   # whole pulls: A lowers the best on every third, B never; B's slices before A's fourth fall
@@ -167,6 +168,7 @@ def alternate(evidence):   # whole pulls: A lowers the best on every third, B ne
 y1, y4 = alternate(1), alternate(4)
 ok5 = y4 == 11 and y1 < y4   # evidence 4: B asked each cycle until A's fourth fall; evidence 1: B sits out from A's first
 print(f"5. the yield's evidence: B's slices before A's fourth fall {y1} (evidence 1), {y4} (evidence 4): {'holds' if ok5 else 'FAILS'}")
+assert ok5, "the yield's evidence"
 
 
 def lead(flag):   # routes first (1000 a route): A (the restarts) lowers the length on every pull and drops a route on its
@@ -187,11 +189,12 @@ def lead(flag):   # routes first (1000 a route): A (the restarts) lowers the len
 (lb, la), (nb, na) = lead(True), lead(False)
 ok6 = lb >= 25 and la and nb <= 16   # B holds the run while its routes pay, then A has turns again; no lead: turns
 print(f"6. the lead: B's slices in the 30 from the tenth {lb} (lead), {nb} (none); A has turns once the lead ends: {la}: {'holds' if ok6 else 'FAILS'}")
+assert ok6, "the lead"
 
 
 # 7. the LP tree as a move (_tree_move): a slice whose last LP solve reaches a leaf reports it; the root's LP is that
 # leaf (cost 5), each solve one unit of LP work, the slice one unit, then the search is not resumed (the run ended)
-for dives in (None, __import__("numpy").random.default_rng(1)):
+for dives in (None, np.random.default_rng(1)):
     lp = [0]
 
     def node(path):
@@ -205,8 +208,6 @@ for dives in (None, __import__("numpy").random.default_rng(1)):
     print(f"7. LP tree, {'dives' if dives is not None else 'passes'}: after one solve the slice reports {(e, x)}: "
           f"{'holds' if ok7 else 'FAILS'}")
     assert ok7, "the leaf of the slice's last solve was not reported"
-
-assert ok1 and ok2 and ok3 and ok4 and ok5 and ok6, "a check failed"
 
 
 def thread_limits():
