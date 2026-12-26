@@ -3,16 +3,20 @@ charging) every route keeps the capacity and the battery (full at the depot and 
 is served once, and the length is the optimum found by enumeration (every partition into routes, each route at its
 best order with any path over the stations between two stops, placed by a dynamic program); with a battery
 that never binds the length is the optimum without stations; a seed gives the same routes. On a 60-customer instance
-every route is feasible; bad input raises ValueError.
+every route is feasible; bad input raises ValueError. Sections:
+- battery_boundary: a full battery reaches the next station exactly, including on the return trip.
+- charge_range: an unreachable station still costs a battery interval at tiny distance scales.
+- coordinates: rounding away a depot offset cannot hide an unreachable first leg.
+- fleet: battery limits can force more routes than the demand and customer count suggest.
+- join: a station hop can join routes separated by a full load in sweep order.
+- station_paths: a station-to-station hop saves a depot return even when both trips fit.
 Usage: PYTHONPATH=. python tests/test_evrp.py"""
 import itertools
-import os
+import math
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n, ns):
@@ -123,4 +127,94 @@ for bad in (dict(capacity=5), dict(battery=10.0), dict(stations=np.zeros((0, 2))
         uhps.evrp(**a, num_steps=5); raise AssertionError(bad)
     except ValueError:
         pass
+
+
+def battery_boundary():
+    """A full battery reaches the next station exactly, including on the return trip."""
+    for stations in ([[10, 0]], [[5, 0], [15, 0]]):
+        last = stations[-1][0]
+        points = [[0, 0]] + [[last + d, 0] for d in (3, 4, 5)]
+        routes = uhps.evrp(points, [0, 1, 1, 1], 1, stations, 10, num_steps=1000)
+        # Capacity one requires two visits per customer to every station.
+        path = list(range(4, 4 + len(stations)))
+        assert sorted(routes) == [path + [c] + path[::-1] for c in (1, 2, 3)], routes
+        print("routes", routes)
+
+
+def charge_range():
+    """An unreachable station still costs a battery interval at tiny distance scales."""
+    d = 2**-40
+    with np.testing.assert_raises(RuntimeError):
+        print(uhps.evrp([[0, 0]] + [[d, 0]] * 3, [0, 1, 1, 1], 3, [[d, 0]], d / 1024, num_steps=1))
+
+
+def coordinates():
+    """Rounding away a depot offset can hide an unreachable first leg."""
+    t = 2**56
+    points = [[t, 0]] + [[t + 6, y] for y in (1, 2, 3)]
+    try:
+        routes = uhps.evrp(points, [0, 1, 1, 1], 3, [[t + 5, 2]], 6, num_steps=1)
+    except ValueError as error:
+        assert "coordinates" in str(error)
+    else:
+        raise AssertionError(routes)
+
+
+def fleet():
+    """Battery limits can force more routes than the demand and customer count suggest."""
+    points = [[0, 0], [3, 4], [3, -4], [-3, 4], [-3, -4], [4, 3], [4, -3], [-4, 3], [-4, -3]]
+    trips = [[c] for c in range(1, 9)]
+    # Each customer is half a battery away from its only reachable charge.
+    for pts, expected in ((points + [[0, -15]], trips + [[10, 9, 10]]), (points, trips)):
+        routes = uhps.evrp(pts, [0] + [1] * len(expected), 10, [[0, -10]], 10, num_steps=1)
+        assert sorted(routes) == expected, routes
+        print("routes", sorted(routes))
+
+
+def join():
+    """A station hop can join routes separated by a full load in sweep order."""
+    xy = [[0, 0], [9, 0], [8, 0], [6, 12], [6, 0], [6, 8]]
+    demands = [0, 1, 2, 1]
+    routes = uhps.evrp(xy[:4], demands, 2, xy[4:], 10, num_steps=100)
+    assert sorted(c for r in routes for c in r if c < 4) == [1, 2, 3]
+    total = 0
+    for r in routes:
+        assert sum(demands[c] for c in r if c < 4) <= 2
+        used = 0
+        for a, b in zip([0] + r, r + [0]):
+            d = math.dist(xy[a], xy[b])
+            total += d
+            used += d
+            assert used <= 10
+            if b >= 4:
+                used = 0
+    assert total == 54, (routes, total)
+
+
+def station_paths():
+    """A station-to-station hop saves a depot return even when both trips fit."""
+    points = [[0, 0], [9, 0], [6, 11], [6, 12]]
+    stations = [[6, 0], [6, 8]]
+    routes = uhps.evrp(points, [0, 1, 1, 1], 3, stations, 10, num_steps=100)
+    xy = points + stations
+    assert sorted(c for r in routes for c in r if c < 4) == [1, 2, 3]
+    length = 0
+    for r in routes:
+        left = 10
+        for a, b in zip([0] + r, r + [0]):
+            d = math.dist(xy[a], xy[b])
+            length += d
+            left -= d
+            assert left >= 0
+            if b >= 4:
+                left = 10
+    assert length == 38, (length, routes)
+
+
+battery_boundary()
+charge_range()
+coordinates()
+fleet()
+join()
+station_paths()
 print("ok: every test passed")

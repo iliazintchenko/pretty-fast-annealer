@@ -1,12 +1,19 @@
 """exams()'s tests: optima by enumeration on small random instances (every (period, room) of every exam), every
 returned timetable checked against the hard constraints and its penalty recomputed here, determinism for a seed and a
-budget, an instance with no complete timetable, validation.
+budget, an instance with no complete timetable, validation. Sections:
+- coincidence_pairs: only explicit coincidence pairs can share a student in the same period.
+- group_rooms: a coinciding group can need a different room for an earlier exam.
+- input_range: the schedule and its checker read the submitted durations and capacities.
+- one_period: a Kempe chain needs a second period in both the ordinary and timed walks.
+- probe: the timed probe pays for moves made after the greedy start and fits the remaining budget.
 Usage: PYTHONPATH=. python tests/test_exams.py"""
 import itertools
+from unittest.mock import patch
 
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 def penalty(d, per, room):   # None when a hard constraint fails, else the ITC2007 exam track's soft penalty
@@ -121,4 +128,114 @@ for kw in (dict(durations=[60]), dict(period_days=[1, 0]), dict(after=np.array([
         raise AssertionError(f"accepted {kw}")
     except ValueError:
         pass
+
+
+def coincidence_pairs():
+    """Only explicit coincidence pairs can share a student in the same period."""
+    def schedule(pairs):
+        return uhps.exams([[7], [8], [7]], [60] * 3, [0], [60], [3], coincidence=pairs, num_steps=1)
+
+    chain = [(0, 1), (1, 2)]
+    try:
+        schedule(chain)
+    except RuntimeError as error:
+        assert "student" in str(error)
+    else:
+        raise AssertionError("student 7 is double booked for exams 0 and 2")
+
+    penalty, period, room = schedule(chain + [(2, 0)])
+    assert penalty == 0 and not period.any() and not room.any()
+    print("student conflict rejected unless explicitly exempted")
+
+
+def group_rooms():
+    """A coinciding group can need a different room for an earlier exam."""
+    cost, periods, rooms = uhps.exams([[0], [1, 2]], [60, 60], [0], [60], [1, 2],
+                                     room_penalties=[1, 0], coincidence=[(0, 1)], num_steps=100000)
+    assert cost == 1 and periods.tolist() == [0, 0] and rooms.tolist() == [0, 1]
+
+    # Largest first still fails if the four students take the cheaper room.
+    cost, periods, rooms = uhps.exams([range(4), range(4, 7), [7, 8], [9, 10]], [60] * 4, [0, 1], [30, 60], [5, 6],
+                                     room_penalties=[0, 1], coincidence=[(0, 1), (1, 2), (2, 3)], num_steps=100000)
+    assert cost == 2 and periods.tolist() == [1] * 4
+    assert rooms[:2].tolist() == [1, 0] and sorted(rooms[2:]) == [0, 1]
+
+    try:
+        uhps.exams([[0], [1]], [60, 60], [0], [60], [2], room_exclusive=[0], coincidence=[(0, 1)], num_steps=1)
+    except RuntimeError as err:
+        assert "unplaced" in str(err)
+    else:
+        raise AssertionError("a room-exclusive exam cannot share the only room")
+    print("coinciding exams share the available rooms")
+
+
+def input_range():
+    """The schedule and its checker must read the submitted durations and capacities."""
+    args = dict(students=[[0]], durations=[1], period_days=[0], period_durations=[1], room_capacities=[1])
+    for name in ("durations", "period_days", "period_durations", "room_capacities", "period_penalties",
+                 "room_penalties"):
+        wide = np.array([2**32 + 1], dtype=np.int64)
+        with np.testing.assert_raises_regex(ValueError, name):
+            uhps.exams(**{**args, name: wide}, num_steps=1, books={})
+
+    limit = [2**31 - 1]
+    assert uhps.exams([[0]], limit, [0], limit, [1], num_steps=1)[0] == 0
+    print("exam inputs checked before narrowing to int32")
+
+
+def one_period():
+    """A Kempe chain needs a second period in both the ordinary and timed walks."""
+    lib = _lib
+    new = lib.uhps_ex_new
+
+    def no_kempe(*args):
+        kempe = args[-2]
+        assert kempe == 0, kempe
+        return new(*args)
+
+    with patch.object(lib, "uhps_ex_new", no_kempe), \
+            patch.object(lib, "uhps_ex_kwork", wraps=lib.uhps_ex_kwork) as adapt, \
+            patch.object(uhps.anneal, "EX_PROBE", 1000), patch.object(uhps.anneal, "EX_MANY", float("inf")):
+        for limit in (0, 1):
+            cost, period, room = uhps.exams([[0]], [60], [0], [60], [1], period_penalties=[1],
+                                           num_steps=100000, cpu_limit=limit)
+            assert cost == 1 and period.tolist() == room.tolist() == [0]
+        assert adapt.call_count == 1 and adapt.call_args.args[1] == 0
+    print("one period: no Kempe draws, penalty 1 in both walks")
+
+
+def probe():
+    """The timed probe pays for moves made after the greedy start and fits the remaining budget."""
+    lib = _lib
+
+    def exams(steps, penalty=0, limit=1, target=None):
+        b = {}
+        e, _, _ = uhps.exams([[7]], [60], [0], [60], [1], period_penalties=[penalty],
+                            cpu_limit=limit, num_steps=steps, target=target, books=b)
+        assert e == penalty and b["record"]["spent"] == b["spent"]
+        return b
+
+    start = exams(1, limit=0)["spent"]
+    with patch.object(lib, "uhps_tc_slice", wraps=lib.uhps_tc_slice) as probe:
+        for b in (exams(1), exams(10000, 3, target=3), exams(1, 3)):
+            assert b["spent"] == start and b["walks"][0]["moves"] == 0, b
+        probe.assert_not_called()
+    for steps in (start + 1, 1000):
+        b = exams(steps, 3)
+        assert start <= b["spent"] <= steps, b
+        assert b["spent"] == b["walks"][0]["work"]
+    print("start", start, "capped work", b["spent"])
+
+    # Force a switch to lanes. Work done to measure the rate still counts.
+    with patch.object(uhps.anneal, "EX_PROBE", 100), patch.object(uhps.anneal, "EX_MANY", 0):
+        b = exams(1000, 3)
+        # Lane work excludes the opening. Both greedy starts and the probe precede it.
+        assert sum(lane["work"] for lane in b["lanes"]) + 2 * start + 100 == b["spent"] <= 1000, b
+
+
+coincidence_pairs()
+group_rooms()
+input_range()
+one_period()
+probe()
 print("test_exams: ok", done, "optima")

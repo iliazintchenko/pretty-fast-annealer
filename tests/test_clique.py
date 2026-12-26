@@ -1,9 +1,17 @@
 """clique()'s tests: the reductions alone (a kernel never loses a heavier clique) and the whole search, weighted and
 unweighted, against brute force on small graphs of every density, beside the complement's covers and alone. No data.
+Sections (bounds, degeneracy and edge_bound check the relaxations kplex(), kdc() and qclique()):
+- bounds: the walk beats the greedy triangles and reaches the degeneracy bound.
+- cover: the complement of a six-cycle survives clique peeling but has an exact cover.
+- degeneracy: the best suffix of a star meets the degeneracy bound for both missing-edge budgets.
+- edge_bound: a path cannot supply the edges needed at the next size, and no walk opens.
+- flow_capacity: a weighted complement cut cannot select both ends of a conflict; an overflowing bound is refused.
 Run: PYTHONPATH=. python3 tests/test_clique.py"""
+from itertools import combinations
 from unittest.mock import patch
 
 import numpy as np
+from numpy.testing import assert_raises_regex
 
 import uhps
 from uhps import anneal
@@ -72,3 +80,74 @@ for trial in range(240):
         assert optimum(V, sub, w * (keep != 0)) == opt, (trial, L, opt)
     n += 1
 print(f"{n} graphs: clique() at the optimum in modes 2, 1, 0; kernels sound")
+
+
+def bounds():
+    """The walk beats the greedy triangles and reaches the degeneracy bound."""
+    for solve, k, n in ((uhps.kplex, 2, 37), (uhps.kdc, 1, 37), (uhps.qclique, 0.8, 49)):
+        edges = [(v + i, v + (i + 1) % 3) for v in range(4, n, 3) for i in range(3)]
+        if solve is uhps.kplex:
+            edges += [(0, 1), (0, 3), (1, 2), (2, 3)]
+        else:
+            edges += [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3)]
+            edges = [(n - 1 - a, n - 1 - b) for a, b in edges]
+        books = {}
+        size, x = solve(edges, k, num_steps=100_000, seed=1, books=books)
+        assert size == x.sum() == 4 and books[solve.__name__][2] == 3
+        assert books["record"]["status"] == "proven_optimal" and books["spent"] < 60_000
+
+
+def cover():
+    """The complement of a six-cycle survives clique peeling but has an exact cover."""
+    edges = [(i, j) for i in range(6) for j in range(i + 1, 6) if j - i not in (1, 5)]
+    for weights in (None, [1] * 6):
+        books = {}
+        value, x = uhps.clique(edges, weights=weights, num_steps=1, books=books)
+        assert value == x.sum() == 3 and all(x[i] + x[i - 1] == 1 for i in range(6))
+        assert books["record"]["status"] == "proven_optimal"
+
+
+def degeneracy():
+    """The best suffix of a star meets the degeneracy bound for both missing-edge budgets."""
+    edges = [(0, i) for i in range(1, 100)]
+    for solve, limit, expected in ((uhps.kdc, 3, 4), (uhps.qclique, 0.75, 2)):
+        b = {}
+        size, x = solve(edges, limit, num_steps=1_000, books=b)
+        assert size == x.sum() == expected
+        assert b[solve.__name__] == (100, 0, expected)
+        assert b["record"]["status"] == "proven_optimal"
+        print(solve.__name__, "proved by peeling", size)
+
+
+def edge_bound():
+    """A path cannot supply the edges needed at the next size. No walk should open."""
+    path = [[0, 1], [1, 2], [2, 3], [3, 4]]
+    with patch.object(_lib, "uhps_kd_slice", side_effect=AssertionError("walk after edge bound")):
+        for solve, limit in ((uhps.qclique, 0.5), (uhps.kdc, 3)):
+            books = {}
+            size, x = solve(path, limit, num_steps=1000, books=books)
+            assert size == x.sum() == 4 and sum(x[i] * x[j] for i, j in path) == 3
+            assert books[solve.__name__] == (5, 0, 4), books
+            print(solve.__name__, "attained the edge bound", size)
+
+
+def flow_capacity():
+    """A weighted complement cut cannot select both ends of a conflict."""
+    # Two nonadjacent heavy vertices each see seven light vertices with one missing edge.
+    w = 2**61 + 100
+    edges = [(i, j) for i, j in combinations(range(16), 2)
+             if (i >= 2 or i == 0 and j >= 9 or i == 1 and 2 <= j < 9) and (i, j) not in ((2, 3), (9, 10))]
+    cost, x = uhps.clique(edges, weights=[w, w] + [1]*14, num_steps=100)
+    assert cost == w + 6 and x[0] + x[1] == 1, (cost, x)
+
+    # An overflowing bound must not certify the empty clique.
+    with assert_raises_regex(ValueError, "64-bit"):
+        uhps.clique([(0, 1)], weights=[2**62]*2, num_steps=1)
+    print("weighted clique retained only one endpoint")
+
+
+bounds()
+cover()
+degeneracy()
+edge_bound()
+flow_capacity()
