@@ -97,6 +97,9 @@
 //                          the ejection chains, uhps_mip01_ec*(), uhps_mip01_bound(), uhps_mip01_prices()
 //   qkp.c                  (after mip01.c) its quadratic knapsack: hyperplane exploration
 //   tree01.c               small 0-1 programs: depth-first search with bound propagation, uhps_tree01()
+//   mipt.c                 integer and mixed programs: the LP tree (sparse-LU simplex, cuts, reliability branching, RENS),
+//                          uhps_mipt(); the LP changed in place for column-generation masters (setpart.c, roster.c)
+//   lp_presolve.c          (included by mipt.c) integer and mixed programs' presolve to a fixpoint, lpp_presolve()
 //   presolve.c             exact set-cover reductions, uhps_scp_presolve()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, uhps_steiner_*()
 //   dfvs.c                 directed feedback vertex set: reductions, annealing over a topological order, uhps_dfvs_*()
