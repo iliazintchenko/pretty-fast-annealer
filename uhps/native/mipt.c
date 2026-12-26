@@ -83,16 +83,17 @@ typedef struct {
 static __int128 mt_incidence_certificate(const Mt *L, const int64_t *cost, const double *price, double sign,
                                          int leaf, __int128 *loss, double end) {
     const int64_t unit = INT64_C(1) << 32;
-    __int128 y[L->m], gap = cost ? unit : 0;
-    for (int r = 0; r < L->m; r++) {
-        if (!(fabs(price[r]) < 0x1p63)) return 0;
+    __int128 *y = malloc(sizeof(__int128) * L->m), gap = cost ? unit : 0;
+    int ok = 1;
+    for (int r = 0; r < L->m && ok; r++) {
+        if (!(fabs(price[r]) < 0x1p63)) { ok = 0; break; }
         y[r] = (__int128)(sign * price[r] * unit);
         if (r < L->m0 || y[r] < 0) gap += y[r];
         int k = L->head[r];
         if (leaf && k < L->n && L->xb[r] > 1e-6) gap -= (__int128)cost[k] * unit;
     }
-    for (int j = 0; gap > 0 && j < L->n; j++) {
-        if (end && !(j & 4095) && cpu_now() >= end) return 0;
+    for (int j = 0; ok && gap > 0 && j < L->n; j++) {
+        if (end && !(j & 4095) && cpu_now() >= end) { ok = 0; break; }
         if (L->ban[j]) continue;
         __int128 d = cost ? (__int128)cost[j] * unit : 0;
         for (int64_t q = L->coff[j]; q < L->coff[j + 1]; q++) d -= y[L->crow[q]];
@@ -100,7 +101,8 @@ static __int128 mt_incidence_certificate(const Mt *L, const int64_t *cost, const
         if (d < 0) gap += d;
         if (loss) loss[j] = d > 0 ? d : 0;
     }
-    return gap > 0 ? gap : 0;
+    free(y);
+    return ok && gap > 0 ? gap : 0;
 }
 
 static inline int mt_zero(const Mt *L, int k) { return k >= L->n ? k - L->n < L->m0 : L->ban[k]; }   // fixed at 0
@@ -1723,7 +1725,7 @@ static void mt_gmi(Mtree *T, MtRows *W, MtPool *P) {
 // nearer its value, a continuous variable to its nearer bound (its term kept only when negative after); the divisor the
 // |coefficient| of most efficacy among MT_DELTAS integers strictly inside their bounds, that one halved up to 3 times,
 // then each integer strictly inside its bounds, nearest its midpoint first, put to its other bound when that raises the
-// efficacy; the cut to P (mt_take). S: scratch of 5 k. Returns 1 when a cut was kept
+// efficacy; the cut to P (mt_take). S: scratch of 5 k, cp of k (the complemented terms). Returns 1 when a cut was kept
 #define MT_DELTAS 8
 #define MT_FLIPS 16
 static double mt_mireff(Mtree *T, const int *sj, const double *ap, const double *xp, int k, double beta, double d) {
@@ -1740,11 +1742,10 @@ static double mt_mireff(Mtree *T, const int *sj, const double *ap, const double 
     return nrm > 0 ? (lhs - floor(beta / d)) / sqrt(nrm) : 0;
 }
 
-static int mt_cmir(Mtree *T, MtPool *P, const int *sj, const double *A, int k, double beta, double *S) {
+static int mt_cmir(Mtree *T, MtPool *P, const int *sj, const double *A, int k, double beta, double *S, uint8_t *cp) {
     Mt *L = T->L; const double *xs = P->xs;
     if (k < 2) return 0;
     double *ap = S, *xp = S + k, *dl = S + 2 * k, *fl = S + 3 * k;
-    uint8_t cp[k];
     int nd = 0;
     for (int q = 0; q < k; q++) {
         int j = sj[q]; double c = A[j], l = L->blo[j], u = L->bup[j];
@@ -1880,7 +1881,7 @@ static void mt_mir(Mtree *T, MtRows *W, int m0, MtPool *P) {
     Mt *L = T->L; const double *xs = P->xs; int n = T->n;
     double *act = malloc(sizeof(double) * (m0 + 1)), *A = calloc(n, sizeof(double)), *S = malloc(sizeof(double) * 5 * (n + 1));
     int *sj = malloc(sizeof(int) * (n + 1)), *used = malloc(sizeof(int) * (MT_AGGR + 1));
-    uint8_t *in = calloc(n, 1);
+    uint8_t *in = calloc(n, 1), *cp = malloc(n + 1);
     for (int i = 0; i < m0; i++) { double a = 0; for (int q = W->b[i]; q < W->b[i + 1]; q++) a += W->v[q] * xs[W->c[q]]; act[i] = a; }
     L->work += W->b[m0];
     int lim = (int)(MT_CDENSE * n) + 100;
@@ -1895,7 +1896,7 @@ static void mt_mir(Mtree *T, MtRows *W, int m0, MtPool *P) {
                 int kk = 0;   // the support less zeros
                 for (int t = 0; t < k; t++) { int j = sj[t]; if (A[j] != 0) sj[kk++] = j; else in[j] = 0; }
                 k = kk;
-                int got = mt_cmir(T, P, sj, A, k, b, S);
+                int got = mt_cmir(T, P, sj, A, k, b, S, cp);
                 got |= mt_flow(T, P, sj, A, k, b, S);
                 if (got || step == MT_AGGR) break;
                 int bj = -1; double bs = 1e-6;   // the variable to eliminate
@@ -1938,7 +1939,7 @@ static void mt_mir(Mtree *T, MtRows *W, int m0, MtPool *P) {
             for (int t = 0; t < k; t++) { A[sj[t]] = 0; in[sj[t]] = 0; }
         }
     }
-    free(act); free(A); free(S); free(sj); free(used); free(in);
+    free(act); free(A); free(S); free(sj); free(used); free(in); free(cp);
 }
 
 // a row side read as a knapsack (mt_knap): def[j] an equality row among the first m0 of W that defines j from binaries
@@ -2154,9 +2155,16 @@ static int mt_cuts(Mtree *T, MtRows *W, int m0) {
 #define MT_SBMAX 500
 #define MT_SBQUOT 0.1
 
+// a node's LP state saved for its strong-branching probes (n structurals, m rows), in the node's column numbering
 typedef struct { int32_t *head, *pos; uint8_t *st; double *xb, *dj, *dse; int neta, fresh; int64_t nfac; } MtSave;
 
-// A probe borrows fixed-size arrays. Both sides use the parent's column numbering.
+static MtSave ms_new(int n, int m) {
+    size_t N = (size_t)n + m;
+    return (MtSave){malloc(sizeof(int32_t) * m), malloc(sizeof(int32_t) * N), malloc(N), malloc(sizeof(double) * m),
+                    malloc(sizeof(double) * N), malloc(sizeof(double) * m)};
+}
+static void ms_free(MtSave *S) { free(S->head); free(S->pos); free(S->st); free(S->xb); free(S->dj); free(S->dse); }
+
 static inline MtBasis ms_basis(const MtSave *S, int n) { return (MtBasis){n, S->st, S->head, S->dse}; }
 
 static void ms_take(const Mt *L, MtSave *S) {
@@ -2420,7 +2428,6 @@ static int mt_price(Mtree *T, int ray) {
     int64_t unit = INT64_C(1) << 32;
     __int128 v = ray ? 0 : (1 - (__int128)T->best) * unit;
     __int128 *d = malloc(n * sizeof(*d));
-    if (!d) return 0;
     for (int j = 0; j < n; j++) d[j] = ray ? 0 : (__int128)L->cost[j] * unit;
     for (int r = 0; r < T->m; r++) {
         double a = (ray ? ray * L->rho[r] : L->y[r]) * L->sc[r] * unit;
@@ -2520,10 +2527,9 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     int *path = NULL, np = 0, pcap = 0, found = 0, done = 0, lost = 0;
     double rootz = -INFINITY, z = 0, pz = 0;
     int bj = -1, bside = 0; double bdist = 0;   // the branching that made the node now (pseudocosts)
-    int root = 1, M = T->m, N = n + M;
+    int root = 1, M = T->m;
     int *cj = malloc(sizeof(int) * n); double *cx = malloc(sizeof(double) * n), *cs = malloc(sizeof(double) * n);
-    MtBasis basis = mt_basis_new(n, M);
-    MtSave S = {basis.head, malloc(sizeof(int32_t) * N), basis.st, malloc(sizeof(double) * M), malloc(sizeof(double) * N), basis.dse};
+    MtSave S = ms_new(n, M);
     for (;;) {
         clock_t now = clock();
         if ((end && now >= end) || L->work > wlim) break;
@@ -2638,7 +2644,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     else if (x && !isinf(T->best)) memcpy(x, T->inc, sizeof(double) * n);
     free(path); mt_del(T);
     free(glo); free(gup); free(rdj); free(rnb);
-    free(cj); free(cx); free(cs); mt_basis_free(&basis); free(S.pos); free(S.xb); free(S.dj);
+    free(cj); free(cx); free(cs); ms_free(&S);
     free(W.b); free(W.c); free(W.v); free(W.lo); free(W.up);
     return done ? 2 : found;
 }
