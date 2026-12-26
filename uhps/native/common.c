@@ -146,6 +146,18 @@ static void order_rank(int *a, int n, OrderKeys k) {
     free(tmp);
 }
 
+// The indices 0 .. n - 1 grouped by key (in 0 .. nkeys - 1; a negative key leaves its index out): off[c] .. off[c + 1]
+// the place of key c's indices (off: nkeys + 1 entries) and, with items, those indices there in rising order.
+static void bucket(int n, const int *key, int nkeys, int *off, int *items) {
+    memset(off, 0, sizeof(int) * (nkeys + 1));
+    for (int i = 0; i < n; i++) if (key[i] >= 0) off[key[i] + 1]++;
+    for (int c = 0; c < nkeys; c++) off[c + 1] += off[c];
+    if (!items) return;
+    for (int i = 0; i < n; i++) if (key[i] >= 0) items[off[key[i]]++] = i;
+    for (int c = nkeys; c > 0; c--) off[c] = off[c - 1];
+    off[0] = 0;
+}
+
 // Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].
 // Align the 53-bit signed significand to a bin of 40 exponents. Even 2^32 terms
 // in one bin need at most 53 + 39 + 32 = 124 magnitude bits before carrying.

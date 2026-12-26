@@ -149,9 +149,8 @@ static int hp_flow_late(Hyp *H, const HG *g) {
 }
 
 static void hg_incidence(HG *g) {
-    g->vptr = calloc(g->n + 1, sizeof(int));
-    for (int e = 0; e < g->m; e++) for (int i = g->eptr[e]; i < g->eptr[e + 1]; i++) g->vptr[g->pins[i] + 1]++;
-    for (int v = 0; v < g->n; v++) g->vptr[v + 1] += g->vptr[v];
+    g->vptr = malloc(sizeof(int) * (g->n + 1));
+    bucket(g->eptr[g->m], g->pins, g->n, g->vptr, NULL);
     g->vnets = malloc(sizeof(int) * (g->vptr[g->n] + 1));
     int *at = malloc(sizeof(int) * (g->n + 1));
     memcpy(at, g->vptr, sizeof(int) * g->n);
@@ -591,14 +590,10 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
         for (int i = 0; i < N; i++) id[i] = -1;
         for (int i = 0; i < N; i++) if (id[c[i]] < 0) id[c[i]] = C++;
         for (int x = 0; x < n + m; x++) of[x] = id[c[of[x]]];
+        for (int i = 0; i < N; i++) c[i] = id[c[i]];   // each node's community numbered (c is set anew per level)
         // contracted: the members of each community in turn, their arcs summed per neighbouring community
         int *mp = malloc(sizeof(int) * (C + 1)), *mem = malloc(sizeof(int) * N);
-        for (int a = 0; a <= C; a++) mp[a] = 0;
-        for (int i = 0; i < N; i++) mp[id[c[i]] + 1]++;
-        for (int a = 0; a < C; a++) mp[a + 1] += mp[a];
-        for (int i = 0; i < N; i++) mem[mp[id[c[i]]]++] = i;
-        for (int a = C; a > 0; a--) mp[a] = mp[a - 1];
-        mp[0] = 0;
+        bucket(N, c, C, mp, mem);
         long *xb = malloc(sizeof(long) * (C + 1));
         int *bd = malloc(sizeof(int) * (xa[N] + 1));
         double *wb = malloc(sizeof(double) * (xa[N] + 1));
@@ -609,7 +604,7 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             for (int r = mp[a]; r < mp[a + 1]; r++) {
                 int i = mem[r];
                 for (long j = xa[i]; j < xa[i + 1]; j++) {
-                    int d = id[c[ad[j]]];
+                    int d = c[ad[j]];
                     if (acc[d] == 0) nb[nn++] = d;
                     acc[d] += wt[j];
                 }
@@ -1245,10 +1240,11 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
         if (to != s->part[v]) d0 += to == a ? g->vw[v] : -g->vw[v];
     }
     long *cw = calloc(nc + 1, sizeof(long));
-    for (int c = 0; c <= nc; c++) coff[c] = 0;
-    for (int x = 0; x < N; x++) if (!tag[x]) { coff[comp[x] + 1]++; if (x < R) cw[comp[x]] += g->vw[list[x]]; }
-    for (int c = 0; c < nc; c++) { coff[c + 1] += coff[c]; cnt[c] = coff[c]; }
-    for (int x = 0; x < N; x++) if (!tag[x]) cn[cnt[comp[x]]++] = x;
+    for (int x = 0; x < N; x++) {   // the free nodes' components (a tagged node in none)
+        if (tag[x]) comp[x] = -1;
+        else if (x < R) cw[comp[x]] += g->vw[list[x]];
+    }
+    bucket(N, comp, nc, coff, cn);
     long ba = hp_lim(s, a), bb = hp_lim(s, b);
     long bv = (wa + d0 <= ba && wb - d0 <= bb) ? hp_over(s, a, b, wa + d0, wb - d0) : LONG_MAX;
     int *ord = malloc(sizeof(int) * (nc + 1)), *rd = malloc(sizeof(int) * (nc + 1)), *bord = malloc(sizeof(int) * (nc + 1));
@@ -1968,21 +1964,17 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
         double t0 = end ? cpu_now() : 0, el = hp_share(end, hg_pins(g), rest);   // the level's share of the time
         rest -= hg_pins(g);
         X.map = map;
-        for (int c = 0; c <= nc; c++) X.coff[c] = 0;
-        for (int v = 0; v < g->n; v++) X.coff[map[v] + 1]++;
-        for (int c = 0; c < nc; c++) X.coff[c + 1] += X.coff[c];
         int *joins = k > 2 && H->ordered ? map + g->n : NULL;
         int no = g->n - nc;
-        memcpy(at, X.coff + !!joins, sizeof(int) * nc);
+        bucket(g->n, map, nc, X.coff, joins ? NULL : X.ch);
         if (joins) {
             RedUndo log = {joins, 2 * (size_t)no};
+            memcpy(at, X.coff + 1, sizeof(int) * nc);
             memset(X.idx, 0, g->n * sizeof(int));
             red_lift(&log, &(HPUnpack){&X, at, ord}, hp_unpack);
             for (int v = 0; v < g->n; v++) if (!X.idx[v]) X.ch[X.coff[map[v]]] = v;
-        } else for (int v = 0; v < g->n; v++) {
-            int c = map[v];
-            X.idx[v] = at[c] - X.coff[c]; X.ch[at[c]++] = v;
-        }
+        } else for (int c = 0; c < nc; c++)
+            for (int i = X.coff[c]; i < X.coff[c + 1]; i++) X.idx[X.ch[i]] = i - X.coff[c];
         for (int v = 0; v < g->n; v++) fp[v] = s->part[map[v]];
         st_free(s);
         st_init(s, g, k, fp, bound);
@@ -2036,19 +2028,17 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
 // the coarsening stops)
 static void com_up(Hyp *H, const HG *g, const int *map, int nc, const int *lab, int *out) {
     if (!hp_take(H, (long)g->n * MEM_LINE)) return;
-    int n = g->n, *at = calloc(nc + 1, sizeof(int)), *mem = malloc(sizeof(int) * n);
-    for (int v = 0; v < n; v++) at[map[v] + 1]++;
-    for (int c = 0; c < nc; c++) at[c + 1] += at[c];
-    for (int v = 0; v < n; v++) mem[at[map[v]]++] = v;
+    int n = g->n, *at = malloc(sizeof(int) * (nc + 1)), *mem = malloc(sizeof(int) * n);
+    bucket(n, map, nc, at, mem);
     double *acc = H->acc;
-    for (int c = 0, i = 0; c < nc; c++) {
-        int i0 = i, b = -1;
-        for (; i < at[c]; i++) acc[lab[mem[i]]] += g->vw[mem[i]];
-        for (int j = i0; j < i; j++) {
-            int x = lab[mem[j]];
+    for (int c = 0; c < nc; c++) {
+        int b = -1;
+        for (int i = at[c]; i < at[c + 1]; i++) acc[lab[mem[i]]] += g->vw[mem[i]];
+        for (int i = at[c]; i < at[c + 1]; i++) {
+            int x = lab[mem[i]];
             if (b < 0 || acc[x] > acc[b]) b = x;
         }
-        for (int j = i0; j < i; j++) acc[lab[mem[j]]] = 0;
+        for (int i = at[c]; i < at[c + 1]; i++) acc[lab[mem[i]]] = 0;
         out[c] = b;
     }
     free(at); free(mem);
