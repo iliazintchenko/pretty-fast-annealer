@@ -142,7 +142,7 @@ static int lpp_wide(int first, int end, const int *rc, double *a, double *rl, do
 }
 
 static LppRed *lpp_presolve(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
-                          const double *cost, const double *lo, const double *up, const uint8_t *isint, int64_t wlim, clock_t end,
+                          const double *cost, const double *lo, const double *up, const uint8_t *isint, int64_t wlim, double end,
                           int64_t *work) {
     LppRed *P = calloc(1, sizeof(LppRed));
     int nz = rb[m], ch = 1, bad = 0;
@@ -168,7 +168,7 @@ static LppRed *lpp_presolve(int n, int m, const int *rb, const int *rc, const do
     uint8_t *pkind = calloc(m + 1, 1);
     double *gmn = malloc(sizeof(double) * (m + 1)), *gmx = malloc(sizeof(double) * (m + 1));
     int dups = 0;
-    for (int pass = 0; pass < LPP_PASSES && ch && !bad && w + nz + n <= wlim && (!end || clock() <= end); pass++) {
+    for (int pass = 0; pass < LPP_PASSES && ch && !bad && w + nz + n <= wlim && (!end || cpu_now() <= end); pass++) {
         if (P->wide) { memset(hold, 0, n); P->wide = 0; }
         ch = 0;
         for (int j = 0; j < n; j++) pid[j] = -1;

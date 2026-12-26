@@ -31,7 +31,6 @@
 // uhps_mipt().
 #include "basis.h"
 #include "lp_presolve.c"
-#include <time.h>
 
 #define MT_BIG 1e7
 #define MT_COLW 0.4
@@ -556,12 +555,12 @@ static inline void mt_harris(void *ctx, int n, int pass, Choice *c) {
 }
 
 // the dual simplex until x_B is within its bounds: 0 optimal, 1 out of time, 2 infeasible, -1 numerical trouble
-static int mt_dual(Mt *L, clock_t end) {
+static int mt_dual(Mt *L, double end) {
     int incidence = L->coff != NULL;
     if (incidence ? L->dstale : !L->fresh) mt_duals(L);
     for (;;) {
         int m = L->m;
-        if ((L->deadline && cpu_now() >= L->deadline) || (end && (L->piv & 31) == 0 && clock() > end) ||
+        if ((L->deadline && cpu_now() >= L->deadline) || (end && (L->piv & 31) == 0 && cpu_now() > end) ||
             (L->wlim && L->work > L->wlim) || (L->plim && L->piv >= L->plim)) return 1;
         int r = -1; double worst = 0;
         for (int i = 0; i < m; i++) {
@@ -653,7 +652,7 @@ static int mt_dual(Mt *L, clock_t end) {
     }
 }
 
-static int mt_solve(Mt *L, clock_t end) {   // from the basis now; a numerical failure retried once from the logicals
+static int mt_solve(Mt *L, double end) {   // from the basis now; a numerical failure retried once from the logicals
     int st = mt_dual(L, end);
     if (st == -1) { mt_slack(L); st = mt_dual(L, end); }
     if (st == -1) mt_slack(L);
@@ -1045,7 +1044,7 @@ static int mt_clique_cuts(Mt *L, MtConflicts graph, double end) {
 // the LP after columns appended at their lower bounds: the primal simplex for at most plim pivots (they keep x_B
 // feasible), then the dual simplex for what its bounds put back left; past the cap, the dual simplex from the basis
 // before it (the columns pricing in at their upper bounds)
-static int mt_resolve(Mt *L, int64_t plim, clock_t end) {
+static int mt_resolve(Mt *L, int64_t plim, double end) {
     MtBasis b = mt_snapshot(L, L->n, 0, NULL);
     int st = mt_primal(L, plim);
     if (st == -1) mt_slack(L);
@@ -1251,7 +1250,7 @@ static int mt_restricted(const Mtree *T, int st) {
 }
 
 // the LP over the bounds now: 0 optimal (value in *z), 1 out of time, 2 infeasible, -1 trouble
-static int mt_lp(Mtree *T, clock_t end, double *z) {
+static int mt_lp(Mtree *T, double end, double *z) {
     Mt *L = T->L;
     int n = T->n;
     for (int j = 0; j < n; j++) {
@@ -1458,6 +1457,9 @@ typedef struct {
 
 static inline int mt_fixed(const MtColumns *p, int j) { return p->fix[p->group[j]] == j; }
 
+// a process clock() deadline (0: none; roster.c's ticks) as cpu_now() seconds
+static double mt_seconds(clock_t end) { return end ? (double)end / CLOCKS_PER_SEC : 0; }
+
 // The permanent columns are singletons. Restore the parent over the new
 // structural variables, or take the previous basis through a pool compaction.
 static Mtree *mt_master(const MtColumns *p, Mtree *old, int m, const double *rlo, const double *rup,
@@ -1490,7 +1492,7 @@ static Mtree *mt_master(const MtColumns *p, Mtree *old, int m, const double *rlo
         mt_setbasis(L, basis ? *basis : mt_current(old->L), a, map);
         mt_del(old);
     }
-    mt_solve(L, end);
+    mt_solve(L, mt_seconds(end));
     return T;
 }
 
@@ -1556,8 +1558,9 @@ static int mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
     *p->work += L->n - a;
     L->wlim = wlim > 1 ? wlim : 1;
     if (hard < L->wlim) L->wlim = hard;
-    if (changed) { if (L->stale || b) mt_dsefresh(L); L->fresh = 0; mt_solve(L, end); }
-    else mt_resolve(L, plim, end);
+    double e = mt_seconds(end);
+    if (changed) { if (L->stale || b) mt_dsefresh(L); L->fresh = 0; mt_solve(L, e); }
+    else mt_resolve(L, plim, e);
     while (!cpu_expired()) {
         // Each additional pass also spends work outside the simplex.
         int64_t now = *p->work + scale * *p->probes;
@@ -1569,7 +1572,7 @@ static int mt_sync(const MtColumns *p, Mt *L, const MtBasis *b, double screen,
             if (p->lj[j] < 0 && (open[j] & 1) && mt_pool_price(p, L, j) < -1e-6) add[k++] = j;
         if (!k) break;
         mt_append(p, L, add, k, open);
-        mt_resolve(L, plim, end);
+        mt_resolve(L, plim, e);
     }
     free(add); free(open);
     return L->work < hard;
@@ -2191,7 +2194,7 @@ static void ms_back(Mt *L, MtSave *S) {   // the basis taken; its LU made afresh
 
 // the children of fractional integer j at x from the node's basis: g[d] the value's rise on child d (0 down, 1 up),
 // INFINITY when the child is empty or reaches the cutoff, -1 when unknown; returns 1 when out of time or work
-static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, clock_t end, double *g) {
+static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, double end, double *g) {
     Mt *L = T->L; int n = T->n;
     double lb = L->lb[j], ub = L->ub[j];
     for (int d = 0; d < 2; d++) {
@@ -2206,7 +2209,7 @@ static int mt_sb(Mtree *T, MtSave *S, int j, double x, double z, int64_t cap, cl
         L->work += n;
         L->lb[j] = lb; L->ub[j] = ub;
         ms_back(L, S);
-        if (st == 1 && ((end && clock() > end) || (L->wlim && L->work > L->wlim))) return 1;
+        if (st == 1 && ((end && cpu_now() > end) || (L->wlim && L->work > L->wlim))) return 1;
         if (st == 2) g[d] = INFINITY;
         else if (st || !isfinite(v)) g[d] = -1;
         else g[d] = lower >= T->best - T->delta ? INFINITY : fmax(v - z, 0);
@@ -2274,7 +2277,7 @@ static inline int mt_estimate(int n, const double *scores) {
 }
 
 typedef struct {
-    Mtree *T; MtSave *S; const int *cj; const double *cx; double z; clock_t end;
+    Mtree *T; MtSave *S; const int *cj; const double *cx; double z, end;
     int *side; int64_t cap, w0; int sb;
 } MtStrong;
 
@@ -2293,7 +2296,7 @@ static inline int mt_probe(void *ctx, int k, double *g) {
 }
 
 // *side names the remaining child when strong branching prunes the other.
-static int mt_rel(Mtree *T, MtSave *S, int nc, const int *cj, const double *cx, double *cs, double z, clock_t end, int *side) {
+static int mt_rel(Mtree *T, MtSave *S, int nc, const int *cj, const double *cx, double *cs, double z, double end, int *side) {
     int64_t cap = T->nodes ? 2 * T->lpiv / T->nodes : MT_SBMAX;
     cap = cap < MT_SBMIN ? MT_SBMIN : cap > MT_SBMAX ? MT_SBMAX : cap;
     MtStrong p = {T, S, cj, cx, z, end, side, cap, T->L->work, 0};
@@ -2321,7 +2324,7 @@ int uhps_mipt_branch(int n, const double *score, const int32_t *unreliable, int 
 // RENS's fixings: the integers integral at the LP's point fixed there with
 // propagation in batches, a batch whose propagation fails halved, until `end`; the fixings kept, in order, as
 // (variable, value) pairs in fix; returns their count
-static int mt_rens(Mtree *T, int *fix, clock_t end) {
+static int mt_rens(Mtree *T, int *fix, double end) {
     Mt *L = T->L; int n = T->n, nc = 0, ns = 0, na = 0;
     int *cv = malloc(sizeof(int) * (n + 1)), *stk = malloc(sizeof(int) * 2 * (n + 1)), *acc = malloc(sizeof(int) * 6 * (n + 1));
     double *v0 = malloc(sizeof(double) * (n + 1));
@@ -2332,7 +2335,7 @@ static int mt_rens(Mtree *T, int *fix, clock_t end) {
         }
     }
     if (nc) { stk[0] = 0; stk[1] = nc; ns = 1; }
-    while (ns && (!end || clock() < end)) {
+    while (ns && (!end || cpu_now() < end)) {
         int a = stk[2 * ns - 2], b = stk[2 * ns - 1], good = 1, n0 = na; ns--;
         for (int k = a; k < b && good; k++) {
             int j = cv[k]; double r = v0[k];
@@ -2414,7 +2417,7 @@ static void mt_rcf(Mtree *T, const double *dj, const double *nb, double zc, doub
 #define MT_CUTTIME 0.1
 #define MT_CLOSE 0.1
 #define MT_STALL 10
-typedef struct { int64_t work, patience; clock_t end; double seconds; } MtBudget;
+typedef struct { int64_t work, patience; double end, seconds; } MtBudget;
 // A missing subtree (including a strong-branch prune) must still be closed on
 // the original rows. The first record gives the capacity and the root link.
 typedef struct { int col, split, next[2]; } MtStep;
@@ -2444,9 +2447,9 @@ static int mt_price(Mtree *T, int ray) {
 
 static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                   const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
-                  double delta, int64_t wlim, int64_t wpat, clock_t end, double spat, int rounds, uint64_t seed, double *x, double *xlp,
+                  double delta, int64_t wlim, int64_t wpat, double end, double spat, int rounds, uint64_t seed, double *x, double *xlp,
                   double *out, int *fix, int *nfix, int flips, const MtBudget *extend, MtStep *tree) {
-    clock_t c0 = clock(), cpt = c0;
+    double c0 = cpu_now(), cpt = c0;
     if (end && c0 >= end) { out[0] = best; return 0; }
     int64_t wpt = 0, first_work = 0;   // work at the tree's last point and at the first point saved before branching
     double *glo = malloc(sizeof(double) * n), *gup = malloc(sizeof(double) * n), pe = 0;   // the root's bounds; pe: mt_rcf's
@@ -2471,10 +2474,10 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     W.b = calloc(1, sizeof(int));
     for (int r = 0; r < m; r++) mr_add(&W, rb[r + 1] - rb[r], rc + rb[r], rv + rb[r], rlo[r], rup[r]);
     double z0 = -INFINITY, zr = -INFINITY, first = INFINITY;
-    clock_t cend = end ? c0 + (clock_t)(MT_CUTTIME * (end - c0)) : 0;
+    double cend = end ? c0 + MT_CUTTIME * (end - c0) : 0;
     int64_t wend = (int64_t)(MT_CUTTIME * wlim);   // below one unit: no cuts
     int *map = NULL, flat = 0;
-    for (int round = 0; ok && rounds && (!cend || clock() < cend); round++) {
+    for (int round = 0; ok && rounds && (!cend || cpu_now() < cend); round++) {
         double z;
         if (mt_lp(T, cend, &z) || L->loose || z - T->margin - L->residual >= T->best - T->delta) break;
         // A cut can replace the entire tree. Save the first feasible point outside it before continuing.
@@ -2484,7 +2487,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
         }
         if (round == 0) z0 = z;
         else flat = z > zr + 1e-6 * (1 + fabs(zr)) ? 0 : flat + 1;
-        int more = round < rounds && flat < MT_STALL && (!cend || clock() < cend) && L->work < wend;
+        int more = round < rounds && flat < MT_STALL && (!cend || cpu_now() < cend) && L->work < wend;
         zr = z;
         int mo = W.m, nd = 0;
         map = realloc(map, sizeof(int) * mo);
@@ -2531,12 +2534,12 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
     int *cj = malloc(sizeof(int) * n); double *cx = malloc(sizeof(double) * n), *cs = malloc(sizeof(double) * n);
     MtSave S = ms_new(n, M);
     for (;;) {
-        clock_t now = clock();
+        double now = cpu_now();
         if ((end && now >= end) || L->work > wlim) break;
         double pf = found ? 1.0 : 0.5;
-        if (!root && ((spat > 0 && now - c0 > 2 * (cpt - c0) && now - c0 > (clock_t)(pf * spat * CLOCKS_PER_SEC)) || (wpat && L->work > 2 * wpt && L->work > (int64_t)(pf * wpat)))) break;
+        if (!root && ((spat > 0 && now - c0 > 2 * (cpt - c0) && now - c0 > pf * spat) || (wpat && L->work > 2 * wpt && L->work > (int64_t)(pf * wpat)))) break;
         int64_t wl = L->wlim;
-        clock_t rend = c0 + (clock_t)(spat * CLOCKS_PER_SEC), lend = root && spat > 0 && isinf(pe) && (!end || rend < end) ? rend : end;
+        double rend = c0 + spat, lend = root && spat > 0 && isinf(pe) && (!end || rend < end) ? rend : end;
         if (root && wpat && isinf(pe) && (!wl || wpat < wl)) L->wlim = wpat;
         int id = check && tree && (!np || parent) ? tree[parent].next[bside] : 0;
         int st = ok ? mt_lp(T, lend, &z) : 2;
@@ -2549,7 +2552,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                 end = extend->end; spat = extend->seconds;
             }
             if (st == 0) { rootz = z; if (xlp) for (int j = 0; j < n; j++) { xlp[j] = mt_val(L, j); xlp[n + j] = L->dj[j]; } }
-            if (!isinf(pe) && spat > 0 && clock() - c0 > (clock_t)(spat * CLOCKS_PER_SEC)) cpt = clock();   // a root past the patience: as long again
+            if (!isinf(pe) && spat > 0 && cpu_now() - c0 > spat) cpt = cpu_now();   // a root past the patience: as long again
             if (st == 0 && !L->loose && !isinf(pe) && !fix) {
                 rdj = malloc(sizeof(double) * n); rnb = malloc(sizeof(double) * n);
                 for (int j = 0; j < n; j++) { rdj[j] = L->dj[j]; rnb[j] = mt_nb(L, j); rzc += L->c[j] * mt_val(L, j); }
@@ -2589,7 +2592,7 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
                 cj[nc] = j; cx[nc] = v; cs[nc++] = fmax(f * dn, 1e-6) * fmax((1 - f) * upc, 1e-6);
             }
             L->work += 4 * (int64_t)n;
-            if (!check && !L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = clock(); wpt = L->work; if (rdj) mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0); }
+            if (!check && !L->loose && mt_point(T, m, rb, rc, rv, rlo, rup)) { found = 1; cpt = cpu_now(); wpt = L->work; if (rdj) mt_rcf(T, rdj, rnb, rzc, pe, glo, gup, 0); }
             if (!L->loose && !isinf(pe)) { double zc = 0; for (int j = 0; j < n; j++) zc += L->c[j] * mt_val(L, j); mt_rcf(T, L->dj, NULL, zc - L->residual, pe, L->blo, L->bup, 1); }
             lost |= !nc && lower < T->best - T->delta;   // the rounded point must close the gap
             int k = -2;
@@ -2654,9 +2657,9 @@ static int mt_run(int n, int m, const int *rb, const int *rc, const double *rv, 
 // (mt_search) below the best, and under half of them each time it is searched through
 static int mt_search(int n, int m, const int *rb, const int *rc, const double *rv, const double *rlo, const double *rup,
                     const double *cost, const double *lo, const double *up, const uint8_t *isint, double best, const double *x0,
-                    double delta, int64_t wlim, int64_t wpat, clock_t end, double spat, int rounds, int rens, uint64_t seed,
+                    double delta, int64_t wlim, int64_t wpat, double end, double spat, int rounds, int rens, uint64_t seed,
                     double *x, double *xlp, double *out, int flips, MtBudget *extend, MtStep *tree) {
-    clock_t c0 = clock();
+    double c0 = cpu_now();
     for (int k = 1; k < 7; k++) out[k] = 0;
     out[0] = best; out[3] = -INFINITY;
     if (end && c0 >= end) return 0;
@@ -2670,7 +2673,7 @@ static int mt_search(int n, int m, const int *rb, const int *rc, const double *r
         double v = 0;
         for (int j = 0; j < n; j++) v += cost[j] * P->fixv[j];
         if (!P->bad && v < best - 1e-9) { memcpy(x, P->fixv, sizeof(double) * n); out[0] = v; }
-    } else if (wl < 1 || (end && clock() >= end)) st = 0;
+    } else if (wl < 1 || (end && cpu_now() >= end)) st = 0;
     else if (m2 == 0) {   // free columns left alone: the program as given, in what the presolve left
         st = mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wl, wpat, end, spat, rounds, seed, x, xlp, out, NULL, NULL, flips, extend, tree);
         out[4] += (double)pw; out[5] += out[0] < best ? (double)pw : 0;
@@ -2692,12 +2695,12 @@ static int mt_search(int n, int m, const int *rb, const int *rc, const double *r
             double *bl = malloc(sizeof(double) * n2), *bu = malloc(sizeof(double) * n2), o[7];
             for (int k = nf;; k /= 2) {
                 int64_t used = (int64_t)out[4];
-                if ((end && clock() >= end) || (wl && used >= wl)) break;
+                if ((end && cpu_now() >= end) || (wl && used >= wl)) break;
                 memcpy(bl, P->lo, sizeof(double) * n2); memcpy(bu, P->up, sizeof(double) * n2);
                 for (int t = 0; t < k; t++) bl[fix[2 * t]] = bu[fix[2 * t]] = fix[2 * t + 1];
                 // With no point, time the first restricted search from its start. The fixing LP already
                 // counts against end. Later searches share the patience (halved while still infeasible).
-                double el = k && k == nf && isinf(out[0]) ? 0 : (double)(clock() - c0) / CLOCKS_PER_SEC;
+                double el = k && k == nf && isinf(out[0]) ? 0 : cpu_now() - c0;
                 if (spat > 0 && 2 * el >= spat) break;
                 int s3 = mt_search(n2, m2, P->rb, P->rc, P->rv, P->rlo, P->rup, P->cost, bl, bu, P->isint, out[0], x02, delta, wl - used,
                                   wpat ? (wpat > 2 * used ? wpat - 2 * used : 1) : 0, end,
@@ -2738,12 +2741,12 @@ int uhps_mipt(int n, int m, const int *rb, const int *rc, const double *rv, cons
              double delta, int64_t wlim, int64_t wpat, double deadline, double spat, int rounds, int rens, uint64_t seed, double *x, double *xlp, double *out,
              int flips, const double *extend, MtStep *tree) {
     if (wlim < 1) abort();   // a work limit is a positive count (the caller skips a search left less than a unit)
-    clock_t end = deadline > 0 ? (clock_t)ceil(deadline * CLOCKS_PER_SEC) : 0;
+    double end = deadline > 0 ? deadline : 0;
     if (delta == 1)
         return mt_run(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, NULL, 1, wlim, 0, end,
                       0, 0, seed, NULL, NULL, out, NULL, NULL, flips, NULL, tree);
     MtBudget limits;
-    if (extend) limits = (MtBudget){(int64_t)extend[0], (int64_t)extend[1], (clock_t)ceil(extend[2] * CLOCKS_PER_SEC), extend[3]};
+    if (extend) limits = (MtBudget){(int64_t)extend[0], (int64_t)extend[1], extend[2], extend[3]};
     return mt_search(n, m, rb, rc, rv, rlo, rup, cost, lo, up, isint, best, x0, delta, wlim, wpat, end, spat, rounds, rens, seed, x, xlp, out, flips,
                     extend ? &limits : NULL, tree);
 }
