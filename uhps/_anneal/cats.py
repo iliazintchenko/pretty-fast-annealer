@@ -122,7 +122,7 @@ class _Form:
     def anneal(self, cur, F, energy, steps, b0, b1, rng, lam, tenure, *, regional):
         m, V = len(F), len(cur)
         noise = None if self.sparse else np.empty(2 * m, dtype=np.float32)
-        lows, args = _anneal_args(energy, cur, rng, noise, lam, tenure, regional=regional)
+        lows, args, _ = _anneal_args(energy, cur, rng, noise, lam, tenure, regional=regional)
         if self.sparse:
             _lib.uhps_anneal_sparse_categorical(*self.stored, F, m, V, cur, steps, b0, b1, *args)
         else:

@@ -25,8 +25,10 @@ class _Halves:
 
 
 def _anneal_args(energy, state, rng, noise, lam, tenure, *, regional):
-    """Prepare the two minima and the shared kernel arguments. To reproduce the same draws,
-    walks take the seed before the array kernel's Gumbel noise and regions take it after."""
+    """The two minima, the walk kernels' shared arguments and, with a noise buffer, the Gumbel noise drawn into it
+    (twice, as float32) as float64 (else None). To reproduce the same draws, walks take the seed before the noise and
+    regions take it after."""
+    g = None
     if not regional:
         seed = int(rng.integers(1, 2**63))
     if noise is not None:
@@ -38,7 +40,7 @@ def _anneal_args(energy, state, rng, noise, lam, tenure, *, regional):
     if regional:
         seed = int(rng.integers(1, 2**63))
     lows = _Halves(energy, state)
-    return lows, (*lows.args, seed, lam, tenure)
+    return lows, (*lows.args, seed, lam, tenure), g
 
 
 class _Slicer:

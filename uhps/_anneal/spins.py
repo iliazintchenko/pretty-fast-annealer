@@ -11,7 +11,7 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count, _cap_fits
-from .core import PARTIAL, SCAN_THIN, W, _Halves, _Slicer, _folded, _solve
+from .core import PARTIAL, SCAN_THIN, W, _Slicer, _anneal_args, _folded, _solve
 from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
 from .loop import CLOCK_PIECES, _drive, _report
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices
@@ -109,6 +109,7 @@ class _Spins:
         energy_c = ctypes.c_double(energy)
         s = spins.astype(np.float32)
         rebuild, reject = _sums_flips(n, len(self.stored[1])) if self.sparse else (0, 0)
+        noise = None if self.sparse else np.empty(2 * n, dtype=np.float32)   # the array kernel's, drawn each slice
         charged = [0]
 
         def step(b0, b1, flips=w):
@@ -122,8 +123,7 @@ class _Spins:
             return sliced(b0, b1, flips)
 
         def sliced(b0, b1, flips):
-            lows = _Halves(energy_c, s)
-            args = (*lows.args, int(rng.integers(1, 2**63)), self.lam, self.tenure)
+            lows, args, gumbel = _anneal_args(energy_c, s, rng, noise, self.lam, self.tenure, regional=False)
             if self.sparse:
                 if counted:   # no flip, computation or rejection past what is left of the run (common.c's cap)
                     left = _lib.uhps_cap_get()
@@ -135,9 +135,7 @@ class _Spins:
                     charged[0] -= flips - _lib.uhps_sparse_done()
                     _lib.uhps_cap_refuse()
             else:
-                noise_vec = -np.log(-np.log(rng.random(n)))
-                noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
-                first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + noise_vec))
+                first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + gumbel))
                 if aspire is None:
                     _lib.uhps_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
                 else:
