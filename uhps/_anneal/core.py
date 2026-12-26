@@ -219,6 +219,95 @@ def _restart(walk_from, x, grid, edge=None, end=None):
     return [(e, st.copy()) for e, st in states], walk.spent()
 
 
+class _Scan:
+    """_solve's move: the scan (_profile's generator), a doubling a pull until it ends, then restarts on what it found:
+    schedule(slices), its grid for a restart, L the restarts' length in steps (the W-sweep scan's, when thin), steps_for
+    and anneal, the re-anneals' length and anneal; empty: the scan ended before one doubling (no restarts). spent[0]:
+    the run's work so far, shared with the other moves, against which a restart's fit is read; plan, the budget the
+    scan and its restarts are sized to; fit: the restarts share what is left (RUN_FIT)."""
+
+    def __init__(self, problem, walk_from, scan, budget, plan, spent, fit, thin, end):
+        self.problem, self.walk_from, self.scan = problem, walk_from, scan
+        self.budget, self.plan, self.spent, self.fit, self.thin, self.end = budget, plan, spent, fit, thin, end
+        self.ended = self.empty = False
+
+    def _close(self, value, rng):
+        """The scan's end (its return value): the restarts' schedule, grid, length and re-anneal; its lowest (energy,
+        state)."""
+        betas, mob, low, L = value
+        self.ended = True
+        if not mob:   # the budget ended before one doubling: no schedule, no restarts
+            self.empty = True
+            return low
+        if self.thin:   # the length of the W-sweep scan
+            L = L * W // FIT_W
+        problem = self.problem
+        schedule = self.schedule = lambda slices: _schedule(betas, mob, slices)
+        grid = self.grid = schedule(max(1, L // (W * problem.n) - 1))
+        self.L, self.steps_for = L, problem.steps_for(L)
+        self.anneal = lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng)
+        return low
+
+    def restart(self, energy, x_best, depth=None, grid=None):
+        """One restart from x_best on the grid (default the scan's; with depth (num, den), from that fraction of it on),
+        its lowest states folded into x_best and the variables that still differ annealed again: (energy, x, steps)."""
+        problem, end = self.problem, self.end
+        grid = self.grid if grid is None else grid
+        states, steps = _restart(self.walk_from, x_best, grid, None if depth is None else depth[0] * len(grid) // depth[1], end)
+        states.append((energy, x_best))
+        if end and end():
+            return (*min(states, key=lambda p: p[0]), steps)
+        energy, x_best = _folded(problem.fold, states)
+        steps_for = self.steps_for
+        left = self.budget - self.spent[0] - steps   # the re-anneals end within the budget
+        if self.fit:   # each takes only what is left of the budget after the restart
+            if left < W * problem.n:
+                return energy, x_best, steps
+            steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
+        energy, x_best, re_steps = _reannealed(self.anneal, problem.fold, steps_for, energy, x_best, states, left, end)
+        return energy, x_best, steps + re_steps
+
+    def shared(self):
+        """With fit, what the restarts share: what is left of the plan, while it holds two slices, else of the budget."""
+        left, slice2 = self.budget - self.spent[0], 2 * W * self.problem.n
+        return self.plan - self.spent[0] if self.plan - self.spent[0] >= slice2 else left
+
+    def go(self, energy, x, rng, left, depth=None):
+        """A pull of about `left` steps: the scan's next doublings, or once it has ended restarts (with depth, partial
+        ones) while they fit. Returns (energy, x, steps)."""
+        done, end, n = 0, self.end, self.problem.n
+        while (done == 0 or done < left) and not (end and end()):
+            if not self.ended:   # the scan: one doubling more, or its end
+                try:   # the scan's lowest so far is reported as it goes, so the loop sees its gain
+                    w, e, xb = next(self.scan)
+                    done += w
+                    if e < energy:
+                        energy, x = e, xb.copy()
+                    continue
+                except StopIteration as finished:
+                    e, xb = self._close(finished.value, rng)
+                if e < energy:
+                    energy, x = e, xb
+                if self.empty:
+                    break
+                continue
+            if self.empty:
+                break
+            if self.fit:   # the restarts share what is left, which also bounds this pull
+                left = self.shared()
+                if left < 2 * W * n:
+                    break
+                length = left // max(1, left // self.L)
+                energy, x, w = self.restart(energy, x, (0, 1), self.schedule(max(2, length // (W * n))))   # two slices at least: _restart takes a lowest from each half
+            elif self.spent[0] + self.L > self.budget:   # a restart that would not fit is not made
+                break
+            else:
+                energy, x, w = self.restart(energy, x, depth)
+            self.spent[0] += w
+            done += w
+        return energy, x, done
+
+
 def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, thin_under=0, forecast=None):
     """run()'s search on a problem object (_Spins, _Cats, _Swap), driven by _drive. The scan runs from a random
     state (or `start`) one doubling of beta per slice; then come restarts of the scan's length, each melted from the
@@ -250,73 +339,10 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
     fit = bool(RUN_FIT) and more is None and plan < FIT_UNDER * K * W * problem.n
     thin = fit or more is not None and budget < thin_under * K * W * problem.n
     scan_from = (lambda x: problem.walk(x, rng, FIT_W, **counted)) if thin else walk_from
-    scan = _profile(scan_from, x0, scale, problem.weight, plan, spent,
-                    tail=bool(RUN_TAIL) and more is None and not fit, end=end)
-    after = {}    # the scan's results, once it has ended: the schedule, the grid, the re-anneal, the restarts' length
-
-    def restart(energy, x_best, rng, depth=None, grid=None):
-        grid = after["grid"] if grid is None else grid
-        states, steps = _restart(walk_from, x_best, grid, None if depth is None else depth[0] * len(grid) // depth[1], end)
-        states.append((energy, x_best))
-        if end and end():
-            return (*min(states, key=lambda p: p[0]), steps)
-        energy, x_best = _folded(problem.fold, states)
-        steps_for = after["steps_for"]
-        left = budget - spent[0] - steps   # the re-anneals end within the budget
-        if fit:   # each takes only what is left of the budget after the restart
-            if left < W * problem.n:
-                return energy, x_best, steps
-            steps_for = lambda S, x, whole=steps_for: min(whole(S, x), left)
-        energy, x_best, re_steps = _reannealed(after["anneal"], problem.fold, steps_for, energy, x_best, states, left, end)
-        return energy, x_best, steps + re_steps
-
-    def go(energy, x, rng, left, depth=None):
-        done = 0
-        while (done == 0 or done < left) and not (end and end()):
-            if not after:   # the scan: one doubling more, or its end
-                try:   # the scan's lowest so far is reported as it goes, so the loop sees its gain
-                    w, e, xb = next(scan)
-                    done += w
-                    if e < energy:
-                        energy, x = e, xb.copy()
-                    continue
-                except StopIteration as finished:
-                    betas, mob, (e, xb), L = finished.value
-                if not mob:   # the budget ended before one doubling: no schedule, no restarts
-                    after.update(empty=True)
-                    if e < energy:
-                        energy, x = e, xb
-                    break
-                if thin:   # the length of the W-sweep scan
-                    L = L * W // FIT_W
-                schedule = lambda slices: _schedule(betas, mob, slices)
-                grid = schedule(max(1, L // (W * problem.n) - 1))
-                after.update(L=L, grid=grid, steps_for=problem.steps_for(L), schedule=schedule,
-                             anneal=lambda S, x, e, steps: problem.reanneal(S, x, e, schedule, grid[-1][1], steps, rng))
-                if e < energy:
-                    energy, x = e, xb
-                continue
-            if "empty" in after:
-                break
-            if fit:   # the restarts share what is left
-                left = budget - spent[0]
-                if plan - spent[0] >= 2 * W * problem.n:
-                    left = plan - spent[0]
-                if left < 2 * W * problem.n:
-                    break
-                length = left // max(1, left // after["L"])
-                energy, x, w = restart(energy, x, rng, (0, 1), after["schedule"](max(2, length // (W * problem.n))))   # two slices at least: _restart takes a lowest from each half
-                spent[0] += w
-                done += w
-                continue
-            if spent[0] + after["L"] > budget:   # a restart that would not fit is not made
-                break
-            energy, x, w = restart(energy, x, rng, depth)
-            spent[0] += w
-            done += w
-        return energy, x, done
-
-    moves = [_Move(go, cut=True)]
+    scan = _Scan(problem, walk_from, _profile(scan_from, x0, scale, problem.weight, plan, spent,
+                                              tail=bool(RUN_TAIL) and more is None and not fit, end=end),
+                 budget, plan, spent, fit, thin, end)
+    moves = [_Move(scan.go, cut=True)]
     made = [] if more is None else more(problem, rng)
     for i, m in enumerate(made if isinstance(made, list) else [made]):   # their work counts in spent too
         def more_go(energy, x, rng, left, m=m):
@@ -330,6 +356,6 @@ def _solve(problem, budget, rng, more=None, partial=(), start=None, end=None, th
             return taken, w
 
         moves.insert(1 + i, _Move(more_go, take=more_take if m.take else None, cut=m.cut, stalled=m.stalled))
-    moves += [_Move(lambda e, x, r, left, d=d: go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
+    moves += [_Move(lambda e, x, r, left, d=d: scan.go(e, x, r, left, d), cut=True) for d in partial]   # partial restarts, if given
     return _drive((np.inf, x0, 0), moves, budget, rng, unit=W * problem.n, carry=1 if len(moves) > 1 else 0, end=end,
                   piece=W * problem.n / 16 if end else 0)[1]
