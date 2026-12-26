@@ -41,6 +41,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
     long search. A second pass starts from its best schedule with a fresh tabu list. The initial pool holds
     at most six schedules.
     After as many rejections in a row as there are pairs, the pool keeps its best, doubles up to its limit and refills.
+    The run ends at the lower bound (the longest job, the most loaded machine), proven there.
     num_steps is the budget in restarts; cpu_limit > 0 also ends the run after that many seconds of process CPU from the
     call, read after each sixteenth of a slice (in time windows, inside the trajectory); a search cut there offers its
     best to the pool.
@@ -55,6 +56,10 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
         raise ValueError("every job must visit every machine once")
     if not ((durations > 0) & (durations < 2**31 - 1) & (durations == np.floor(durations))).all():
         raise ValueError("durations must be positive integers fitting native times")
+    d64 = durations.astype(np.int64)
+    bound = int(max(d64.sum(1).max(), np.bincount(machines.ravel(), weights=d64.ravel(), minlength=m).max()))
+    if bound >= 2**31:
+        raise ValueError("a job's or a machine's total duration does not fit native times")
     problem = _Shop(machines, durations, _shop_pool(num_steps))
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
@@ -64,6 +69,8 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
                                             end=lambda: problem.done or cpu())), num_steps=num_steps, seed=rng)
     else:
         R = _lib.uhps_shop_relink_new(n, m, problem.mach, problem.dur, SHOP_CUTOFF, problem.P, problem.pool, problem.cost)
+        problem.bound = bound
+        _lib.uhps_shop_relink_bound(R, bound)
         problem.relink(R, n, rng, num_steps, cpu_limit, t0)
     return problem.best()
 
