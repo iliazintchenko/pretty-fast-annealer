@@ -1041,7 +1041,7 @@ def _cflp_proof(f, s, d, c, prices, bound, cost, x, flows=None):
     from fractions import Fraction
     from .loop import _cpu_end
     # The integer load and cost sums fit in int64 with inputs below 2^40.
-    if len(f) + len(d) >= 2**23 or bound > cost:
+    if len(f) + len(d) >= 2**23 or not np.isfinite(bound) or not np.isfinite(prices).all() or bound > cost:
         return False
     if flows is not None:
         if ((x != 0) & (x != 1)).any() or (flows < 0).any() or (flows > d).any():

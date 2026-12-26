@@ -1320,9 +1320,9 @@ def _rcmax_lp(P, lo, hi, seed, load, best, end=0.0):
 
 def _rcmax_proven(P, bound, prices):
     """The cheapest weighted loads must fit the weighted capacities at T."""
-    T = int(bound) - 1
     if not isinstance(bound, (int, np.integer)) or prices.shape != (P.shape[1],) or not np.isfinite(prices).all():
         return False
+    T = int(bound) - 1
     # Arbitrary integer multipliers work. The sum of job maxima is below 2^31.
     w = np.rint(np.maximum(prices, 0) / max(1., prices.max()) * 2**30).astype(np.int64)
     v = np.where(P <= T, P.astype(np.int64) * w, 2**62).min(axis=1)

@@ -320,7 +320,7 @@ def _bin_certificates(sz, d, C, count, bound, lp, node):
         return dict(bound=None, lp=None)
     l2 = _bin_bound(sz, C, d)
     return dict(bound=bound if bound <= l2 <= count else None,
-                lp=lp if lp <= count and (lp <= l2 or checked(farley)) else None)
+                lp=lp if lp <= count and (lp <= l2 or node is not None and checked(farley)) else None)
 
 
 def _ffd_types(sz, dem, C):
