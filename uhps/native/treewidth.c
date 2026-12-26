@@ -9,7 +9,7 @@
 // before every elimination. A cut pass bounds its suffix by one bag and scores a winning order by its elimination tree.
 // A kick or region move that would pass the run's end (common.c's cap) is dropped and the slice returns.
 // Nested dissection (tdepth.c's separators: minimum vertex cuts between narrow to wide BFS ends, priced by size over the
-// drop of the part size^0.5) gives a second start on the whole graph and the region move: from a step before a vertex
+// drop of the part size^gamma, the caller's tunables) gives a second start on the whole graph and the region move: from a step before a vertex
 // over the target, the elimination graph's ball about that vertex is dissected (separators after their parts, parts of
 // at most `leaf` vertices left whole), and its vertices take their old positions in that order, each block (a leaf or a
 // separator) by the greedy among its own vertices; kept when the count over the target does not rise. uhps_tw_*().
@@ -46,11 +46,11 @@ typedef struct {
     long nds, ndacc;             // region moves, kept
     long end;                    // a slice's end in counted work (common.c's cap; LONG_MAX outside a slice)
     int capped;                  // a step refused at end: the call unwinds, charging nothing more
-} Td;
+} TwWalk;
 
-static inline int tw_fits(Td *W, long cost) { return cap_try(W->work, cost, W->end, &W->capped); }
+static inline int tw_fits(TwWalk *W, long cost) { return cap_try(W->work, cost, W->end, &W->capped); }
 
-static void td_bucket_in(Td *W, int v) {
+static void tw_bucket_in(TwWalk *W, int v) {
     if (!W->elig[v]) return;
     W->inb[v] = 1;
     int d = W->dg[v];
@@ -60,20 +60,20 @@ static void td_bucket_in(Td *W, int v) {
     if (d < W->mind) W->mind = d;
 }
 
-static void td_bucket_out(Td *W, int v) {
+static void tw_bucket_out(TwWalk *W, int v) {
     if (!W->inb[v]) return;
     W->inb[v] = 0;
     if (W->bp[v] >= 0) W->bn[W->bp[v]] = W->bn[v]; else W->bh[W->dg[v]] = W->bn[v];
     if (W->bn[v] >= 0) W->bp[W->bn[v]] = W->bp[v];
 }
 
-static void td_push(Td *W, int u, int w) {
+static void tw_push(TwWalk *W, int u, int w) {
     if (W->dg[u] == W->cap[u]) { W->cap[u] = W->cap[u] * 2 + 4; W->nb[u] = realloc(W->nb[u], sizeof(int) * W->cap[u]); }
     W->nb[u][W->dg[u]++] = w;
 }
 
 // the elimination graph <- the input graph, every vertex alive
-static void td_reset(Td *W) {
+static void tw_reset(TwWalk *W) {
     int n = W->n;
     for (int v = 0; v < n; v++) {
         int d = W->off[v + 1] - W->off[v];
@@ -85,7 +85,7 @@ static void td_reset(Td *W) {
 }
 
 // past the work cap or the CPU deadline (CLOCK_PROCESS_CPUTIME_ID, Python's time.process_time)
-static int td_late(Td *W) {
+static int tw_past(TwWalk *W) {
     if (W->late) return 1;
     if (W->work >= W->wcap) return W->late = 1;
     if (W->cpu_end == 0) return 0;
@@ -93,13 +93,13 @@ static int td_late(Td *W) {
 }
 
 // v eliminated: its live neighbours made a clique; returns its degree then
-static int td_elim(Td *W, int v, int bk) {
+static int tw_elim(TwWalk *W, int v, int bk) {
     int d = W->dg[v], *nv = W->nb[v];
     W->alive[v] = 0;
-    if (bk) td_bucket_out(W, v);
+    if (bk) tw_bucket_out(W, v);
     for (int i = 0; i < d; i++) {
         int u = nv[i];
-        if (bk) td_bucket_out(W, u);
+        if (bk) tw_bucket_out(W, u);
         int *nu = W->nb[u], k = W->dg[u];
         for (int j = 0; j < k; j++) if (nu[j] == v) { nu[j] = nu[--k]; break; }
         W->dg[u] = k;
@@ -109,15 +109,15 @@ static int td_elim(Td *W, int v, int bk) {
         int u = nv[i];
         int st = ++W->st;
         for (int j = 0; j < W->dg[u]; j++) W->mark[W->nb[u][j]] = st;
-        for (int j = 0; j < d; j++) { int w = nv[j]; if (w != u && W->mark[w] != st) td_push(W, u, w); }
+        for (int j = 0; j < d; j++) { int w = nv[j]; if (w != u && W->mark[w] != st) tw_push(W, u, w); }
         W->work += W->dg[u] + d;
-        if (bk) td_bucket_in(W, u);
+        if (bk) tw_bucket_in(W, u);
     }
     return d;
 }
 
-// what td_elim(v) counts at most: each neighbour's list read twice, grown by less than v's degree
-static int td_elim_fits(Td *W, int v) {
+// what tw_elim(v) counts at most: each neighbour's list read twice, grown by less than v's degree
+static int tw_elim_fits(TwWalk *W, int v) {
     if (W->end == LONG_MAX && !W->capped) return 1;
     int d = W->dg[v];
     long s = 0;
@@ -126,7 +126,7 @@ static int td_elim_fits(Td *W, int v) {
 }
 
 // the fill of eliminating u, stopping once over lim (or capped)
-static long td_fill(Td *W, int u, long lim) {
+static long tw_fill(TwWalk *W, int u, long lim) {
     int d = W->dg[u], *nu = W->nb[u];
     long f = 0;
     for (int i = 0; i < d && f <= lim; i++) {
@@ -141,7 +141,7 @@ static long td_fill(Td *W, int u, long lim) {
 
 // the greedy's next vertex: of the C lowest-degree vertices, the least fill, then the least degree, ties at random;
 // noise: a random one of them. -1 when capped
-static int td_pick(Td *W, int noise) {
+static int tw_pick(TwWalk *W, int noise) {
     while (W->bh[W->mind] < 0) W->mind++;
     int cand[64], c = 0;
     for (int d = W->mind; d < W->n && c < W->C; d++)
@@ -151,7 +151,7 @@ static int td_pick(Td *W, int noise) {
     long bf = 0;
     for (int i = 0; i < c; i++) {
         int v = cand[i];
-        long f = td_fill(W, v, bv < 0 ? (long)1 << 60 : bf);
+        long f = tw_fill(W, v, bv < 0 ? (long)1 << 60 : bf);
         if (W->capped) return -1;
         if (bv < 0 || f < bf || (f == bf && W->dg[v] < W->dg[bv])) { bv = v; bf = f; ties = 1; }
         else if (f == bf && W->dg[v] == W->dg[bv] && rng_below(&W->rng, ++ties) == 0) bv = v;
@@ -160,17 +160,17 @@ static int td_pick(Td *W, int noise) {
     return bv;
 }
 
-static void td_count(const Td *W, const int *clq, int target, long *v, long *s) {
+static void tw_count(const TwWalk *W, const int *clq, int target, long *v, long *s) {
     *v = 0; *s = 0;
     for (int i = 0; i < W->n; i++) if (clq[i] > target) { (*v)++; *s += clq[i] - target; }
 }
 
-static int td_max(const int *clq, int n) { int m = 0; for (int i = 0; i < n; i++) if (clq[i] > m) m = clq[i]; return m; }
+static int tw_max(const int *clq, int n) { int m = 0; for (int i = 0; i < n; i++) if (clq[i] > m) m = clq[i]; return m; }
 
 // Exact width of cur without materializing fill. In the elimination forest a vertex v is a later neighbour of
 // every vertex on the paths from its original earlier neighbours up to (excluding) v. Count their union by
 // differences on the tree, using the finished pass's scratch. Two scans of the edges and O(n) space.
-static int td_width(Td *W) {
+static int tw_width(TwWalk *W) {
     int n = W->n, *rank = W->lo, *parent = W->bp, *child = W->bh, *next = W->bn;
     int *root = W->scr, *last = W->elig, *degree = W->dg;
     for (int i = 0; i < n; i++) {
@@ -221,32 +221,32 @@ static int td_width(Td *W) {
 // tmp <- ord[0 .. start) replayed, then `len` greedy positions (the first at random among the candidates when noise),
 // then the rest in ord's relative order; tclq the degrees at elimination. Past the budget the vertices still alive follow
 // in ord's order as one bag, each counted at their number less one. Capped: returns, tmp unfinished
-static void td_build(Td *W, const int *ord, int start, int len, int noise) {
+static void tw_build(TwWalk *W, const int *ord, int start, int len, int noise) {
     int n = W->n, k = 0;
     if (!tw_fits(W, n + W->off[n])) return;
-    td_reset(W);
-    for (; k < start && !td_late(W); k++) {
-        if (!td_elim_fits(W, ord[k])) return;
-        W->tmp[k] = ord[k]; W->tclq[k] = td_elim(W, ord[k], 0);
+    tw_reset(W);
+    for (; k < start && !tw_past(W); k++) {
+        if (!tw_elim_fits(W, ord[k])) return;
+        W->tmp[k] = ord[k]; W->tclq[k] = tw_elim(W, ord[k], 0);
     }
     if (k == start) {
         for (int d = 0; d < n; d++) W->bh[d] = -1;
         for (int v = 0; v < n; v++) W->inb[v] = 0;
         W->mind = n;
-        for (int v = 0; v < n; v++) if (W->alive[v]) td_bucket_in(W, v);
+        for (int v = 0; v < n; v++) if (W->alive[v]) tw_bucket_in(W, v);
         int end = start + len < n ? start + len : n;
-        for (; k < end && !td_late(W); k++) {
-            int v = td_pick(W, noise && k == start);
-            if (W->capped || !td_elim_fits(W, v)) return;
+        for (; k < end && !tw_past(W); k++) {
+            int v = tw_pick(W, noise && k == start);
+            if (W->capped || !tw_elim_fits(W, v)) return;
             W->tmp[k] = v;
-            W->tclq[k] = td_elim(W, v, 1);
+            W->tclq[k] = tw_elim(W, v, 1);
         }
-        for (int i = start; i < n && k < n && !td_late(W); i++) {
+        for (int i = start; i < n && k < n && !tw_past(W); i++) {
             int v = ord[i];
             if (!W->alive[v]) continue;
-            if (!td_elim_fits(W, v)) return;
+            if (!tw_elim_fits(W, v)) return;
             W->tmp[k] = v;
-            W->tclq[k++] = td_elim(W, v, 0);
+            W->tclq[k++] = tw_elim(W, v, 0);
         }
     }
     int r = n - k;
@@ -256,7 +256,7 @@ static void td_build(Td *W, const int *ord, int start, int len, int noise) {
 // the local graph's k vertices (W->loff, W->ladj) by nested dissection: lo the elimination order, separators after
 // their parts; bst[i] set where a block starts (a part of at most leaf vertices, or a separator). The dissection's
 // steps are capped in D's count (W->capped set when one is refused)
-static void td_nd(Td *W, int k) {
+static void tw_nd(TwWalk *W, int k) {
     Dp *D = W->D;
     D->off = W->loff; D->adj = W->ladj;
     int *buf = W->lo, *job = D->job, nj = 0, *tmp = W->scr;
@@ -284,7 +284,7 @@ static void td_nd(Td *W, int k) {
             memcpy(v, tmp, sizeof(int) * c);
             continue;
         }
-        if (c <= W->leaf || td_late(W)) { W->bst[s] = 1; continue; }
+        if (c <= W->leaf || tw_past(W)) { W->bst[s] = 1; continue; }
         int m = dp_separator(D, v, c);   // written first in v: moved to the end
         if (D->capped) break;
         memcpy(tmp, v, sizeof(int) * m);
@@ -300,33 +300,33 @@ static void td_nd(Td *W, int k) {
 }
 
 // tmp <- ord[0 .. start) replayed, then ord's later positions in turn: a vertex outside the region (lg[0 .. k)) as it is,
-// a region's position by the greedy among the vertices of the dissection's current block; tclq as td_build's. The
+// a region's position by the greedy among the vertices of the dissection's current block; tclq as tw_build's. The
 // region's vertices are alive after the replay; W->lo and W->bst hold its dissection. Returns 0, stopping, once a
 // vertex's degree at elimination exceeds bound, or capped.
-static int td_inr(const Td *W, int v) { int l = W->gl[v]; return l >= 0 && l < W->nr && W->lg[l] == v; }
+static int tw_inr(const TwWalk *W, int v) { int l = W->gl[v]; return l >= 0 && l < W->nr && W->lg[l] == v; }
 
-static int td_place(Td *W, const int *ord, int start, int k, int bound) {
+static int tw_place(TwWalk *W, const int *ord, int start, int k, int bound) {
     int n = W->n, q = start, b = 0, left = 0;
     for (int v = 0; v < n; v++) { W->elig[v] = 0; W->inb[v] = 0; }
     for (int d = 0; d < n; d++) W->bh[d] = -1;
     W->mind = n;
-    for (int i = start; i < n && !td_late(W); i++) {
+    for (int i = start; i < n && !tw_past(W); i++) {
         int v = ord[i];
-        if (!td_inr(W, v)) {
-            if (!td_elim_fits(W, v)) return 0;
-            W->tmp[q] = v; if ((W->tclq[q++] = td_elim(W, v, 1)) > bound) return 0;
+        if (!tw_inr(W, v)) {
+            if (!tw_elim_fits(W, v)) return 0;
+            W->tmp[q] = v; if ((W->tclq[q++] = tw_elim(W, v, 1)) > bound) return 0;
             continue;
         }
         if (!left) {   // the next block's vertices enter the buckets
             int e = b + 1;
             while (e < k && !W->bst[e]) e++;
-            for (int j = b; j < e; j++) { int u = W->lg[W->lo[j]]; W->elig[u] = 1; td_bucket_in(W, u); }
+            for (int j = b; j < e; j++) { int u = W->lg[W->lo[j]]; W->elig[u] = 1; tw_bucket_in(W, u); }
             left = e - b; b = e;
         }
-        int u = td_pick(W, 0);
-        if (W->capped || !td_elim_fits(W, u)) return 0;
+        int u = tw_pick(W, 0);
+        if (W->capped || !tw_elim_fits(W, u)) return 0;
         W->tmp[q] = u;
-        if ((W->tclq[q++] = td_elim(W, u, 1)) > bound) return 0;
+        if ((W->tclq[q++] = tw_elim(W, u, 1)) > bound) return 0;
         left--;
     }
     int r = n - q;
@@ -336,7 +336,7 @@ static int td_place(Td *W, const int *ord, int start, int k, int bound) {
 
 // the region: the ball of the elimination graph about x of up to R alive vertices (BFS), as the local graph (cut short
 // when capped)
-static int td_region(Td *W, int x, int R) {
+static int tw_region(TwWalk *W, int x, int R) {
     int k = 1, h = 0, m = 0;
     W->gl[x] = 0; W->lg[0] = x;
     while (h < k && k < R) {
@@ -345,7 +345,7 @@ static int td_region(Td *W, int x, int R) {
         for (int j = 0; j < W->dg[v] && k < R; j++) {
             int u = W->nb[v][j];
             W->nr = k;
-            if (td_inr(W, u)) continue;
+            if (tw_inr(W, u)) continue;
             W->gl[u] = k; W->lg[k++] = u;
         }
         W->work += W->dg[v];
@@ -357,7 +357,7 @@ static int td_region(Td *W, int x, int R) {
         if (!tw_fits(W, W->dg[v])) return k;
         for (int j = 0; j < W->dg[v]; j++) {
             int u = W->nb[v][j];
-            if (!td_inr(W, u)) continue;
+            if (!tw_inr(W, u)) continue;
             if (m == W->lcap) { W->lcap = 2 * W->lcap + 16; W->ladj = realloc(W->ladj, sizeof(int) * W->lcap); }
             W->ladj[m++] = W->gl[u];
         }
@@ -367,41 +367,44 @@ static int td_region(Td *W, int x, int R) {
     return k;
 }
 
-static void td_cur(Td *W) {   // cur <- tmp
+static void tw_cur(TwWalk *W) {   // cur <- tmp
     memcpy(W->cur, W->tmp, sizeof(int) * W->n);
     memcpy(W->clq, W->tclq, sizeof(int) * W->n);
 }
 
-static int td_objective(Td *W) {
-    int w = td_max(W->clq, W->n);
-    return W->late && w < W->goal.best ? td_width(W) : w;
+static int tw_objective(TwWalk *W) {
+    int w = tw_max(W->clq, W->n);
+    return W->late && w < W->goal.best ? tw_width(W) : w;
 }
 
-static void td_check(Td *W) {   // starts and outside offers need a recount even on a tie
-    decision_record(&W->goal, td_objective(W), W->cur);
-    td_count(W, W->clq, decision_target(&W->goal), &W->cv, &W->cs);
+static void tw_check(TwWalk *W) {   // starts and outside offers need a recount even on a tie
+    decision_record(&W->goal, tw_objective(W), W->cur);
+    tw_count(W, W->clq, decision_target(&W->goal), &W->cv, &W->cs);
 }
 
-// the region move: ord[0 .. start) replayed, the ball of up to R vertices about x dissected and placed (td_place)
-static void td_ndmove(Td *W, const int *ord, int start, int x, int R) {
+// the region move: ord[0 .. start) replayed, the ball of up to R vertices about x dissected and placed (tw_place)
+static void tw_ndmove(TwWalk *W, const int *ord, int start, int x, int R) {
     if (!tw_fits(W, W->n + W->off[W->n])) return;
-    td_reset(W);
+    tw_reset(W);
     int k = 0;
-    for (; k < start && !td_late(W); k++) {
-        if (!td_elim_fits(W, ord[k])) return;
-        W->tmp[k] = ord[k]; W->tclq[k] = td_elim(W, ord[k], 0);
+    for (; k < start && !tw_past(W); k++) {
+        if (!tw_elim_fits(W, ord[k])) return;
+        W->tmp[k] = ord[k]; W->tclq[k] = tw_elim(W, ord[k], 0);
     }
-    if (k < start) { td_build(W, ord, start, 0, 0); return; }   // past the budget: the rest one bag
-    int nr = td_region(W, x, R);
+    if (k < start) { tw_build(W, ord, start, 0, 0); return; }   // past the budget: the rest one bag
+    int nr = tw_region(W, x, R);
     if (W->capped) return;
-    td_nd(W, nr);
+    tw_nd(W, nr);
     if (W->capped) return;
-    td_place(W, ord, start, nr, W->n);
+    tw_place(W, ord, start, nr, W->n);
 }
 
+// rounds, noise, gamma, bands: the dissection's separators (tdepth.c's dp_open); big: parts of more vertices take one
+// minimum cut a BFS round
 void *uhps_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, int back, double win, double Tp,
-                 double nd, int leaf, int rmin, double cpu_end, long wcap) {
-    Td *W = calloc(1, sizeof(Td));
+                 double nd, int leaf, int rmin, int rounds, double noise, double gamma, int bands, int big,
+                 double cpu_end, long wcap) {
+    TwWalk *W = calloc(1, sizeof(TwWalk));
     W->end = LONG_MAX;
     W->n = n; W->off = off; W->adj = adj; W->C = C < 1 ? 1 : C > 64 ? 64 : C; W->win = win; W->Tp = Tp;
     W->back = back < 1 ? 1 : back;
@@ -410,7 +413,7 @@ void *uhps_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, i
     W->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&W->rng);
     W->elig = calloc(n, sizeof(int)); W->inb = calloc(n, sizeof(int));
-    W->D = dp_open(n, off, adj, seed ^ 0x9e3779b97f4a7c15ull, 1, 0, 0.1, 0.5, 4, 16384);
+    W->D = dp_open(n, off, adj, seed ^ 0x9e3779b97f4a7c15ull, rounds, 0, noise, gamma, bands, big);
     W->loff = malloc(sizeof(int) * (n + 1)); W->gl = malloc(sizeof(int) * n); W->lg = malloc(sizeof(int) * n);
     W->lo = malloc(sizeof(int) * n); W->bst = malloc(sizeof(int) * (n + 1)); W->scr = malloc(sizeof(int) * n);
     for (int v = 0; v < n; v++) W->gl[v] = -1;
@@ -423,23 +426,23 @@ void *uhps_tw_new(int n, const int *off, const int *adj, uint64_t seed, int C, i
     W->work += 2L * (n + (long)off[n]);   // initial degrees and peeling
     for (int i = 0; i < n; i++) W->inw[i] = i;
     rng_shuffle(&W->rng, W->inw, n);
-    td_build(W, W->inw, 0, n, 0);
-    td_cur(W);
-    td_check(W);
+    tw_build(W, W->inw, 0, n, 0);
+    tw_cur(W);
+    tw_check(W);
     // the second start: the whole graph by nested dissection, taken when no wider (none past the CPU deadline)
     W->lcap = off[n] > 16 ? off[n] : 16; W->ladj = malloc(sizeof(int) * W->lcap);
     if (W->late || (cpu_end > 0 && cpu_now() >= cpu_end)) return W;
-    td_reset(W);
+    tw_reset(W);
     memcpy(W->loff, off, sizeof(int) * (n + 1)); memcpy(W->ladj, adj, sizeof(int) * off[n]);
     for (int v = 0; v < n; v++) { W->gl[v] = v; W->lg[v] = v; }
     W->nr = n;
-    td_nd(W, n);
-    if (td_place(W, W->inw, 0, n, td_max(W->clq, n))) { td_cur(W); td_check(W); }   // stopped once wider than the greedy's
+    tw_nd(W, n);
+    if (tw_place(W, W->inw, 0, n, tw_max(W->clq, n))) { tw_cur(W); tw_check(W); }   // stopped once wider than the greedy's
     return W;
 }
 
 void uhps_tw_free(void *h) {
-    Td *W = h;
+    TwWalk *W = h;
     for (int v = 0; v < W->n; v++) free(W->nb[v]);
     free(W->nb); free(W->dg); free(W->cap); free(W->mark); free(W->alive); free(W->bn); free(W->bp); free(W->bh);
     free(W->cur); free(W->goal.saved); free(W->tmp); free(W->clq); free(W->tclq); free(W->inw);
@@ -448,22 +451,22 @@ void uhps_tw_free(void *h) {
     free(W);
 }
 
-long uhps_tw_work(void *h) { return ((Td *)h)->work; }
+long uhps_tw_work(void *h) { return ((TwWalk *)h)->work; }
 
 // books: kicks, accepted, new bests, work, the lower bound, region moves, kept
 void uhps_tw_books(void *h, int64_t *out) {
-    Td *W = h;
+    TwWalk *W = h;
     out[0] = W->kicks; out[1] = W->accepted; out[2] = W->goal.records; out[3] = W->work; out[4] = W->goal.bound;
     out[5] = W->nds; out[6] = W->ndacc;
 }
 
-long uhps_tw_best(void *h, int *out) { return decision_best(&((Td *)h)->goal, out); }
+long uhps_tw_best(void *h, int *out) { return decision_best(&((TwWalk *)h)->goal, out); }
 
 // Reuse a finished walk's scratch to replay the returned permutation on the original graph.
 int uhps_tw_check(void *h, const int *order) {
-    Td *W = h;
+    TwWalk *W = h;
     memcpy(W->cur, order, W->n * sizeof(int));
-    return td_width(W);
+    return tw_width(W);
 }
 
 // Replay the degree peeling on the original graph. Its k-core witnesses
@@ -476,44 +479,44 @@ int uhps_tw_core(int n, const int *off, const int *adj, int k) {
     return lb >= k;
 }
 
-static int td_attempt(void *h, double goal, long until, double *value) {
-    Td *W = h;
-    if (W->work >= until || td_late(W)) return 0;
+static int tw_attempt(void *h, double goal, long until, double *value) {
+    TwWalk *W = h;
+    if (W->work >= until || tw_past(W)) return 0;
     int n = W->n, target = goal, p = -1, c = 0;
     for (int i = 0; i < n; i++) if (W->clq[i] > target && rng_below(&W->rng, ++c) == 0) p = i;
     int b = 1 + rng_below(&W->rng, W->back), start = p - b < 0 ? 0 : p - b;
     int region = rng_unit(&W->rng) < W->nd;
     if (region) {
         double R = W->rmin * exp(rng_unit(&W->rng) * log((double)(n - start) / W->rmin + 1.0));
-        td_ndmove(W, W->cur, start, W->cur[p], R < n - start ? (int)R : n - start);
+        tw_ndmove(W, W->cur, start, W->cur[p], R < n - start ? (int)R : n - start);
     } else {
         int len = rng_unit(&W->rng) < W->win ? 2 * (p - start) + 1 : n - start;
-        td_build(W, W->cur, start, len, 1);
+        tw_build(W, W->cur, start, len, 1);
     }
     if (W->capped) return 0;
     if (region) W->nds++; else W->kicks++;
     long v, s;
-    td_count(W, W->tclq, target, &v, &s);
+    tw_count(W, W->tclq, target, &v, &s);
     double dv = (double)(v - W->cv) + (double)(s - W->cs) / (n + 1.0);
     if (region ? v <= W->cv : dv <= 0 || exp(-dv / W->Tp) > rng_unit(&W->rng)) {
         if (region) W->ndacc++; else W->accepted++;
-        td_cur(W);
+        tw_cur(W);
         W->cv = v; W->cs = s;
-        if (v == 0) *value = td_objective(W);
+        if (v == 0) *value = tw_objective(W);
     }
     return 1;
 }
 
-static void td_rebuild(void *h, double target) {
-    Td *W = h;
-    td_count(W, W->clq, target, &W->cv, &W->cs);
+static void tw_rebuild(void *h, double target) {
+    TwWalk *W = h;
+    tw_count(W, W->clq, target, &W->cv, &W->cs);
 }
 
 long uhps_tw_slice(void *h, long left) {
-    Td *W = h;
+    TwWalk *W = h;
     long w0 = W->work;
     W->end = cap_open(w0); W->capped = 0;
-    decision_search(&W->goal, W, w0 + (left > 0 ? left : 1), td_attempt, td_rebuild, NULL);
+    decision_search(&W->goal, W, w0 + (left > 0 ? left : 1), tw_attempt, tw_rebuild, NULL);
     cap_close(W->work - w0);
     W->end = LONG_MAX; W->capped = 0;
     return W->goal.best;
@@ -521,15 +524,15 @@ long uhps_tw_slice(void *h, long left) {
 
 // cur <- x when its width w is below the walk's best; returns whether taken
 int uhps_tw_take(void *h, const int *x, long w) {
-    Td *W = h;
+    TwWalk *W = h;
     if (w >= W->goal.best) return 0;
     long w0 = W->work;
     W->end = cap_open(w0);
-    td_build(W, x, W->n, 0, 0);
+    tw_build(W, x, W->n, 0, 0);
     cap_close(W->work - w0);
     W->end = LONG_MAX;
     if (W->capped || W->late) { W->capped = 0; return 0; }
-    td_cur(W);
-    td_check(W);
+    tw_cur(W);
+    tw_check(W);
     return 1;
 }

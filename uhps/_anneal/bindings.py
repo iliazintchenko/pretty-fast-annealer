@@ -814,7 +814,8 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_ui
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, _i32], _L))
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
-_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _I, _D, _D, _I, _I, _D, _L], _V), *_WALK,
+      ("best", [_V, _i32], _L),
       ("check", [_V, _i32], _I), ("core", [_I, _i32, _i32, _I], _I),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form

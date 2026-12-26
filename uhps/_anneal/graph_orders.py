@@ -17,7 +17,9 @@ TW_TP = 0.3             # the acceptance's temperature, in vertices over the tar
 TW_ND = 0.3             # the share of kicks made region moves: a ball of the elimination graph by nested dissection
 TW_LEAF = 16            # the dissection leaves parts of at most this many vertices to the greedy
 TW_RMIN = 32            # the region's least size; drawn log-uniform from here to the vertices left
-TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
+TW_BIG = 16384          # the dissection's parts of more vertices take one minimum cut a BFS round (its separators otherwise
+                        # treedepth()'s: TD_ROUNDS, TD_NOISE, TD_GAMMA, TD_BANDS)
+TW_UNIT = 5e7          # counted work (adjacency entries read) in the loop's nominal second
 _ORDER_KEYS = ("kicks", "accepted", "bests", "work")
 
 
@@ -65,8 +67,9 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     lb = np.empty(7, dtype=np.int64)
 
     def build(k, s):
-        return _lib.uhps_tw_new(n, off, adj, s, TW_C, TW_BACK, TW_WIN, TW_TP,
-                               TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+        return _lib.uhps_tw_new(n, off, adj, s, TW_C, TW_BACK, TW_WIN, TW_TP, TW_ND, TW_LEAF, TW_RMIN,
+                               TD_ROUNDS, TD_NOISE, TD_GAMMA, TD_BANDS, TW_BIG,
+                               t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
 
     def target(h):
         _lib.uhps_tw_books(h, lb)
