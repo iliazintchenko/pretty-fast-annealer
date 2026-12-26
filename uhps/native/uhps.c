@@ -49,7 +49,8 @@
 //   colour_loop.c          colouring's duet of parents and elites: uhps_colour_start/gen/fresh()
 //   fw.c                   failure weights with forgetting (cover and Max-SAT hard clauses)
 //   reduction.c            graph reductions to a fixed point and reverse reconstruction
-//   cover.c                minimum vertex cover: two-stage exchange with edge weights, uhps_cover_*()
+//   flow.c                 minimum cuts (Dinic) and bipartite matchings, uhps_spin_cut()
+//   cover.c               minimum vertex cover: two-stage exchange with edge weights, uhps_cover_*()
 //   arw.c                  vertex cover: iterated local search on the independent set, uhps_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, uhps_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
@@ -239,6 +240,7 @@ const char *uhps_simd_path(void) { return SIMD_PATH; }
 #include "sparse_swap.c"
 #include "choice.c"
 #include "reduction.c"
+#include "flow.c"
 #include "tour.c"
 #include "tour_chain.c"
 #include "alpha.c"

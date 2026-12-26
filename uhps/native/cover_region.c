@@ -22,9 +22,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "flow.c"
 
 #define REGION_NCLS 24
-#define REGION_INF (1 << 30)
 #define REGION_PHASE_CLS (REGION_NCLS - 1)   // the scale class that counts the phase steps (and scales >= 23, above 4M vertices)
 
 // The phase step: on a graph bipartite but for a few odd cycles, a set near the maximum is one of the two colour
@@ -37,19 +37,6 @@
 // The structure gate: uhps_region_phase_init builds the colouring and X once (its work counted) and turns the draw on
 // only when X holds at most a given share of the vertices; otherwise the step is dead for the run.
 // Every step checks itself: R's edges join the two colours, the matching maximum, |I| = |R| - |M|, F | I independent.
-
-// Matching, DFS and BFS scratch share one allocation.
-typedef struct {
-    int *mate, *dist, *it, *queue, *stack;
-    char *side, *in;
-} Matching;
-
-static Matching matching_open(int n) {
-    int *p = malloc(5L * (n + 1L) * sizeof(int));
-    return (Matching){p, p + n, p + 2L * n, p + 3L * n, p + 4L * n, malloc(n + 1L), malloc(n + 1L)};
-}
-
-static void matching_close(Matching m) { free(m.mate); free(m.side); free(m.in); }
 
 typedef struct {
     Arw *A;
@@ -66,96 +53,6 @@ typedef struct {
     int *pcov;
     double xmax; int dead; long nx;            // the structure gate: dead for the run when |X| = nx > xmax V (built once)
 } Region;
-
-typedef struct {
-    Arw *walk; double *phases; uint64_t fixed, cap;
-    int *capped; long end;   // unlayered rounds reserve one edge scan each
-} MatchLimit;
-
-// Label alternating paths from the free left vertices. No free right reached means
-// a maximum matching, with the reached left and unreached right forming a maximum independent set.
-static int match_levels(int V, const int *off, const int *nbr, Matching m, uint64_t *trav) {
-    int qh = 0, qt = 0, found = 0;
-    memset(m.in, 0, V);
-    for (int a = 0; a < V; a++) if (m.side[a] == 1) {
-        m.dist[a] = m.mate[a] < 0 ? 0 : REGION_INF;
-        if (!m.dist[a]) { m.in[a] = 1; m.queue[qt++] = a; }
-    }
-    while (qh < qt) {
-        int a = m.queue[qh++];
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; (*trav)++;
-            if (m.side[j] != 2 || m.in[j]) continue;
-            m.in[j] = 1;
-            int b = m.mate[j];
-            if (b < 0) found = 1;
-            else if (!m.in[b]) { m.in[b] = 1; m.dist[b] = m.dist[a] + 1; m.queue[qt++] = b; }
-        }
-    }
-    return found;
-}
-
-// Warm start greedily, then augment with layered phases or unlayered DFS rounds.
-// Only the layered search charges the greedy, breadth-first and alternating scans.
-// Return the minimum cover size and mark its complement in m.in, or -1 on refusal.
-static int bipartite_mis(int V, const int *off, const int *nbr, Matching m, uint64_t *traversed, const MatchLimit *limit) {
-    int layered = !limit || !limit->capped;
-    int *mate = m.mate, *dist = m.dist, *itp = m.it, *sk = m.stack;
-    char *side = m.side, *z = m.in;
-    uint64_t trav = *traversed;
-    for (int a = 0; a < V; a++) if (side[a] == 1 && mate[a] < 0) {
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; trav += layered;
-            if (side[j] == 1) abort();
-            if (side[j] == 2 && mate[j] < 0) { mate[a] = j; mate[j] = a; break; }
-        }
-    }
-    for (;;) {
-        int found = 0;
-        if (!layered) {
-            if (!cap_try(trav, off[V], limit->end, limit->capped)) { *traversed = trav; return -1; }
-            memset(dist, 0, V * sizeof(int));   // each right vertex reached once per round
-        } else {
-            if (limit) {
-                uint64_t cost = (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + limit->fixed;
-                if (!arw_fits(limit->walk, cost) || trav > limit->cap) { *traversed = trav; return -1; }
-                (*limit->phases)++;
-            }
-            uint64_t before = trav;
-            found = match_levels(V, off, nbr, m, &trav);
-            if (!found) { trav += trav - before; break; }   // same scan charged for reachability
-        }
-        for (int a = 0; a < V; a++) if (side[a] == 1) itp[a] = off[a];
-        for (int a0 = 0; a0 < V; a0++) {
-            if (side[a0] != 1 || mate[a0] >= 0) continue;
-            int sp = 0; sk[sp++] = a0;
-            while (sp > 0) {
-                int x = sk[sp - 1];
-                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
-                int j = nbr[itp[x]++]; trav++;
-                if (side[j] != 2 || (!layered && dist[j])) continue;
-                if (!layered) dist[j] = 1;
-                int b = mate[j];
-                if (b < 0) {   // each stack vertex takes its last edge
-                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
-                    found = 1; break;
-                }
-                if (!layered) itp[b] = off[b];
-                if (!layered || dist[b] == dist[x] + 1) sk[sp++] = b;
-            }
-        }
-        if (!found) break;
-    }
-    uint64_t scans = 0;
-    if (!layered && match_levels(V, off, nbr, m, &scans)) abort();
-    int msize = 0;
-    for (int a = 0; a < V; a++) {
-        if (side[a] == 1) msize += mate[a] >= 0;
-        else z[a] = side[a] == 2 && !z[a];
-    }
-    *traversed = trav;
-    return msize;
-}
 
 static void phase_judge(Region *G) {   // the structure gate: far from bipartite (X above the share), no phase to cross
     G->dead = (double)G->nx > G->xmax * G->V;
@@ -237,7 +134,7 @@ static void phase_step(Region *G) {
     for (int v = 0; v < V; v++) if (F[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; R[nbr[i]] = 0; }
     int nR = 0;
     for (int v = 0; v < V; v++) { nR += R[v] != 0; G->match.mate[v] = -1; }
-    const MatchLimit limit = {A, &G->phases, (uint64_t)V * 12 * MEM_LINE, .cap = UINT64_MAX};
+    const MatchLimit limit = {&A->work, &G->phases, (uint64_t)V * 12 * MEM_LINE, UINT64_MAX, &A->capped, A->end};
     int msize = bipartite_mis(V, off, nbr, G->match, &trav, &limit);
     if (msize < 0) {
         A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
@@ -356,7 +253,7 @@ static void region_step(Region *G) {
             if (mate[j] < 0 && A->in[G->rl[j]]) { mate[a] = j; mate[j] = a; break; }
         }
     }
-    const MatchLimit limit = {A, &G->phases, (uint64_t)nr * 8 * MEM_LINE, .cap = 64 * ((uint64_t)ne + nr) + 4096};
+    const MatchLimit limit = {&A->work, &G->phases, (uint64_t)nr * 8 * MEM_LINE, 64 * ((uint64_t)ne + nr) + 4096, &A->capped, A->end};
     int msize = bipartite_mis(nr, G->poff, G->padj, G->match, &trav, &limit);
     if (msize < 0) {
         if (!A->capped) { G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr; }
