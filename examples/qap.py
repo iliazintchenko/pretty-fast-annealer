@@ -15,4 +15,6 @@ optimum = -(distance**2).sum()
 
 cost, p = uhps.qap(flow, distance, num_steps=200 * n * n, seed=42)
 assert sorted(p) == list(range(n))
+# No assignment costs less than the planted optimum.
+assert cost >= optimum - 1e-9 * abs(optimum)
 print(f"{n} facilities, cost found {cost:.4f}, planted optimum {optimum:.4f}")
