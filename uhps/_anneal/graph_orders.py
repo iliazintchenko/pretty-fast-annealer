@@ -52,7 +52,8 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work (no move
     past it; the first state's excepted); cpu_limit > 0
     also ends the run after that many seconds of process CPU (from the call), read inside every pass.
-    Returns (width, order). A pass cut by either budget keeps the remaining vertices in their prior order.
+    Returns (width, order), the width recounted on the order's elimination forest (RuntimeError when the two differ).
+    A pass cut by either budget keeps the remaining vertices in their prior order.
     The width includes all eliminations, counted from the elimination forest for an interrupted pass.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks" and "lower"
     (the verified lower bound or None).
@@ -74,8 +75,9 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     def finish(h, w, order, initial):
         if not np.array_equal(np.sort(order), np.arange(n)):
             raise RuntimeError("the best order is not a permutation of the vertices")
-        if books is not None and not _checked(lambda: _lib.uhps_tw_check(h, order) == w):
-            lb[4] = -1
+        wc = int(_lib.uhps_tw_check(h, order))
+        if wc != w:
+            raise RuntimeError(f"the best order has width {wc}, the search's {int(w)}")
         return order
 
     w, order, log = _built_walks("tw", n, _ORDER_KEYS + ("lower", "regions", "kept"), build, TW_UNIT,
