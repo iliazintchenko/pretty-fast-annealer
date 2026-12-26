@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-// Sparse LU shared by the simplex solvers. Step t pivots row prow[t] at basis position pcol[t].
+// Sparse LU of mipt.c's simplex. Step t pivots row prow[t] at basis position pcol[t].
 // Each subsequent pivot appends one eta column until the next factorization.
 enum { BASIS_REFAC = 64 };
 typedef struct {

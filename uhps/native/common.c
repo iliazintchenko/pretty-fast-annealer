@@ -348,7 +348,7 @@ static inline int cap_try_clock(WorkClock *clock, uint64_t work, long cost, long
 }
 
 static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
-// the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)
+// the same for a move's work counted in Python (drive.py's _cap_fits, _cap_count)
 int uhps_cap_fits(long cost) { return cap_fits(0, cost, cap_left < 0 ? LONG_MAX : cap_left); }
 void uhps_cap_count(long counted) { cap_close(counted); }
 void uhps_cap_refuse(void) { cap_refused++; }
