@@ -175,7 +175,6 @@ void uhps_cwalk_close(void *p) {
 }
 
 uint64_t uhps_cwalk_counted(void *p) { return ((CWalk *)p)->work; }
-int uhps_cwalk_size(void *p) { return ((CWalk *)p)->V; }
 
 // steps until `left` more work is counted, none whose most work would pass the run's end (common.c's cap); returns the
 // best clique's cost (total weight less its weight)
@@ -451,7 +450,6 @@ void uhps_sccw_close(void *p) {
 }
 
 uint64_t uhps_sccw_counted(void *p) { return ((SWalk *)p)->work; }
-int uhps_sccw_size(void *p) { return ((SWalk *)p)->V; }
 void uhps_sccw_deadline(void *p, double cpu_end) { ((SWalk *)p)->cpu_end = cpu_end; }
 
 // steps until `left` more work is counted or the deadline (uhps_sccw_deadline), none whose most work would pass the
