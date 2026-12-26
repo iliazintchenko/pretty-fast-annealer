@@ -2,18 +2,15 @@
 from scratch is the kernel's, and it is the optimum found by enumeration (every order of the required edges cut into
 routes and oriented exactly); a seed gives the same routes. No data. Usage: PYTHONPATH=. python tests/test_carp.py"""
 import itertools
-import os
 from unittest.mock import patch
 
 import numpy as np
 from scipy.sparse import csgraph
 
-import uhps
 from uhps import anneal
 from uhps._anneal.loop import _drive
 from uhps._anneal.routing import _Arcs, _route_moves
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import all_pairs
 
 
 def instance(nv, ne, nreq, seed):
@@ -29,13 +26,6 @@ def instance(nv, ne, nreq, seed):
     dem = np.zeros(ne, dtype=int)
     dem[rng.choice(ne, nreq, replace=False)] = rng.integers(1, 10, nreq)
     return E, dem
-
-
-def paths(E, nv):
-    W = np.full((nv, nv), np.inf); np.fill_diagonal(W, 0)
-    for a, b, c in E: W[int(a), int(b)] = W[int(b), int(a)] = min(W[int(a), int(b)], c)
-    for k in range(nv): W = np.minimum(W, W[:, k:k + 1] + W[k:k + 1, :])
-    return W
 
 
 def optimum(E, dem, cap, W):
@@ -98,7 +88,7 @@ cases = 0
 for nv, ne, nreq, seed in ((6, 9, 6, 1), (7, 10, 7, 2), (8, 12, 7, 3), (9, 13, 8, 4), (6, 8, 7, 5)):
     E, dem = instance(nv, ne, nreq, seed)
     cap = int(max(dem.max(), np.ceil(dem.sum() / 3)))
-    W = paths(E, nv)
+    W = all_pairs(nv, E[:, :2].astype(int), E[:, 2])
     opt = optimum(E, dem, cap, W)
     P = _Arcs(E, dem, cap, 0)
     _drive((np.inf, None, 0), _route_moves(P, 10), 200, np.random.default_rng(seed))

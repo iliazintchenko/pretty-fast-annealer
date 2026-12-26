@@ -4,6 +4,7 @@ import numpy as np
 
 import uhps
 from uhps._anneal.routing import _Arcs
+from oracles import all_pairs
 
 edges = np.array([(0, 1, 0), (0, 2, 4), (2, 1, 4), (1, 3, 1), (3, 4, 1), (4, 1, 1)])
 demands = np.array([0, 0, 0, 1, 1, 1])
@@ -14,12 +15,7 @@ assert p.D[0, 2] == 0.0 and p.D[0, 3] == 1.0, p.D[0]   # 0 -> 1 free, 0 -> 3 thr
 
 
 def cost(routes):
-    D = np.full((5, 5), np.inf)
-    np.fill_diagonal(D, 0.0)
-    for a, b, c in edges:
-        D[a, b] = D[b, a] = min(D[a, b], c)
-    for v in range(5):
-        D = np.minimum(D, D[:, [v]] + D[[v], :])
+    D = all_pairs(5, edges[:, :2], edges[:, 2])
     total = 0.0
     for r in routes:
         at = 0

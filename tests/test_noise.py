@@ -5,22 +5,15 @@ its stationary law is known (pi(x) proportional to e^(-2 beta E(x)) Z(x), Z(x) t
 here by enumeration of every state. Every step flips one spin and a slice makes an even number of flips, so the
 state at a slice's end keeps the start's parity: it is compared with pi on that half of the states.
 Checks: the closed form is stationary (pi P = pi); calls of two flips, each read from noise used once (the first by
-its argmax, the second from a vector of its own), reach pi. --gap: the production slices' gap from pi, without and with
-the tabu (the README's Equilibrium). No data.
-Usage: PYTHONPATH=. python3 tests/test_noise.py [--gap] (from the repository root)."""
+its argmax, the second from a vector of its own), reach pi. No data.
+Usage: PYTHONPATH=. python3 tests/test_noise.py (from the repository root)."""
 import ctypes
-import os
-import sys
 
 import numpy as np
 
-import uhps
-from uhps import anneal
 from uhps._anneal.bindings import _lib
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)), flush=True)
 L = _lib
-W = anneal.W   # sweeps per slice: one noise vector serves W n steps
 
 
 def instance(n, seed):
@@ -73,10 +66,10 @@ class Exact:
         return (lo * hi) ** 0.5
 
 
-def walk(J, h, beta, calls, flips, seed, lam=0.0, tenure=0, once=False):
-    """calls of the spin kernel at a fixed beta, flips each, every call as _Spins.walk makes a slice (a new noise
-    vector, the first spin by its argmax), from all +1; once: the kernel gets a vector of its own, not the one the
-    first spin's argmax read. Returns the state after each call, as an index."""
+def walk(J, h, beta, calls, flips, seed, once=False):
+    """calls of the spin kernel at a fixed beta, without the tabu, flips each, every call as _Spins.walk makes a
+    slice (a new noise vector, the first spin by its argmax), from all +1; once: the kernel gets a vector of its own,
+    not the one the first spin's argmax read. Returns the state after each call, as an index."""
     n = len(h)
     rng = np.random.default_rng(seed)
     s = np.ones(n, dtype=np.float32)
@@ -91,26 +84,26 @@ def walk(J, h, beta, calls, flips, seed, lam=0.0, tenure=0, once=False):
         noise = np.concatenate((kernel_vec, kernel_vec)).astype(np.float32)
         first = int(np.argmax(4.0 * beta * s.astype(np.float64) * phi + noise_vec))
         L.uhps_anneal_spin(J, phi, s, noise, n, flips, beta, beta, first, ctypes.byref(energy), ctypes.byref(first_c),
-                          s_first, ctypes.byref(late_c), s_late, int(rng.integers(1, 2 ** 63)), lam, tenure, 0, 0.0)
+                          s_first, ctypes.byref(late_c), s_late, int(rng.integers(1, 2 ** 63)), 0.0, 0, 0, 0.0)
         out[k] = bits[s < 0].sum()
     x = states(n)[out[-1]]
     assert abs(0.5 * x @ J @ x + h @ x - energy.value) < 1e-9, "the last state is not at the kernel's energy"
     return out
 
 
-def gap(ex, J, h, beta, calls, flips, seed, lam=0.0, tenure=0, reps=4, full=True, once=False):
-    """over reps independent walks, the states after each call: the occupancy's total variation from pi (pooled;
-    full only, else nan), the mean energy's difference from pi's in pi's standard deviations (its standard error from
-    the reps) and the beta at which pi has the walks' mean energy, over beta"""
+def gap(ex, J, h, beta, calls, flips, seed, reps=4, once=False):
+    """over reps independent walks, the states after each call: the occupancy's total variation from pi (pooled),
+    the mean energy's difference from pi's in pi's standard deviations (its standard error from the reps) and the beta
+    at which pi has the walks' mean energy, over beta"""
     pi = ex.law(beta)
     sd = np.sqrt(pi @ ex.E ** 2 - (pi @ ex.E) ** 2)
     occ, means = np.zeros(2 ** ex.n), []
     for r in range(reps):
-        o = np.bincount(walk(J, h, beta, calls, flips, seed + 7919 * r, lam, tenure, once), minlength=2 ** ex.n) / calls
+        o = np.bincount(walk(J, h, beta, calls, flips, seed + 7919 * r, once=once), minlength=2 ** ex.n) / calls
         occ += o / reps
         means.append(o @ ex.E)
     m = np.mean(means)
-    tv = 0.5 * np.abs(occ - pi).sum() if full else np.nan
+    tv = 0.5 * np.abs(occ - pi).sum()
     return tv, (m - pi @ ex.E) / sd, np.std(means, ddof=1) / np.sqrt(reps) / sd, ex.beta_of(m, beta) / beta
 
 
@@ -124,29 +117,6 @@ def tests():
     print(f"noise used once vs pi: tv {tv:.4f}, mean energy {de:+.4f} sd (se {se:.4f}), beta {rb:.3f}: ok", flush=True)
 
 
-def table():
-    """the README's Equilibrium numbers: per n and beta (in units of one over the mean |dE| of a flip over all
-    states), the gap from pi of noise used once (two flips a call), of production slices (W n flips) and of
-    production slices with the default tabu (lambda 3, tenure n/4); occupancy total variation up to 12 spins"""
-    calls = 50000
-    print("n.inst beta|dE| | sampler: occupancy tv, mean energy - pi's in sd (se), beta at that mean / beta",
-          flush=True)
-    for n in (4, 8, 12, 16, 20):
-        for inst in (1, 2):
-            J, h = instance(n, 100 * n + inst)
-            ex = Exact(J, h)
-            scale = np.mean(np.abs(ex.dE))
-            for bt in (0.5, 1.0, 2.0):
-                beta = bt / scale
-                row = [f"{n:2d}.{inst} {bt:3.1f}"]
-                for name, flips, lam, ten, once in (("once", 2, 0.0, 0, True), ("prod", W * n, 0.0, 0, False),
-                                                    ("tabu", W * n, 3.0, int(0.25 * n), False)):
-                    tv, de, se, rb = gap(ex, J, h, beta, calls, flips, 1, lam, ten, full=n <= 12, once=once)
-                    row.append(f"{name} {tv:.4f} {de:+.3f}({se:.3f}) {rb:.3f}")
-                print(" | ".join(row), flush=True)
-
-
 if __name__ == "__main__":
     tests()
-    if "--gap" in sys.argv:
-        table()
+    print("ok: every test passed")

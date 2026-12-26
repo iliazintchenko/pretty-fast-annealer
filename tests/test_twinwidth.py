@@ -1,20 +1,18 @@
 """twinwidth()'s tests: optima by enumeration on small random graphs, named graphs of known twin-width (cographs,
-paths, cycles), twins contracted first, determinism for a seed and a budget, twinwidth_of(), validation, a wide
-sequence replayed in bounded memory, a CPU limit used whole when the first pass grows its arena on a timed contraction.
-Every returned sequence is replayed here by a plain trigraph (the large one by twinwidth_of).
+paths, cycles), twins contracted first, determinism for a seed and a budget, twinwidth_of(), validation (a dead vertex
+in a sequence, a survivor outside the graph, invalid edges), a sequence of known width replayed by twinwidth_of.
+Every returned sequence is replayed here by a plain trigraph. The large replay and the long CPU-limited run are in
+test_twinwidth_stress.py.
 Usage: PYTHONPATH=. python tests/test_twinwidth.py"""
 import itertools
-import resource
-import subprocess
-import sys
-import time
 
 import numpy as np
 
 import uhps
 
 
-def width(n, edges, seq):   # the largest red degree met along seq; None unless it contracts to one vertex
+def width(n, edges, seq, partial=False):
+    """the largest red degree met along seq; unless partial, None unless seq is valid and contracts to one vertex"""
     black = {v: set() for v in range(n)}
     red = {v: set() for v in range(n)}
     for a, b in edges:
@@ -33,7 +31,7 @@ def width(n, edges, seq):   # the largest red degree met along seq; None unless 
         del black[v], red[v]
         alive.remove(v)
         w = max([w] + [len(red[x]) for x in alive])
-    return w if len(alive) == 1 else None
+    return w if partial or len(alive) == 1 else None
 
 
 def optimum(n, edges):
@@ -46,24 +44,7 @@ def optimum(n, edges):
             best[0] = w; return
         for u, v in itertools.combinations(sorted(alive), 2):
             s = seq + [(u, v)]
-            go(alive - {v}, s, max(w, prefix(s)))
-
-    def prefix(seq):   # the width of a partial sequence
-        black = {v: set() for v in range(n)}
-        red = {v: set() for v in range(n)}
-        for a, b in edges:
-            black[a].add(b); black[b].add(a)
-        w = 0
-        for u, v in seq:
-            nu, nv = (black[u] | red[u]) - {v}, (black[v] | red[v]) - {u}
-            bl = (black[u] - {v}) & (black[v] - {u})
-            for x in nu | nv:
-                black[x] -= {u, v}; red[x] -= {u, v}
-                (black if x in bl else red)[x].add(u)
-            black[u], red[u] = bl, (nu | nv) - bl
-            del black[v], red[v]
-            w = max([w] + [len(r) for r in red.values()])
-        return w
+            go(alive - {v}, s, max(w, width(n, edges, s, partial=True)))
     go(set(range(n)), [], 0)
     return best[0]
 
@@ -73,6 +54,12 @@ def check(n, edges, w, seq):
     r = width(n, edges, seq.tolist())
     assert r == w, ("replayed width", r, w)
     assert uhps.twinwidth_of(n, np.array(edges).reshape(-1, 2), seq) == w
+
+
+def chain(L):   # see test_twinwidth_stress.py: a valid sequence of width L
+    E = np.array([(2 * i, 2 * i + 1) for i in range(L)])
+    S = [(2 * i + 2, 2 * i) for i in range(L - 1)] + [(2 * L - 1, 2 * i + 1) for i in range(L - 1)]
+    return 2 * L, E, np.array(S + [(2 * L - 2, 2 * L - 1)])
 
 
 rng = np.random.default_rng(5)
@@ -123,6 +110,11 @@ try:
     raise AssertionError("accepted a sequence with a dead vertex")
 except ValueError:
     pass
+try:   # a survivor of 2^32 must not wrap to vertex 0
+    uhps.twinwidth_of(2, [], [[2**32, 1]])
+    raise AssertionError("accepted a survivor outside the graph")
+except ValueError:
+    pass
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int))):
     try:
         uhps.twinwidth(bad_n, bad, num_steps=100)
@@ -131,44 +123,8 @@ for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zer
         pass
 print("determinism, twinwidth_of, validation: ok")
 
-
-# a wide valid sequence: carriers c_0 .. c_{L-1} (vertex 2i) each with one leaf (2i + 1); c_i contracted into c_{i+1}
-# in turn (the last carrier ends red to every other leaf), then the leaves into the last leaf (the first makes its edge
-# red: width L) and it into the last carrier. The moves churn the replay's lists through at least 2.68e9 arena
-# entries at L 30000 while the trigraph keeps at most L edges: the replay returns L in a 3 GB process (it crashed:
-# the arena's offsets passed 2^31, or its growth ran out of memory)
-CHAIN = """
-import numpy as np
-def chain(L):
-    E = np.array([(2 * i, 2 * i + 1) for i in range(L)])
-    S = [(2 * i + 2, 2 * i) for i in range(L - 1)] + [(2 * L - 1, 2 * i + 1) for i in range(L - 1)]
-    return 2 * L, E, np.array(S + [(2 * L - 2, 2 * L - 1)])
-"""
-exec(CHAIN)
 n, E, S = chain(40)
 assert width(n, E.tolist(), S.tolist()) == 40 and uhps.twinwidth_of(n, E, S) == 40
-
-
-def capped():   # the child's address space at 3 GB
-    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
-
-
-r = subprocess.run([sys.executable, "-c", CHAIN + "import uhps; print(uhps.twinwidth_of(*chain(30000)))"],
-                   capture_output=True, text=True, timeout=600, preexec_fn=capped)
-assert r.returncode == 0 and r.stdout.split() == ["30000"], ("wide replay", r.returncode, r.stdout[-200:],
-                                                            r.stderr[-500:])
-print("a wide sequence (width 30000, 2.68e9 arena entries churned) replayed in a 3 GB process")
-
-# the first pass times every 16th contraction to see whether the rest fits the limit. Here its arena (the neighbour
-# lists) grows once early, at step 544 of seed 41, on a timed contraction: the growth (~8 ms, hundreds of contractions)
-# counted as that one contraction read the pass as many times slower than it is, so its cheap end game (the rush) began
-# at once and the run ended after 2.0 s of 6 s, judging that no replay fits. A growth is not counted
-n = 50_000
-E = np.random.default_rng(7).integers(0, n, (2_000_000, 2))
-t = time.process_time()
-w, seq = uhps.twinwidth(n, E, seed=41, cpu_limit=6.0)
-used = time.process_time() - t
-assert used > 0.8 * 6.0 and uhps.twinwidth_of(n, E, seq) == w, (used, w)
-print(f"an arena growth on a timed first-pass contraction: the run used {used:.2f} s of 6 s (width {w})")
+print("a chain of 40 carriers: width 40 by the plain trigraph and by twinwidth_of")
 
 print("ok: every test passed")

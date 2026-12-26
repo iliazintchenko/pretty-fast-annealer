@@ -3,25 +3,20 @@ the presolve; the presolve's reduced graph against the same optimum; num_steps, 
 a dense graph under a limit shorter than its presolve; loops, parallel edges, one terminal; validation. No data.
 Usage: PYTHONPATH=. python tests/test_steiner.py"""
 import itertools
-import os
 import time
+from unittest.mock import patch
 
 import numpy as np
 
 import uhps
 from uhps import anneal
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from budgets import cpu_within
+from oracles import all_pairs
 
 
 def exact(n, E, W, T):
     """Dreyfus-Wagner: the least tree joining T, by subsets of T and Floyd-Warshall distances"""
-    D = np.full((n, n), np.inf); np.fill_diagonal(D, 0)
-    for (a, b), w in zip(E, W):
-        if a != b:
-            D[a, b] = D[b, a] = min(D[a, b], w)
-    for k in range(n):
-        D = np.minimum(D, D[:, [k]] + D[[k], :])
+    D = all_pairs(n, E, W)
     T = list(T); t = len(T)
     if t <= 1:
         return 0
@@ -75,21 +70,16 @@ def test_optimum():
 
 def test_presolve_off():
     rng = np.random.default_rng(2)
-    keep = anneal.STEINER_ROUNDS, anneal.STEINER_PROBE
-    try:
-        for case in range(20):
-            n = int(rng.integers(8, 22)); t = int(rng.integers(3, 7))
-            E, W = graph(rng, n, 0.2, 20)
-            T = rng.choice(n, t, replace=False)
-            opt = exact(n, E, W, T)
-            anneal.STEINER_ROUNDS, anneal.STEINER_PROBE = 1, 0
+    for case in range(20):
+        n = int(rng.integers(8, 22)); t = int(rng.integers(3, 7))
+        E, W = graph(rng, n, 0.2, 20)
+        T = rng.choice(n, t, replace=False)
+        opt = exact(n, E, W, T)
+        with patch.multiple(anneal, STEINER_ROUNDS=1, STEINER_PROBE=0):
             c0, x0 = uhps.steiner(n, E, W, T, num_steps=200_000, seed=case)
-            anneal.STEINER_ROUNDS, anneal.STEINER_PROBE = keep
-            c1, x1 = uhps.steiner(n, E, W, T, num_steps=200_000, seed=case)
-            checked(E, W, T, c0, x0); checked(E, W, T, c1, x1)
-            assert c0 == opt and c1 == opt, (case, c0, c1, opt)
-    finally:
-        anneal.STEINER_ROUNDS, anneal.STEINER_PROBE = keep
+        c1, x1 = uhps.steiner(n, E, W, T, num_steps=200_000, seed=case)
+        checked(E, W, T, c0, x0); checked(E, W, T, c1, x1)
+        assert c0 == opt and c1 == opt, (case, c0, c1, opt)
 
 
 def test_budgets():
@@ -103,14 +93,16 @@ def test_budgets():
     books = {}
     t0 = time.process_time()
     c, x = uhps.steiner(n, E, W, T, cpu_limit=0.5, seed=5, books=books)
-    assert time.process_time() - t0 < 3.0
+    cpu_within(time.process_time() - t0, 0.5)
     checked(E, W, T, c, x)
     assert books["spent"] > 0 and books["walks"]
-    c2, _ = uhps.steiner(n, E, W, T, target=c + 10**9, seed=5, num_steps=10000000000)
-    assert c2 <= c + 10**9
+    books = {}
+    c2, x2 = uhps.steiner(n, E, W, T, target=a[0], seed=5, num_steps=10**10, books=books)
+    checked(E, W, T, c2, x2)
+    assert c2 <= a[0] and books["record"]["why"] == "target" and books["spent"] < 10**10, books["record"]
 
 
-def test_tiny_limit():   # the presolve is cut and the first slice still runs: a tree however short the budget
+def test_tiny_limit():   # the presolve is cut and the first slice still runs: a tree however short the limit
     rng = np.random.default_rng(4)
     n = 300
     E = np.array([(a, b) for a in range(n) for b in range(a + 1, n)], dtype=np.int64)
@@ -119,7 +111,11 @@ def test_tiny_limit():   # the presolve is cut and the first slice still runs: a
     for limit in (1e-6, 1e-3, 0.05):
         t0 = time.process_time()
         c, x = uhps.steiner(n, E, W, T, cpu_limit=limit, seed=1)
-        assert time.process_time() - t0 < 2.0
+        spent = time.process_time() - t0
+        if limit >= 0.05:
+            cpu_within(spent, limit)
+        else:   # the first slice runs whatever the limit (untimed work, about 13 ms here)
+            assert spent < 0.2, (limit, spent)
         checked(E, W, T, c, x)
 
 

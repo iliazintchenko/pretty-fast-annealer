@@ -1,9 +1,8 @@
 """kdc(): maximum k-defective clique against brute force on small random graphs, k = 0 against clique(), refusals."""
-import itertools
-
 import numpy as np
 
 import uhps
+from oracles import largest
 
 
 def missing(A, S):
@@ -11,12 +10,7 @@ def missing(A, S):
 
 
 def brute(A, k):
-    n = len(A)
-    for s in range(n, 0, -1):
-        for S in itertools.combinations(range(n), s):
-            if missing(A, list(S)) <= k:
-                return s
-    return 0
+    return largest(len(A), lambda S: missing(A, list(S)) <= k)
 
 
 rng = np.random.default_rng(7)

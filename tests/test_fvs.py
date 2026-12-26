@@ -2,11 +2,10 @@
 (cycles, cliques, a wheel, a grid, a Petersen graph), a graph the reductions solve alone, determinism for a seed and a
 budget, the target, the decimating lanes, validation. Every returned set is checked here to leave a forest.
 Usage: PYTHONPATH=. python tests/test_fvs.py"""
-import itertools
-
 import numpy as np
 
 import uhps
+from oracles import smallest
 
 
 def forest(n, edges, out):
@@ -27,10 +26,7 @@ def forest(n, edges, out):
 
 
 def optimum(n, edges):
-    for k in range(n + 1):
-        for s in itertools.combinations(range(n), k):
-            if forest(n, edges, set(s)):
-                return k
+    return smallest(n, lambda s: forest(n, edges, set(s)))
 
 
 def check(n, edges, s, out):
@@ -88,8 +84,10 @@ E = rng.integers(0, n, size=(1200, 2))
 x, y = uhps.fvs(n, E, num_steps=5_000_000, seed=3), uhps.fvs(n, E, num_steps=5_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 check(n, E.tolist(), *x)
-s, out = uhps.fvs(n, E, num_steps=10**12, seed=3, target=n)
+b = {}
+s, out = uhps.fvs(n, E, num_steps=10**12, seed=3, target=n, books=b)
 check(n, E.tolist(), s, out)
+assert b["record"]["why"] == "target" and b["spent"] < 10**12, b["record"]
 b = {}   # lanes open: the odd ones decimate, the even ones do not
 s, out = uhps.fvs(n, E, num_steps=400_000_000, seed=3, books=b)
 check(n, E.tolist(), s, out)

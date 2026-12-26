@@ -1,9 +1,8 @@
 """qclique(): maximum gamma-quasi-clique against brute force on small random graphs, gamma 1 against clique(), refusals."""
-import itertools
-
 import numpy as np
 
 import uhps
+from oracles import largest
 
 
 def dense(A, S, gamma):
@@ -12,11 +11,7 @@ def dense(A, S, gamma):
 
 
 def brute(A, gamma):
-    n = len(A)
-    for s in range(n, 0, -1):
-        if any(dense(A, list(S), gamma) for S in itertools.combinations(range(n), s)):
-            return s
-    return 0
+    return largest(len(A), lambda S: dense(A, list(S), gamma))
 
 
 rng = np.random.default_rng(11)

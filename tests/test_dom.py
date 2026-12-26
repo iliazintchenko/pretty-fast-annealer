@@ -1,12 +1,11 @@
 """dom(): minimum dominating set against brute-force optima on small random graphs (on graphs rich in open twins, the
 twin rule's reduced cover too), domination of the returned set on larger ones (the walk's books read), determinism for
 a seed and a budget, and the trivial cases."""
-import itertools
-
 import numpy as np
 
 import uhps
 from uhps._anneal.graphs import _dom_twins
+from oracles import smallest
 
 
 def dominating(n, E, x):
@@ -16,12 +15,14 @@ def dominating(n, E, x):
     return bool(d.all())
 
 
+def chosen(n, S):
+    x = np.zeros(n, dtype=np.int32)
+    x[list(S)] = 1
+    return x
+
+
 def brute(n, E):
-    for k in range(n + 1):
-        for S in itertools.combinations(range(n), k):
-            x = np.zeros(n, dtype=np.int32); x[list(S)] = 1
-            if dominating(n, E, x):
-                return k
+    return smallest(n, lambda S: dominating(n, E, chosen(n, S)))
 
 
 def test_brute_force_optima():
@@ -45,7 +46,7 @@ def test_twins():   # hubs and low vertices on 1-2 hubs, so open twins abound: t
         m, ri, cj = _dom_twins(n, pairs // n, pairs % n)
         fired += len(ri) < len(pairs)
         rows = [set(cj[ri == i].tolist()) for i in range(m)]
-        k = next(k for k in range(n + 1) for S in itertools.combinations(range(n), k) if all(q & set(S) for q in rows))
+        k = smallest(n, lambda S: all(q & set(S) for q in rows))
         s, x = uhps.dom(E, vertices=n, num_steps=2_000_000, seed=t)
         assert k == s == brute(n, E) and dominating(n, E, x), (t, k, s)
     assert fired >= 20

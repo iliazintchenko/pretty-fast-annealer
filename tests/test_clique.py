@@ -1,14 +1,13 @@
 """clique()'s tests: the reductions alone (a kernel never loses a heavier clique) and the whole search, weighted and
-unweighted, against brute force on small graphs of every density, beside the complement's covers and alone. No data. Run: PYTHONPATH=. python3 tests/test_clique.py"""
-import os
+unweighted, against brute force on small graphs of every density, beside the complement's covers and alone. No data.
+Run: PYTHONPATH=. python3 tests/test_clique.py"""
+from unittest.mock import patch
 
 import numpy as np
 
 import uhps
 from uhps import anneal
 from uhps._anneal.bindings import _lib
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(V, e, w):
@@ -50,13 +49,12 @@ for trial in range(240):
     w = rng.integers(1, 201, V) if weighted else np.ones(V, dtype=np.int64)
     opt = optimum(V, e, w)
     for dense in (DENSE, -1):   # the walk beside the complement's covers; alone (on every kernel past -1)
-        anneal.CLIQUE_DENSE = dense
         bk = {}
-        wt, x = uhps.clique(e, weights=w if weighted else None, num_steps=2000, seed=trial, vertices=V, books=bk)
+        with patch.object(anneal, "CLIQUE_DENSE", dense):
+            wt, x = uhps.clique(e, weights=w if weighted else None, num_steps=2000, seed=trial, vertices=V, books=bk)
         assert wt == int(w[np.asarray(x) != 0].sum()), (trial, wt)
         assert is_clique(x, e, V), trial
         assert wt == opt, (trial, dense, V, p, weighted, wt, opt)
-    anneal.CLIQUE_DENSE = DENSE
     # the reductions alone: the greedy clique is a clique of weight L <= opt, and the kernel holds a clique of weight
     # opt whenever opt > L
     a, b = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]])
@@ -72,7 +70,5 @@ for trial in range(240):
     if L < opt:
         sub = e[(keep[e[:, 0]] != 0) & (keep[e[:, 1]] != 0)]
         assert optimum(V, sub, w * (keep != 0)) == opt, (trial, L, opt)
-    else:
-        assert not keep.any() or optimum(V, e[(keep[e[:, 0]] != 0) & (keep[e[:, 1]] != 0)], w * (keep != 0)) <= opt
     n += 1
 print(f"{n} graphs: clique() at the optimum in modes 2, 1, 0; kernels sound")

@@ -2,11 +2,10 @@
 graph the reductions solve alone, determinism for a seed and a budget, the target, validation. Every returned set is
 checked here to leave the graph acyclic.
 Usage: PYTHONPATH=. python tests/test_dfvs.py"""
-import itertools
-
 import numpy as np
 
 import uhps
+from oracles import smallest
 
 
 def acyclic(n, arcs, out):
@@ -25,13 +24,6 @@ def acyclic(n, arcs, out):
     return len(q) == len(keep)
 
 
-def optimum(n, arcs):
-    for k in range(n + 1):
-        for s in itertools.combinations(range(n), k):
-            if acyclic(n, arcs, set(s)):
-                return k
-
-
 rng = np.random.default_rng(5)
 for n in (4, 6, 8, 10, 12):
     for k in range(4):
@@ -40,7 +32,8 @@ for n in (4, 6, 8, 10, 12):
                         + [(int(rng.integers(n)), int(rng.integers(n))) for _ in range(2)], dtype=np.int64)
         s, out = uhps.dfvs(n, arcs, num_steps=3_000_000, seed=k)
         assert s == len(out) == len(set(out.tolist())) and acyclic(n, arcs.tolist(), set(out.tolist())), "not a set leaving a DAG"
-        best = optimum(n, arcs.tolist())
+        listed = arcs.tolist()
+        best = smallest(n, lambda s: acyclic(n, listed, set(s)))
         assert s == best, f"n {n}, p {p}: {s}, the optimum {best}"
     print(f"n {n}: the optimum on 4 of 4")
 
@@ -59,8 +52,10 @@ arcs = rng.integers(0, n, size=(1500, 2))
 x, y = uhps.dfvs(n, arcs, num_steps=5_000_000, seed=3), uhps.dfvs(n, arcs, num_steps=5_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 assert acyclic(n, arcs.tolist(), set(x[1].tolist()))
-s, out = uhps.dfvs(n, arcs, num_steps=10**12, seed=3, target=n)
+b = {}
+s, out = uhps.dfvs(n, arcs, num_steps=10**12, seed=3, target=n, books=b)
 assert acyclic(n, arcs.tolist(), set(out.tolist())) and s <= n
+assert b["record"]["why"] == "target" and b["spent"] < 10**12, b["record"]
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int)), (3, np.ones((2, 3), dtype=int)),
                    (3, np.ones((2, 2)))):
     try:

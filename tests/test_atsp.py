@@ -4,7 +4,6 @@ found by enumeration (every order from city 0); a seed gives the same order, und
 transform's tour reads the same length on the matrix as its own.
 Usage: PYTHONPATH=. python tests/test_atsp.py"""
 import itertools
-import os
 import sys
 import time
 
@@ -12,8 +11,7 @@ import numpy as np
 
 import uhps
 from uhps._anneal.tours import _Cycle
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import closure
 
 
 def length(C, o):
@@ -30,8 +28,7 @@ for seed in range(8):
     n = 9
     C = rng.integers(0, 1000, (n, n)).astype(float)
     if seed % 3 == 1:   # closed under shortest paths
-        for k in range(n):
-            C = np.minimum(C, C[:, k:k + 1] + C[k:k + 1, :])
+        C = closure(C)
     if seed % 3 == 2:   # negative lengths
         C -= 500
     if seed >= 6:   # symmetric

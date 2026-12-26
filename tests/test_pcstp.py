@@ -1,9 +1,10 @@
 """pcstp()'s tests: the optimum on small random graphs against an exhaustive search over vertex sets (each set's
 minimum spanning tree plus the prizes left out), with and without the presolve; the returned tree and cost; a
-single-vertex optimum; the branch and bound against the same search; determinism, num_steps, cpu_limit and target; loops and parallel edges; validation. No data.
+single-vertex optimum; the branch and bound against the same search; determinism, num_steps, cpu_limit and target;
+loops and parallel edges; validation. No data.
 Usage: PYTHONPATH=. python tests/test_pcstp.py"""
-import os
 import time
+from unittest.mock import patch
 
 import numpy as np
 
@@ -11,8 +12,7 @@ import uhps
 from uhps import anneal
 from uhps._anneal.bindings import _lib
 from uhps._anneal.trees import _simple_edges
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from budgets import cpu_within
 
 
 def exact(n, E, W, P):
@@ -61,11 +61,10 @@ for t in range(60):
     P = np.where(rng.random(n) < 0.6, rng.integers(0, 40, n), 0).astype(np.int64)
     opt = exact(n, E, W, P)
     for probe in (0, 64):
-        anneal.STEINER_PROBE, anneal.STEINER_ROUNDS = probe, 4 if probe else 1
-        cost, chosen, vs = uhps.pcstp(n, E, W, P, num_steps=300_000, seed=t)
+        with patch.multiple(anneal, STEINER_PROBE=probe, STEINER_ROUNDS=4 if probe else 1):
+            cost, chosen, vs = uhps.pcstp(n, E, W, P, num_steps=300_000, seed=t)
         check(n, E, W, P, cost, chosen, vs)
         wrong += cost != opt
-anneal.STEINER_PROBE, anneal.STEINER_ROUNDS = 64, 4
 assert wrong <= 2, f"{wrong} of 120 runs above the optimum"
 print("small graphs: optimum on", 120 - wrong, "of 120")
 
@@ -118,9 +117,11 @@ bk = {}
 c2 = uhps.pcstp(n, E, W, P, num_steps=30_000_000, seed=4, books=bk)[0]
 assert c2 <= a[0] and bk["spent"] <= 30_000_000 * 1.05 and bk["presolve"][0] < n
 t0 = time.process_time(); uhps.pcstp(n, E, W, P, cpu_limit=0.5, seed=2); dt = time.process_time() - t0
-assert dt < 2.0, dt
-c3 = uhps.pcstp(n, E, W, P, num_steps=10_000_000_000, seed=4, target=a[0])[0]
-assert c3 <= a[0]
+cpu_within(dt, 0.5)
+bk = {}
+c3, ch3, vs3 = uhps.pcstp(n, E, W, P, num_steps=10**10, seed=4, target=a[0], books=bk)
+check(n, E, W, P, c3, ch3, vs3)
+assert c3 <= a[0] and bk["record"]["why"] == "target" and bk["spent"] < 10**10, bk["record"]
 print("large graph:", a[0], c2, "cpu_limit 0.5 s took", round(dt, 2))
 
 for bad in (lambda: uhps.pcstp(3, E[:1], W[:1], np.array([1, 2]), num_steps=10000000000),
