@@ -32,12 +32,14 @@ def _prove(c, rows, cost, x, bound, bounds, continuous, dual):
     from .loop import _cpu_end
     end = _cpu_end()
     if isinstance(bound, list):
+        if any(v != v for v in bound):   # a failed bound (NaN) proves nothing
+            return False
         bound = max(inf if v == inf else exact(v) for v in bound)
     if dual.get("scaled"):
         return False
     if dual.get("direct"):
-        # Coverage was checked on the original incidence lists during lifting.
-        return dual["partition"] >= bound and (x is None or
+        # Coverage was checked on the original incidence lists during lifting. No checked LP bound: no proof.
+        return "partition" in dual and dual["partition"] >= bound and (x is None or
                 bound <= cost == sum(map(int, np.asarray(c)[x != 0])))
     p = dual.get("model")
     n = len(c)
