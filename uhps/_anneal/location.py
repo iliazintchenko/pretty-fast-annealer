@@ -1153,8 +1153,8 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
     n, m = c.shape
     C = np.ascontiguousarray(c.ravel(), dtype=np.int64)
     hs, owns, hms, gone, held, h0 = [], [], [], [], [], []   # hs, owns: the special lanes' walks
-    pre = "uhps_cflp_" if ss else "uhps_cflms_"
-    L = lambda nm: getattr(_lib, pre + nm)
+    kind = "cflp" if ss else "cflms"
+    L = lambda nm: getattr(_lib, f"uhps_{kind}_{nm}")
     near, K, Ks, rnp, rn, byf = _cflp_arrays(f, s, d, c, ss)
     if ss and start[1] is not None:
         start = _cflp_exchange(n, m, f, s, d, c, near, K, Ks, rnp, rn, byf, start, num_steps, seed, deadline)
@@ -1309,7 +1309,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             _lib.uhps_cflms_free(g)
         for g in gone:
             g()
-    c_ = _CflpAssign(pre[4:-1], CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
+    c_ = _CflpAssign(kind, CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
     c_.first = (start[0], start[1], 0)
     bk = {}
     x = _run(assign=c_.n, cost=c_, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=bk)
