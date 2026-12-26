@@ -256,16 +256,6 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
     return 1;
 }
 
-static inline void mk_out(int32_t *hd, int32_t *nx, int32_t *pv, int v, int c) {
-    if (pv[v] >= 0) nx[pv[v]] = nx[v]; else hd[c] = nx[v];
-    if (nx[v] >= 0) pv[nx[v]] = pv[v];
-}
-static inline void mk_in(int32_t *hd, int32_t *nx, int32_t *pv, int v, int c) {
-    nx[v] = hd[c]; pv[v] = -1;
-    if (hd[c] >= 0) pv[hd[c]] = v;
-    hd[c] = v;
-}
-
 // the LU afresh by right-looking Markowitz: the active matrix's values dense (m x m) with each row's and column's
 // pattern, the pivot of least (r - 1)(c - 1) of threshold 0.1 in its column among the sparsest lines (columns, then
 // rows, of each count; at least 4 searched), the same factors' layout as mt_factor's; 0 when singular
@@ -291,8 +281,8 @@ static int mt_factor_mk(Mt *L) {
         }
     }
     for (int c = 0; c <= m; c++) rhd[c] = chd[c] = -1;
-    for (int i = 0; i < m; i++) { rc[i] = rl[i]; mk_in(rhd, rnx, rpv, i, rc[i]); }
-    for (int p = 0; p < m; p++) { cc[p] = cl[p]; mk_in(chd, cnx, cpv, p, cc[p]); }
+    for (int i = 0; i < m; i++) { rc[i] = rl[i]; red_bucket_push(rhd, rnx, rpv, rc[i], i); }
+    for (int p = 0; p < m; p++) { cc[p] = cl[p]; red_bucket_push(chd, cnx, cpv, cc[p], p); }
     int64_t nl = 0, nu = 0, ops = 2 * (int64_t)m;
     int ok = 1, ucap = 4 * m;
     int32_t *us = malloc(sizeof(int32_t) * 2 * ucap); double *uv = malloc(sizeof(double) * ucap), *uw = malloc(sizeof(double) * m);
@@ -331,7 +321,7 @@ static int mt_factor_mk(Mt *L) {
         }
         if (br < 0) { ok = 0; break; }
         int r = br, p = bp; double d = V[(size_t)r * m + p];
-        mk_out(rhd, rnx, rpv, r, rc[r]); mk_out(chd, cnx, cpv, p, cc[p]);
+        red_bucket_out(rhd, rnx, rpv, rc[r], r); red_bucket_out(chd, cnx, cpv, cc[p], p);
         rd[r] = 1; cd[p] = 1;
         B->prow[t] = r; B->pcol[t] = p; B->Ud[t] = d; B->Lp[t] = (int32_t)nl; stp[p] = t;
         basis_reserve(&B->Li, &B->Lx, &B->lcap, nl + m);
@@ -340,13 +330,13 @@ static int mt_factor_mk(Mt *L) {
         for (int a = 0; a < cl[p]; a++) {
             int i = Cp[a]; if (rd[i]) continue;
             double v = V[(size_t)i * m + p];
-            mk_out(rhd, rnx, rpv, i, rc[i]); rc[i]--;
+            red_bucket_out(rhd, rnx, rpv, rc[i], i); rc[i]--;
             lr[nlr++] = i;
             B->Li[nl] = i; B->Lx[nl++] = v / d;
         }
         for (int a = 0; a < rl[r]; a++) {
             int q = Rr[a]; if (cd[q]) continue;
-            mk_out(chd, cnx, cpv, q, cc[q]); cc[q]--;
+            red_bucket_out(chd, cnx, cpv, cc[q], q); cc[q]--;
             uw[nup] = V[(size_t)r * m + q]; up[nup++] = q;
             if (nu == ucap) { ucap *= 2; us = realloc(us, sizeof(int32_t) * 2 * ucap); uv = realloc(uv, sizeof(double) * ucap); }
             us[2 * nu] = t; us[2 * nu + 1] = q; uv[nu++] = V[(size_t)r * m + q];
@@ -362,8 +352,8 @@ static int mt_factor_mk(Mt *L) {
             }
             ops += nup;
         }
-        for (int a = 0; a < nlr; a++) mk_in(rhd, rnx, rpv, lr[a], rc[lr[a]]);
-        for (int b = 0; b < nup; b++) mk_in(chd, cnx, cpv, up[b], cc[up[b]]);
+        for (int a = 0; a < nlr; a++) red_bucket_push(rhd, rnx, rpv, rc[lr[a]], lr[a]);
+        for (int b = 0; b < nup; b++) red_bucket_push(chd, cnx, cpv, cc[up[b]], up[b]);
         ops += nlr + nup + 8;
     }
     for (int i = 0; i < m; i++) for (int a = 0; a < rl[i]; a++) { size_t x = (size_t)i * m + R[(size_t)i * m + a]; V[x] = 0; M[x] = 0; }
@@ -987,6 +977,64 @@ static void mt_clique_cut(Mt *L, int sz) {
     int m = L->m;
     L->head[m] = L->n + m; L->pos[L->n + m] = m; L->y[m] = 0;
     L->cbeg[++L->nc] = (int32_t)L->ne; L->m++;
+}
+
+// A clique prefix can still take at most the sum of its remaining neighbours' weights.
+// Keep one continuation per depth. Pushing it before the child tries inclusion first.
+typedef struct { uint64_t chosen, left; double sum, room; } RedPrefix;
+typedef struct {
+    RedQueue q; int budget;
+    double w[64]; uint64_t adj[64], mask;
+    RedPrefix path[65]; Choice best;
+} RedClique;
+
+static void red_extend_clique(void *state, int depth) {
+    RedClique *c = state;
+    RedPrefix *p = c->path + depth;
+    if (p->sum + p->room <= -c->best.cost + 1e-9) return;
+    if (--c->budget <= 0) { c->q.items.len = 0; return; }
+    int v = __builtin_ctzll(p->left);
+    p->left &= p->left - 1; p->room -= c->w[v];
+    if (p->left) red_push(&c->q, depth);
+    RedPrefix *child = p + 1;
+    *child = (RedPrefix){p->chosen | (1ULL << v), p->left & c->adj[v], p->sum + c->w[v], 0};
+    if (choice_price(&c->best, v, depth, -child->sum, 0, NULL, 0, NULL)) c->mask = child->chosen;
+    for (uint64_t q = child->left; q; q &= q - 1) child->room += c->w[__builtin_ctzll(q)];
+    if (child->left) red_push(&c->q, depth + 1);
+}
+
+// Separate a conflict clique around a seed in sorted (-weight, vertex) pairs.
+// Weights are positive. Common neighbours of out are written after the n pairs
+// in lifting order. Only forward edges matter since each prefix grows in order.
+static inline int red_clique(void *ctx, int (*meet)(void *, int, int), int (*common)(void *, int, double *),
+                             double *order, int n, int seed, int budget, double target, int *out, int64_t *work) {
+    RedClique c = {.q = red_queue(64, RED_STACK), .budget = budget};
+    int nb[64], k = 0, root = (int)order[2 * seed + 1];
+    for (int i = 0; i < n && k < 64; i++) {
+        int v = (int)order[2 * i + 1];
+        if (v == root || !meet(ctx, root, v)) continue;
+        nb[k] = v; c.w[k] = -order[2 * i];
+        c.path[0].room += c.w[k]; c.path[0].left |= 1ULL << k; k++;
+    }
+    for (int i = 0; i < k; i++) for (int j = i + 1; j < k; j++)
+        if (meet(ctx, nb[i], nb[j])) c.adj[i] |= 1ULL << j;
+    *work += 16 * (int64_t)(n + k * k);
+    if (k) red_push(&c.q, 0);
+    red_fixpoint(&c, &c.q, red_extend_clique, NULL, 0);
+    if (-order[2 * seed] - c.best.cost <= target) return 0;
+    int size = 1;
+    out[0] = root;
+    for (uint64_t q = c.mask; q; q &= q - 1) out[size++] = nb[__builtin_ctzll(q)];
+    int core = size;
+    double *extra = order + 2 * n;
+    int count = common(ctx, core, extra);
+    for (int t = 0; t < count; t++) {
+        int v = (int)extra[2 * t + 1], u = core;
+        while (u < size && meet(ctx, v, out[u])) u++;
+        if (u == size) out[size++] = v;
+    }
+    *work += 16 * (int64_t)count * (size - core + 1);
+    return size;
 }
 
 // The model defines conflicts and orders common neighbours for lifting.

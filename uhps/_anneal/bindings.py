@@ -19,6 +19,14 @@ _u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
 _u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
 
 
+def _or_none(nd):
+    """The array type nd that also takes None, passed as a NULL pointer."""
+    return type(nd.__name__ + "_or_none", (nd,), {"from_param": classmethod(lambda cls, a: None if a is None else nd.from_param(a))})
+
+
+_i32_or_none = _or_none(_i32)
+
+
 def _native(a, what, dtype=np.int32, total=False):
     """Integer input as a kernel reads it: a as a C-contiguous array of dtype with every value unchanged, so the
     kernel and any check of its answer read the caller's numbers. ValueError when a holds a non-integer (an empty
@@ -36,7 +44,7 @@ def _native(a, what, dtype=np.int32, total=False):
     return np.ascontiguousarray(a, dtype=dtype).reshape(a.shape)   # a scalar stays one (int() of it)
 
 
-_lib.uhps_anneal_spin.argtypes = [
+_spin_args = [
     _f64_2d,  # couplings, read in place
     _f64,  # local fields / 2: (fields + couplings @ spins) / 2 (updated in place)
     _f32,  # spins as +-1 (updated in place)
@@ -55,15 +63,18 @@ _lib.uhps_anneal_spin.argtypes = [
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     ctypes.c_int,  # tabu tenure, in flips
 ]
+_lib.uhps_anneal_spin.argtypes = _spin_args + [
+    ctypes.c_int,  # aspiration on (a drawn tenure only)
+    ctypes.c_double,  # the lowest energy a tabu flip must go below, with the states the call meets
+]
 _lib.uhps_anneal_spin.restype = None
-_lib.uhps_anneal_spin_asp.argtypes = _lib.uhps_anneal_spin.argtypes + [ctypes.c_double]   # the trajectory's lowest
-_lib.uhps_anneal_spin_asp.restype = None
 _byte_matrix = np.ctypeslib.ndpointer(dtype=np.int8, ndim=2, flags="C_CONTIGUOUS")
 _lib.uhps_spin_pack.argtypes = [_f64_2d, _f64, ctypes.c_int, _byte_matrix]
 _lib.uhps_spin_pack.restype = ctypes.c_int
 _lib.uhps_spin_cut.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, _f64, _f64, ctypes.c_double, _i32]
 _lib.uhps_spin_cold.argtypes = [_byte_matrix, _f64, ctypes.c_int, _i32, _f32, ctypes.POINTER(ctypes.c_double),
-                               ctypes.c_long, ctypes.c_uint64, ctypes.c_double, ctypes.c_int]
+                               ctypes.c_long, ctypes.c_uint64, ctypes.c_double, ctypes.c_int,   # the drawn tenure's c
+                               ctypes.c_int]
 _lib.uhps_spin_cold.restype = ctypes.c_double
 _lib.uhps_anneal_categorical.argtypes = [
     _f64_2d,  # couplings between the values other than 0
@@ -88,7 +99,7 @@ _lib.uhps_anneal_categorical.argtypes = [
 _lib.uhps_anneal_categorical.restype = None
 # the sparse kernels: the stored couplings replace the couplings argument; no noise buffer and no first spin (the seed
 # drives their draws)
-_spin_args, _cat_args = _lib.uhps_anneal_spin.argtypes, _lib.uhps_anneal_categorical.argtypes
+_cat_args = _lib.uhps_anneal_categorical.argtypes
 _lib.uhps_anneal_sparse_spin.argtypes = [
     _i64,  # where each row of the couplings starts
     _i32,  # column of each stored coupling
@@ -145,7 +156,7 @@ _lib.uhps_labels.argtypes = [
     ctypes.c_int, _f64,  # factors per variable, the factors (n x f, row by row)
     ctypes.c_int, _i32, _f64, _i32,  # values; value of each variable, per value sums of the factors and counts (in place)
     ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_uint64,  # sweeps (0: zero temperature, a queue), betas, seed
-    ctypes.c_int, ctypes.c_void_p, ctypes.c_long,  # every value a candidate; runs of the order or None; a queue's step cap
+    ctypes.c_int, _i32_or_none, ctypes.c_long,  # mode (LAB_* bits); runs of the order or None; the step cap
     ctypes.POINTER(ctypes.c_double), _i32, ctypes.POINTER(ctypes.c_double),  # energy; lowest state and energy (in place)
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
@@ -153,14 +164,14 @@ _lib.uhps_labels.restype = ctypes.c_long
 _lib.uhps_labels_same_sum.argtypes = [ctypes.c_int, _i32, _i32, _f64, _i32]   # the sum of the couplings at one value
 _lib.uhps_labels_same_sum.restype = ctypes.c_double
 _lib.uhps_labels_pairs.argtypes = [
-    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
-    ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
+    ctypes.c_int, _i32, _i32,  # values; value of each variable, counts (in place)
     ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
     ctypes.c_long, ctypes.c_double,  # steps at most (0: any); the process CPU no pair starts at (0: none)
 ]
 _lib.uhps_labels_pairs.restype = ctypes.c_long
 _lib.uhps_labels_joins.argtypes = [
-    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
     ctypes.c_int, _i32,  # values; value of each variable (in place)
     ctypes.c_double, ctypes.c_ulonglong, ctypes.POINTER(ctypes.c_double),  # price noise; seed; energy (in place)
 ]
@@ -168,8 +179,8 @@ _lib.uhps_labels_joins.restype = ctypes.c_long
 _lib.uhps_labels_kicks.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
-    ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_int,  # kicks; variables a kick moves at most; queued a repair; couplings of one
-    ctypes.c_uint64,  # it moves at most; seed
+    ctypes.c_long, ctypes.c_int, ctypes.c_long,  # kicks; variables a kick moves at most; variables a repair queues at most
+    ctypes.c_int, ctypes.c_uint64,  # couplings of a variable the repair moves at most; seed
     ctypes.POINTER(ctypes.c_double), ctypes.c_long, ctypes.POINTER(ctypes.c_long),  # energy (in place); couplings read at most; kicks made
     ctypes.c_long, ctypes.c_double,  # steps at most (0: any); the process CPU it ends at (0: none)
 ]
@@ -177,15 +188,15 @@ _lib.uhps_labels_kicks.restype = ctypes.c_long
 _lib.uhps_labels_swaps.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
-    ctypes.c_int, ctypes.c_long, ctypes.c_int, ctypes.c_int, ctypes.c_int,  # passes; steps at most (0: any); first
-    ctypes.c_double, ctypes.c_uint64,  # variable; most variables at a target; couplings of one priced; a pass's least fall to go on; seed
+    ctypes.c_long, ctypes.c_int,  # steps at most (0: any); the first variable
+    ctypes.c_int, ctypes.c_int, ctypes.c_uint64,  # variables at a target at most; couplings of a variable priced at most; seed
     ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int),  # energy (in place); the next call's first variable
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.uhps_labels_swaps.restype = ctypes.c_long
 _lib.uhps_labels_inner.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, _i32,  # variables; the couplings as CSR; value of each variable
-    ctypes.c_void_p, ctypes.c_void_p,  # the variables renumbered by value, new to old and old to new (written), or None
+    _i32_or_none, _i32_or_none,  # the variables renumbered by value, new to old and old to new (written), or None
     _i32, _i32, _f64,  # the couplings within the values as CSR (written)
 ]
 _lib.uhps_labels_inner.restype = ctypes.c_long
@@ -257,7 +268,8 @@ _lib.uhps_anneal_swap_sep.restype = None
 # draws, steps enumerated, steps, and the entries the zero-temperature steps read, since the last read (out)
 _lib.uhps_swap_sep_stats.argtypes = [_i64]
 _lib.uhps_swap_sep_stats.restype = None
-_lib.uhps_swap_deadline.argtypes = [ctypes.c_double]   # the exchange walks' process-CPU deadline (0: none)
+_lib.uhps_swap_deadline.argtypes = [ctypes.c_double]   # the walk's or level's process-CPU deadline (0: none); the
+# kernels stop at the earlier of it and the solve's (uhps_cpu_deadline)
 _lib.uhps_swap_deadline.restype = None
 # couplings, table, fields, n, q, two states as the value of each variable
 _lib.uhps_fold_swap.argtypes = [_f64_2d, _f64_2d, _f64_2d, ctypes.c_int, ctypes.c_int, _i32, _i32]
@@ -300,8 +312,11 @@ _lib.uhps_ring_run.argtypes = [ctypes.c_int, _i64, _i32, _f64, _f64_2d, _i32, _f
                               ctypes.c_int, ctypes.c_int, ctypes.c_int64, _i64, ctypes.c_int64, ctypes.c_int64,
                               _i32, _i32, _f64, _i64, _u8]
 _lib.uhps_ring_run.restype = ctypes.c_int64
-# n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
-_lib.uhps_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
+# n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K), the penalties out, schedule,
+# end, and where a proof is wanted, one int32 set when the first 1-tree is a tour (the candidates out then hold that
+# cycle; None: no proof); returns the Held-Karp bound
+_lib.uhps_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double,
+                                 ctypes.c_void_p]
 _lib.uhps_tour_alpha.restype = ctypes.c_double
 # the same on a sparse graph, for many cities
 _lib.uhps_tour_alpha_sparse.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
@@ -815,11 +830,12 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 _bind("td", ("kernel", [_I, _i32, _i32, _u8, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
-_bind("hp", ("graph", [_I, _I, _i32, _i32, _i32, _i64, _V, _I, _L, ctypes.c_uint64, _D, _I, _I, _I, _D, _D, _I, _D], _V),
+_bind("hp", ("graph", [_I, _I, _i32, _i32, _i32, _i64, _V, _I, _L, ctypes.c_uint64, _D, _I, _I], _V),
       ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _D, _I]), ("deadline", [_V, _D, _I]),
-      ("follow", [_V, _V]), ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L), ("flows", [_V, _i32, _i64, _I], _L))
+      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("config", [_V, _I, _I]), ("deadline", [_V, _D, _I]),
+      ("follow", [_V, _V]), ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], None),
+      ("flows", [_V, _i32, _i64, _I], None))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.uhps_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m

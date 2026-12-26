@@ -1300,7 +1300,7 @@ check("dense spins, restarts", {"the brute-force optimum on 3 seeds": all(abs(g 
                                 "restarts made": anneal.SPIN_RESTARTS[0] > r0,
                                 "a seed and budget give the same state": np.array_equal(got[0], uhps.anneal.run(J, h, num_steps=40_000, seed=1))},
       f"n 18, optimum {low:.0f}, {anneal.SPIN_RESTARTS[0] - r0} restarts")
-# ---- dense spins: aspiration in the cold move's kernel (uhps_anneal_spin_asp)
+# ---- dense spins: aspiration in the cold move's kernel (uhps_anneal_spin)
 rng = np.random.default_rng(2209)
 n = 200
 J = sym_dense(rng, n, 0.5, -20, 20)
@@ -1344,7 +1344,7 @@ for t, flips in enumerate([0] + [1] * 250 + [300, 1]):
     if flips == 1:
         allowed = (release == 0) | (energy.value - 2 * gains < low)
         expected = energy.value - 2 * gains[allowed].max()
-    e = _lib.uhps_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, t == 0)
+    e = _lib.uhps_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, max(1, n // 100), t == 0)
     if flips == 1:
         assert energy.value == expected
     gains = s * (h + J @ s)

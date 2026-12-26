@@ -29,7 +29,7 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
                             int *late_cur, uint64_t seed, double lambda, SoftTabu tabu,
                             int *moved, float *S, const int *grp, const long *len,
                             Sums *sums, const int *col) {
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nmoves);
     uint64_t rng = seed | 1;
     double *pen = tabu.pen;
     Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, moved);
@@ -86,7 +86,8 @@ void uhps_anneal_sparse_categorical(const int *first, const int *vptr, const int
                                    const double *vals, const int *col, double *F, int m, int V, int *cur, long nmoves,
                                    double beta_start, double beta_max, double *E_io, double *best_io, int *best_cur,
                                    double *late_io, int *late_cur, uint64_t seed, double lambda, int tenure) {
-    SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
+    if (tenure < 0) __builtin_trap();   // no drawn tenure: the moves leave the tabu in FIFO order
+    SoftTabu tabu = soft_tabu(V, tenure, seed);
     float *S = malloc(sizeof(float) * m);
     long *len = calloc(V, sizeof(long));
     int *moved = malloc(sizeof(int) * V), *grp = malloc(sizeof(int) * m);

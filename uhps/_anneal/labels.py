@@ -1,11 +1,12 @@
 """Label moves and multilevel cycles."""
+import contextlib
 import ctypes
 import functools
 import time
 
 import numpy as np
 
-from .bindings import _lib
+from .bindings import _lib, _native
 from .drive import _CALL
 from .loop import _Elite, _report
 
@@ -15,6 +16,7 @@ LABEL_LEVEL = 1     # the anneal runs on the levels from this one (0: the finest
 LABEL_FROM = 4.0    # that anneal runs from beta LABEL_FROM to LABEL_TO times the level's scale
 LABEL_TO = 64.0
 LABEL_ALL = 16      # with at most this many values, every value is a candidate of every move
+LABEL_QUEUE = 64    # a zero-temperature queue takes at most this many steps a variable unless capped otherwise
 LABEL_STALL = 3     # a lane ends after this many cycles in a row that do not lower its best; 0: one lane
 LABEL_PAIRS = 4     # without factors, a cycle ends in chains on every two coupled values, at most this many a pair; 0: not
 LABEL_CHAIN_STALL = 64   # a chain ends after this many moves without a new lowest energy
@@ -43,6 +45,7 @@ LABEL_EVOLVE_CUT = 0.25   # with ties and an end, a tail's evolve step not done 
 # (a slice at least) is dropped, and evolve sits out while its last slice took more
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
+LABEL_KICK_MOST = 2 * LABEL_KICK_WIDTH + LABEL_KICK_CAP   # a kick's steps at most (uhps_labels_kicks' bound)
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
 LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget, fewer once their couplings read pass LABEL_KICK_WORK
 LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
@@ -59,10 +62,13 @@ LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices 
 LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
 LABEL_COMMIT = 10.0   # seconds of CPU before committing to the elite under ties
 
+_EVERY, _LONE, _JOIN, _ORDERED = 1, 2, 4, 8   # uhps_labels' mode bits (labels.c's LAB_*)
+_KICKS, _EVOLVE, _CYCLES, _SWAPS = 0, 1, 2, 3   # the rows of _Labels.yields
+
 
 class _Labels:
     """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values. chained (at most
-    one factor): the pair chains, joins and kicks run on it. ties: one factor, it and the couplings integral, so moves
+    one factor): kicks run on it, and without factors the pair chains and joins. ties: one factor, it and the couplings integral, so moves
     tie and plateaus are walked. end > 0: the process CPU at which the kernel's moves end."""
 
     def __init__(self, A, U, q, end=0.0, budget=(0.0, np.inf)):
@@ -71,15 +77,17 @@ class _Labels:
         self.split_steps = 0   # moves that build levels, separate from the search's stopping clock
         self.chained = self.U.shape[1] <= 1
         self.u = np.ascontiguousarray(self.U[:, 0]) if self.U.shape[1] == 1 else None
-        self.ptr, self.idx = np.asarray(A.indptr, dtype=np.int32), np.asarray(A.indices, dtype=np.int32)
+        self.ptr, self.idx = _native(A.indptr, "the coupling offsets"), _native(A.indices, "the coupling columns")
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.all = q <= LABEL_ALL   # every value a candidate of every move
+        self.lone = False   # a variable moves only while it is alone at its value (_Labels.split's lone refinement)
         # a factor of both signs: a variable alone at its value may lower the energy by joining a value no neighbour
         # holds (with every factor of one sign the factor term only rises), so the kernel draws one (uhps_labels' join)
         self.join = any(c.min() < 0 < c.max() for c in self.U.T)
-        self.yields = np.zeros((4, 2))   # (fall, cost) of kicks' and evolve steps' slices (tail), of whole cycles
-        # from a lane's state (ties), and of swaps' slices (tail, ties), decayed; the cost CPU seconds under an end
-        # (end > 0), else steps: without one the moves are chosen by counted work only
+        self.yields = np.zeros((4, 2))   # (fall, cost) of kicks' and evolve steps' slices (tail; rows _KICKS,
+        # _EVOLVE), of whole cycles from a lane's state (ties; _CYCLES), and of swaps' slices (tail, ties; _SWAPS),
+        # decayed; the cost CPU seconds under an end (end > 0), else steps: without one the moves are chosen by counted
+        # work only
         self.fell = False   # whether the tail's last slice lowered the energy
         self.read = 0.0   # the process CPU of the last energy reading
         self.cursor = 0   # the variable the next call of swaps starts from
@@ -117,13 +125,18 @@ class _Labels:
         self.read = time.process_time() - t
         return e
 
-    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=0, runs=None, res=1.0):
+    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=None, runs=None, res=1.0, room=np.inf, ordered=False):
         """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0; b0 infinite: each
         variable in index order to its lowest value, ties at random), or a zero-temperature queue of at most cap steps
-        (default 64 n; with sweeps, at most cap steps of them, default all). runs: starts of runs of variables (the
-        last n), each run's random order in turn (uhps_labels). res: the factor term weighed this many times. Returns
-        the steps; x holds the lowest state, self.fall its energy below x's (sweeps > 0)."""
+        (default LABEL_QUEUE n; with sweeps, at most cap steps of them, default all), and at most room steps (none
+        where room <= 0). runs: starts of runs of variables (the last n), each run's random order in turn
+        (uhps_labels); ordered: index order. res: the factor term weighed this many times. Returns the steps; x holds
+        the lowest state, self.fall its energy below x's (sweeps > 0)."""
+        self.fall = 0.0
+        if room <= 0:
+            return 0
         n, f, q = self.n, self.U.shape[1], self.q
+        cap = int(min(sweeps * n if sweeps > 0 else LABEL_QUEUE * n, room) if cap is None else min(cap, room))
         U = self.U if res == 1.0 else self.U * np.sqrt(res)
         sig = np.zeros(q * f)
         for j in range(f):
@@ -132,9 +145,9 @@ class _Labels:
         energy, low = ctypes.c_double(0.0), ctypes.c_double(0.0)
         best = x.copy()
         steps = _lib.uhps_labels(n, self.ptr, self.idx, self.w, f, U.reshape(-1), q, x, sig, cnt, sweeps,
-                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all) | 4 * self.join,
-                                None if runs is None else runs.ctypes.data,
-                                cap or (sweeps * n if sweeps > 0 else 64 * n), ctypes.byref(energy), best,
+                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)),
+                                _EVERY * self.all | _LONE * self.lone | _JOIN * self.join | _ORDERED * ordered,
+                                runs, cap, ctypes.byref(energy), best,
                                 ctypes.byref(low), self.end)
         if sweeps > 0:
             x[:] = best
@@ -152,12 +165,12 @@ class _Labels:
     def plateau(self, x, rng, stop, sweeps=LABEL_PLATEAU_MAX, target=np.inf, most=np.inf):
         """Queue then tied sweeps, cut at most steps. Stop at a flat chunk, stop(steps)
         or if even the faster of LABEL_EVOLVE_RATE and the last chunk's rate misses target."""
-        steps = self.move(x, rng, 0, cap=int(min(64 * self.n, most))) if most > 0 else 0
+        steps = self.move(x, rng, 0, room=most)
         e = self.energy(x) if target < np.inf and not self.late() else 0.0
 
         def chunk(y, price, idle, low):
             nonlocal steps, sweeps
-            steps += self.move(y, rng, LABEL_PLATEAU, np.inf, np.inf, cap=int(min(LABEL_PLATEAU * self.n, most - steps)))
+            steps += self.move(y, rng, LABEL_PLATEAU, np.inf, np.inf, room=most - steps)
             price -= self.fall
             sweeps -= LABEL_PLATEAU
             if self.fall <= 1e-9 or price - max(LABEL_EVOLVE_RATE, self.fall / LABEL_PLATEAU) * sweeps > target:
@@ -218,8 +231,9 @@ class _Labels:
     def pairs(self, x, room=np.inf):
         """x moved in place by chains on every two coupled values (uhps_labels_pairs; no factors), none begun past the
         end, at most room steps (a chain cut there rolled back to its lowest prefix). Returns the steps."""
-        return _lib.uhps_labels_pairs(*self.chain_args(x), LABEL_PAIRS, LABEL_CHAIN_STALL, ctypes.byref(ctypes.c_double()),
-                                     0 if room == np.inf else int(room), self.end)
+        cnt = np.bincount(x, minlength=self.q).astype(np.int32)
+        return _lib.uhps_labels_pairs(self.n, self.ptr, self.idx, self.w, self.q, x, cnt, LABEL_PAIRS, LABEL_CHAIN_STALL,
+                                     ctypes.byref(ctypes.c_double()), 0 if room == np.inf else int(room), self.end)
 
     def kicks(self, x, rng, stop, room=np.inf):
         """x moved in place by LABEL_KICKS kicks per variable, each repaired at zero temperature and kept unless it
@@ -228,7 +242,7 @@ class _Labels:
         args, energy, done = self.chain_args(x), ctypes.c_double(), ctypes.c_long()
         steps, left = 0, int(LABEL_KICKS * self.n)
         while left > 0:
-            if room - steps < 2 * LABEL_KICK_WIDTH + LABEL_KICK_CAP:   # no kick fits in what is left
+            if room - steps < LABEL_KICK_MOST:   # no kick fits in what is left
                 break
             steps += _lib.uhps_labels_kicks(*args, min(left, LABEL_KICK_ROUND),
                                            LABEL_KICK_WIDTH, LABEL_KICK_CAP, LABEL_KICK_BIG, int(rng.integers(1, 2**63)), ctypes.byref(energy),
@@ -248,8 +262,8 @@ class _Labels:
                 return 0
             most = min(most, cap) if most > 0 else cap
         energy, nxt = ctypes.c_double(), ctypes.c_int()
-        steps = _lib.uhps_labels_swaps(*self.chain_args(x), 2**30, most, self.cursor, LABEL_SWAP_MOST,
-                                      LABEL_KICK_BIG, 1e-9, int(rng.integers(1, 2**63)), ctypes.byref(energy),
+        steps = _lib.uhps_labels_swaps(*self.chain_args(x), most, self.cursor, LABEL_SWAP_MOST,
+                                      LABEL_KICK_BIG, int(rng.integers(1, 2**63)), ctypes.byref(energy),
                                       ctypes.byref(nxt), min((t for t in (self.end, until) if t > 0), default=0.0))
         self.cursor = nxt.value
         return steps
@@ -257,8 +271,18 @@ class _Labels:
     def ahead(self):
         """With ties: whether the tail's last slice fell and its faster move fell faster per CPU second (without an end,
         per step) than whole cycles from a lane's state, when those fell at all (decayed sums)."""
-        f, c = self.yields[2]
-        return self.ties and self.fell and f > 0 and max((a / b for a, b in self.yields[[0, 1, 3]] if b > 0), default=0.0) > f / c
+        f, c = self.yields[_CYCLES]
+        return self.ties and self.fell and f > 0 and \
+            max((a / b for a, b in self.yields[[_KICKS, _EVOLVE, _SWAPS]] if b > 0), default=0.0) > f / c
+
+    @contextlib.contextmanager
+    def ending(self, end):
+        """The moves' end (self.end) at end for the block, then back to what it was."""
+        kept, self.end = self.end, end
+        try:
+            yield
+        finally:
+            self.end = kept
 
     def tail(self, x, rng, stop, room=np.inf):
         """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU (without an end, LABEL_TAIL_STEPS
@@ -272,47 +296,43 @@ class _Labels:
         most of the run's last seconds. At most room steps (each slice's move held to what is left). Returns the
         steps."""
         e, steps, counted = self.energy(x), 0, self.end <= 0
-        every = [3, 0, 1] if self.ties else [0, 1]
+        every = [_SWAPS, _KICKS, _EVOLVE] if self.ties else [_KICKS, _EVOLVE]
         while not stop(steps) and steps < room:
             arms = every   # with ties, evolve sits out while its last slice took more than its share of what is left
             if self.ties and self.end > 0 and \
                     self.slow > LABEL_EVOLVE_CUT * (self.end - time.process_time()):
-                arms = [a for a in every if a != 1]
+                arms = [a for a in every if a != _EVOLVE]
             rate = [f / c if c > 0 else np.inf for f, c in self.yields[arms]]
             j = arms[int(np.argmax(rate))]
             if rng.random() < LABEL_TAIL_TRY:
                 other = [a for a in arms if a != j]
-                j = other[0] if len(other) == 1 else other[int(rng.integers(len(other)))]
+                j = other[int(rng.integers(len(other)))]
             t, before = time.process_time(), steps
-            if j == 1:
-                end = self.end
-                if self.ties and not counted:
-                    self.end = t + max(LABEL_TAIL_SLICE, LABEL_EVOLVE_CUT * (end - t))
-                steps += self.evolve(x, rng, lambda s: stop(steps + s), np.inf if counted else t + LABEL_TAIL_SLICE,
-                                     LABEL_TAIL_STEPS if counted else np.inf, room - steps)
-                self.end = end
-            elif j == 3:
+            if j == _EVOLVE:
+                cut = self.ties and not counted
+                with self.ending(t + max(LABEL_TAIL_SLICE, LABEL_EVOLVE_CUT * (self.end - t)) if cut else self.end):
+                    steps += self.evolve(x, rng, lambda s: stop(steps + s), np.inf if counted else t + LABEL_TAIL_SLICE,
+                                         LABEL_TAIL_STEPS if counted else np.inf, room - steps)
+            elif j == _SWAPS:
                 steps += self.swaps(x, rng, 0.0 if counted else t + LABEL_TAIL_SLICE, LABEL_TAIL_STEPS if counted else 0, room - steps)
             else:
                 full = lambda s: s >= LABEL_TAIL_STEPS if counted else time.process_time() - t > LABEL_TAIL_SLICE
                 steps += self.kicks(x, rng, lambda s: stop(steps + s) or full(s), room - steps)
-            if steps == before and steps + 2 * LABEL_KICK_WIDTH + LABEL_KICK_CAP > room:   # no room left for a slice
+            if steps == before and steps + LABEL_KICK_MOST > room:   # no room left for a slice
                 break
             if self.late(self.read):
                 break
             f = self.energy(x)
             self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, steps - before if counted else time.process_time() - t)
-            if j == 1:
+            if j == _EVOLVE:
                 self.slow = time.process_time() - t
             e, self.fell = f, f < e
         return steps
 
     def joins(self, x, rng):
         """x's values merged in place by greedy joins (uhps_labels_joins; no factors). Returns the merges."""
-        energy = ctypes.c_double(0.0)
-        return _lib.uhps_labels_joins(self.n, self.ptr, self.idx, self.w, None if self.u is None else self.u.ctypes.data,
-                                     self.q, x, LABEL_JOIN_NOISE,
-                                     int(rng.integers(1, 2**63)), ctypes.byref(energy))
+        return _lib.uhps_labels_joins(self.n, self.ptr, self.idx, self.w, self.q, x, LABEL_JOIN_NOISE,
+                                     int(rng.integers(1, 2**63)), ctypes.byref(ctypes.c_double()))
 
     def split(self, x, rng, lone=False, room=np.inf):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
@@ -327,8 +347,7 @@ class _Labels:
         perm = inv = runs = None
         if self.wide:
             perm, inv = np.empty(self.n, dtype=np.int32), np.empty(self.n, dtype=np.int32)
-        k = _lib.uhps_labels_inner(self.n, self.ptr, self.idx, self.w, x, None if perm is None else perm.ctypes.data,
-                                  None if inv is None else inv.ctypes.data, ptr, idx, w)
+        k = _lib.uhps_labels_inner(self.n, self.ptr, self.idx, self.w, x, perm, inv, ptr, idx, w)
         inner = csr_matrix((w[:k], idx[:k], ptr), shape=(self.n, self.n))
         if perm is None:
             inner.sum_duplicates()   # rows in index order, as the level's need not be
@@ -340,21 +359,14 @@ class _Labels:
         inner.scale, inner.all, inner.join = self.scale, False, False
         y = np.arange(self.n, dtype=np.int32)
         used = self.split_steps
-
-        def mv(k, *a, cap=0, **kw):   # inner.move within room (its own cap or default below it); none past it
-            if np.isfinite(room):
-                left = room - (self.split_steps - used)
-                if left <= 0:
-                    return
-                cap = int(min(cap or (k * self.n if k > 0 else 64 * self.n), left))
-            self.split_steps += inner.move(y, rng, k, *a, cap=cap, **kw)
         if lone:
-            inner.all = 2   # the kernel moves a variable only while it is alone at its value
-            mv(0, cap=self.n, runs=runs)
+            inner.lone = True
+            self.split_steps += inner.move(y, rng, 0, cap=self.n, runs=runs, room=room)
         else:
             if LABEL_SPLIT_SWEEPS:
-                mv(LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs)
-            mv(0, cap=0 if perm is None else self.n, runs=runs)
+                self.split_steps += inner.move(y, rng, LABEL_SPLIT_SWEEPS, LABEL_FROM, LABEL_TO, runs=runs, room=room)
+            self.split_steps += inner.move(y, rng, 0, cap=None if perm is None else self.n, runs=runs,
+                                           room=room - (self.split_steps - used))
         if perm is None:
             return y
         z = np.empty_like(y)
@@ -405,23 +417,21 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     is left, none begun and no level formed once it is spent; left: the steps of the run's budget left, the most the
     chains and kicks after the levels take with the splits taken off (the cycle's state is held by then). Returns the
     state and the steps, at every level but the splits (_Labels.split_steps)."""
-    ordered = np.arange(top.n + 1, dtype=np.int32) if top.wide else None   # runs of one: index order
+    ordered = top.wide   # the finest level's queues start in index order
     lone = bool(sweeps) and LABEL_BIG <= top.n and not top.wide and len(top.idx) >= LABEL_LONE * top.n
     steps, depth, coarse1 = 0, 0, None   # x: the state at the level being coarsened
     splits = [0]   # the steps of this cycle's splits (_Labels.split_steps), counted against most and left too
 
-    def mv(p, y, k, *a, cap=0, **kw):   # p.move of y within what is left of most (its own cap or default below it)
+    def mv(p, y, k, *a, **kw):   # p.move of y within what is left of most
         nonlocal steps
-        if steps + splits[0] < most:
-            steps += p.move(y, rng, k, *a, cap=int(min(cap or (k * p.n if k > 0 else 64 * p.n), most - steps - splits[0])),
-                            **kw)
+        steps += p.move(y, rng, k, *a, room=most - steps - splits[0], **kw)
 
     def coarsen(p):
         nonlocal x, steps, depth, coarse1
         hot = sweeps and depth + 1 > (0 if top.ties else LABEL_LEVEL)
         if hot:
             mv(p, x, sweeps, LABEL_FROM, LABEL_TO)
-        elif first and p is top and ordered is not None:
+        elif first and p is top and ordered:
             start = x.copy()
             mv(p, x, 1, np.inf, np.inf)
             if p.u is not None and p.q >= p.n:
@@ -429,9 +439,9 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
                 if mass.max() >= LABEL_SNOW * mass.sum():
                     x[:] = start
                     mv(p, x, 1, np.inf, np.inf, res=LABEL_RES)
-        cap = 0 if not first or ordered is None else top.n if p is top else \
-            LABEL_COARSE_PASSES * p.n if p is coarse1 and p.n >= LABEL_COARSE_SHARE * top.n else 0
-        mv(p, x, 0, cap=cap, runs=ordered if p is top else None)
+        cap = None if not first or not ordered else top.n if p is top else \
+            LABEL_COARSE_PASSES * p.n if p is coarse1 and p.n >= LABEL_COARSE_SHARE * top.n else None
+        mv(p, x, 0, cap=cap, ordered=ordered and p is top)
         if p.late() or steps + splits[0] >= most:   # past the end, or the cycle's steps spent: no level above
             return None
         t, s0 = time.process_time(), p.split_steps
@@ -443,7 +453,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         if c.n == p.n or c.n == 1:
             if sweeps and depth == 0 and not hot:   # no level above the finest: the cycle anneals the finest
                 mv(p, x, sweeps, LABEL_FROM, LABEL_TO)
-                mv(p, x, 0, runs=ordered)
+                mv(p, x, 0, ordered=ordered)
             return None
         z = np.empty(c.n, dtype=np.int32)
         z[y] = _ranks(x)
@@ -452,7 +462,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         return c, y
 
     def refine(p, y, _):   # labels refine by the queue, whatever the share
-        mv(p, y, 0, runs=ordered if p is top else None)
+        mv(p, y, 0, ordered=ordered and p is top)
         return y
     from .levels import _descend, _ladder
     levels, maps = _ladder(top, coarsen)
@@ -528,7 +538,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         cast = LABEL_FIT * last if low == np.inf and n >= LABEL_BIG else last
         if np.isfinite(e):
             if lane is not None and top.ties:
-                top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last if top.end > 0 else s)
+                top.yields[_CYCLES] = LABEL_TAIL_DECAY * top.yields[_CYCLES] +(lane_low - e, last if top.end > 0 else s)
             log.append((time.process_time() - clock, e))
         return x, e
     full = lambda: used() >= num_steps or cpu_limit and time.process_time() - clock + cast > cpu_limit
@@ -541,7 +551,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         # Use the time left on the best state, reserving one last energy reading.
         best = best.copy()
         spent += (top.tail if top.u is not None else top.kicks)(
-            best, rng, lambda s: used() + s >= num_steps or time.process_time() - clock > cpu_limit - top.read,
+            best, rng, lambda s: used() + s >= num_steps or bool(cpu_limit) and time.process_time() - clock > cpu_limit - top.read,
             num_steps - used())
         low = top.energy(best)
     elif cpu_limit and not top.chained and used() < num_steps and not top.late(2 * top.read):
@@ -549,7 +559,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         best = best.copy()
         top.end -= top.read
         while used() < num_steps and not top.late(top.read):
-            steps = top.move(best, rng, LABEL_SWEEPS, LABEL_FROM, LABEL_TO, cap=num_steps - used())
+            steps = top.move(best, rng, LABEL_SWEEPS, LABEL_FROM, LABEL_TO, room=num_steps - used())
             if not steps:
                 break
             spent += steps

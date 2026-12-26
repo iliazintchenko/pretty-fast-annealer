@@ -410,8 +410,7 @@ static void kp_greedy_add(void *p, int v) { kp_add(p, v, 0); }
 int uhps_kp_reduce(int V, int k, const int64_t *off, const int32_t *adj, int starts, uint64_t seed, double end,
                   int32_t *keep, int32_t *best, int32_t *upper) {
     int *ord = malloc(sizeof(int) * V), *scratch = red_degree_scratch(V);
-    RedSuffix peel = {.order = ord, .cores = keep};
-    int core = red_degeneracy(V, NULL, off, adj, scratch, &peel);
+    int core = red_cores(V, off, adj, scratch, ord, keep);
     free(scratch);
     KPlex *R = kp_new(V, k, off, adj, seed);
     R->clock.end = end;

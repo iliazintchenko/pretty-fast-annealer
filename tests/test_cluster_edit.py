@@ -112,8 +112,8 @@ for trial in range(60):
     sig = np.bincount(x, weights=level.u, minlength=n)
     E_io, nxt = ctypes.c_double(e0), ctypes.c_int(0)
     _lib.uhps_labels_swaps(n, level.ptr, level.idx, level.w, level.u.ctypes.data, n, x, cnt, sig.ctypes.data,
-                                 3, 0, int(rng.integers(n)), anneal.LABEL_SWAP_MOST, anneal.LABEL_KICK_BIG, 1e-9,
-                                 int(rng.integers(1, 2**63)), ctypes.byref(E_io), ctypes.byref(nxt), 0.0)
+                           0, int(rng.integers(n)), anneal.LABEL_SWAP_MOST, anneal.LABEL_KICK_BIG,
+                           int(rng.integers(1, 2**63)), ctypes.byref(E_io), ctypes.byref(nxt), 0.0)
     e1 = level.energy(x)
     assert abs(E_io.value - e1) < 1e-9 and e1 <= e0 + 1e-9, (trial, E_io.value, e1, e0)
     assert np.array_equal(cnt, np.bincount(x, minlength=n)) and np.allclose(sig, np.bincount(x, weights=level.u, minlength=n))

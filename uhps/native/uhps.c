@@ -2,7 +2,7 @@
 // the target flags (see the Makefile) and includes the rest; common.c, alternating.c, fold_one.c, loop.c, fw.c and perm.c
 // are included by the first file that uses each.
 //   huge.c                 large arrays on huge pages (Linux); first, so the kernels' malloc/calloc/realloc use it
-//   spin.c                 spins: uhps_anneal_spin(), uhps_anneal_spin_asp()
+//   spin.c                 spins: uhps_anneal_spin()
 //   categorical.c          categorical variables: uhps_anneal_categorical(), uhps_from_one_hot()
 //   tabu_swap.c            hard tabu exchanges over rows of partners, shared by swap.c, uflp.c and setcover_swap.c
 //   swap.c                 variables that exchange values, a fixed count per value: uhps_anneal_swap(), and by
@@ -55,6 +55,7 @@
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, uhps_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
 //   hils.c                 weighted vertex cover: independent-set local search, uhps_hils_*()
+//   red_graph.c            the clique walks' vertex set: neighbour counts, candidates, peeling of the live vertices
 //   clique.c               maximum weight clique: greedy bound and peeling, clique walk, configuration-checking walk
 //   setpart.c              set partitioning: the partial form with weighted rows and ejection, uhps_sp_*()
 //   kplex.c                maximum k-plex: walk, greedy bound and core peeling, uhps_kp_*()
@@ -221,12 +222,10 @@
 #endif
 
 #ifdef X86_PASSES   // shared by the x86 passes: fused multiply-adds when built with FMA (any AVX2 CPU has it)
-#if defined(__FMA__) || defined(TEST_AVX2_SIMDE)
+#if defined(__FMA__) || defined(TEST_AVX2_SIMDE) || defined(TEST_AVX512_SIMDE)
 #define FMA8(A, B, C) _mm256_fmadd_ps(A, B, C)
-#define FMA4(A, B, C) _mm_fmadd_ps(A, B, C)
 #else
 #define FMA8(A, B, C) _mm256_add_ps(_mm256_mul_ps(A, B), C)
-#define FMA4(A, B, C) _mm_add_ps(_mm_mul_ps(A, B), C)
 #endif
 static inline float hmax8(__m256 x) {
     __m128 m = _mm_max_ps(_mm256_castps256_ps128(x), _mm256_extractf128_ps(x, 1));
@@ -280,6 +279,7 @@ uint64_t uhps_route_tries(void) { return route_tries; }
 #include "cover_region.c"
 #include "wcover.c"
 #include "hils.c"
+#include "red_graph.c"     // clique.c's, kplex.c's and kdc.c's vertex sets
 #include "clique.c"
 #include "kplex.c"
 #include "mcs.c"

@@ -42,12 +42,10 @@ static inline uint64_t arw_rem_most(const Arw *A, int v) {
 // arw_set's fixed reads
 static inline uint64_t arw_set_fixed(const Arw *A) { return 12 * MEM_SEQ * (uint64_t)A->V + 2 * (MEM_SEQ + MEM_LINE) * (uint64_t)A->off[A->V]; }
 
-static inline double arw_unif(uint64_t *s) { return (rng_next(s) >> 11) * (1.0 / 9007199254740992.0); }   // in [0, 1)
-
-static inline void f_add(Arw *A, int v) { A->fpos[v] = A->nf; A->fre[A->nf++] = v; }
-static inline void f_del(Arw *A, int v) { int p = A->fpos[v], u = A->fre[--A->nf]; A->fre[p] = u; A->fpos[u] = p; A->fpos[v] = -1; }
-static inline void q_push(Arw *A, int v) { if (!A->inq[v]) { A->inq[v] = 1; A->q[A->nq++] = v; } }
-static inline void log_op(Arw *A, int op) {
+static inline void arw_free_add(Arw *A, int v) { A->fpos[v] = A->nf; A->fre[A->nf++] = v; }
+static inline void arw_free_del(Arw *A, int v) { int p = A->fpos[v], u = A->fre[--A->nf]; A->fre[p] = u; A->fpos[u] = p; A->fpos[v] = -1; }
+static inline void arw_queue(Arw *A, int v) { if (!A->inq[v]) { A->inq[v] = 1; A->q[A->nq++] = v; } }
+static inline void arw_log(Arw *A, int op) {
     if (!A->logging) return;
     if (A->nlog == A->cap) { A->cap *= 2; A->log = realloc(A->log, A->cap * sizeof(int)); }
     A->log[A->nlog++] = op;
@@ -56,36 +54,36 @@ static inline void log_op(Arw *A, int op) {
 static void arw_insert(Arw *A, int v) {   // v outside S with tightness 0
     A->in[v] = 1; A->spos[v] = A->ns; A->sol[A->ns++] = v;
     A->work += 4 * MEM_LINE + 2 * MEM_LINE;                               // in, spos, sol, fpos; off twice
-    if (A->fpos[v] >= 0) { f_del(A, v); A->work += 4 * MEM_LINE; }
-    A->work += (uint64_t)(A->off[v + 1] - A->off[v]) * (MEM_SEQ + 2 * MEM_LINE);   // the list; tau, in of each neighbour
+    if (A->fpos[v] >= 0) { arw_free_del(A, v); A->work += 4 * MEM_LINE; }
+    A->work += arw_deg(A, v) * (MEM_SEQ + 2 * MEM_LINE);   // the list; tau, in of each neighbour
     for (int i = A->off[v]; i < A->off[v + 1]; i++) {
         int u = A->nbr[i];
-        if (A->tau[u]++ == 0 && !A->in[u]) { f_del(A, u); A->work += 4 * MEM_LINE; }
+        if (A->tau[u]++ == 0 && !A->in[u]) { arw_free_del(A, u); A->work += 4 * MEM_LINE; }
     }
     A->work += 2 * MEM_LINE + MEM_SEQ;                                  // inq, q; the log
-    q_push(A, v);   // its new 1-tight neighbours make it a candidate
-    log_op(A, v + 1);
+    arw_queue(A, v);   // its new 1-tight neighbours make it a candidate
+    arw_log(A, v + 1);
 }
 
 static void arw_remove(Arw *A, int v) {
     A->in[v] = 0; int p = A->spos[v], u = A->sol[--A->ns]; A->sol[p] = u; A->spos[u] = p;
     A->age[v] = A->it;
     A->work += 7 * MEM_LINE + 2 * MEM_LINE + MEM_SEQ;                         // in, spos, sol twice, spos, age, tau; off twice; the log
-    A->work += (uint64_t)(A->off[v + 1] - A->off[v]) * (MEM_SEQ + 2 * MEM_LINE);
+    A->work += arw_deg(A, v) * (MEM_SEQ + 2 * MEM_LINE);
     for (int i = A->off[v]; i < A->off[v + 1]; i++) {
         int z = A->nbr[i], t = --A->tau[z];
         if (A->in[z]) continue;
-        if (t == 0) { f_add(A, z); A->work += 2 * MEM_LINE; }
+        if (t == 0) { arw_free_add(A, z); A->work += 2 * MEM_LINE; }
         else if (t == 1) {   // z now 1-tight: its owner is a candidate
             A->work += 2 * MEM_LINE;
             for (int j = A->off[z]; j < A->off[z + 1]; j++) {
                 A->work += MEM_SEQ + MEM_LINE;
-                if (A->in[A->nbr[j]]) { q_push(A, A->nbr[j]); A->work += 2 * MEM_LINE; break; }
+                if (A->in[A->nbr[j]]) { arw_queue(A, A->nbr[j]); A->work += 2 * MEM_LINE; break; }
             }
         }
     }
-    if (A->tau[v] == 0) { f_add(A, v); A->work += 2 * MEM_LINE; }
-    log_op(A, -(v + 1));
+    if (A->tau[v] == 0) { arw_free_add(A, v); A->work += 2 * MEM_LINE; }
+    arw_log(A, -(v + 1));
 }
 
 static void arw_fill(Arw *A) {
@@ -106,7 +104,7 @@ static long arw_local(Arw *A) {
         if (!A->in[x] || A->forced[x]) continue;
         int nl = 0;
         if (!arw_fits(A, 2 * MEM_LINE + arw_deg(A, x) * (2 * MEM_SEQ + MEM_LINE))) break;
-        A->work += 2 * MEM_LINE + (uint64_t)(A->off[x + 1] - A->off[x]) * (MEM_SEQ + MEM_LINE);   // off; the list, tau of each
+        A->work += 2 * MEM_LINE + arw_deg(A, x) * (MEM_SEQ + MEM_LINE);   // off; the list, tau of each
         for (int i = A->off[x]; i < A->off[x + 1]; i++) { int u = A->nbr[i]; if (A->tau[u] == 1) A->lst[nl++] = u; }
         A->work += (uint64_t)nl * MEM_SEQ;
         if (nl < 2) continue;
@@ -115,7 +113,7 @@ static long arw_local(Arw *A) {
             int u = A->lst[a];
             if (!arw_fits(A, MEM_SEQ + 2 * MEM_LINE + (arw_deg(A, u) + (uint64_t)(nl - a - 1)) * (MEM_SEQ + MEM_LINE))) break;
             A->stamp++;
-            A->work += MEM_SEQ + 2 * MEM_LINE + (uint64_t)(A->off[u + 1] - A->off[u]) * (MEM_SEQ + MEM_LINE);   // marks written
+            A->work += MEM_SEQ + 2 * MEM_LINE + arw_deg(A, u) * (MEM_SEQ + MEM_LINE);   // marks written
             for (int i = A->off[u]; i < A->off[u + 1]; i++) A->mark[A->nbr[i]] = A->stamp;
             for (int b = a + 1; b < nl; b++) { A->work += MEM_SEQ + MEM_LINE; if (A->mark[A->lst[b]] != A->stamp) { fu = u; fw = A->lst[b]; break; } }
         }
@@ -143,9 +141,9 @@ static int arw_set(Arw *A, const int *cover) {
     for (int v = 0; v < A->V; v++) if (!cover[v]) { A->in[v] = 1; A->spos[v] = A->ns; A->sol[A->ns++] = v; }
     for (int v = 0; v < A->V; v++) if (A->in[v]) for (int i = A->off[v]; i < A->off[v + 1]; i++) A->tau[A->nbr[i]]++;
     for (int v = 0; v < A->V; v++) if (A->in[v] && A->tau[v]) abort();   // the complement of a cover is independent
-    for (int v = 0; v < A->V; v++) if (!A->in[v] && A->tau[v] == 0) f_add(A, v);
+    for (int v = 0; v < A->V; v++) if (!A->in[v] && A->tau[v] == 0) arw_free_add(A, v);
     arw_fill(A);
-    for (int i = 0; i < A->ns; i++) q_push(A, A->sol[i]);
+    for (int i = 0; i < A->ns; i++) arw_queue(A, A->sol[i]);
     arw_local(A);
     arw_keep_best(A);
     return 1;
@@ -161,6 +159,7 @@ Arw *uhps_arw_open(int V, int E, const int *eu, const int *ev, const int *cover,
     A->tau = calloc(V, sizeof(int)); A->sol = malloc(V * sizeof(int)); A->spos = malloc(V * sizeof(int));
     A->fre = malloc(V * sizeof(int)); A->fpos = malloc(V * sizeof(int)); A->age = calloc(V, sizeof(long));
     A->q = malloc(V * sizeof(int)); A->lst = malloc(V * sizeof(int)); A->mark = calloc(V, sizeof(int));
+    for (int v = 0; v < V; v++) A->fpos[v] = -1;   // no free list until arw_set builds one (it may be refused)
     A->cap = 1024; A->log = malloc(A->cap * sizeof(int));
     A->rng = (seed << 1) | 1; A->nbest = -1;
     A->nd2 = calloc(V, sizeof(uint64_t));
@@ -185,9 +184,9 @@ int uhps_arw_take(Arw *A, const int *cover) {
     return took;
 }
 
-static void arw_undo(Arw *A, int from) {
+static void arw_undo(Arw *A) {
     A->logging = 0;
-    for (int i = A->nlog - 1; i >= from; i--) {
+    for (int i = A->nlog - 1; i >= 0; i--) {
         int op = A->log[i];
         if (!arw_fits(A, MEM_SEQ + (op > 0 ? arw_rem_most(A, op - 1) : arw_ins_most(A, -op - 1)))) break;
         A->work += MEM_SEQ;
@@ -195,13 +194,13 @@ static void arw_undo(Arw *A, int from) {
         else arw_insert(A, -op - 1);
     }
     while (A->nq > 0) A->inq[A->q[--A->nq]] = 0;   // the state was locally optimal before the iteration: no candidates
-    A->nlog = from;
+    A->nlog = 0;
 }
 
 static void arw_iteration(Arw *A) {
     A->it++;
     int k = 1;
-    if (arw_unif(&A->rng) < 1.0 / (2.0 * (A->ns > 0 ? A->ns : 1))) { k = 2; while (k < 8 && arw_unif(&A->rng) < 0.5) k++; }
+    if (rng_unit(&A->rng) < 1.0 / (2.0 * (A->ns > 0 ? A->ns : 1))) { k = 2; while (k < 8 && rng_unit(&A->rng) < 0.5) k++; }
     int ns0 = A->ns, forced[8], nfo = 0;
     A->nlog = 0; A->logging = 1;
     for (int t = 0; t < k && !A->capped; t++) {
@@ -221,7 +220,7 @@ static void arw_iteration(Arw *A) {
             if (!bad && !A->forced[c] && (v < 0 || A->age[c] < A->age[v])) v = c;
         }
         if (v < 0 || A->capped || !arw_fits(A, 2 * MEM_LINE + arw_deg(A, v) * (MEM_SEQ + MEM_LINE))) continue;
-        A->work += 2 * MEM_LINE + (uint64_t)(A->off[v + 1] - A->off[v]) * (MEM_SEQ + MEM_LINE);
+        A->work += 2 * MEM_LINE + arw_deg(A, v) * (MEM_SEQ + MEM_LINE);
         for (int i = A->off[v]; i < A->off[v + 1]; i++)
             if (A->in[A->nbr[i]]) { if (!arw_fits(A, arw_rem_most(A, A->nbr[i]))) break; arw_remove(A, A->nbr[i]); }
         if (!arw_fits(A, arw_ins_most(A, v))) continue;
@@ -229,7 +228,7 @@ static void arw_iteration(Arw *A) {
     }
     arw_fill(A);
     arw_local(A);
-    for (int i = 0; i < nfo; i++) { A->forced[forced[i]] = 0; q_push(A, forced[i]); }
+    for (int i = 0; i < nfo; i++) { A->forced[forced[i]] = 0; arw_queue(A, forced[i]); }
     arw_local(A);   // the forced vertices free again: their swaps
     A->logging = 0;
     if (A->capped) { while (A->nq > 0) A->inq[A->q[--A->nq]] = 0; return; }   // refused: no save, no acceptance draw
@@ -237,7 +236,7 @@ static void arw_iteration(Arw *A) {
     arw_keep_best(A);
     if (d > 0) {
         int ds = A->nbest - A->ns;
-        if (arw_unif(&A->rng) >= 1.0 / (1.0 + (double)d * ds)) arw_undo(A, 0);
+        if (rng_unit(&A->rng) >= 1.0 / (1.0 + (double)d * ds)) arw_undo(A);
     }
 }
 

@@ -3,24 +3,26 @@
 // J sparse (CSR, no diagonal), U an n x f matrix of factors: a low-rank coupling between every two variables at the
 // same value, held as one running sum per value and factor (Sig, q x f). A move of r from a to b changes the energy by
 //     dE = J(r, b) - J(r, a) + U[r] . (Sig[b] - Sig[a]) + |U[r]|^2,
-// J(r, v) the couplings of r to the variables at v, Sig[a] including r. The candidates of r are the values of its
-// neighbours and one unused value, or while every value is held and r is not alone at its own, one held by no
-// neighbour, the first from a random one on (every value when all is 1; with all 2, r moves only while alone at its value: a
-// singleton joins a cluster, a cluster never sheds a member); with all's bit 4 (join), r alone at its value also has
-// one value held by no neighbour, found so (its factor term alone can lower the energy only where factors of
-// two variables have a negative product, which no coupling shows); r draws its next value among them and its own by
-// Gumbel-max at beta, or at beta < 0 takes the lowest when it is below 0; at an infinite beta it takes the lowest, ties
-// (its own value among them) drawn uniformly. The low-rank term couples every variable, so the draw is per variable,
-// not over all moves at once.
+// J(r, v) the couplings of r to the variables at v, Sig[a] including r. The candidates of r:
+//   - by default, the values of its neighbours and one unused value; while every value is held and r is not alone at
+//     its own, one value held by no neighbour instead, the first from a random one on;
+//   - with LAB_EVERY in mode, every value;
+//   - with LAB_LONE, as by default, but r moves only while alone at its value: a singleton joins a cluster, a cluster
+//     never sheds a member;
+//   - with LAB_JOIN, r alone at its value also has one held value no neighbour holds, found as above: its factor term
+//     alone can lower the energy only where factors of two variables have a negative product, which no coupling shows.
+// r draws its next value among them and its own by Gumbel-max at beta, or at beta < 0 takes the lowest when it is
+// below 0; at an infinite beta it takes the lowest, ties (its own value among them) drawn uniformly. The low-rank term
+// couples every variable, so the draw is per variable, not over all moves at once.
 //   - sweeps > 0: that many sweeps in random order (at an infinite beta in index order, as the memory holds them),
 //     beta linear from b0 to b1; the state at the end of the sweep with the lowest energy is kept in best. A cap below
 //     the sweeps' steps ends them there (the schedule unchanged: the run's budget cutting its last anneal).
-//   - sweeps == 0: zero temperature from a queue: every variable once in random order, then each variable a neighbour
-//     of which moved, until none is left or the step cap is reached.
+//   - sweeps == 0: zero temperature from a queue: every variable once in random order (with LAB_ORDERED in mode, in
+//     index order), then each variable a neighbour of which moved, until none is left or the step cap is reached.
 // With cpu_end > 0 either ends once the process CPU reaches cpu_end (read at the start and every LAB_CLOCK couplings).
 // With runs (starts of runs of variables, ascending, the last n), the random order is each run's in turn, beta from b0
 // to b1 over each run's own sweeps: a level whose runs are uncoupled to each other (the split's, one run a value) moves
-// the same in law and reads one run at a time; runs of one variable each give index order.
+// the same in law and reads one run at a time.
 
 #include "common.c"
 
@@ -60,24 +62,37 @@ static void lab_shuffle(int *order, int n, const int *runs, uint64_t *rng) {
         }
 }
 
-// x: n values in 0 .. q - 1 (updated in place); Sig, cnt: per value sums of U and counts (updated in place); E_io: the
-// energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its energy (sweeps > 0); runs:
-// NULL or as above. Returns the steps.
+// uhps_labels' mode bits (the header)
+enum { LAB_EVERY = 1, LAB_LONE = 2, LAB_JOIN = 4, LAB_ORDERED = 8 };
+
+// A held value other than a that no neighbour of the variable of step t holds (va), the first from a random one on;
+// -1 if none.
+static int lab_apart(const lab_acc *va, const int *cnt, int q, int a, long t, uint64_t *rng) {
+    const int z = lab_draw(rng, q);
+    for (int k = 0; k < q; k++) {
+        const int b = z + k < q ? z + k : z + k - q;
+        if (b != a && cnt[b] != 0 && va[b].seen != t) return b;
+    }
+    return -1;
+}
+
+// x: n values in 0 .. q - 1 (updated in place); Sig, cnt: per value sums of U and counts (updated in place); mode: the
+// LAB_* bits above; E_io: the energy, updated; best, best_io: the lowest state at a sweep's end, or the end, and its
+// energy (sweeps > 0); runs: NULL or as above. Returns the steps.
 long uhps_labels(int n, const int *ptr, const int *idx, const double *w, int f, const double *U, int q, int *x,
-                double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int all, const int *runs, long cap,
-                double *E_io, int *best, double *best_io, double cpu_end) {
+                double *Sig, int *cnt, int sweeps, double b0, double b1, uint64_t seed, int mode, const int *runs,
+                long cap, double *E_io, int *best, double *best_io, double cpu_end) {
     uint64_t rng = seed | 1;
-    const int join = all & 4;   // a variable alone at its value also draws one value held by no neighbour
-    all &= 3;
-    const int lone = all == 2;
-    if (lone) all = 0;
+    const int all = mode & LAB_EVERY, lone = mode & LAB_LONE, join = mode & LAB_JOIN;
+    const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
+    const int shuffled = !ties && !(mode & LAB_ORDERED);   // the order random
     lab_acc *va = aligned_alloc(64, (sizeof(lab_acc) * q + 63) & ~(size_t)63);
     int *list = malloc(sizeof(int) * (all ? q : n + 1));
     RedQueue todo = red_queue(n, RED_FIFO);
     int *empty = malloc(sizeof(int) * q), *order = todo.items.a;
     double *uu = malloc(sizeof(double) * n);
-    int top = 0;
-    for (int v = q - 1; v >= 0; v--) { va[v].seen = -1; va[v].acc = 0.0; if (cnt[v] == 0) empty[top++] = v; }
+    int top = 0;   // the unused values, a stack (not with LAB_EVERY, where every value is a candidate)
+    for (int v = q - 1; v >= 0; v--) { va[v].seen = -1; va[v].acc = 0.0; if (!all && cnt[v] == 0) empty[top++] = v; }
     // value v's factor sums at S + v * ss: in its record with one factor, else in Sig
     double *S = Sig;
     long ss = f;
@@ -85,11 +100,10 @@ long uhps_labels(int n, const int *ptr, const int *idx, const double *w, int f, 
     for (int r = 0; r < n; r++) uu[r] = lab_dot(U + (long)r * f, U + (long)r * f, f);
     double E = *E_io, best_E = *best_io;
     long steps = 0, total = sweeps > 0 ? (long)sweeps * n : cap, stop = sweeps > 0 && cap < total ? cap : total;
-    const int ties = sweeps > 0 && isinf(b0);   // the lowest value, ties at random
     long work = 0;
     int run = 0;   // the run holding sweep position i (runs)
     if (sweeps) order_init(order, n, NULL); else red_seed(&todo, NULL);
-    if (!ties) lab_shuffle(order, n, runs, &rng);
+    if (shuffled) lab_shuffle(order, n, runs, &rng);
     for (long t = 0; t < stop; t++) {
         int r;
         long i = 0;
@@ -98,12 +112,11 @@ long uhps_labels(int n, const int *ptr, const int *idx, const double *w, int f, 
             i = t % n;
             if (i == 0 && t > 0) {
                 if (E < best_E) { best_E = E; __builtin_memcpy(best, x, sizeof(int) * n); }
-                if (!ties) lab_shuffle(order, n, runs, &rng);
+                if (shuffled) lab_shuffle(order, n, runs, &rng);
             }
             r = order[i];
-            if (ties) beta = -1.0;
-            else if (!runs) beta = b0 + (b1 - b0) * (double)t / (double)(total > 1 ? total - 1 : 1);
-            else {
+            if (!ties && !runs) beta = b0 + (b1 - b0) * (double)t / (double)(total > 1 ? total - 1 : 1);
+            else if (!ties) {   // with ties beta stays below 0: the lowest value
                 if (i == 0) run = 0;
                 while (runs[run + 1] <= i) run++;
                 const long len = runs[run + 1] - runs[run], at = t / n * len + i - runs[run], end = (long)sweeps * len - 1;
@@ -176,31 +189,18 @@ long uhps_labels(int n, const int *ptr, const int *idx, const double *w, int f, 
                 LAB_TRY(b, va[b].acc + lab_dot(Ur, S + b * ss, f) + base)
             }
             if (top > 0 && cnt[a] > 1) LAB_TRY(empty[top - 1], base)
-            else if (top == 0 && cnt[a] > 1) {   // no unused value: one held by no neighbour stands in for it
-                const int z = (int)(rng_next(&rng) % (uint64_t)q);
-                for (int k = 0; k < q; k++) {
-                    const int b = z + k < q ? z + k : z + k - q;
-                    if (b == a || va[b].seen == t) continue;
-                    LAB_TRY(b, lab_dot(Ur, S + b * ss, f) + base)
-                    break;
-                }
-            }
-            if (join && cnt[a] == 1) {   // alone (join): one held value no neighbour holds, the first from a random one on
-                const int z = (int)(rng_next(&rng) % (uint64_t)q);
-                for (int k = 0; k < q; k++) {
-                    const int b = z + k < q ? z + k : z + k - q;
-                    if (b == a || cnt[b] == 0 || va[b].seen == t) continue;
-                    LAB_TRY(b, lab_dot(Ur, S + b * ss, f) + base)
-                    break;
-                }
+            // no unused value: one held by no neighbour stands in for it; alone (join): one held value no neighbour holds
+            if ((top == 0 && cnt[a] > 1) || (join && cnt[a] == 1)) {
+                const int b = lab_apart(va, cnt, q, a, t, &rng);
+                if (b >= 0) LAB_TRY(b, lab_dot(Ur, S + b * ss, f) + base)
             }
         }
 #undef LAB_TRY
         if (pick.value == a) continue;
         const int b = pick.value;
-        if (cnt[b] == 0) top--;   // b is the unused value on top
+        if (!all && cnt[b] == 0) top--;   // b is the unused value on top
         x[r] = b; cnt[a]--; cnt[b]++;
-        if (cnt[a] == 0) empty[top++] = a;
+        if (!all && cnt[a] == 0) empty[top++] = a;
         double *Sa = S + a * ss, *Sb = S + b * ss;
         for (int i = 0; i < f; i++) { Sa[i] -= Ur[i]; Sb[i] += Ur[i]; }
         E += pick.cost;
@@ -314,18 +314,17 @@ typedef struct { double d; int r, ver; } lab_item;
 
 HEAP_GROW(lab_, lab_item, long, a.d < b.d, 2 * *cap + 16, 0)
 
-// Chains on pairs of values (f = 0, or f = 1 with U and Sig given, else NULL): for every two values with a coupling between them, a best-prefix chain over the
-// variables at the smaller one and those at the larger coupled to them: each step moves the free one with the lowest
-// dE among the two values and one unused value, uphill too, and locks it; after stall steps without a new lowest
+// Chains on pairs of values (no factors): for every two values with a coupling between them, a best-prefix chain over
+// the variables at the smaller one and those at the larger coupled to them: each step moves the free one with the
+// lowest dE among the two values and one unused value, uphill too, and locks it; after stall steps without a new lowest
 // energy (or none free) it is rolled back to its lowest prefix, and repeated while that lowers the energy (at most
-// passes chains a pair). With a factor, dE adds u_r (Sig[b] - Sig[a]) + u_r^2 and every move at the pair's values changes
-// the others' dE: a popped move is priced again and pushed back when it rose. x, cnt (Sig) in place; E_io the energy,
-// updated. With cpu_end > 0 no pair starts once the process CPU reaches it (read every 256 pairs); with most > 0 a
-// chain ends (rolled back to its lowest prefix) once the steps reach most, and no chain follows. Returns the steps.
+// passes chains a pair). x, cnt in place; E_io the energy, updated. With cpu_end > 0 no pair starts once the process
+// CPU reaches it (read every 256 pairs); with most > 0 a chain ends (rolled back to its lowest prefix) once the steps
+// reach most, and no chain follows. Returns the steps.
 static int lab_cmp_long(const void *a, const void *b) { long u = *(const long *)a, v = *(const long *)b; return (u > v) - (u < v); }
 
-long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, int passes, int stall, double *E_io, long most, double cpu_end) {
+long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, int q, int *x, int *cnt, int passes,
+                      int stall, double *E_io, long most, double cpu_end) {
     long npairs = 0, *pairs = malloc(sizeof(long) * (ptr[n] + 1));
     for (int r = 0; r < n; r++)
         for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] < x[idx[e]]) pairs[npairs++] = (long)x[r] * q + x[idx[e]];
@@ -372,7 +371,7 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
             double lo_ = INFINITY; int t_ = -1; \
             for (int k_ = 0; k_ < 3; k_++) { if (T[k_] < 0 || T[k_] == a_) continue; \
                 if (T[k_] == fresh && cnt[fresh] == 0 && cnt[a_] == 1) continue; \
-                const double d_ = s_[k_] - wa_ + (U ? U[r] * (Sig[T[k_]] - Sig[a_] + U[r]) : 0.0); \
+                const double d_ = s_[k_] - wa_; \
                 if (d_ < lo_) { lo_ = d_; t_ = T[k_]; } } \
             to[r] = t_; out = lo_; }
         for (int pass = 0; pass < passes && !(most > 0 && steps >= most); pass++) {
@@ -388,15 +387,8 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
                 lab_item it = lab_pop(heap, &hlen);
                 const int r = it.r;
                 if (locked[r] || it.ver != ver[r]) continue;
-                if (U) {
-                    double d; LAB_PAIR(r, d)
-                    ver[r]++;
-                    if (d > it.d + 1e-12 * (1.0 + fabs(it.d))) { if (d < INFINITY) lab_push(&heap, &hlen, &hcap, (lab_item){d, r, ver[r]}); continue; }
-                    it.d = d;
-                }
                 const int a = x[r], b = to[r];
                 x[r] = b; cnt[a]--; cnt[b]++;
-                if (U) { Sig[a] -= U[r]; Sig[b] += U[r]; }
                 E += it.d; locked[r] = 1; logr[len] = r; loga[len] = a; len++; steps++;
                 if (E < low - 1e-9 * (1.0 + fabs(low))) { low = E; keep = len; idle = 0; } else idle++;
                 for (int e = ptr[r]; e < ptr[r + 1]; e++) {
@@ -409,7 +401,6 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
             }
             for (int i = len - 1; i >= keep; i--) {
                 const int r = logr[i];
-                if (U) { Sig[x[r]] -= U[r]; Sig[loga[i]] += U[r]; }
                 cnt[x[r]]--; x[r] = loga[i]; cnt[loga[i]]++;
             }
             for (int i = 0; i < len; i++) locked[logr[i]] = 0;
@@ -425,15 +416,14 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
     return steps;
 }
 
-// Greedy joins of values (f = 0, or f = 1 with U given, else NULL): while two values have a negative coupling sum between them, the pair with the most
-// negative sum (each priced times 1 + noise u, u uniform in [0, 1)) is merged and its sums with the others added; ends
-// when no negative sum is left. Each value keeps its sums in an open-addressing table; the one with fewer neighbours is
-// merged into the other, and only the sums that changed are queued again (an entry is stale once its sum differs).
-// With a factor a join is priced at the sum plus the product of the two values' factor sums, and after a merge every
-// neighbour of the merged value is queued again (an entry is stale once its price differs).
+// Greedy joins of values (no factors): while two values have a negative coupling sum between them, the pair with the
+// most negative sum (each priced times 1 + noise u, u uniform in [0, 1)) is merged and its sums with the others added;
+// ends when no negative sum is left. Each value keeps its sums in an open-addressing table; the one with fewer
+// neighbours is merged into the other, and only the sums that changed are queued again (an entry is stale once its sum
+// differs).
 // x in place (a merged value takes the other's value); E_io the energy, updated. Returns the merges.
 typedef struct { int *key; double *s; int cap, len, used; } lab_tab;   // key -1 empty, -2 removed
-typedef struct { double d, s; int a, b; } lab_join;   // s: the price (the sum, plus the factor product with U)
+typedef struct { double d, s; int a, b; } lab_join;   // s: the sum
 
 static int lab_slot(const lab_tab *t, int c) {   // c's slot, or the empty slot where it would go
     unsigned h = (unsigned)c * 2654435761u;
@@ -465,8 +455,8 @@ static void lab_tadd(lab_tab *t, int c, double s) {   // the sum at c plus s (in
 
 HEAP_GROW(lab_j, lab_join, long, a.d < b.d, 2 * *cap + 16, 0)
 
-long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x,
-                      double noise, unsigned long long seed, double *E_io) {
+long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, int q, int *x, double noise,
+                      unsigned long long seed, double *E_io) {
     int *id = malloc(sizeof(int) * q), *val = malloc(sizeof(int) * n), k = 0;   // values renumbered 0..k-1
     for (int v = 0; v < q; v++) id[v] = -1;
     for (int r = 0; r < n; r++) if (id[x[r]] < 0) { val[k] = x[r]; id[x[r]] = k++; }
@@ -479,9 +469,6 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
     }
     for (int r = 0; r < n; r++)
         for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] != x[idx[e]]) lab_tadd(&T[id[x[r]]], id[x[idx[e]]], w[e]);
-    double *Sg = calloc(k, sizeof(double));   // each value's factor sum (U)
-    if (U) for (int r = 0; r < n; r++) Sg[id[x[r]]] += U[r];
-#define LAB_PRICE(u, v, s) ((s) + (U ? Sg[u] * Sg[v] : 0.0))
     unsigned long long rs = seed | 1;
 #define LAB_U() (rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17, (double)(rs >> 11) * 0x1.0p-53)
     long hlen = 0, hcap = 1024, merges = 0;
@@ -489,8 +476,9 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
     for (int a = 0; a < k; a++)
         for (int i = 0; i < T[a].cap; i++) {
             const int c = T[a].key[i];
-            const double t = c > a ? LAB_PRICE(a, c, T[a].s[i]) : 0.0;
-            if (c > a && t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, a, c});
+            if (c <= a) continue;
+            const double t = T[a].s[i];
+            if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, a, c});
         }
     double E = *E_io;
     while (hlen > 0) {
@@ -498,7 +486,7 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
         int a = it.a, b = it.b;
         if (root[a] != a || root[b] != b) continue;
         int i = lab_slot(&T[a], b);
-        if (T[a].key[i] != b || LAB_PRICE(a, b, T[a].s[i]) != it.s) continue;   // stale
+        if (T[a].key[i] != b || T[a].s[i] != it.s) continue;   // stale
         if (T[a].len < T[b].len) { int t = a; a = b; b = t; }   // b into the one with more neighbours
         T[a].key[lab_slot(&T[a], b)] = -2; T[a].len--;
         for (int j = 0; j < T[b].cap; j++) {
@@ -509,28 +497,15 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
             T[c].key[l] = -2; T[c].len--;
             lab_tadd(&T[c], a, s);
             lab_tadd(&T[a], c, s);
-            if (U) continue;
             const int u = a < c ? a : c, v = a < c ? c : a;   // the sum as the smaller's table holds it (the stale test's)
             const double t = T[u].s[lab_slot(&T[u], v)];
             if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, u, v});
-        }
-        if (U) {
-            Sg[a] += Sg[b];
-            for (int j = 0; j < T[a].cap; j++) {
-                const int c = T[a].key[j];
-                if (c < 0) continue;
-                const int u = a < c ? a : c, v = a < c ? c : a;
-                const double t = LAB_PRICE(u, v, T[u].s[lab_slot(&T[u], v)]);
-                if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, u, v});
-            }
         }
         free(T[b].key); free(T[b].s); T[b].key = NULL; T[b].s = NULL; T[b].cap = T[b].len = 0;
         root[b] = a; merges++;
         E += it.s;
     }
 #undef LAB_U
-#undef LAB_PRICE
-    free(Sg);
     for (int r = 0; r < n; r++) { int c = id[x[r]]; while (root[c] != c) c = root[c]; x[r] = val[c]; }
     *E_io = E;
     for (int c = 0; c < k; c++) { free(T[c].key); free(T[c].s); }
@@ -613,13 +588,15 @@ static double lab_delta(LabRepair *s, int r, int b) {
 }
 
 // A nonnegative limit restricts destinations to occupied values of at most that
-// size. Repair also sees one vacant value. A kick bars the original and requires
-// strict descent, while displacement samples ties among the alternatives.
-static Choice lab_best(LabRepair *s, int r, int limit, int barred) {
+// size. Repair also sees one vacant value. A kick's repair (swap 0) bars the
+// original, requires strict descent and offers the vacant value only to a variable
+// not alone at its value, while displacement (swap 1, the swaps' linked members
+// kept) samples ties among the alternatives.
+static Choice lab_best(LabRepair *s, int r, int limit, int barred, int swap) {
     int m = lab_scan(s, r), a = s->x[r];
     Choice c = CHOICE_EMPTY;
-    if (!s->head) c.cost = -1e-9;
-    if (limit < 0 && (s->head || s->cnt[a] > 1)) {
+    if (!swap) c.cost = -1e-9;
+    if (limit < 0 && (swap || s->cnt[a] > 1)) {
         int f = lab_unused(s);
         if (f >= 0) s->list[m++] = f;
     }
@@ -627,7 +604,7 @@ static Choice lab_best(LabRepair *s, int r, int limit, int barred) {
         int b = s->list[i];
         if (b == a || b == barred || (limit >= 0 && s->cnt[b] > limit)) continue;
         double d = lab_delta(s, r, b);
-        if (s->head) choice_price(&c, b, 0, d, c.key, &s->rng, 1e-9, lab_draw);
+        if (swap) choice_price(&c, b, 0, d, c.key, &s->rng, 1e-9, lab_draw);
         else choice_offer(&c, b, 0, d, NULL);
     }
     return c;
@@ -667,7 +644,7 @@ long uhps_labels_kicks(int n, const int *ptr, const int *idx, const double *w, c
             int v = queue[h];
             queued[v] = 0;
             if (ptr[v + 1] - ptr[v] > big) continue;
-            Choice c = lab_best(&s, v, -1, was[v]);
+            Choice c = lab_best(&s, v, -1, was[v], 0);
             if (c.value < 0) continue;
             lab_move(&s, v, c.value, c.cost);
             for (int e = ptr[v]; e < ptr[v + 1] && qt < cap; e++) if (!queued[idx[e]]) { queued[idx[e]] = 1; queue[qt++] = idx[e]; }
@@ -680,44 +657,46 @@ long uhps_labels_kicks(int n, const int *ptr, const int *idx, const double *w, c
     return lab_close(&s);
 }
 
-static int lab_displaced(void *ctx, int v, int site) {
-    LabRepair *s = ctx;
-    if (s->ptr[v + 1] - s->ptr[v] > s->big) return 1;
-    Choice c = lab_best(s, v, -1, -1);
+static void lab_displaced(LabRepair *s, int v) {
+    if (s->ptr[v + 1] - s->ptr[v] > s->big) return;
+    Choice c = lab_best(s, v, -1, -1, 1);
     if (c.value >= 0 && c.cost <= 1e-9 && (c.cost < -1e-9 || !lab_draw(&s->rng, 2)))
         lab_move(s, v, c.value, c.cost);
-    return 1;
 }
+
+#define LAB_SWAP_STALL 1e-9   // swaps end after a pass that lowers the energy by no more than this
 
 // Displace a small value's previous members in random order. The entering
 // variable may raise the energy. Test the price of the entire repaired batch.
+// Passes run until one ends flat (LAB_SWAP_STALL), at most most steps (0: any);
+// a target value holds at most limit variables.
 long uhps_labels_swaps(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, int passes, long cap, int start, int most, int big, double stall, uint64_t seed, double *E_io,
-                      int *next, double cpu_end) {
+                      double *Sig, long most, int start, int limit, int big, uint64_t seed, double *E_io, int *next,
+                      double cpu_end) {
     LabRepair s = lab_open(n, ptr, idx, w, U, q, x, cnt, Sig, seed);
     s.big = big; s.head = malloc(q * sizeof(int)); s.next = malloc(n * sizeof(int)); s.prev = malloc(n * sizeof(int));
     for (int v = 0; v < q; v++) s.head[v] = -1;
     for (int r = n - 1; r >= 0; r--) lab_link(&s, r, x[r]);
     int *mem = malloc(n * sizeof(int)), r = start < 0 || start >= n ? 0 : start;
     long tick = 0;
-    for (int pass = 0; pass < passes; pass++) {
+    for (;;) {
         double before = *E_io;
         for (int left = n; left > 0; left--, r = r + 1 == n ? 0 : r + 1) {
             if (cpu_end > 0 && s.read >= tick) {
                 if (cpu_now() >= cpu_end) goto finish;
                 tick = s.read + LAB_CLOCK;
             }
-            if (cap > 0 && s.steps >= cap) goto finish;
-            Choice c = lab_best(&s, r, most, -1);
+            if (most > 0 && s.steps >= most) goto finish;
+            Choice c = lab_best(&s, r, limit, -1, 1);
             if (c.value < 0) continue;
-            Ruin batch = {mem};
-            for (int v = s.head[c.value]; v >= 0; v = s.next[v]) mem[batch.n++] = v;
+            int k = 0;
+            for (int v = s.head[c.value]; v >= 0; v = s.next[v]) mem[k++] = v;
             lab_move(&s, r, c.value, c.cost);
-            lab_shuffle(mem, batch.n, NULL, &s.rng);
-            ruin_rebuild(batch, &s, lab_displaced, NULL);
+            lab_shuffle(mem, k, NULL, &s.rng);
+            for (int i = 0; i < k; i++) lab_displaced(&s, mem[i]);
             lab_accept(&s, E_io);
         }
-        if (before - *E_io <= stall) break;
+        if (before - *E_io <= LAB_SWAP_STALL) break;
     }
 finish:
     free(mem); *next = r;

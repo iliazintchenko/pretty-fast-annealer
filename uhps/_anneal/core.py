@@ -69,6 +69,20 @@ def _folded(fold, states):
     return _fold_into(fold, energy, state, [other for _, other in states if other is not state]), state
 
 
+def _halves(lows):
+    """The lowest (energy, state) of each half of lows, the first half k // 2 long of k; an empty half left out."""
+    k = len(lows)
+    return [min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h]
+
+
+def _fold_halves(problem, x, lows):
+    """x with the lowest states of the halves of lows (a walk's slices, (energy, state) each; _halves) folded into it
+    (_folded). Returns the state."""
+    states = [(e, st.copy()) for e, st in _halves(lows)]
+    states.append((problem.fields_of(x)[1], x))
+    return _folded(problem.fold, states)[1]
+
+
 def _fold_into(fold, energy, state, others):
     """Folds each of the others into state, in place, round after round until its energy no longer falls; returns
     the energy."""
@@ -212,11 +226,9 @@ def _restart(walk_from, x, grid, edge=None, end=None):
         if lows and end and end():
             break
         lows.append(walk.step(b0, b1))
-    k = len(lows)
-    if k == 1:
+    if len(lows) == 1:
         return lows, walk.spent()
-    states = [min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])]
-    return [(e, st.copy()) for e, st in states], walk.spent()
+    return [(e, st.copy()) for e, st in _halves(lows)], walk.spent()
 
 
 class _Scan:

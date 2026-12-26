@@ -16,14 +16,13 @@
 // When no step after the first raises the bound (the first step can overshoot past recovery), the ascent is run again
 // from pi = 0 with the penalties returned to the best whenever lambda halves. schedule > 0: steps by a schedule
 // instead (below), about 5n trees; schedule 2: on the asymmetric transform's graph, its trees by alpha_tree_pairs.
-// end > 0: the ascent (either kind) stops once the process CPU passes end (seconds).
+// end > 0: the ascent (either kind) stops once the process CPU passes end (seconds). An ascent stops at a tree cut
+// short by the tour clock (tour_late).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #define ALPHA_D(i, j) ((float)tour_dist(x, y, round_mode, i, j))   // a distance, as a float
-#ifndef ALPHA_STEPS
 #define ALPHA_STEPS 100   // the ascent's iterations at most
-#endif
 
 typedef struct { float k; int v; } AlphaHeap;
 typedef struct {
@@ -56,6 +55,46 @@ static void alpha_free(Alpha *T) {
 }
 
 static double alpha_tree_sparse(Alpha *T, const double *pi);
+
+// The two least weights offered and their cities (j1 the least, -1 before the first offer), ties to the first offered.
+typedef struct { int j1, j2; double w1, w2; } AlphaTwo;
+#define ALPHA_TWO_EMPTY ((AlphaTwo){-1, -1, INFINITY, INFINITY})
+static inline void alpha_two(AlphaTwo *t, int j, double w) {
+    if (t->j1 < 0 || w < t->w1) { t->j2 = t->j1; t->w2 = t->w1; t->j1 = j; t->w1 = w; }
+    else if (t->j2 < 0 || w < t->w2) { t->j2 = j; t->w2 = w; }
+}
+
+// The bound of a 1-tree of penalised length L under penalties pi, L - 2 sum pi; *norm gets sum (deg - 2)^2.
+static double alpha_bound(int n, const int *deg, const double *pi, double L, double *norm) {
+    double sum = 0.0, q = 0.0;
+    for (int i = 0; i < n; i++) { sum += pi[i]; q += (double)(deg[i] - 2) * (deg[i] - 2); }
+    *norm = q;
+    return L - 2.0 * sum;
+}
+
+// The penalties moved by t along each degree's excess over 2, with momentum: 0.7 of this direction, 0.3 of the last
+// (prev, which gets this one).
+static void alpha_step(int n, const int *deg, double *pi, double *prev, double t) {
+    for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * prev[i]); prev[i] = v; }
+}
+
+// The children of each city in a tree of parents (-1: a root): ct[cs[u] .. cs[u + 1]], in index order. cs: n + 1
+// zeros; fill: scratch of n.
+static void alpha_children(int n, const int *parent, int *cs, int *ct, int *fill) {
+    for (int u = 0; u < n; u++) if (parent[u] >= 0) cs[parent[u] + 1]++;
+    for (int u = 0; u < n; u++) { cs[u + 1] += cs[u]; fill[u] = cs[u]; }
+    for (int u = 0; u < n; u++) if (parent[u] >= 0) ct[fill[parent[u]]++] = u;
+}
+
+// City j of alpha a and length d into a row of at most cap kept sorted by alpha, ties by length (a later equal one
+// after); past cap the last one is dropped. Returns the row's new count.
+static inline int alpha_insert(double *ba, double *bd, int *bj, int cnt, int cap, double a, double d, int j) {
+    if (cnt == cap && (a > ba[cap - 1] || (a == ba[cap - 1] && d >= bd[cap - 1]))) return cnt;
+    int q = cnt < cap ? cnt++ : cap - 1;
+    while (q > 0 && (a < ba[q - 1] || (a == ba[q - 1] && d < bd[q - 1]))) { ba[q] = ba[q - 1]; bd[q] = bd[q - 1]; bj[q] = bj[q - 1]; q--; }
+    ba[q] = a; bd[q] = d; bj[q] = j;
+    return cnt;
+}
 
 // the keys of the nr cities rc lowered by u's row of the matrix (pu its penalty); returns the least key. Branch-free and
 // out of line (its pointers restrict), so that it vectorises.
@@ -97,7 +136,7 @@ static double alpha_tree(Alpha *T, const double *pi) {
         if (nr == 0) break;
         const double pu = pi[u];
         double m = INFINITY;
-        if (round_mode == 4) m = alpha_lower(nr, x + (long)u * (y - x), pu, u, rc, rq, rk, rp);
+        if (round_mode == 4) m = alpha_lower(nr, x + (long)u * n, pu, u, rc, rq, rk, rp);   // row u of the n x n matrix
         else for (int q = 0; q < nr; q++) {   // keys lowered from u, the least kept
             const double w = (float)tour_dist(x, y, round_mode, u, rc[q]) + pu + rq[q], o = rk[q];
             const int lower = w < o;
@@ -110,15 +149,11 @@ static double alpha_tree(Alpha *T, const double *pi) {
         memmove(rc + at, rc + at + 1, sizeof(int) * (nr - at)); memmove(rp + at, rp + at + 1, sizeof(int) * (nr - at));
         memmove(rk + at, rk + at + 1, sizeof(double) * (nr - at)); memmove(rq + at, rq + at + 1, sizeof(double) * (nr - at));
     }
-    int j1 = -1, j2 = -1;
-    for (int j = 0; j < n; j++) {
-        if (j == s) continue;
-        double w = ALPHA_D(s, j) + pi[s] + pi[j];
-        if (j1 < 0 || w < ALPHA_D(s, j1) + pi[s] + pi[j1]) { j2 = j1; j1 = j; }
-        else if (j2 < 0 || w < ALPHA_D(s, j2) + pi[s] + pi[j2]) j2 = j;
-    }
+    AlphaTwo t = ALPHA_TWO_EMPTY;
+    for (int j = 0; j < n; j++) if (j != s) alpha_two(&t, j, ALPHA_D(s, j) + pi[s] + pi[j]);
+    const int j1 = t.j1, j2 = t.j2;
     deg[s] = 2; deg[j1]++; deg[j2]++;
-    return L + ALPHA_D(s, j1) + pi[s] + pi[j1] + ALPHA_D(s, j2) + pi[s] + pi[j2];
+    return L + ALPHA_D(s, j1) + pi[s] + pi[j1] + ALPHA_D(s, j2) + pi[s] + pi[j2];   // summed in this order
 }
 
 // alpha_tree with s = 0 on the asymmetric transform's 2n graph (x the matrix; city i and i + h twins, h = n / 2,
@@ -177,8 +212,7 @@ static double alpha_tree_pairs(int n, const double *x, const double *pi, int *pa
     float *uk = A->uk, *pe = A->pe, *px = A->px;   // key; penalties, infinity once in the tree
     int *uc = A->uc;   // the edge's code: from uc[j] >> 1, exit to entry when uc[j] & 1
     for (int j = 0; j < n; j++) { deg[j] = 0; parent[j] = -1; }
-    for (int j = 0; j < h; j++) { uk[j] = INFINITY; pe[j] = (float)pi[j]; px[j] = (float)pi[h + j]; }
-    uc[1] = -1;   // the root, city 1, as alpha_tree's
+    for (int j = 0; j < h; j++) { uk[j] = INFINITY; pe[j] = (float)pi[j]; px[j] = (float)pi[h + j]; uc[j] = -1; }   // -1: no edge yet (the root, city 1, as alpha_tree's)
     double L = 0.0;
     float ku = 0.0f;
     for (int it = 0, u = 1, no = 0; it < h; it++) {
@@ -197,12 +231,9 @@ static double alpha_tree_pairs(int n, const double *x, const double *pi, int *pa
         const int next = alpha_pairs_lower(h, A->cx + (long)u * h, A->cn + (long)u * h, a1, a2, pe, px, uk, uc, u);
         ku = uk[next]; u = next;
     }
-    int j1 = -1, j2 = -1;
-    for (int j = 1; j < n; j++) {
-        const double w = (float)x[j] + pi[j];
-        if (j1 < 0 || w < (float)x[j1] + pi[j1]) { j2 = j1; j1 = j; }
-        else if (j2 < 0 || w < (float)x[j2] + pi[j2]) j2 = j;
-    }
+    AlphaTwo t = ALPHA_TWO_EMPTY;   // s's two cheapest edges, by length and the far end's penalty
+    for (int j = 1; j < n; j++) alpha_two(&t, j, (float)x[j] + pi[j]);
+    const int j1 = t.j1, j2 = t.j2;
     deg[s] = 2; deg[j1]++; deg[j2]++;
     return L + (float)x[j1] + pi[s] + pi[j1] + (float)x[j2] + pi[s] + pi[j2];
 }
@@ -251,9 +282,9 @@ static double alpha_ascent(Alpha *T, double *best, double UB, double end, int *p
         int noimp = 0, later = 0;
         for (int it = 0; it < steps; it++) {
             if (given ? tour_late() : end > 0 && cpu_now() >= end) break;
-            double L = alpha_tree(T, pi), sum = 0.0, norm = 0.0;
-            for (int i = 0; i < n; i++) { sum += pi[i]; norm += (double)(deg[i] - 2) * (deg[i] - 2); }
-            double W = L - 2.0 * sum;
+            double L = alpha_tree(T, pi), norm;
+            if (isnan(L)) break;   // cut short by the tour clock
+            double W = alpha_bound(n, deg, pi, L, &norm);
             // At zero penalties every selected nonnegative integer cost below 2^24
             // survives the float keys exactly, and no cheaper edge can round past it.
             if (proved && !retry && !it && !norm && W < 0x1p24) { *proved = 1; return W; }
@@ -262,8 +293,7 @@ static double alpha_ascent(Alpha *T, double *best, double UB, double end, int *p
             else if (++noimp >= 5) { lambda *= 0.5; noimp = 0; halved = 1; }
             if (!norm || (!given && lambda < 1e-3) || UB <= W) break;
             if (retry && halved) { memcpy(pi, best, b); memset(prev, 0, b); continue; }
-            double t = lambda * (UB - W) / norm;
-            for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += t * (0.7 * v + 0.3 * prev[i]); prev[i] = v; }
+            alpha_step(n, deg, pi, prev, lambda * (UB - W) / norm);
         }
         if (given || retry || later || (end > 0 && cpu_now() >= end)) return Wbest;
         // No improvement after the first tree. Restart and return to the best penalties on each halving.
@@ -271,11 +301,12 @@ static double alpha_ascent(Alpha *T, double *best, double UB, double end, int *p
     }
 }
 
+// proved: NULL, or (with schedule 0 and rounding 1 or 2) a flag set when the first tree, at zero penalties, is a tour:
+// nn_out[0 .. n - 1] is then that cycle from city 0 in place of the candidate lists, and pi_out is not written.
 double uhps_tour_alpha(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
-                      int schedule, double end) {
-    // With schedule -1 a proved cycle starting at 0 can replace the candidate lists.
-    int cycle = schedule < 0 && (round_mode == 1 || round_mode == 2);
-    if (schedule < 0) schedule = 0;
+                      int schedule, double end, int *proved) {
+    const int cycle = proved && !schedule && (round_mode == 1 || round_mode == 2);
+    if (proved) *proved = 0;
     // Every tree reads each pair once. Reuse the matrix kernel for coordinates up to 8 MiB of distances.
     double *dist = NULL;
     if (round_mode != 4 && n <= 1024) {
@@ -299,21 +330,19 @@ double uhps_tour_alpha(int n, const double *x, const double *y, int round_mode, 
     if (schedule) {   // steps by a schedule, not by the bound's gap: the step doubles while the bound rises in the first period, then step and period halve together
         // and a rise in a period's last step doubles that period. Polyak steps overshoot on matrices with many equal
         // lengths (a 1-tree node of degree ~90 moved by the whole gap) and the bound never rises past its start.
-        double W = ALPHA_TREE(pi), sum = 0.0;
-        int norm = 0;
-        for (int i = 0; i < n; i++) { norm += (deg[i] - 2) * (deg[i] - 2); vprev[i] = deg[i] - 2; }
+        double W = ALPHA_TREE(pi), norm = 0.0;
+        for (int i = 0; i < n; i++) { norm += (double)(deg[i] - 2) * (deg[i] - 2); vprev[i] = deg[i] - 2; }
         Wbest = W;
         double lambda = 1.0;
         const int P0 = n / 2 > 100 ? n / 2 : 100;
         const double T0 = UB > W ? 0.002 * (UB - W) / n : 1.0;   // the first step: a 500th of the gap a city
-        int initial = 1;
-        for (int period = P0; period > 0 && norm != 0 && lambda > 1e-3 && !(end > 0 && cpu_now() >= end); period /= 2) {
+        int initial = 1, cut = isnan(W);   // cut: a tree cut short by the tour clock
+        for (int period = P0; period > 0 && !cut && norm != 0 && lambda > 1e-3 && !(end > 0 && cpu_now() >= end); period /= 2) {
             for (int P = 1; P <= period && norm != 0 && !(end > 0 && cpu_now() >= end); P++) {
-                for (int i = 0; i < n; i++) { double v = deg[i] - 2; pi[i] += lambda * T0 * (0.7 * v + 0.3 * vprev[i]); vprev[i] = v; }
+                alpha_step(n, deg, pi, vprev, lambda * T0);
                 double L = ALPHA_TREE(pi);
-                sum = 0.0; norm = 0;
-                for (int i = 0; i < n; i++) { sum += pi[i]; norm += (deg[i] - 2) * (deg[i] - 2); }
-                W = L - 2.0 * sum;
+                if ((cut = isnan(L))) break;
+                W = alpha_bound(n, deg, pi, L, &norm);
                 if (W > Wbest) {
                     Wbest = W; memcpy(pi_best, pi, sizeof(double) * n);
                     if (initial) lambda *= 2.0;
@@ -323,9 +352,8 @@ double uhps_tour_alpha(int n, const double *x, const double *y, int round_mode, 
             lambda *= 0.5;
         }
     } else {
-        int proved = 0;
-        Wbest = alpha_ascent(&T, pi_best, UB, end, cycle ? &proved : NULL, NULL);
-        if (proved) {
+        Wbest = alpha_ascent(&T, pi_best, UB, end, cycle ? proved : NULL, NULL);
+        if (cycle && *proved) {
             // Removing 0 leaves a path. The last Prim vertex is an endpoint.
             memset(deg, 0, sizeof(int) * n);
             for (int u = 2; u < n; u++) { deg[u] ^= T.parent[u]; deg[T.parent[u]] ^= u; }
@@ -364,7 +392,7 @@ double uhps_tour_alpha_given(int n, const double *x, const double *y, int round_
 }
 
 // the K candidates a city of least alpha (ties by length) under the 1-tree (parent, key) of penalties pi_best, rooted
-// as alpha_tree's with s = 0; B: scratch of n
+// as alpha_tree's with s = 0
 static void alpha_candidates(const Alpha *T, int K, int *nn_out, const double *pi_best) {
     const int s = 0, n = T->n, round_mode = T->round_mode, *parent = T->parent;
     const double *x = T->x, *y = T->y, *key = T->key;
@@ -372,14 +400,10 @@ static void alpha_candidates(const Alpha *T, int K, int *nn_out, const double *p
     // the tree's children (cs, ct), for the walks below; a tree edge's length is its child's key, as a float
     int *cs = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n), *stk = malloc(sizeof(int) * n);
     int *from = malloc(sizeof(int) * n);
-    for (int u = 0; u < n; u++) if (parent[u] >= 0) cs[parent[u] + 1]++;
-    for (int u = 0; u < n; u++) { cs[u + 1] += cs[u]; from[u] = cs[u]; }
-    for (int u = 0; u < n; u++) if (parent[u] >= 0) ct[from[parent[u]]++] = u;
-    double d2s = INFINITY, d1s = INFINITY;   // s's two cheapest penalised edges: an edge at s costs its excess over the second
-    for (int j = 1; j < n; j++) {
-        double w = ALPHA_D(s, j) + pi_best[s] + pi_best[j];
-        if (w < d1s) { d2s = d1s; d1s = w; } else if (w < d2s) d2s = w;
-    }
+    alpha_children(n, parent, cs, ct, from);
+    AlphaTwo two = ALPHA_TWO_EMPTY;   // s's two cheapest penalised edges: an edge at s costs its excess over the second
+    for (int j = 1; j < n; j++) alpha_two(&two, j, ALPHA_D(s, j) + pi_best[s] + pi_best[j]);
+    const double d2s = two.w2;
     double *ba = malloc(sizeof(double) * K), *bd = malloc(sizeof(double) * K);
     for (int i = 0; i < n; i++) {
         if (!(i % 16) && tour_late()) break;
@@ -399,10 +423,7 @@ static void alpha_candidates(const Alpha *T, int K, int *nn_out, const double *p
             if (j == i) continue;
             double d = ALPHA_D(i, j), w = d + pi_best[i] + pi_best[j];
             double a = (i == s || j == s) ? (w > d2s ? w - d2s : 0.0) : w - B[j];
-            if (cnt == K && (a > ba[K - 1] || (a == ba[K - 1] && d >= bd[K - 1]))) continue;
-            int q = cnt < K ? cnt++ : K - 1;
-            while (q > 0 && (a < ba[q - 1] || (a == ba[q - 1] && d < bd[q - 1]))) { ba[q] = ba[q - 1]; bd[q] = bd[q - 1]; bj[q] = bj[q - 1]; q--; }
-            ba[q] = a; bd[q] = d; bj[q] = j;
+            cnt = alpha_insert(ba, bd, bj, cnt, K, a, d, j);
         }
     }
     free(cs); free(ct); free(stk); free(from); free(ba); free(bd); free(B);
@@ -413,7 +434,7 @@ static void alpha_candidates(const Alpha *T, int K, int *nn_out, const double *p
 // heap), the upper bound is the nearest-neighbour tour over the graph's edges (all cities when none is unvisited),
 // alpha is read only on the graph's edges, the tree path's longest edge by binary lifting. When the graph does not
 // connect the cities, the dense ascent above (to the same end). Same arguments and return as uhps_tour_alpha (end: the
-// ascent stops at that process CPU, 0 none), but quad in place of its schedule: the last quad of
+// ascent stops at that process CPU, 0 none), but quad in place of its schedule and no proof: the last quad of
 // a city's K candidates are the least-alpha graph edges into the quadrants its first K - quad miss, one a quadrant, the
 // least alpha first (the alpha-nearest when no quadrant is missed), so that on clustered cities the few edges out of
 // a cluster stay candidates.
@@ -508,10 +529,13 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
     for (int i = 1; i < n; i++) { x0 = fmin(x0, x[i]); x1 = fmax(x1, x[i]); y0 = fmin(y0, y[i]); y1 = fmax(y1, y[i]); }
     int G = (int)ceil(sqrt(n / 2.0));
     double cw = (x1 - x0) / G + 1e-9, ch = (y1 - y0) / G + 1e-9;
-    int *qc = malloc(sizeof(int) * 4 * (size_t)n);
+    int *qc = malloc(sizeof(int) * 4 * (size_t)n), *cell = NULL, *cs = NULL, *cl = NULL, *dj = NULL, *dn = NULL;
+    int *bs = NULL, *aj = NULL, *at = NULL;
+    unsigned char *mark = NULL;
+    float *aw = NULL;
     int *rep = alpha_quad_counts(n, x, y, qc);
-    if (!rep) { free(qc); return NULL; }
-    int *cell = malloc(sizeof(int) * n), *cs = calloc((size_t)G * G + 1, sizeof(int));
+    if (!rep) goto late;
+    cell = malloc(sizeof(int) * n); cs = calloc((size_t)G * G + 1, sizeof(int));
     int gx0 = G, gx1 = -1, gy0 = G, gy1 = -1;   // the occupied cells' columns and rows
     for (int i = 0; i < n; i++) if (rep[i] == i) {
         int cx = (int)((x[i] - x0) / cw), cy = (int)((y[i] - y0) / ch);
@@ -520,23 +544,21 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
         gx0 = cx < gx0 ? cx : gx0; gx1 = cx > gx1 ? cx : gx1; gy0 = cy < gy0 ? cy : gy0; gy1 = cy > gy1 ? cy : gy1;
     }
     for (int c = 0; c < G * G; c++) cs[c + 1] += cs[c];
-    int *cl = malloc(sizeof(int) * cs[G * G]), *fill = malloc(sizeof(int) * G * G);
+    cl = malloc(sizeof(int) * cs[G * G]);
+    int *fill = malloc(sizeof(int) * G * G);
     memcpy(fill, cs, sizeof(int) * G * G);
     for (int i = 0; i < n; i++) if (rep[i] == i) cl[fill[cell[i]]++] = i;
     free(fill);
     const int W = ALPHA_NEAR + 4 * ALPHA_QUAD;
-    int *dj = malloc(sizeof(int) * (size_t)n * W), *dn = calloc(n, sizeof(int));
+    dj = malloc(sizeof(int) * (size_t)n * W); dn = calloc(n, sizeof(int));
     for (int i = 0; i < n; i++) {
-        if (!(i % 64) && tour_late()) {
-            free(cell); free(cs); free(cl); free(rep); free(qc); free(dj); free(dn);
-            return NULL;
-        }
+        if (!(i % 64) && tour_late()) goto late;
         if (rep[i] != i) {
             dn[i] = dn[rep[i]];
             memcpy(dj + (size_t)i * W, dj + (size_t)rep[i] * W, sizeof(int) * dn[i]);
             continue;
         }
-        int qn[4] = {0}, qj[4][ALPHA_QUAD], an = 0, aj[ALPHA_NEAR];
+        int qn[4] = {0}, qj[4][ALPHA_QUAD], an = 0, nj[ALPHA_NEAR];
         double qd[4][ALPHA_QUAD], ad[ALPHA_NEAR];
         const int cx = cell[i] % G, cy = cell[i] / G;
         for (int r = 0; r <= G; r++) {
@@ -558,8 +580,8 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
                         }
                         if (an < ALPHA_NEAR || d < ad[ALPHA_NEAR - 1]) {
                             int p = an < ALPHA_NEAR ? an++ : ALPHA_NEAR - 1;
-                            while (p > 0 && d < ad[p - 1]) { ad[p] = ad[p - 1]; aj[p] = aj[p - 1]; p--; }
-                            ad[p] = d; aj[p] = j;
+                            while (p > 0 && d < ad[p - 1]) { ad[p] = ad[p - 1]; nj[p] = nj[p - 1]; p--; }
+                            ad[p] = d; nj[p] = j;
                         }
                     }
                 }
@@ -572,45 +594,51 @@ static int *alpha_graph(int n, const double *x, const double *y, int round_mode,
                 done = qn[qq] == qc[4 * i + qq] || (qn[qq] == ALPHA_QUAD && qd[qq][ALPHA_QUAD - 1] <= bound);
             if (done) break;
         }
-        for (int p = 0; p < an; p++) dj[(size_t)i * W + dn[i]++] = aj[p];
+        for (int p = 0; p < an; p++) dj[(size_t)i * W + dn[i]++] = nj[p];
         for (int qq = 0; qq < 4; qq++) for (int p = 0; p < qn[qq]; p++) dj[(size_t)i * W + dn[i]++] = qj[qq][p];
     }
     free(cell); free(cs); free(cl); free(rep); free(qc);
+    cell = cs = cl = rep = qc = NULL;
     // Add reverse arcs, then pack in place. The write cursor never overtakes the next unread arc.
-    int *bs = calloc(n + 1, sizeof(int));
+    bs = calloc(n + 1, sizeof(int));
     for (int i = 0; i < n; i++) {
-        if (!(i % 1024) && tour_late()) { free(dj); free(dn); free(bs); return NULL; }
+        if (!(i % 1024) && tour_late()) goto late;
         for (int p = 0; p < dn[i]; p++) { bs[i + 1]++; bs[dj[(size_t)i * W + p] + 1]++; }
     }
     for (int i = 0; i < n; i++) bs[i + 1] += bs[i];
-    int *aj = malloc(sizeof(int) * bs[n]), *at = malloc(sizeof(int) * n);
+    aj = malloc(sizeof(int) * bs[n]); at = malloc(sizeof(int) * n);
     memcpy(at, bs, sizeof(int) * n);
     for (int i = 0; i < n; i++) {
-        if (!(i % 1024) && tour_late()) { free(dj); free(dn); free(at); free(bs); free(aj); return NULL; }
+        if (!(i % 1024) && tour_late()) goto late;
         for (int p = 0; p < dn[i]; p++) {
             int j = dj[(size_t)i * W + p];
             aj[at[i]++] = j; aj[at[j]++] = i;
         }
     }
     free(dj); free(dn); free(at);
-    unsigned char *mark = calloc(n, 1);
+    dj = dn = at = NULL;
+    mark = calloc(n, 1);
     int m = 0;
     for (int i = 0; i < n; i++) {
-        if (!(i % 1024) && tour_late()) { free(mark); free(bs); free(aj); return NULL; }
+        if (!(i % 1024) && tour_late()) goto late;
         int begin = bs[i];
         bs[i] = m;
         for (int q = begin; q < bs[i + 1]; q++) if (!mark[aj[q]]) { mark[aj[q]] = 1; aj[m++] = aj[q]; }
         for (int q = bs[i]; q < m; q++) mark[aj[q]] = 0;
     }
     free(mark);
+    mark = NULL;
     bs[n] = m;
-    float *aw = malloc(sizeof(float) * m);
+    aw = malloc(sizeof(float) * m);
     for (int i = 0; i < n; i++) {
-        if (!(i % 1024) && tour_late()) { free(aw); free(bs); free(aj); return NULL; }
+        if (!(i % 1024) && tour_late()) goto late;
         for (int q = bs[i]; q < bs[i + 1]; q++) aw[q] = ALPHA_D(i, aj[q]);
     }
     *aj_out = aj; *aw_out = aw;
     return bs;
+late:   // the tour clock ran out: nothing is returned
+    free(qc); free(rep); free(cell); free(cs); free(cl); free(dj); free(dn); free(at); free(mark); free(bs); free(aj); free(aw);
+    return NULL;
 }
 
 // Prim over the graph but s, from (s + 1) % n, then s's two cheapest graph edges; as alpha_tree. Returns -1 when the
@@ -629,10 +657,10 @@ static double alpha_tree_sparse(Alpha *T, const double *pi) {
     double L = 0.0;
     alpha_push(h, &hn, (AlphaHeap){0.0f, r});
     while (hn > 0) {
-        if (!(reached % 1024) && tour_late()) return NAN;
         AlphaHeap top = alpha_pop(h, &hn);
         int u = top.v;
-        if (in[u]) continue;
+        if (in[u]) continue;   // a stale entry
+        if (!(reached % 1024) && tour_late()) return NAN;
         in[u] = 1; reached++;
         if (parent[u] >= 0) { deg[u]++; deg[parent[u]]++; L += key[u]; }
         for (int q = bs[u]; q < bs[u + 1]; q++) {
@@ -643,16 +671,83 @@ static double alpha_tree_sparse(Alpha *T, const double *pi) {
         }
     }
     if (reached < n - 1) return -1.0;
-    int j1 = -1, j2 = -1;
-    double w1 = INFINITY, w2 = INFINITY;
-    for (int q = bs[s]; q < bs[s + 1]; q++) {
-        int j = aj[q];
-        double w = aw[q] + pi[s] + pi[j];
-        if (w < w1) { j2 = j1; w2 = w1; j1 = j; w1 = w; } else if (w < w2) { j2 = j; w2 = w; }
+    AlphaTwo t = ALPHA_TWO_EMPTY;
+    for (int q = bs[s]; q < bs[s + 1]; q++) alpha_two(&t, aj[q], aw[q] + pi[s] + pi[aj[q]]);
+    if (t.j2 < 0) return -1.0;
+    deg[s] = 2; deg[t.j1]++; deg[t.j2]++;
+    return L + t.w1 + t.w2;
+}
+
+// Binary lifting over a tree of parents rooted at root: up[l n + v] the 2^l-th ancestor of v (the root its own), mx[l n
+// + v] the longest edge on the way (a tree edge's length its child's key, as a float), depth by an order with parents
+// first. Returns 0 when the tour clock runs out (the arrays are still the caller's to free).
+typedef struct { int LOG, n, *up, *depth; float *mx; } AlphaLift;
+static int alpha_lift(AlphaLift *A, int n, const int *parent, const double *key, int root) {
+    int LOG = 1;
+    while ((1 << LOG) < n) LOG++;
+    A->LOG = LOG; A->n = n;
+    int *up = A->up = malloc(sizeof(int) * (size_t)LOG * n), *depth = A->depth = malloc(sizeof(int) * n);
+    float *mx = A->mx = malloc(sizeof(float) * (size_t)LOG * n);
+    int *ord = malloc(sizeof(int) * n), *cs = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n);
+    int *fill = malloc(sizeof(int) * n), no = 0;
+    alpha_children(n, parent, cs, ct, fill);
+    ord[no++] = root;   // the order with parents first: the children lists walked from the root
+    for (int q = 0; q < no; q++) for (int e = cs[ord[q]]; e < cs[ord[q] + 1]; e++) ord[no++] = ct[e];
+    free(cs); free(ct); free(fill);
+    for (int q = 0; q < n - 1; q++) {
+        int v = ord[q], p = parent[v];
+        depth[v] = p >= 0 ? depth[p] + 1 : 0;
+        up[v] = p >= 0 ? p : v; mx[v] = p >= 0 ? (float)key[v] : 0.0f;
     }
-    if (j2 < 0) return -1.0;
-    deg[s] = 2; deg[j1]++; deg[j2]++;
-    return L + w1 + w2;
+    for (int l = 1; l < LOG; l++) {
+        if (tour_late()) { free(ord); return 0; }
+        for (int q = 0; q < n - 1; q++) {
+            int v = ord[q], a = up[(size_t)(l - 1) * n + v];
+            up[(size_t)l * n + v] = up[(size_t)(l - 1) * n + a];
+            float m1 = mx[(size_t)(l - 1) * n + v], m2 = mx[(size_t)(l - 1) * n + a];
+            mx[(size_t)l * n + v] = m1 > m2 ? m1 : m2;
+        }
+    }
+    free(ord);
+    return 1;
+}
+
+// The longest edge on the tree path from u to v, at least 0.
+static float alpha_path_max(const AlphaLift *A, int u, int v) {
+    const int LOG = A->LOG, n = A->n, *up = A->up, *depth = A->depth;
+    const float *mx = A->mx;
+    float b = 0.0f;
+    if (depth[u] < depth[v]) { int t = u; u = v; v = t; }
+    for (int l = LOG - 1; l >= 0; l--)
+        if (depth[u] - (1 << l) >= depth[v]) { b = b > mx[(size_t)l * n + u] ? b : mx[(size_t)l * n + u]; u = up[(size_t)l * n + u]; }
+    if (u != v) {
+        for (int l = LOG - 1; l >= 0; l--)
+            if (up[(size_t)l * n + u] != up[(size_t)l * n + v]) {
+                b = b > mx[(size_t)l * n + u] ? b : mx[(size_t)l * n + u]; b = b > mx[(size_t)l * n + v] ? b : mx[(size_t)l * n + v];
+                u = up[(size_t)l * n + u]; v = up[(size_t)l * n + v];
+            }
+        b = b > mx[u] ? b : mx[u]; b = b > mx[v] ? b : mx[v];
+    }
+    return b;
+}
+
+// City i's K candidates into out from its row bj of cnt cities by alpha: the first K - quad, then for each of quad more
+// the first of the row into a quadrant around i that no candidate is in yet, then the rest of the row in order up to K.
+// take: scratch of cnt.
+static void alpha_pick(const double *x, const double *y, int i, const int *bj, int cnt, int K, int quad,
+                       unsigned char *take, int *out) {
+    int got = 0;
+    for (int p = 0; p < cnt; p++) { take[p] = p < K - quad; got += take[p]; }
+    for (int e = 0; e < quad; e++) {
+        unsigned char seen[4] = {0};
+        for (int p = 0; p < cnt; p++) if (take[p]) seen[alpha_quadrant(x[bj[p]] - x[i], y[bj[p]] - y[i])] = 1;
+        int p = 0;
+        while (p < cnt && (take[p] || seen[alpha_quadrant(x[bj[p]] - x[i], y[bj[p]] - y[i])])) p++;
+        if (p == cnt) break;
+        take[p] = 1; got++;
+    }
+    for (int p = 0; p < cnt && got < K; p++) if (!take[p]) { take[p] = 1; got++; }
+    for (int p = 0, c = 0; p < cnt && c < K; p++) if (take[p]) out[c++] = bj[p];
 }
 
 double uhps_tour_alpha_sparse(int n, const double *x, const double *y, int round_mode, int K, int *nn_out, double *pi_out,
@@ -661,50 +756,19 @@ double uhps_tour_alpha_sparse(int n, const double *x, const double *y, int round
     int *bs = alpha_graph(n, x, y, round_mode, &aj, &aw);
     if (!bs) return NAN;
     Alpha T = alpha_new(n, x, y, round_mode, bs, aj, aw);
-    const int s = 0, *parent = T.parent;
-    double *key = T.key;
+    const int s = 0;
     if (alpha_tree(&T, T.pi) < 0.0) {   // not connected: the dense ascent
         free(bs); free(aj); free(aw); alpha_free(&T);
-        return uhps_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0, end);
+        return uhps_tour_alpha(n, x, y, round_mode, K, nn_out, pi_out, 0, end, NULL);
     }
     double *pi_best = calloc(n, sizeof(double)), Wbest = -INFINITY, UB;
+    AlphaLift A = {0};
     if (!alpha_upper(&T, &UB, 1)) goto done;
     Wbest = alpha_ascent(&T, pi_best, UB, end, NULL, NULL);
-    if (isnan(alpha_tree(&T, pi_best))) goto done;
-    // binary lifting over the tree rooted at (s + 1) % n: up[l][v] the 2^l-th ancestor, mx[l][v] the longest edge on
-    // the way; depth by the parents in Prim's order (a parent is reached before its child)
-    int LOG = 1;
-    while ((1 << LOG) < n) LOG++;
-    int *up = malloc(sizeof(int) * (size_t)LOG * n), *depth = malloc(sizeof(int) * n), *ord = malloc(sizeof(int) * n);
-    float *mx = malloc(sizeof(float) * (size_t)LOG * n);
-    {   // an order with parents first: walk the children lists from the root
-        int *cs2 = calloc(n + 1, sizeof(int)), *ct = malloc(sizeof(int) * n), *fr = malloc(sizeof(int) * n), r = (s + 1) % n, no = 0;
-        for (int u = 0; u < n; u++) if (parent[u] >= 0) cs2[parent[u] + 1]++;
-        for (int u = 0; u < n; u++) { cs2[u + 1] += cs2[u]; fr[u] = cs2[u]; }
-        for (int u = 0; u < n; u++) if (parent[u] >= 0) ct[fr[parent[u]]++] = u;
-        ord[no++] = r;
-        for (int q = 0; q < no; q++) for (int e = cs2[ord[q]]; e < cs2[ord[q] + 1]; e++) ord[no++] = ct[e];
-        free(cs2); free(ct); free(fr);
-    }
-    for (int q = 0; q < n - 1; q++) {
-        int v = ord[q], p = parent[v];
-        depth[v] = p >= 0 ? depth[p] + 1 : 0;
-        up[v] = p >= 0 ? p : v; mx[v] = p >= 0 ? (float)key[v] : 0.0f;
-    }
-    for (int l = 1; l < LOG; l++) {
-        if (tour_late()) { free(up); free(depth); free(ord); free(mx); goto done; }
-        for (int q = 0; q < n - 1; q++) {
-            int v = ord[q], a = up[(size_t)(l - 1) * n + v];
-            up[(size_t)l * n + v] = up[(size_t)(l - 1) * n + a];
-            float m1 = mx[(size_t)(l - 1) * n + v], m2 = mx[(size_t)(l - 1) * n + a];
-            mx[(size_t)l * n + v] = m1 > m2 ? m1 : m2;
-        }
-    }
-    double d2s = INFINITY, d1s = INFINITY;
-    for (int q = bs[s]; q < bs[s + 1]; q++) {
-        double w = aw[q] + pi_best[s] + pi_best[aj[q]];
-        if (w < d1s) { d2s = d1s; d1s = w; } else if (w < d2s) d2s = w;
-    }
+    if (isnan(alpha_tree(&T, pi_best)) || !alpha_lift(&A, n, T.parent, T.key, (s + 1) % n)) goto done;
+    AlphaTwo two = ALPHA_TWO_EMPTY;   // s's two cheapest penalised graph edges: an edge at s costs its excess over the second
+    for (int q = bs[s]; q < bs[s + 1]; q++) alpha_two(&two, aj[q], aw[q] + pi_best[s] + pi_best[aj[q]]);
+    const double d2s = two.w2;
     int R = 0;   // the longest row
     for (int i = 0; i < n; i++) R = bs[i + 1] - bs[i] > R ? bs[i + 1] - bs[i] : R;
     double *ba = malloc(sizeof(double) * R), *bd = malloc(sizeof(double) * R);
@@ -713,47 +777,18 @@ double uhps_tour_alpha_sparse(int n, const double *x, const double *y, int round
     for (int i = 0; i < n; i++) {
         if (!(i % 128) && tour_late()) break;
         int cnt = 0;
-        for (int q = bs[i]; q < bs[i + 1]; q++) {
+        for (int q = bs[i]; q < bs[i + 1]; q++) {   // the row by alpha, ties by length
             int j = aj[q];
-            double d = aw[q], w = d + pi_best[i] + pi_best[j], a;
-            if (i == s || j == s) a = w > d2s ? w - d2s : 0.0;
-            else {   // the longest edge on the tree path from i to j
-                int u = i, v = j;
-                float b = 0.0f;
-                if (depth[u] < depth[v]) { int t = u; u = v; v = t; }
-                for (int l = LOG - 1; l >= 0; l--)
-                    if (depth[u] - (1 << l) >= depth[v]) { b = b > mx[(size_t)l * n + u] ? b : mx[(size_t)l * n + u]; u = up[(size_t)l * n + u]; }
-                if (u != v) {
-                    for (int l = LOG - 1; l >= 0; l--)
-                        if (up[(size_t)l * n + u] != up[(size_t)l * n + v]) {
-                            b = b > mx[(size_t)l * n + u] ? b : mx[(size_t)l * n + u]; b = b > mx[(size_t)l * n + v] ? b : mx[(size_t)l * n + v];
-                            u = up[(size_t)l * n + u]; v = up[(size_t)l * n + v];
-                        }
-                    b = b > mx[u] ? b : mx[u]; b = b > mx[v] ? b : mx[v];
-                }
-                a = w - b;
-            }
-            int p = cnt++;   // the row by alpha, ties by length
-            while (p > 0 && (a < ba[p - 1] || (a == ba[p - 1] && d < bd[p - 1]))) { ba[p] = ba[p - 1]; bd[p] = bd[p - 1]; bj[p] = bj[p - 1]; p--; }
-            ba[p] = a; bd[p] = d; bj[p] = j;
+            double d = aw[q], w = d + pi_best[i] + pi_best[j];
+            double a = i == s || j == s ? (w > d2s ? w - d2s : 0.0) : w - alpha_path_max(&A, i, j);
+            cnt = alpha_insert(ba, bd, bj, cnt, R, a, d, j);
         }
-        int got = 0;
-        for (int p = 0; p < cnt; p++) { take[p] = p < K - quad; got += take[p]; }
-        for (int e = 0; e < quad; e++) {   // the first edge of the row into a quadrant no candidate is in
-            unsigned char seen[4] = {0};
-            for (int p = 0; p < cnt; p++) if (take[p]) seen[alpha_quadrant(x[bj[p]] - x[i], y[bj[p]] - y[i])] = 1;
-            int p = 0;
-            while (p < cnt && (take[p] || seen[alpha_quadrant(x[bj[p]] - x[i], y[bj[p]] - y[i])])) p++;
-            if (p == cnt) break;
-            take[p] = 1; got++;
-        }
-        for (int p = 0; p < cnt && got < K; p++) if (!take[p]) { take[p] = 1; got++; }
-        for (int p = 0, c = 0; p < cnt && c < K; p++) if (take[p]) nn_out[(long)i * K + c++] = bj[p];
+        alpha_pick(x, y, i, bj, cnt, K, quad, take, nn_out + (long)i * K);
     }
-    free(bj); free(take);
+    free(ba); free(bd); free(bj); free(take);
     memcpy(pi_out, pi_best, sizeof(double) * n);
-    free(up); free(depth); free(ord); free(mx); free(ba); free(bd);
 done:
+    free(A.up); free(A.depth); free(A.mx);
     free(bs); free(aj); free(aw); free(pi_best); alpha_free(&T);
     return Wbest;
 }

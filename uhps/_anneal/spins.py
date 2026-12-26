@@ -11,8 +11,8 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count, _cap_fits
-from .core import PARTIAL, SCAN_THIN, W, _Slicer, _anneal_args, _folded, _solve
-from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
+from .core import PARTIAL, SCAN_THIN, W, _Slicer, _anneal_args, _fold_halves, _halves, _solve
+from .levels import LEVEL_SWEEPS, LEVEL_TO, _charge, _descend, _ladder, _random_scale, _refine
 from .loop import CLOCK_PIECES, _drive, _report
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices
 from .run import _ends, _entries, _spin_form, _walk_over
@@ -101,8 +101,8 @@ class _Spins:
         """A _Slicer of the kernel from spins. counted: each step's work is taken off what is left of the run's
         budget (_cap_count), and the sparse kernel makes no flip, computation of the weights or rejected draw past
         what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made.
-        aspire: on the array kernel, a function giving the energy below which a tabu flip is taken (aspiration,
-        uhps_anneal_spin_asp), read at each step."""
+        aspire: on the array kernel, a function giving the energy below which a tabu flip is taken (the kernel's
+        aspiration), read at each step."""
         sweeps = W if sweeps is None else sweeps
         n, w = self.n, sweeps * self.n
         phi, energy = self.half_fields(spins)
@@ -136,11 +136,8 @@ class _Spins:
                     _lib.uhps_cap_refuse()
             else:
                 first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + gumbel))
-                if aspire is None:
-                    _lib.uhps_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
-                else:
-                    _lib.uhps_anneal_spin_asp(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args,
-                                             min(aspire(), 1e300))
+                _lib.uhps_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args,
+                                      aspire is not None, 0.0 if aspire is None else aspire())
             return lows.best()
 
         return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))
@@ -171,9 +168,8 @@ class _Spins:
         offset = energy - walk.energy()   # the fixed spins' energy
         sub_grid = schedule(max(1, steps // walk.w - 1))
         lows = [walk.step(0.0, sub_grid[0][0])] + [walk.step(a, b) for a, b in sub_grid]
-        k = len(lows)
         states = []
-        for e, found in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])):
+        for e, found in _halves(lows):
             s = x.copy()
             s[S] = found
             states.append((e + offset, s))
@@ -191,8 +187,17 @@ class _Spins:
         return (sign * x[where]).astype(np.float32)
 
 
+def _cold(problem):
+    """The cold move's copy of a spin problem: a tabu penalty of about 1e4 typical moves, and a tenure drawn at every
+    flip, c + 1 to c + 10 flips for c = max(1, n // 100), stored as -c."""
+    cold = copy.copy(problem)
+    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)
+    return cold
+
+
 def _packed_walk(problem, x, rng, own):
-    """A zero-temperature walk on byte couplings with exact integer gains."""
+    """A zero-temperature walk on byte couplings with exact integer gains; problem: the cold move's copy (_cold), its
+    drawn tenure read."""
     n = problem.n
     work = np.empty(4 * n, np.int32)
     energy = ctypes.c_double()
@@ -202,7 +207,7 @@ def _packed_walk(problem, x, rng, own):
         nonlocal start
         best = x.copy() if start else np.empty(n, np.float32)
         e = _lib.uhps_spin_cold(problem.packed, problem.fields, n, work, best, ctypes.byref(energy), flips,
-                               int(rng.integers(1, 2**63)), own[0], start)
+                               int(rng.integers(1, 2**63)), own[0], -problem.tenure, start)
         start = False
         _cap_count(flips)
         return e, best
@@ -221,12 +226,11 @@ def _cold_move(problem, rng, restart=0):
     trajectory's lowest is allowed (on the array kernel).
     The packed walk uses zero temperature and alternates random restarts with uniform crossover between the last
     trajectory's best and the run's best. Equal parents give a fresh random start to avoid cloning the incumbent."""
-    cold = copy.copy(problem)
-    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
+    cold = _cold(problem)
     own = [np.inf]   # the lowest energy the trajectory has found itself
     packed = problem.packed is not None
     if packed:
-        opened = lambda x: _packed_walk(problem, x, rng, own)
+        opened = lambda x: _packed_walk(cold, x, rng, own)
     elif restart and not problem.sparse:   # aspiration below the trajectory's lowest
         opened = lambda x: cold.walk(x, rng, counted=True, aspire=lambda: own[0])
     else:
@@ -359,9 +363,7 @@ def _region_move(problem, rng):
                 if energy + e == energy:   # unchanged energy would reuse stale losses on the new state
                     e = e0
             else:
-                cold = copy.copy(part)
-                cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
-                walk = cold.walk(x[S], rng)
+                walk = _cold(part).walk(x[S], rng)
                 e0 = walk.energy()
                 beta = 1e6 * part.scale(x[S])
                 e, s = walk.step(beta, beta, flips)
@@ -590,7 +592,7 @@ def _spin_coarse(problem, rng):
 def _spin_rate(problem, seed, until):
     """The sparse kernel's flips per second of process CPU on the problem: a walk from a random state (draws of its own
     from seed) at the scan's first beta, in calls of doubling flips from 1024, until it has made a sweep or taken
-    1 / CLOCK_PIECES of the time left to until."""
+    1 / CLOCK_PIECES of the time left to until. A call makes two flips at least."""
     rng = np.random.default_rng(seed)
     x = problem.start(rng)
     beta, walk = problem.scale(x) / 10.0, problem.walk(x, rng)
@@ -600,7 +602,7 @@ def _spin_rate(problem, seed, until):
         walk.step(beta, beta, flips)
         took += time.process_time() - t
         made += flips
-        flips = min(2 * flips, problem.n - made)
+        flips = max(2, min(2 * flips, problem.n - made))
     return made / max(took, 1e-9)
 
 
@@ -623,15 +625,15 @@ def _spin_levels(problem, budget, rng, until=0.0, rate=0.0):
             return None
         return got[0], got[1:3]
     levels, maps = _ladder(problem, coarsen)
-    top = levels[-1]
-    if not rate:
+    top, share = levels[-1], SPIN_LEVEL_SHARE if len(levels) > 1 else 1.0
+    if rate:
+        first = min(budget, int(rate * max(0.0, until - time.process_time()) * share))
+    else:
         first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
-        x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+    if not rate:
         refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM, until)
         return _descend(levels, maps, x, budget - first, refine).astype(np.float32)
-    now = time.process_time()
-    first = min(budget, int(rate * max(0.0, until - now) * (SPIN_LEVEL_SHARE if len(levels) > 1 else 1.0)))
-    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
     for i in range(len(levels) - 2, -1, -1):   # each level ends at its size's share of what is left of the time
         now = time.process_time()
         end = now + max(0.0, until - now) * levels[i].n / sum(p.n for p in levels[:i + 1])
@@ -658,10 +660,8 @@ def _refine_until(problem, x, rng, beta_from, end, rate):
         left = max(1, int((end - time.process_time()) / ((time.process_time() - t0) / len(lows))))
         if _walk_over():
             break
-    k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
-    states.append((problem.fields_of(x)[1], x))
-    return _folded(problem.fold, states)[1]
+    _charge(walk)
+    return _fold_halves(problem, x, lows)
 
 
 def _presolve(couplings, fields):

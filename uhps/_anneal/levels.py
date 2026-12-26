@@ -5,10 +5,10 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .core import _folded, _solve
+from .core import _fold_halves, _folded, _solve
 from .counts import _Swap, _sub
 from .drive import _CALL
-from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_RATE, HP_ROUNDS, HP_TRIES)
+from .partition import HP_ALPHA, HP_IDLE, HP_RATE
 from .run import _count, _entries, _memory
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
@@ -41,6 +41,14 @@ LEVEL_PATH = 0.5     # with _two_hop the augmenting paths take couplings of at l
 LEVEL_HOP_BYTES = 48   # a two-hop product's bytes per entry at its peak (the product, its COO form, the mask, the sort): the
                        # product's entries are held under half of the machine's memory (_two_hop)
 LEVEL_LOSS = 5.0     # more than two values held: where a fresh cycle's levels hold the best's state (projected) at over this many times its energy at the coarsest, the rest of the run is recursive bisection (_halved); 0: never. 5 is fitted on seen graphs (the projection ratio of the one seen graph where recursive bisection wins against the highest of the rest)
+LEVEL_SAMPLES = 1 << 16   # pairs a level's beta scale is read from (_level_scale)
+REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none
+REGION_STEPS = 70    # steps a variable of one region's solve
+REGION_BAND = 0.25   # a region: this share of its values' variables, those nearest the cuts among them
+REGION_VALUES = 8    # the most values in a region
+RING_LONGEST = 8     # maximum closed walk length for a cyclic exchange (_cycled_seq)
+RING_STOP = 12       # a pair search (_Ring.pair_run) ends this many moves after its last best
+RING_CAP = 400       # and after this many moves in all
 
 
 def _mesh(A):
@@ -181,7 +189,8 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rat
         groups, want = [np.flatnonzero(mate < 0)], [len(odd)]
     else:   # a value's free variables are as many as its count, modulo 2
         groups = [np.flatnonzero((mate < 0) & (x == v)) for v in range(int(x.max()) + 1)]
-        want = [int(v in set(odd.tolist())) for v in range(len(groups))]
+        oddset = set(odd.tolist())
+        want = [int(v in oddset) for v in range(len(groups))]
     singles = {}
     for v, (free, w) in enumerate(zip(groups, want)):
         free = free[np.argsort(weight[free], kind="stable")]
@@ -296,12 +305,12 @@ def _coarse(problem, rng, x=None, greedy=False, apart=False, rate=False, weak=Fa
     return coarse, pairs, singles, odd.astype(np.int32)
 
 
-def _level_scale(problem, rng, samples=1 << 16):
-    """The beta scale of a level: one over the mean |dE| of an exchange, over sampled pairs at different values of a
-    random state."""
+def _level_scale(problem, rng):
+    """The beta scale of a level: one over the mean |dE| of an exchange, over LEVEL_SAMPLES sampled pairs at different
+    values of a random state."""
     x = problem.start(rng)
     F, _ = problem.fields_of(x)
-    r, s = rng.integers(0, problem.n, samples), rng.integers(0, problem.n, samples)
+    r, s = rng.integers(0, problem.n, LEVEL_SAMPLES), rng.integers(0, problem.n, LEVEL_SAMPLES)
     a, b = x[r], x[s]
     keep = a != b
     r, s, a, b = r[keep], s[keep], a[keep], b[keep]
@@ -364,14 +373,16 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
         if until and lows and time.process_time() >= until:
             break
         lows.append(walk.step(b0, b1))
-    # Refinement runs outside the coarse solve's loop. A nested walk is already charged by its caller.
+    _charge(walk)
+    return _fold_halves(problem, x, lows)
+
+
+def _charge(walk):
+    """A refinement's walk, run outside any loop of the entry call (_drive), charged to the call's record; a walk run
+    inside one is charged by that loop."""
     call = _CALL.current
     if call and call.keep and not call.depth:
         call.spent = (call.spent or 0) + walk.spent()
-    k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
-    states.append((problem.fields_of(x)[1], x))
-    return _folded(problem.fold, states)[1]
 
 
 def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None):
@@ -431,7 +442,6 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     # must keep the original cost differences through contraction.
     weighted = top and problem.A.max() > 1
     share = LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE
-    first = int(cycle * share)
     floor = LEVEL_MIN * (held / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     rated = dense and held > 2
     if greedy is None:
@@ -453,10 +463,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         f = done % len(forms) if done < 2 * len(forms) else int(np.argmin(lows))
         vee = vees and done % 2 == 1
         form, root = forms[f], roots[f]
-        x = None
-        if vee:
-            more = root.counts - problem.counts
-            x = np.concatenate((best, np.repeat(np.arange(problem.q), more))).astype(np.int32)
+        x = _padded(problem, root, best) if vee else None
 
         def coarsen(p):   # with vee, x follows the levels down
             nonlocal x
@@ -470,25 +477,14 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         levels, maps = _ladder(root, coarsen)
         if lossy and maps and best is not None and not vee:   # how much of the best's cut the hierarchy keeps
             lossy = False
-            y = np.concatenate((best, np.repeat(np.arange(problem.q), root.counts - problem.counts))).astype(np.int32)
-            for m in maps:
-                y = y[m[0][:, 0]]
-            if levels[-1].fields_of(y)[1] > LEVEL_LOSS * problem.fields_of(best)[1]:
+            if _lost(problem, root, levels, maps, best):
                 z = _halved(problem, max(0, budget - done * cycle), rng.spawn(1)[0], until)
                 return z if problem.fields_of(z)[1] < problem.fields_of(best)[1] else best
-        if not maps:   # no finer level to spend a refinement share
-            first = cycle
-        elif capped:
-            first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
-        if vee:
-            x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
-        elif allow:   # the scan's walks stop at its own end, then the run's again
-            scan = min(until, time.process_time() + allow)
-            _lib.uhps_swap_deadline(scan)
-            x = _solve(levels[-1], first, rng, end=lambda: time.process_time() >= scan)
-            _lib.uhps_swap_deadline(until)
-        elif not big:
-            x = _solve(levels[-1], first, rng, end=end)
+        # the coarsest's steps: the whole cycle where no finer level takes a refinement share
+        first = cycle if not maps else min(int(cycle * share), int(LEVEL_CAP * levels[-1].n)) if capped else \
+            int(cycle * share)
+        if vee or allow or not big:
+            x = _coarsest(levels[-1], x, first, rng, until, end, allow, vee)
         if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
             y = _bisected(levels[-1], rng, until, weighted)
             if (maps and skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
@@ -539,6 +535,36 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
         best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
     return best
+
+
+def _padded(problem, root, best):
+    """best, a state of the problem, as a state of root (its slacked form, _slacked): the free variables root adds at
+    each value set to that value."""
+    return np.concatenate((best, np.repeat(np.arange(problem.q), root.counts - problem.counts))).astype(np.int32)
+
+
+def _lost(problem, root, levels, maps, best):
+    """Whether the coarsest of levels (root's, through maps) holds best's state (a pair at its first member's value)
+    at over LEVEL_LOSS times best's energy."""
+    y = _padded(problem, root, best)
+    for m in maps:
+        y = y[m[0][:, 0]]
+    return levels[-1].fields_of(y)[1] > LEVEL_LOSS * problem.fields_of(best)[1]
+
+
+def _coarsest(level, x, steps, rng, until, end, allow, vee):
+    """A cycle's coarsest state on steps steps (_levels): with vee, x (the best's projection) refined (_refine); with
+    allow, _solve's with its scan's walks ending allow seconds of CPU from now (at until at the latest), then at
+    until again; else _solve's, ended by end()."""
+    if vee:
+        return _refine(level, x, steps, rng, _level_scale, LEVEL_FROM, until)
+    if allow:
+        scan = min(until, time.process_time() + allow)
+        _lib.uhps_swap_deadline(scan)
+        x = _solve(level, steps, rng, end=lambda: time.process_time() >= scan)
+        _lib.uhps_swap_deadline(until)
+        return x
+    return _solve(level, steps, rng, end=end)
 
 
 def _halved(problem, budget, rng, until=0.0):
@@ -596,57 +622,70 @@ def _net_weights(w, weighted=True):
     return np.maximum(1, np.rint(w * 1e3 / w.mean())).astype(np.int64)
 
 
-def _graph_partition(problem, rng, until, *, weighted=True, x=None, share=1.0):
-    """Bisect positive couplings as two-pin nets, or refine x by pair flows with free vertices weightless."""
-    fresh, n, held = x is None, problem.n, np.flatnonzero(problem.counts)
-    k = len(held) if fresh else problem.q
+def _graph_nets(problem, k):
+    """problem's couplings above the diagonal as two-pin nets: (rows of all couplings, columns, the mask of those
+    above the diagonal, their weights); None when there is none, one is not positive or k > 64."""
     row, col, data = _entries(problem.A)
     up = row < col
     w = data[up]
-    if not len(w) or w.min() <= 0 or k > 64 or (fresh and k & (k - 1)):
-        return x
-    F, lmax = problem.fields, int(problem.counts.max())
-    free = np.zeros(n, bool) if fresh else (np.bincount(row, minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
-    mean = -(-n // k) if fresh else lmax - max(1, int(share * np.count_nonzero(free)) // len(held))
+    return None if not len(w) or w.min() <= 0 or k > 64 else (row, col, up, w)
+
+
+def _graph_walk(problem, rng, until, nets, k, free, weighted, need, alpha, pool, mean):
+    """A native graph partitioner (uhps_hp_graph) on nets into k blocks of at most the largest count, the free
+    vertices weightless, its seed from a child of rng; need: its bisections coarsen on past until."""
+    row, col, up, w = nets
     seed = int(rng.spawn(1)[0].integers(2**63))   # leave the parent's stream in place
-    y = np.empty(n, dtype=np.int32) if fresh else np.array(x, dtype=np.int32)
-    h = _lib.uhps_hp_graph(n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
-                          _net_weights(w, weighted), None, k, lmax, seed, until, fresh, HP_ISWEEPS, HP_TRIES, HP_B0, HP_B1, HP_IDLE, HP_ISLACK)
+    h = _lib.uhps_hp_graph(problem.n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
+                          _net_weights(w, weighted), None, k, int(problem.counts.max()), seed, until, need, HP_IDLE)
+    _lib.uhps_hp_set(h, int(HP_RATE), 0, float(alpha), int(pool), 5, mean)   # the first 5 start types (no round-robin)
+    return h
+
+
+def _bisected(problem, rng, until=0.0, weighted=True):
+    """Recursive bisection of positive couplings as two-pin nets into the values held (a power of two of them), with
+    LEVEL_POOL rounds of flat starts per split, the largest block to the largest count; then the counts restored
+    (_balanced). None when the couplings or the values do not allow it."""
+    n, held = problem.n, np.flatnonzero(problem.counts)
+    k = len(held)
+    nets = _graph_nets(problem, k)
+    if nets is None or k & (k - 1):
+        return None
+    y = np.empty(n, dtype=np.int32)
+    h = _graph_walk(problem, rng, until, nets, k, np.zeros(n, bool), weighted, 1, HP_ALPHA, LEVEL_POOL, -(-n // k))
     try:
-        _lib.uhps_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA if fresh else LEVEL_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL) if fresh else 0, mean)
-        if fresh:
-            _lib.uhps_hp_initial(h, y)
-        else:
-            _lib.uhps_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
+        _lib.uhps_hp_initial(h, y)
     finally:
         _lib.uhps_hp_free(h)
-    if fresh:
-        value = np.empty(k, dtype=np.int32)
-        value[np.argsort(-np.bincount(y, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
-        return _balanced(problem, value[y], until)
+    value = np.empty(k, dtype=np.int32)
+    value[np.argsort(-np.bincount(y, minlength=k), kind="stable")] = held[np.argsort(-problem.counts[held], kind="stable")]
+    return _balanced(problem, value[y], until)
+
+
+def _flowed(problem, x, rng, until=0.0, share=1.0):
+    """x refined by LEVEL_FLOW rounds of pair flows on positive couplings as two-pin nets, each block bounded by its
+    count, the free vertices (no couplings, constant fields) weightless and a share of them counted in the region
+    scale; then free vertices moved from overfull to underfull blocks. The refined state when not higher, else x."""
+    if until and time.process_time() >= until:
+        return x
+    n, k, held = problem.n, problem.q, np.flatnonzero(problem.counts)
+    nets = _graph_nets(problem, k)
+    if nets is None:
+        return x
+    F = problem.fields
+    free = (np.bincount(nets[0], minlength=n) == 0) & np.all(F == F[:, :1], axis=1)
+    mean = int(problem.counts.max()) - max(1, int(share * np.count_nonzero(free)) // len(held))
+    y = np.array(x, dtype=np.int32)
+    h = _graph_walk(problem, rng, until, nets, k, free, True, 0, LEVEL_ALPHA, 0, mean)
+    try:
+        _lib.uhps_hp_flows(h, y, np.ascontiguousarray(problem.counts, dtype=np.int64), int(LEVEL_FLOW))
+    finally:
+        _lib.uhps_hp_free(h)
     over = np.bincount(y, minlength=k) - problem.counts
     if over.any():   # move free vertices from overfull blocks to underfull blocks
         out = np.concatenate([np.flatnonzero(free & (y == v))[:over[v]] for v in np.flatnonzero(over > 0)])
         y[out] = np.repeat(np.flatnonzero(over < 0), -over[over < 0])
     return y if problem.fields_of(y)[1] <= problem.fields_of(x)[1] else x
-
-
-def _bisected(problem, rng, until=0.0, weighted=True):
-    """Recursive bisection with LEVEL_POOL rounds of flat starts per split, then restore the counts."""
-    return _graph_partition(problem, rng, until, weighted=weighted)
-
-
-def _flowed(problem, x, rng, until=0.0, share=1.0):
-    """Refine block pairs for LEVEL_FLOW rounds. Count a share of the free vertices in the region scale."""
-    if until and time.process_time() >= until:
-        return x
-    return _graph_partition(problem, rng, until, x=x, share=share)
-
-
-REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none
-REGION_STEPS = 70    # steps a variable of one region's solve
-REGION_BAND = 0.25   # a region: this share of its values' variables, those nearest the cuts among them
-REGION_VALUES = 8    # the most values in a region
 
 
 def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1), greedy=False):
@@ -947,13 +986,6 @@ def _ring_search(W, longest, values=None):
     return [int(on[a]) for a in c] if gain(c) < 0.0 else None
 
 
-RING_LONGEST = 8     # maximum closed walk length for a cyclic exchange (_cycled_seq)
-
-
-RING_STOP = 12       # a pair search (_pair_run) ends this many moves after its last best
-RING_CAP = 400       # and after this many moves in all
-
-
 class _Ring:
     """A sparse problem's state with its fields, moved one variable at a time and rolled back (the cyclic exchanges'
     working state)."""
@@ -986,8 +1018,9 @@ class _Ring:
         a -> b and b -> a, each the unmoved variable of most gain (fields read as they change), starting from
         `starts` (variables at a or b next to the other) and growing with each move's neighbours at a or b. Ends
         RING_STOP moves after its best, or at RING_CAP. Returns (best gain with one variable more at b, its moves;
-        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs. The run is pairing.c's:
-        the candidates of each side in a heap of (gain, variable) as heapq keeps it, a candidate whose gain changed
+        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs. The run is pairing.c's
+        uhps_ring_run: the candidates of each side in a binary heap of (gain, variable) on common.c's heapq sift policy
+        (the right child on ties, down to a leaf before sifting back up), a candidate whose gain changed
         pushed again at its gain now."""
         dv, ds = np.empty(RING_CAP, dtype=np.int32), np.empty(RING_CAP, dtype=np.int32)
         best, lens, energy = np.empty(2), np.empty(2, dtype=np.int64), ctypes.c_double(self.energy)

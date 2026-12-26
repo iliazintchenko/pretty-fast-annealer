@@ -176,8 +176,6 @@ PINNED static void sums_build(Sums *t, double beta) {
     }
 }
 
-static inline double sums_uniform(uint64_t *rng) { return rng_unit(rng); }
-
 // A candidate drawn with probability proportional to exp(beta x[k]); beta >= the beta of every earlier draw. With a
 // room (>= 0), each computation of the weights, each rejection and the accepted draw's flip is first checked to fit in
 // it and taken off it; -1 (out set) when one does not fit: nothing more is made.
@@ -194,14 +192,14 @@ PINNED static inline int sums_draw(Sums *t, double beta, uint64_t *rng) {
             total = sums_8(t->w[t->top]);
         }
         if (t->room >= 0 && 1.0 + t->cr > t->room) { t->out = 1; return -1; }   // a flip if taken, else a rejection
-        double r = sums_uniform(rng) * total;
+        double r = rng_unit(rng) * total;
         long c = 0;
         for (int l = t->top; l >= 0; l--) {   // the entry of this group that r falls in (then r in its own sum)
             const double *w = t->w[l] + 8 * c;
             c = 8 * c + rng_interval(w, 8, &r);
             if (t->local && l > 0 && t->ref->f[l][c] != 1.0) r /= t->ref->f[l][c];
         }
-        if (beta == t->beta0 || sums_uniform(rng) < exp((beta - t->beta0) * (t->x[c] - t->xmax))) {
+        if (beta == t->beta0 || rng_unit(rng) < exp((beta - t->beta0) * (t->x[c] - t->xmax))) {
             if (t->room >= 0) t->room -= 1.0;
             return (int)c;
         }

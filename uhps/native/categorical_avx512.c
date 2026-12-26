@@ -11,8 +11,8 @@ static inline float cat_chunk(double *F, const float *S, const double *ra, const
 #define BOTH(O) _mm512_add_pd(SUB(O), _mm512_loadu_pd(rb + k + O))
 #define OV(O) (blk[(k + O) >> 3] >= 0 ? _mm256_broadcast_ss(o + blk[(k + O) >> 3]) \
                                       : _mm256_i32gather_ps(o, _mm256_loadu_si256((const __m256i *)(grp + k + O)), 4))
-#define SC(D, O) _mm256_fmadd_ps(_mm256_loadu_ps(g + k + O), vT, \
-                                 _mm256_add_ps(OV(O), _mm256_mul_ps(_mm256_loadu_ps(S + k + O), CVT512(D))))
+#define SC(D, O) FMA8(_mm256_loadu_ps(g + k + O), vT, \
+                      _mm256_add_ps(OV(O), _mm256_mul_ps(_mm256_loadu_ps(S + k + O), CVT512(D))))
 #define CHUNK(UPD) \
     for (int k = j; k < end; k += 16) { \
         const __m512d f0 = UPD(0), f1 = UPD(8); \

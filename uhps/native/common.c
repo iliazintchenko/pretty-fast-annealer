@@ -202,6 +202,18 @@ static inline int cpu_late_every(double end, unsigned *tick, unsigned every) {
     return end > 0 && !(++*tick & (every - 1)) && cpu_now() >= end;
 }
 
+// The indices 0 .. n - 1 grouped by key (in 0 .. nkeys - 1; a negative key leaves its index out): off[c] .. off[c + 1]
+// the place of key c's indices (off: nkeys + 1 entries) and, with items, those indices there in rising order.
+static void bucket(int n, const int *key, int nkeys, int *off, int *items) {
+    memset(off, 0, sizeof(int) * (nkeys + 1));
+    for (int i = 0; i < n; i++) if (key[i] >= 0) off[key[i] + 1]++;
+    for (int c = 0; c < nkeys; c++) off[c + 1] += off[c];
+    if (!items) return;
+    for (int i = 0; i < n; i++) if (key[i] >= 0) items[off[key[i]]++] = i;
+    for (int c = nkeys; c > 0; c--) off[c] = off[c - 1];
+    off[0] = 0;
+}
+
 // Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].
 // Align the 53-bit signed significand to a bin of 40 exponents. Even 2^32 terms
 // in one bin need at most 53 + 39 + 32 = 124 magnitude bits before carrying.
@@ -266,10 +278,15 @@ static inline double inc_steer(double price, double share, double target, double
 #define MEM_LINE 16ULL
 static double wall_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // seconds
 static inline double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }   // process CPU seconds
-// The enclosing solve's absolute process CPU limit, inherited by nested searches on this thread.
-static _Thread_local double cpu_deadline;
+// The enclosing solve's absolute process CPU limit, inherited by nested searches on this thread, and the current
+// walk's or level's (uhps_swap_deadline); 0: none. cpu_end() is the earlier of the two, cpu_expired() whether it passed.
+static _Thread_local double cpu_deadline, walk_deadline;
 void uhps_cpu_deadline(double end) { cpu_deadline = end; }
-static inline int cpu_expired(void) { return cpu_deadline > 0 && cpu_now() >= cpu_deadline; }
+void uhps_swap_deadline(double end) { walk_deadline = end; }
+static inline double cpu_end(void) {
+    return cpu_deadline > 0 && !(walk_deadline > 0 && walk_deadline < cpu_deadline) ? cpu_deadline : walk_deadline;
+}
+static inline int cpu_expired(void) { const double end = cpu_end(); return end > 0 && cpu_now() >= end; }
 // A nominal slice can take longer than the time left. Check the clock at work boundaries inside it.
 typedef struct { double end; uint64_t tick; } WorkClock;
 static inline int work_late(WorkClock *clock, uint64_t work) {
@@ -278,6 +295,9 @@ static inline int work_late(WorkClock *clock, uint64_t work) {
     clock->tick = work + 65536;
     return 0;
 }
+
+// The step of a linear beta ramp from b0 to b1 over n steps, b1 at the last; 0 for a call of one step (or none).
+static inline double beta_step(double b0, double b1, long n) { return n > 1 ? (b1 - b0) / (double)(n - 1) : 0.0; }
 
 // Soft tabu penalties expire in FIFO order for a fixed tenure. With tenure -c, draw
 // c + 1 .. c + 10 independently of move selection. At most ten moves can expire together.

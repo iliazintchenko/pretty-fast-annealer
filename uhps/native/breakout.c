@@ -8,18 +8,20 @@
 //     new lowest, random moves;
 //   - every flip makes its spin tabu for a tenure drawn in [3, max(3, n / 10)] moves.
 // The spins fall in three queues by gain: one for each sign, and one of the tabu spins met at the top of their sign's
-// queue while a perturbation move is chosen, which a ring of expiries returns when their tenure ends (bls2's). With
+// queue while a perturbation move is chosen, which a ring of expiries returns when their tenure ends. With
 // couplings and fields all whole multiples of a power of two 2^-p (p <= BRK_FINE; gains then whole multiples of
-// 2^(1-p)) and gains within BRK_BINS such steps either side of 0, a queue is bls2's buckets: a list per gain, the last
-// in first; else a max tree of fan-out 8 over float keys (the gains themselves in double), ties
+// 2^(1-p)) and gains within BRK_BINS such steps either side of 0, a queue is buckets (reduction.c's linked lists): a
+// list per gain, the last in first; else a max tree of fan-out 8 over float keys (the gains themselves in double), ties
 // to the first equal entry of each group from a drawn offset.
-#define BRK_T 1000      // local optima without a new lowest before random moves; Formula (2)'s T
+#include "common.c"
+#include "reduction.c"
+#define BRK_T 1000      // local optima without a new lowest before random moves
 #define BRK_P0 0.8      // the least probability of a directed perturbation
 #define BRK_Q 0.5       // the share of a directed perturbation's single moves
 #define BRK_BINS (1L << 20)   // the most buckets a queue takes, either side of 0
 #define BRK_FINE 8      // the finest step of the buckets' couplings and fields, 2^-BRK_FINE
 
-typedef struct { double g; union { float key; int bin; }; signed char s; unsigned char tree; unsigned char pad[2]; } BrkRec;
+typedef struct { double g; union { float key; int bin; }; signed char s; unsigned char tree; } BrkRec;
 typedef struct { int top; float *w[SUMS_LEVELS]; } BrkMax;   // w[1 .. top]: the maxima of level 1 up
 
 static void brk_max_new(BrkMax *t, long n) {
@@ -70,13 +72,6 @@ static inline unsigned brk_eq8(const float *w, float v) {
     for (int i = 0; i < 8; i++) b |= (unsigned)(w[i] == v) << i;
     return b;
 }
-static inline uint64_t brk_next(uint64_t *r) {
-    uint64_t x = *r;
-    x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-    *r = x;
-    return x * 2685821657736338717ULL;
-}
-
 typedef struct {
     int n, L0, L, tmax, R, strong, kind;   // kind: the perturbation's, 0 best eligible, 1 best of each sign, 2 random
     const int64_t *ptr; const int *idx; const double *val; const double *h;
@@ -95,16 +90,10 @@ typedef struct {
 
 static inline void bk_in(Brk *b, int j) {
     const int k = b->rec[j].tree, x = b->rec[j].bin;
-    b->bp[j] = -1; b->bn[j] = b->head[k][x];
-    if (b->head[k][x] >= 0) b->bp[b->head[k][x]] = j;
-    b->head[k][x] = j;
+    red_bucket_push(b->head[k], b->bn, b->bp, x, j);
     if (x > b->maxg[k]) b->maxg[k] = x;
 }
-static inline void bk_out(Brk *b, int j) {
-    const int k = b->rec[j].tree, x = b->rec[j].bin;
-    if (b->bp[j] >= 0) b->bn[b->bp[j]] = b->bn[j]; else b->head[k][x] = b->bn[j];
-    if (b->bn[j] >= 0) b->bp[b->bn[j]] = b->bp[j];
-}
+static inline void bk_out(Brk *b, int j) { red_bucket_out(b->head[b->rec[j].tree], b->bn, b->bp, b->rec[j].bin, j); }
 static inline long bk_top(Brk *b, int k) {
     while (b->maxg[k] >= 0 && b->head[k][b->maxg[k]] < 0) b->maxg[k]--;
     return b->maxg[k];
@@ -122,7 +111,7 @@ static long brk_arg(Brk *b, int k) {
     const BrkMax *t = &b->tr[k];
     const float v = brk_root(b, k);
     if (v == -HUGE_VALF) return -1;
-    const uint64_t r = brk_next(&b->rng);
+    const uint64_t r = rng_next(&b->rng);
     long c = 0;
     for (int l = t->top; l >= 0; l--) {
         unsigned m;
@@ -181,7 +170,7 @@ static void brk_flip(Brk *b, int i) {
         if (j == i) continue;
         brk_key(b, j, b->rec[j].g + f * (double)b->rec[j].s * b->val[e]);
     }
-    b->H[i] = b->it + 3 + (long long)((brk_next(&b->rng) >> 32) % (uint64_t)(b->tmax - 2));
+    b->H[i] = b->it + 3 + (long long)((rng_next(&b->rng) >> 32) % (uint64_t)(b->tmax - 2));
 }
 // The next move: the spins whose tenure has ended back in their sign's tree.
 static void brk_advance(Brk *b) {
@@ -203,10 +192,43 @@ static int brk_free(Brk *b, int k) {
         b->rhead[r] = (int)v;
     }
 }
-// The walk from state s0 at energy E0, its lowest E0: gains, trees, no tabu, L0.
-static void brk_start(Brk *b, const float *s0, double E0) {
-    const int n = b->n;
-    b->hash = 0;
+// fields h, couplings by row (ptr, idx, val) as uhps_anneal_sparse_spin's, kept by reference: the caller keeps them.
+// s0, E0: the walk's first state and its energy (its lowest then: a first descent's optimum below it is kept); the
+// walk starts there with its gains, queues, no tabu spin and L0.
+void *uhps_breakout_open(const int64_t *ptr, const int *idx, const double *val, const double *h, int n, const float *s0,
+                        double E0, uint64_t seed) {
+    Brk *b = calloc(1, sizeof(Brk));
+    const long cnt = (n + 7) & ~7L;
+    b->n = n; b->ptr = ptr; b->idx = idx; b->val = val; b->h = h;
+    b->L0 = (int)lround(0.01 * n); if (b->L0 < 1) b->L0 = 1;
+    b->tmax = n / 10 < 3 ? 3 : n / 10; b->R = b->tmax + 2;
+    b->rec = malloc(sizeof(BrkRec) * cnt);
+    for (long v = n; v < cnt; v++) b->rec[v] = (BrkRec){0.0, -HUGE_VALF, 1, 3};
+    b->best = malloc(sizeof(float) * n); b->H = malloc(sizeof(long long) * n); b->zob = malloc(sizeof(uint64_t) * n);
+    b->rhead = malloc(sizeof(int) * b->R); b->rnxt = malloc(sizeof(int) * n); b->rprv = malloc(sizeof(int) * n);
+    b->rng = seed | 1;
+    for (int v = 0; v < n; v++) b->zob[v] = rng_next(&b->rng);
+    double wmax = 0.0;
+    for (int v = 0; v < n; v++) {
+        double w = fabs(h[v]);
+        for (int64_t e = ptr[v]; e < ptr[v + 1]; e++) w += fabs(val[e]);
+        if (w > wmax) wmax = w;
+    }
+    b->tol = 1e-12 * wmax;   // a gain this small is none (the rounding of the gains kept up to date)
+    int p = 0, whole = 0;   // the least p with every coupling and field a whole multiple of 2^-p
+    for (; p <= BRK_FINE && ldexp(wmax, p) < (double)BRK_BINS; p++) {
+        whole = 1;
+        for (int v = 0; v < n && whole; v++) {
+            whole = ldexp(h[v], p) == rint(ldexp(h[v], p));
+            for (int64_t e = ptr[v]; e < ptr[v + 1] && whole; e++) whole = ldexp(val[e], p) == rint(ldexp(val[e], p));
+        }
+        if (whole) break;
+    }
+    if (whole) {   // gains are whole multiples of the step 2^(1-p), |gain| / step <= wmax 2^p
+        b->step = ldexp(1.0, 1 - p); b->off = (long)ldexp(wmax, p) + 1;
+        for (int k = 0; k < 3; k++) b->head[k] = malloc(sizeof(int) * (2 * b->off + 1));
+        b->bn = malloc(sizeof(int) * n); b->bp = malloc(sizeof(int) * n);
+    } else for (int k = 0; k < 3; k++) brk_max_new(&b->tr[k], n);
     for (int v = 0; v < n; v++) b->rec[v].s = s0[v] > 0.0f ? 1 : -1;
     for (int v = 0; v < n; v++) {
         double f = b->h[v];
@@ -223,55 +245,17 @@ static void brk_start(Brk *b, const float *s0, double E0) {
         for (int v = 0; v < n; v++) bk_in(b, v);
     } else for (int k = 0; k < 3; k++) {   // the maxima, level by level
         BrkMax *t = &b->tr[k];
-        long cnt = (n + 7) & ~7L;
+        long len = cnt;
         for (int l = 1; l <= t->top; l++) {
-            const long lo = cnt;
-            cnt = ((cnt >> 3) + 7) & ~7L;
-            for (long c = 0; c < cnt; c++) t->w[l][c] = 8 * c < lo ? brk_group(t, b->rec, k, l, c) : -HUGE_VALF;
+            const long lo = len;
+            len = ((len >> 3) + 7) & ~7L;
+            for (long c = 0; c < len; c++) t->w[l][c] = 8 * c < lo ? brk_group(t, b->rec, k, l, c) : -HUGE_VALF;
         }
     }
     for (int r = 0; r < b->R; r++) b->rhead[r] = -1;
     for (int v = 0; v < n; v++) b->best[v] = (float)b->rec[v].s;
     b->E = b->low = E0; b->Ep = HUGE_VAL; b->hashp = b->hash ^ 1;
-    b->L = b->L0; b->omega = 0; b->strong = 0; b->pert = 0; b->kind = 0;
-}
-
-// fields h, couplings by row (ptr, idx, val) as uhps_anneal_sparse_spin's, kept by reference: the caller keeps them.
-// s0, E0: the walk's first state and its energy (its lowest then: a first descent's optimum below it is kept).
-void *uhps_breakout_open(const int64_t *ptr, const int *idx, const double *val, const double *h, int n, const float *s0,
-                        double E0, uint64_t seed) {
-    Brk *b = calloc(1, sizeof(Brk));
-    const long cnt = (n + 7) & ~7L;
-    b->n = n; b->ptr = ptr; b->idx = idx; b->val = val; b->h = h;
-    b->L0 = (int)lround(0.01 * n); if (b->L0 < 1) b->L0 = 1;
-    b->tmax = n / 10 < 3 ? 3 : n / 10; b->R = b->tmax + 2;
-    b->rec = malloc(sizeof(BrkRec) * cnt);
-    for (long v = n; v < cnt; v++) b->rec[v] = (BrkRec){0.0, -HUGE_VALF, 1, 3, {0, 0}};
-    b->best = malloc(sizeof(float) * n); b->H = malloc(sizeof(long long) * n); b->zob = malloc(sizeof(uint64_t) * n);
-    b->rhead = malloc(sizeof(int) * b->R); b->rnxt = malloc(sizeof(int) * n); b->rprv = malloc(sizeof(int) * n);
-    b->rng = seed | 1;
-    for (int v = 0; v < n; v++) b->zob[v] = brk_next(&b->rng);
-    double wmax = 0.0;
-    for (int v = 0; v < n; v++) {
-        double w = fabs(h[v]);
-        for (int64_t e = ptr[v]; e < ptr[v + 1]; e++) w += fabs(val[e]);
-        if (w > wmax) wmax = w;
-    }
-    b->tol = 1e-12 * wmax;   // a gain this small is none (the rounding of the gains kept up to date)
-    int p = 0, whole = 0;   // the least p with every coupling and field a whole multiple of 2^-p
-    for (; p <= BRK_FINE && !whole && ldexp(wmax, p) < (double)BRK_BINS; p++) {
-        whole = 1;
-        for (int v = 0; v < n && whole; v++) {
-            whole = ldexp(h[v], p) == rint(ldexp(h[v], p));
-            for (int64_t e = ptr[v]; e < ptr[v + 1] && whole; e++) whole = ldexp(val[e], p) == rint(ldexp(val[e], p));
-        }
-    }
-    if (whole) {   // |gain| / step <= wmax 2^p
-        b->step = ldexp(2.0, 1 - p); b->off = (long)ldexp(wmax, p - 1) + 1;
-        for (int k = 0; k < 3; k++) b->head[k] = malloc(sizeof(int) * (2 * b->off + 1));
-        b->bn = malloc(sizeof(int) * n); b->bp = malloc(sizeof(int) * n);
-    } else for (int k = 0; k < 3; k++) brk_max_new(&b->tr[k], n);
-    brk_start(b, s0, E0);
+    b->L = b->L0;
     return b;
 }
 void uhps_breakout_close(void *p) {
@@ -297,7 +281,7 @@ static int brk_top(Brk *b) {
 static int brk_eligible(Brk *b) {
     const int u = brk_free(b, 0), v = brk_free(b, 1);
     const BrkRec *r = b->rec;
-    int f = u < 0 ? v : v < 0 ? u : r[u].g > r[v].g ? u : r[v].g > r[u].g ? v : (brk_next(&b->rng) >> 63) ? u : v;
+    int f = u < 0 ? v : v < 0 ? u : r[u].g > r[v].g ? u : r[v].g > r[u].g ? v : (rng_next(&b->rng) >> 63) ? u : v;
     const long t = brk_arg(b, 2);
     if (t >= 0 && (f < 0 || (b->E - r[t].g < b->low - b->tol && r[t].g > r[f].g))) f = (int)t;
     return f;
@@ -317,7 +301,7 @@ long uhps_breakout(void *p, long flips, double *low, float *out) {
                 if (u >= 0) { brk_flip(b, u); made++; }
                 if (v >= 0) { brk_flip(b, v); made++; }
                 if (u < 0 && v < 0) { brk_flip(b, brk_eligible(b)); made++; }
-            } else { brk_flip(b, (int)((brk_next(&b->rng) >> 11) % (uint64_t)b->n)); made++; }
+            } else { brk_flip(b, (int)((rng_next(&b->rng) >> 11) % (uint64_t)b->n)); made++; }
             brk_advance(b);
             b->pert--;
             continue;
@@ -341,7 +325,7 @@ long uhps_breakout(void *p, long flips, double *low, float *out) {
         else {
             double P = exp(-(double)b->omega / BRK_T);
             if (P < BRK_P0) P = BRK_P0;
-            const double r = (double)(brk_next(&b->rng) >> 11) * 0x1p-53;
+            const double r = rng_unit(&b->rng);
             b->kind = r < P * BRK_Q ? 0 : r < P ? 1 : 2;
         }
         b->pert = b->L;

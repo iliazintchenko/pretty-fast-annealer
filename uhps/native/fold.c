@@ -70,12 +70,13 @@ static void fss_terms(void *ctx, int32_t i, UhpsFold *F) {
 static const UhpsFoldClass fsd_class = {fsd_terms, fs_charge, fs_joins}, fss_class = {fss_terms, fs_charge, fs_joins};
 
 static double fn_run(FoldCtx *X, const UhpsFoldClass *K, int n, void (*set)(FoldCtx *, int32_t), int (*differs)(const FoldCtx *, int)) {
+    X->sum = malloc(sizeof(double) * n); X->mag = malloc(sizeof(double) * n);
     UhpsFold *F = uhps_fold_new(n); int32_t *dv = malloc(sizeof(int32_t) * n), nd = 0;
     for (int i = 0; i < n; i++) if (differs(X, i)) { dv[nd++] = i; X->sum[i] = X->mag[i] = 0.0; }
     X->dv = dv; X->nd = nd;
     uhps_fold(F, K, X, dv, nd);
     double gain = fn_decide(F, X, set);
-    uhps_fold_end(F, dv, nd); uhps_fold_free(F); free(dv);
+    uhps_fold_end(F, dv, nd); uhps_fold_free(F); free(dv); free(X->sum); free(X->mag);
     return gain;
 }
 static int fs_differs(const FoldCtx *X, int i) { return FS_DIFF(X, i); }
@@ -84,18 +85,12 @@ static void fi_set(FoldCtx *X, int32_t r) { ((int *)X->a)[r] = ((const int *)X->
 
 double uhps_fold_spin(const double *J, const double *h, int n, float *a, const float *b) {
     FoldCtx X = {0}; X.J = J; X.h = h; X.n = n; X.a = a; X.b = b;
-    X.sum = malloc(sizeof(double) * n); X.mag = malloc(sizeof(double) * n);
-    double g = fn_run(&X, &fsd_class, n, fs_set, fs_differs);
-    free(X.sum); free(X.mag);
-    return g;
+    return fn_run(&X, &fsd_class, n, fs_set, fs_differs);
 }
 
 double uhps_fold_sparse_spin(const int64_t *ptr, const int *idx, const double *val, const double *h, int n, float *a, const float *b) {
     FoldCtx X = {0}; X.ptr = ptr; X.idx = idx; X.val = val; X.h = h; X.n = n; X.a = a; X.b = b;
-    X.sum = malloc(sizeof(double) * n); X.mag = malloc(sizeof(double) * n);
-    double g = fn_run(&X, &fss_class, n, fs_set, fs_differs);
-    free(X.sum); free(X.mag);
-    return g;
+    return fn_run(&X, &fss_class, n, fs_set, fs_differs);
 }
 
 // Categorical (eliminate.c's layout): handles -1 - r the variable's own term (its field and its tables with the
@@ -147,10 +142,7 @@ double uhps_fold_categorical(const int *first, int V, const int *vptr, const int
                             const double *vals, const int *col, const double *fields, int *a, const int *b) {
     FoldCtx X = {0}; X.first = first; X.vptr = vptr; X.adj = adj; X.seg = seg; X.rows = rows; X.len = len; X.vals = vals; X.fields = fields; X.a = a; X.b = b;
     X.idx = col;
-    X.sum = malloc(sizeof(double) * V); X.mag = malloc(sizeof(double) * V);
-    double g = fn_run(&X, &fc_class, V, fi_set, fi_differs);
-    free(X.sum); free(X.mag);
-    return g;
+    return fn_run(&X, &fc_class, V, fi_set, fi_differs);
 }
 
 // Exchanges (swap.c): E = sum over r < s of A_rs B(x_r, x_s) + sum f_r(x_r), A and B symmetric, A_rr = 0. Handles:

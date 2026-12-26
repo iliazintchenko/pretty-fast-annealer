@@ -25,7 +25,7 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
                         double *late_io, float *slate, uint64_t seed, double lambda,
                         SoftTabu tabu, int *moved, Sums *sums) {
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nflips);
     uint64_t rng = seed | 1;
     double *pen = tabu.pen;
     Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, moved);
@@ -56,9 +56,10 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
     sparse_done = t;
 }
 
-// ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer
-// and no first spin; everything else as uhps_anneal_spin. stats[0] gets the weights the tree computed, in computations
-// of all n (sums_computed), and stats[1] the draws rejected, for the caller's clock (the work a flip's count does not hold).
+// ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer,
+// no first spin and no aspiration; everything else as uhps_anneal_spin. stats[0] gets the weights the tree computed,
+// in computations of all n (sums_computed), and stats[1] the draws rejected, for the caller's clock (the work a flip's
+// count does not hold).
 // With a room (uhps_sparse_room) the flips stop where the next draw's most work would pass it.
 PINNED void uhps_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,

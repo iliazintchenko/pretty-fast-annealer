@@ -1,7 +1,7 @@
 // Weighted levels for balanced graph cuts. A vertex that finds no mate stays free, so a level can
 // represent sparse boundaries without pairing unrelated vertices or fixing any block in advance.
 // The queues are hypart.c's heap (HE, heap_push, heap_pop), which uhps.c includes first.
-#define GP_K 16
+#define GP_K 16   // the most blocks
 
 typedef struct {
     int n, *p, *v, *w, *size, *map, *x;
@@ -63,7 +63,7 @@ static int gp_twins(GPGraph g, int cap) {
     return l;
 }
 
-// Random maximal matching by edge expansion. On unit edges prefer low external degree.
+// Random maximal matching by edge expansion. Between two single vertices prefer low external degree.
 static GPGraph gp_contract(GPGraph g, int cap, int vee, uint64_t *rng) {
     int n = g.n, *order = malloc(n * sizeof(int)), *map = g.map;
     for (int i = 0; i < n; i++) { order[i] = i; map[i] = -1; }
@@ -89,34 +89,35 @@ static GPGraph gp_contract(GPGraph g, int cap, int vee, uint64_t *rng) {
     return gp_merge(g, l);
 }
 
-// Use upper-triangle coordinates (long weights) or symmetric CSR (int weights).
-// Preserve edge order so equal-gain moves visit the same pins.
+// Use m upper-triangle coordinates (long weights) or CSR rows (int weights, m unread), each entry above the diagonal
+// a net. Preserve edge order so equal-gain moves visit the same pins. The graph is only partitioned by
+// uhps_hp_initial at a power of two k (each bisection by the flat starts of its pool) or refined by uhps_hp_flows: no
+// annealed tries.
 void *uhps_hp_graph(int n, int m, const int *row, const int *col, const int *size, const long *weight, const int *csr,
-                  int k, long limit, uint64_t seed, double end, int need, int isweeps, int tries,
-                  double b0, double b1, int idle, double islack) {
-    int *ptr = malloc((m + 1) * sizeof(int)), *pins = malloc((2 * m + 1) * sizeof(int));
-    long *vw = malloc(n * sizeof(long)), *ew = malloc((m + 1) * sizeof(long));
+                  int k, long limit, uint64_t seed, double end, int need, int idle) {
+    int entries = csr ? row[n] : m;   // at most this many nets
+    int *ptr = malloc((entries + 1) * sizeof(int)), *pins = malloc((2 * (size_t)entries + 1) * sizeof(int));
+    long *vw = malloc(n * sizeof(long)), *ew = malloc((entries + 1) * sizeof(long));
     for (int i = 0; i < n; i++) vw[i] = size[i];
     int e = 0;
-    for (int i = 0, j = 0; j < (csr ? row[n] : m); j++) {
+    for (int i = 0, j = 0; j < entries; j++) {
         if (csr) { while (row[i + 1] <= j) i++; }
         else i = row[j];
         if (i >= col[j]) continue;
         ptr[e] = 2 * e; pins[2 * e] = i; pins[2 * e + 1] = col[j]; ew[e++] = csr ? csr[j] : weight[j];
     }
     ptr[e] = 2 * e;
-    Hyp *H = uhps_hp_new(n, e, ptr, pins, vw, ew, k, limit, limit, seed, 0, isweeps, tries, 0, b0, b1, 0, idle, islack, n);
+    Hyp *H = uhps_hp_new(n, e, ptr, pins, vw, ew, k, limit, limit, seed, 0, 0, 0, 0, 0, 0, 0, idle, 0, n);
     free(ptr); free(pins); free(vw); free(ew);
     uhps_hp_deadline(H, end, need);
     return H;
 }
 
 static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, double end, int fresh) {
-    Hyp *H = uhps_hp_graph(g.n, g.p[g.n] / 2, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 0, 0, 0, 0, 48, 0);
-    H->pool = 3; H->starts = 8;
+    Hyp *H = uhps_hp_graph(g.n, 0, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 48);
+    uhps_hp_set(H, H->rate, 0, 16, 3, 8, mean);
     if (fresh) uhps_hp_initial(H, g.x);
     else {
-        H->alpha = 16; H->avgw = mean;
         long lim[GP_K];
         for (int b = 0; b < k; b++) lim[b] = limit;
         uhps_hp_flows(H, g.x, lim, 1);
@@ -163,8 +164,10 @@ static void gp_move(GPState *s, int v, int b) {
 }
 
 // Two queues, one per side of the cut. A pass can exceed the bound temporarily. Keep
-// its best feasible prefix, or first reduce the larger excess if both sides are too heavy.
-static void gp_pair(GPState *s, int a, int b, int lim, int idle) {
+// its best feasible prefix, or first reduce the larger excess if both sides are too heavy. A pass ends after GP_IDLE
+// moves past that prefix.
+#define GP_IDLE 48
+static void gp_pair(GPState *s, int a, int b, int lim) {
     GPGraph g = s->g;
     long len[2] = {0};
     for (int i = 0; i < s->count; i++) {
@@ -176,7 +179,7 @@ static void gp_pair(GPState *s, int a, int b, int lim, int idle) {
     }
     int t = 0, best = 0, gain = 0, high = 0;
     int peak = s->load[a] > s->load[b] ? s->load[a] : s->load[b];
-    while (t - best < idle) {
+    while (t - best < GP_IDLE) {
         for (int f = 0; f < 2; f++) while (len[f]) {
             HE e = s->heap[f][0];
             if (!s->lock[e.v] && e.g == gp_gain(s, e.v, e.b)) break;
@@ -252,6 +255,8 @@ static void gp_balance(GPState *s, int n, double end) {
     }
 }
 
+// FM passes over the pairs of blocks of g's state; on the last (finest) level also the counts restored. Returns the
+// cut there, LONG_MAX on a coarser level or past end.
 static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double end) {
     GPState s = {.g=g, .k=k};
     s.to = calloc((size_t)g.n * k, sizeof(int));
@@ -276,11 +281,12 @@ static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double e
         int slack = mean / 100;
         if (last && pass >= 2) slack = pass == 2 ? slack / 3 : 0;
         int lim = mean + (slack > maxw ? slack : maxw);
-        for (int i = 0; i < t && cpu_now() < end; i++) gp_pair(&s, order[i] / k, order[i] % k, lim, 48);
+        for (int i = 0; i < t && cpu_now() < end; i++) gp_pair(&s, order[i] / k, order[i] % k, lim);
     }
-    long cut = 0;
+    long cut = LONG_MAX;
     if (last && cpu_now() < end) {
         gp_balance(&s, n, end);
+        cut = 0;
         for (int v = 0; v < n; v++) cut -= s.to[v * k + g.x[v]];
         for (int j = 0; j < g.p[n]; j++) cut += g.w[j];
         cut /= 2;
@@ -293,8 +299,9 @@ static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double e
 // Equal-size transfers around a cycle of blocks, including swaps. Each directed pair has a greedy
 // sequence of moves. Prefixes of the same length keep all counts, even when a group costs less
 // to move together than vertex by vertex.
+#define TRANSFER_WIDTH 48   // the longest sequence of moves of a directed pair
 typedef struct {
-    int k, width, len[256], path[16], best[16], blocks, size, ties;
+    int k, len[GP_K * GP_K], path[GP_K], best[GP_K], blocks, size, ties;
     long *gain, *overlap, saving;
     uint64_t *rng;
 } Transfers;
@@ -303,11 +310,11 @@ typedef struct {
 // Each arc adds its prefix gains less the edges to the next arc's moving vertices. Such an
 // edge was counted as saved but stays cut. In a swap it was counted twice and is debited twice.
 static void transfer_cycles(Transfers *t, int depth, unsigned used, int limit, const long *sum) {
-    int k = t->k, w = t->width, first = t->path[0], a = t->path[depth - 1];
+    int k = t->k, w = TRANSFER_WIDTH, first = t->path[0], a = t->path[depth - 1];
     for (int b = first; b < k; b++) {
         int p = a * k + b, m = t->len[p] < limit ? t->len[p] : limit;
         if (!m || (b != first && ((used >> b & 1) || depth >= (k <= 8 ? k : 4)))) continue;
-        long next[64], *gain = t->gain + p * w;
+        long next[TRANSFER_WIDTH], *gain = t->gain + p * w;
         if (depth == 1) memcpy(next, gain, m * sizeof(long));
         else {
             long *loss = t->overlap + (t->path[depth - 2] * k * k + p) * w;
@@ -329,13 +336,13 @@ static void transfer_cycles(Transfers *t, int depth, unsigned used, int limit, c
     }
 }
 
-// Symmetric CSR with positive integer weights. Return the decrease in cut, leaving x at the
+// Symmetric CSR with positive integer weights, k in 3 .. GP_K blocks. Return the decrease in cut, leaving x at the
 // new partition. A few equal-cut steps and shuffled ties let the search cross plateaus.
 static long transfers(int n, int k, const int *ptr, const int *col, const int *weight, int *x,
-                      int width, uint64_t *rng, double until) {
-    if (k < 3 || k > 16 || width <= 0 || (until && cpu_now() >= until)) return 0;
-    int w = width > 64 ? 64 : width, pairs = k * k;
-    Transfers t = {.k = k, .width = w, .rng = rng};
+                      uint64_t *rng, double until) {
+    if (until && cpu_now() >= until) return 0;
+    int w = TRANSFER_WIDTH, pairs = k * k;
+    Transfers t = {.k = k, .rng = rng};
     t.gain = malloc(pairs * w * sizeof(long));
     t.overlap = malloc(pairs * k * w * sizeof(long));
     int *seq = malloc(pairs * w * sizeof(int)), *order = malloc((size_t)n * sizeof(int));
@@ -349,7 +356,7 @@ static long transfers(int n, int k, const int *ptr, const int *col, const int *w
         for (int e = ptr[v]; e < ptr[v + 1]; e++) adj[(size_t)v * k + x[col[e]]] += weight[e];
     }
     for (int idle = 0; idle < 4;) {
-        int head[16], count = 0;
+        int head[GP_K], count = 0;
         for (int a = 0; a < k; a++) head[a] = -1;
         for (int v = 0; v < n; v++) {
             for (int b = 0; b < k; b++) if (b != x[v] && adj[(size_t)v * k + b]) { order[count++] = v; break; }
@@ -430,9 +437,9 @@ done:
 
 // Vary the coarsest size to sample different boundaries. Every fourth trial coarsens within
 // the best blocks and refines by flows as well as FM. Stop after idle trials without improvement.
-// Only a completed, balanced trial can replace best. Return -1 if no trial finished.
+// Only a completed, balanced trial can replace best. Return -1 if no trial finished. k must be 4, 8 or 16.
 long uhps_partition(int n, int k, int *ptr, int *col, int *weight, int *best, uint64_t seed, double end, int idle) {
-    if (k < 4 || k > GP_K || (k & (k - 1))) return -1;
+    if (k < 4 || k > GP_K || (k & (k - 1))) abort();
     GPGraph lv[48] = {{n, ptr, col, weight, malloc(n * sizeof(int)), malloc(n * sizeof(int)), calloc(n, sizeof(int))}};
     for (int i = 0; i < n; i++) lv[0].size[i] = 1;
     long low = LONG_MAX;
@@ -465,7 +472,7 @@ long uhps_partition(int n, int k, int *ptr, int *col, int *weight, int *best, ui
         }
         for (int l = base + 1; l <= depth; l++) gp_free(lv[l]);
         if (cpu_now() >= end || cut == LONG_MAX) break;
-        if (cut < low * 1.03) cut -= transfers(n, k, ptr, col, weight, x, 48, &seed, end);
+        if (cut < low * 1.03) cut -= transfers(n, k, ptr, col, weight, x, &seed, end);
         if (cut < low) { low = cut; last = t; memcpy(best, x, n * sizeof(int)); }
     }
     if (base) gp_free(lv[1]);
