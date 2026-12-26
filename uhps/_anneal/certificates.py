@@ -18,7 +18,7 @@ def checked(proof, *args):
 
 def exact(v):
     # Fraction can retain a NumPy integer numerator, whose products would wrap.
-    if isinstance(v, (int, np.integer)):
+    if isinstance(v, (int, np.integer, np.bool_)):
         return int(v)
     a, b = v.as_integer_ratio()
     return int(a) if b == 1 else Fraction(int(a), int(b))
