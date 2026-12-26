@@ -504,19 +504,20 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
     double t0 = end ? cpu_now() : 0;
     int lvl = 0;
     int n = g->n, m = g->m, N = n + m;
-    long A = 2L * g->eptr[m], p = 0;
-    int *xa = malloc(sizeof(int) * (N + 1)), *ad = malloc(sizeof(int) * (A + 1)), *of = malloc(sizeof(int) * N);
+    long A = 2L * g->eptr[m], p = 0;   // twice the pins, past an int's range from 2^30 pins: long offsets
+    long *xa = malloc(sizeof(long) * (N + 1));
+    int *ad = malloc(sizeof(int) * (A + 1)), *of = malloc(sizeof(int) * N);
     double *wt = malloc(sizeof(double) * (A + 1));
     xa[0] = 0;
 #define LV_W(e, u) (deg ? (double)g->ew[e] * (g->vptr[(u) + 1] - g->vptr[u]) / (g->eptr[(e) + 1] - g->eptr[e]) \
                          : (double)g->ew[e])
     for (int v = 0; v < n; v++) {
         for (int j = g->vptr[v]; j < g->vptr[v + 1]; j++) { ad[p] = n + g->vnets[j]; wt[p++] = LV_W(g->vnets[j], v); }
-        xa[v + 1] = (int)p;
+        xa[v + 1] = p;
     }
     for (int e = 0; e < m; e++) {
         for (int j = g->eptr[e]; j < g->eptr[e + 1]; j++) { ad[p] = g->pins[j]; wt[p++] = LV_W(e, g->pins[j]); }
-        xa[n + e + 1] = (int)p;
+        xa[n + e + 1] = p;
     }
 #undef LV_W
     for (int i = 0; i < N; i++) of[i] = i;
@@ -526,11 +527,11 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
     int quit = 0;
     *q = 0;
     for (;;) {
-        if (!hp_take(H, (long)xa[N] * MEM_SEQ)) { quit = 1; break; }
+        if (!hp_take(H, xa[N] * MEM_SEQ)) { quit = 1; break; }
         double M2 = 0;
         for (int i = 0; i < N; i++) {
             c[i] = i; ord[i] = i; k[i] = 0;
-            for (int j = xa[i]; j < xa[i + 1]; j++) k[i] += wt[j];
+            for (long j = xa[i]; j < xa[i + 1]; j++) k[i] += wt[j];
             tot[i] = k[i]; M2 += k[i];
         }
         if (M2 <= 0) break;
@@ -542,8 +543,8 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             for (int t = 0; t < N; t++) {
                 if (!(t & 4095) && (hp_quit(H) || (end && cpu_now() > end))) { quit = 1; break; }
                 int i = ord[t], ci = c[i], nn = 0;
-                if (!hp_take(H, (long)(xa[i + 1] - xa[i]) * MEM_LINE)) { quit = 1; break; }
-                for (int j = xa[i]; j < xa[i + 1]; j++) {
+                if (!hp_take(H, (xa[i + 1] - xa[i]) * MEM_LINE)) { quit = 1; break; }
+                for (long j = xa[i]; j < xa[i + 1]; j++) {
                     int d = c[ad[j]];
                     if (ad[j] == i) continue;
                     if (acc[d] == 0) nb[nn++] = d;
@@ -576,12 +577,12 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
             double in = 0, kk = 0;
             for (int i = 0; i < N; i++) {
                 kk += k[i] * k[i];
-                for (int j = xa[i]; j < xa[i + 1]; j++) if (ad[j] == i) in += wt[j];
+                for (long j = xa[i]; j < xa[i + 1]; j++) if (ad[j] == i) in += wt[j];
             }
             *q = in / M2 - kk / (M2 * M2);
         }
         if (quit || !any) break;
-        if (!hp_take(H, (long)xa[N] * MEM_LINE)) { quit = 1; break; }   // the contraction
+        if (!hp_take(H, xa[N] * MEM_LINE)) { quit = 1; break; }   // the contraction
         int C = 0;
         for (int i = 0; i < N; i++) id[i] = -1;
         for (int i = 0; i < N; i++) if (id[c[i]] < 0) id[c[i]] = C++;
@@ -594,22 +595,23 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
         for (int i = 0; i < N; i++) mem[mp[id[c[i]]]++] = i;
         for (int a = C; a > 0; a--) mp[a] = mp[a - 1];
         mp[0] = 0;
-        int *xb = malloc(sizeof(int) * (C + 1)), *bd = malloc(sizeof(int) * (xa[N] + 1));
+        long *xb = malloc(sizeof(long) * (C + 1));
+        int *bd = malloc(sizeof(int) * (xa[N] + 1));
         double *wb = malloc(sizeof(double) * (xa[N] + 1));
-        long q = 0;
+        long pos = 0;
         xb[0] = 0;
         for (int a = 0; a < C; a++) {
             int nn = 0;
             for (int r = mp[a]; r < mp[a + 1]; r++) {
                 int i = mem[r];
-                for (int j = xa[i]; j < xa[i + 1]; j++) {
+                for (long j = xa[i]; j < xa[i + 1]; j++) {
                     int d = id[c[ad[j]]];
                     if (acc[d] == 0) nb[nn++] = d;
                     acc[d] += wt[j];
                 }
             }
-            for (int t = 0; t < nn; t++) { bd[q] = nb[t]; wb[q++] = acc[nb[t]]; acc[nb[t]] = 0; }
-            xb[a + 1] = (int)q;
+            for (int t = 0; t < nn; t++) { bd[pos] = nb[t]; wb[pos++] = acc[nb[t]]; acc[nb[t]] = 0; }
+            xb[a + 1] = pos;
         }
         free(mp); free(mem); free(xa); free(ad); free(wt);
         xa = xb; ad = bd; wt = wb; N = C; lvl++;
