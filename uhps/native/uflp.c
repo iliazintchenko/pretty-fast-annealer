@@ -524,4 +524,3 @@ long uhps_uflp_relink_run(void *h, const unsigned char *b, int stall, int cap) {
     int ok = relink_run(&u->link, &p, 0, NULL, uf_path_step, uf_path_begin, uf_path_descend);
     UF_CLOSE(u); return ok < 0 ? -1 : u->best;
 }
-long uhps_uflp_relink(void *h, const unsigned char *b) { return uhps_uflp_relink_run(h, b, 0, 0); }

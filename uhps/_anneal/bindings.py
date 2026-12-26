@@ -130,14 +130,12 @@ _lib.uhps_fold_sparse_spin.argtypes = _lib.uhps_anneal_sparse_spin.argtypes[:3] 
 _lib.uhps_fold_sparse_spin.restype = ctypes.c_double
 # breakout local search on sparse spins (breakout.c): a walk opened on the couplings (kept by reference) and fields, a
 # first state, its energy and a seed; continued for a number of flips (the walk's lowest out, and its state where the
-# call lowered it); moved to a state of a given energy; closed
+# call lowered it); closed
 _lib.uhps_breakout_open.argtypes = _lib.uhps_anneal_sparse_spin.argtypes[:3] + [_f64, ctypes.c_int, _f32, ctypes.c_double,
                                                                              ctypes.c_uint64]
 _lib.uhps_breakout_open.restype = ctypes.c_void_p
 _lib.uhps_breakout.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(ctypes.c_double), _f32]
 _lib.uhps_breakout.restype = ctypes.c_long
-_lib.uhps_breakout_take.argtypes = [ctypes.c_void_p, _f32, ctypes.c_double]
-_lib.uhps_breakout_take.restype = None
 _lib.uhps_breakout_close.argtypes = [ctypes.c_void_p]
 _lib.uhps_breakout_close.restype = None
 _lib.uhps_fold_categorical.argtypes = _lib.uhps_eliminate.argtypes[:8] + [ctypes.POINTER(ctypes.c_int32), _f64, _i32, _i32]
@@ -899,7 +897,7 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
       ("random", [_V]),   # a random open set loaded
       ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
-      ("relink", [_V, _V], _L), ("relink_run", [_V, _V, _I, _I], _L),   # path alone or with descent
+      ("relink_run", [_V, _V, _I, _I], _L),   # the path toward b (none: resume a cut one), then its descent: stall, cap
       ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
 # the p-median (uflp.c): the swap tabu search on the same state with its extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure

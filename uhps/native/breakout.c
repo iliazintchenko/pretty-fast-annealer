@@ -281,8 +281,6 @@ void uhps_breakout_close(void *p) {
     else for (int k = 0; k < 3; k++) brk_max_free(&b->tr[k]);
     free(b);
 }
-// The walk moved to s0 at energy E0, its lowest then (a take of the run's best).
-void uhps_breakout_take(void *p, const float *s0, double E0) { brk_start((Brk *)p, s0, E0); }
 
 // The spin of the largest gain of the three queues (ties between them to the first), -1 if they are empty.
 static int brk_top(Brk *b) {
