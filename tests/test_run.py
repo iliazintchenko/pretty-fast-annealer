@@ -1266,7 +1266,7 @@ check("dense spins, restarts", {"the brute-force optimum on 3 seeds": all(abs(g 
                                 "restarts made": anneal.SPIN_RESTARTS[0] > r0,
                                 "a seed and budget give the same state": np.array_equal(got[0], uhps.anneal.run(J, h, num_steps=40_000, seed=1))},
       f"n 18, optimum {low:.0f}, {anneal.SPIN_RESTARTS[0] - r0} restarts")
-# ---- dense spins: aspiration in the cold move's kernel (uhps_anneal_spin_asp)
+# ---- dense spins: aspiration in the cold move's kernel (uhps_anneal_spin)
 rng = np.random.default_rng(2209)
 n = 200
 J = sym_dense(rng, n, 0.5, -20, 20)

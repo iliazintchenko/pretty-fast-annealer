@@ -90,7 +90,8 @@ def walk(J, h, beta, calls, flips, seed, lam=0.0, tenure=0, once=False):
         noise = np.concatenate((kernel_vec, kernel_vec)).astype(np.float32)
         first = int(np.argmax(4.0 * beta * s.astype(np.float64) * phi + noise_vec))
         L.uhps_anneal_spin(J, phi, s, noise, n, flips, beta, beta, first, ctypes.byref(energy), ctypes.byref(first_c),
-                          s_first, ctypes.byref(late_c), s_late, marks, int(rng.integers(1, 2 ** 63)), lam, tenure)
+                          s_first, ctypes.byref(late_c), s_late, marks, int(rng.integers(1, 2 ** 63)), lam, tenure,
+                          0, 0.0)
         out[k] = bits[s < 0].sum()
     x = states(n)[out[-1]]
     assert abs(0.5 * x @ J @ x + h @ x - energy.value) < 1e-9, "the last state is not at the kernel's energy"

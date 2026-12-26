@@ -44,7 +44,7 @@ def _native(a, what, dtype=np.int32, total=False):
     return np.ascontiguousarray(a, dtype=dtype).reshape(a.shape)   # a scalar stays one (int() of it)
 
 
-_lib.uhps_anneal_spin.argtypes = [
+_spin_args = [
     _f64_2d,  # couplings, read in place
     _f64,  # local fields / 2: (fields + couplings @ spins) / 2 (updated in place)
     _f32,  # spins as +-1 (updated in place)
@@ -64,9 +64,11 @@ _lib.uhps_anneal_spin.argtypes = [
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     ctypes.c_int,  # tabu tenure, in flips
 ]
+_lib.uhps_anneal_spin.argtypes = _spin_args + [
+    ctypes.c_int,  # aspiration on (a drawn tenure only)
+    ctypes.c_double,  # the lowest energy a tabu flip must go below, with the states the call meets
+]
 _lib.uhps_anneal_spin.restype = None
-_lib.uhps_anneal_spin_asp.argtypes = _lib.uhps_anneal_spin.argtypes + [ctypes.c_double]   # the trajectory's lowest
-_lib.uhps_anneal_spin_asp.restype = None
 _byte_matrix = np.ctypeslib.ndpointer(dtype=np.int8, ndim=2, flags="C_CONTIGUOUS")
 _lib.uhps_spin_pack.argtypes = [_f64_2d, _f64, ctypes.c_int, _byte_matrix]
 _lib.uhps_spin_pack.restype = ctypes.c_int
@@ -98,7 +100,7 @@ _lib.uhps_anneal_categorical.argtypes = [
 _lib.uhps_anneal_categorical.restype = None
 # the sparse kernels: the stored couplings replace the couplings argument; no noise buffer and no first spin (the seed
 # drives their draws)
-_spin_args, _cat_args = _lib.uhps_anneal_spin.argtypes, _lib.uhps_anneal_categorical.argtypes
+_cat_args = _lib.uhps_anneal_categorical.argtypes
 _lib.uhps_anneal_sparse_spin.argtypes = [
     _i64,  # where each row of the couplings starts
     _i32,  # column of each stored coupling

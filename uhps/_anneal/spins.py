@@ -101,8 +101,8 @@ class _Spins:
         """A _Slicer of the kernel from spins. counted: each step's work is taken off what is left of the run's
         budget (_cap_count), and the sparse kernel makes no flip, computation of the weights or rejected draw past
         what is left (less one for the charge's rounding): a step cut there is a refusal, charged what it made.
-        aspire: on the array kernel, a function giving the energy below which a tabu flip is taken (aspiration,
-        uhps_anneal_spin_asp), read at each step."""
+        aspire: on the array kernel, a function giving the energy below which a tabu flip is taken (the kernel's
+        aspiration), read at each step."""
         sweeps = W if sweeps is None else sweeps
         n, w = self.n, sweeps * self.n
         phi, energy = self.half_fields(spins)
@@ -137,11 +137,8 @@ class _Spins:
                 noise_vec = -np.log(-np.log(rng.random(n)))
                 noise = np.concatenate((noise_vec, noise_vec)).astype(np.float32)
                 first = int(np.argmax(4.0 * b0 * s.astype(np.float64) * phi + noise_vec))
-                if aspire is None:
-                    _lib.uhps_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args)
-                else:
-                    _lib.uhps_anneal_spin_asp(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args,
-                                             min(aspire(), 1e300))
+                _lib.uhps_anneal_spin(self.couplings, phi, s, noise, n, flips, b0, b1, first, *args,
+                                      aspire is not None, 0.0 if aspire is None else aspire())
             return lows.best()
 
         return _Slicer(step, lambda: energy_c.value, w, lambda: math.floor(charged[0]))

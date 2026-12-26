@@ -56,9 +56,10 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
     sparse_done = t;
 }
 
-// ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer
-// and no first spin; everything else as uhps_anneal_spin. marks[2] gets the weights the tree computed, in computations
-// of all n (sums_computed), and marks[3] the draws rejected, for the caller's clock (the work a flip's count does not hold).
+// ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer,
+// no first spin and no aspiration; everything else as uhps_anneal_spin. marks[2] gets the weights the tree computed, in
+// computations of all n (sums_computed), and marks[3] the draws rejected, for the caller's clock (the work a flip's
+// count does not hold).
 // With a room (uhps_sparse_room) the flips stop where the next draw's most work would pass it.
 PINNED void uhps_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,
