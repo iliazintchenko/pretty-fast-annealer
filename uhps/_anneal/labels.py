@@ -60,6 +60,8 @@ LABEL_TAIL_TRY = 0.1      # share of the slices that take the move whose slices 
 LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at each slice of its own
 LABEL_COMMIT = 10.0   # seconds of CPU before committing to the elite under ties
 
+_EVERY, _LONE, _JOIN, _ORDERED = 1, 2, 4, 8   # uhps_labels' mode bits (labels.c's LAB_*)
+
 
 class _Labels:
     """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values. chained (at most
@@ -75,6 +77,7 @@ class _Labels:
         self.ptr, self.idx = _native(A.indptr, "the coupling offsets"), _native(A.indices, "the coupling columns")
         self.w = np.ascontiguousarray(A.data, dtype=np.float64)
         self.all = q <= LABEL_ALL   # every value a candidate of every move
+        self.lone = False   # a variable moves only while it is alone at its value (_Labels.split's lone refinement)
         # a factor of both signs: a variable alone at its value may lower the energy by joining a value no neighbour
         # holds (with every factor of one sign the factor term only rises), so the kernel draws one (uhps_labels' join)
         self.join = any(c.min() < 0 < c.max() for c in self.U.T)
@@ -118,13 +121,13 @@ class _Labels:
         self.read = time.process_time() - t
         return e
 
-    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=None, runs=None, res=1.0, room=np.inf):
+    def move(self, x, rng, sweeps, b0=0.0, b1=0.0, cap=None, runs=None, res=1.0, room=np.inf, ordered=False):
         """x moved by the kernel in place: sweeps at beta b0 to b1 times the scale (sweeps > 0; b0 infinite: each
         variable in index order to its lowest value, ties at random), or a zero-temperature queue of at most cap steps
         (default LABEL_QUEUE n; with sweeps, at most cap steps of them, default all), and at most room steps (none
         where room <= 0). runs: starts of runs of variables (the last n), each run's random order in turn
-        (uhps_labels). res: the factor term weighed this many times. Returns the steps; x holds the lowest state,
-        self.fall its energy below x's (sweeps > 0)."""
+        (uhps_labels); ordered: index order. res: the factor term weighed this many times. Returns the steps; x holds
+        the lowest state, self.fall its energy below x's (sweeps > 0)."""
         self.fall = 0.0
         if room <= 0:
             return 0
@@ -138,8 +141,9 @@ class _Labels:
         energy, low = ctypes.c_double(0.0), ctypes.c_double(0.0)
         best = x.copy()
         steps = _lib.uhps_labels(n, self.ptr, self.idx, self.w, f, U.reshape(-1), q, x, sig, cnt, sweeps,
-                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)), int(self.all) | 4 * self.join,
-                                None if runs is None else runs.ctypes.data, cap, ctypes.byref(energy), best,
+                                b0 * self.scale, b1 * self.scale, int(rng.integers(1, 2**63)),
+                                _EVERY * self.all | _LONE * self.lone | _JOIN * self.join | _ORDERED * ordered,
+                                runs, cap, ctypes.byref(energy), best,
                                 ctypes.byref(low), self.end)
         if sweeps > 0:
             x[:] = best
@@ -254,8 +258,8 @@ class _Labels:
                 return 0
             most = min(most, cap) if most > 0 else cap
         energy, nxt = ctypes.c_double(), ctypes.c_int()
-        steps = _lib.uhps_labels_swaps(*self.chain_args(x), 2**30, most, self.cursor, LABEL_SWAP_MOST,
-                                      LABEL_KICK_BIG, 1e-9, int(rng.integers(1, 2**63)), ctypes.byref(energy),
+        steps = _lib.uhps_labels_swaps(*self.chain_args(x), most, self.cursor, LABEL_SWAP_MOST,
+                                      LABEL_KICK_BIG, int(rng.integers(1, 2**63)), ctypes.byref(energy),
                                       ctypes.byref(nxt), min((t for t in (self.end, until) if t > 0), default=0.0))
         self.cursor = nxt.value
         return steps
@@ -331,8 +335,7 @@ class _Labels:
         perm = inv = runs = None
         if self.wide:
             perm, inv = np.empty(self.n, dtype=np.int32), np.empty(self.n, dtype=np.int32)
-        k = _lib.uhps_labels_inner(self.n, self.ptr, self.idx, self.w, x, None if perm is None else perm.ctypes.data,
-                                  None if inv is None else inv.ctypes.data, ptr, idx, w)
+        k = _lib.uhps_labels_inner(self.n, self.ptr, self.idx, self.w, x, perm, inv, ptr, idx, w)
         inner = csr_matrix((w[:k], idx[:k], ptr), shape=(self.n, self.n))
         if perm is None:
             inner.sum_duplicates()   # rows in index order, as the level's need not be
@@ -345,7 +348,7 @@ class _Labels:
         y = np.arange(self.n, dtype=np.int32)
         used = self.split_steps
         if lone:
-            inner.all = 2   # the kernel moves a variable only while it is alone at its value
+            inner.lone = True
             self.split_steps += inner.move(y, rng, 0, cap=self.n, runs=runs, room=room)
         else:
             if LABEL_SPLIT_SWEEPS:
@@ -402,7 +405,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
     is left, none begun and no level formed once it is spent; left: the steps of the run's budget left, the most the
     chains and kicks after the levels take with the splits taken off (the cycle's state is held by then). Returns the
     state and the steps, at every level but the splits (_Labels.split_steps)."""
-    ordered = np.arange(top.n + 1, dtype=np.int32) if top.wide else None   # runs of one: index order
+    ordered = top.wide   # the finest level's queues start in index order
     lone = bool(sweeps) and LABEL_BIG <= top.n and not top.wide and len(top.idx) >= LABEL_LONE * top.n
     steps, depth, coarse1 = 0, 0, None   # x: the state at the level being coarsened
     splits = [0]   # the steps of this cycle's splits (_Labels.split_steps), counted against most and left too
@@ -416,7 +419,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         hot = sweeps and depth + 1 > (0 if top.ties else LABEL_LEVEL)
         if hot:
             mv(p, x, sweeps, LABEL_FROM, LABEL_TO)
-        elif first and p is top and ordered is not None:
+        elif first and p is top and ordered:
             start = x.copy()
             mv(p, x, 1, np.inf, np.inf)
             if p.u is not None and p.q >= p.n:
@@ -424,9 +427,9 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
                 if mass.max() >= LABEL_SNOW * mass.sum():
                     x[:] = start
                     mv(p, x, 1, np.inf, np.inf, res=LABEL_RES)
-        cap = None if not first or ordered is None else top.n if p is top else \
+        cap = None if not first or not ordered else top.n if p is top else \
             LABEL_COARSE_PASSES * p.n if p is coarse1 and p.n >= LABEL_COARSE_SHARE * top.n else None
-        mv(p, x, 0, cap=cap, runs=ordered if p is top else None)
+        mv(p, x, 0, cap=cap, ordered=ordered and p is top)
         if p.late() or steps + splits[0] >= most:   # past the end, or the cycle's steps spent: no level above
             return None
         t, s0 = time.process_time(), p.split_steps
@@ -438,7 +441,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         if c.n == p.n or c.n == 1:
             if sweeps and depth == 0 and not hot:   # no level above the finest: the cycle anneals the finest
                 mv(p, x, sweeps, LABEL_FROM, LABEL_TO)
-                mv(p, x, 0, runs=ordered)
+                mv(p, x, 0, ordered=ordered)
             return None
         z = np.empty(c.n, dtype=np.int32)
         z[y] = _ranks(x)
@@ -447,7 +450,7 @@ def _label_cycle(top, x, rng, sweeps, stop=lambda steps: False, held=False, firs
         return c, y
 
     def refine(p, y, _):   # labels refine by the queue, whatever the share
-        mv(p, y, 0, runs=ordered if p is top else None)
+        mv(p, y, 0, ordered=ordered and p is top)
         return y
     from .levels import _descend, _ladder
     levels, maps = _ladder(top, coarsen)

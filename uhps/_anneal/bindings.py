@@ -19,6 +19,14 @@ _u64 = np.ctypeslib.ndpointer(dtype=np.uint64, flags="C_CONTIGUOUS")
 _u8 = np.ctypeslib.ndpointer(dtype=np.uint8, ndim=1, flags="C_CONTIGUOUS")
 
 
+def _or_none(nd):
+    """The array type nd that also takes None, passed as a NULL pointer."""
+    return type(nd.__name__ + "_or_none", (nd,), {"from_param": classmethod(lambda cls, a: None if a is None else nd.from_param(a))})
+
+
+_i32_or_none = _or_none(_i32)
+
+
 def _native(a, what, dtype=np.int32, total=False):
     """Integer input as a kernel reads it: a as a C-contiguous array of dtype with every value unchanged, so the
     kernel and any check of its answer read the caller's numbers. ValueError when a holds a non-integer (an empty
@@ -147,7 +155,7 @@ _lib.uhps_labels.argtypes = [
     ctypes.c_int, _f64,  # factors per variable, the factors (n x f, row by row)
     ctypes.c_int, _i32, _f64, _i32,  # values; value of each variable, per value sums of the factors and counts (in place)
     ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_uint64,  # sweeps (0: zero temperature, a queue), betas, seed
-    ctypes.c_int, ctypes.c_void_p, ctypes.c_long,  # every value a candidate; runs of the order or None; a queue's step cap
+    ctypes.c_int, _i32_or_none, ctypes.c_long,  # mode (LAB_* bits); runs of the order or None; the step cap
     ctypes.POINTER(ctypes.c_double), _i32, ctypes.POINTER(ctypes.c_double),  # energy; lowest state and energy (in place)
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
@@ -170,8 +178,8 @@ _lib.uhps_labels_joins.restype = ctypes.c_long
 _lib.uhps_labels_kicks.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
-    ctypes.c_long, ctypes.c_int, ctypes.c_long, ctypes.c_int,  # kicks; variables a kick moves at most; queued a repair; couplings of one
-    ctypes.c_uint64,  # it moves at most; seed
+    ctypes.c_long, ctypes.c_int, ctypes.c_long,  # kicks; variables a kick moves at most; variables a repair queues at most
+    ctypes.c_int, ctypes.c_uint64,  # couplings of a variable the repair moves at most; seed
     ctypes.POINTER(ctypes.c_double), ctypes.c_long, ctypes.POINTER(ctypes.c_long),  # energy (in place); couplings read at most; kicks made
     ctypes.c_long, ctypes.c_double,  # steps at most (0: any); the process CPU it ends at (0: none)
 ]
@@ -179,15 +187,15 @@ _lib.uhps_labels_kicks.restype = ctypes.c_long
 _lib.uhps_labels_swaps.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
     ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
-    ctypes.c_int, ctypes.c_long, ctypes.c_int, ctypes.c_int, ctypes.c_int,  # passes; steps at most (0: any); first
-    ctypes.c_double, ctypes.c_uint64,  # variable; most variables at a target; couplings of one priced; a pass's least fall to go on; seed
+    ctypes.c_long, ctypes.c_int,  # steps at most (0: any); the first variable
+    ctypes.c_int, ctypes.c_int, ctypes.c_uint64,  # variables at a target at most; couplings of a variable priced at most; seed
     ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int),  # energy (in place); the next call's first variable
     ctypes.c_double,  # the process CPU it ends at (0: none)
 ]
 _lib.uhps_labels_swaps.restype = ctypes.c_long
 _lib.uhps_labels_inner.argtypes = [
     ctypes.c_int, _i32, _i32, _f64, _i32,  # variables; the couplings as CSR; value of each variable
-    ctypes.c_void_p, ctypes.c_void_p,  # the variables renumbered by value, new to old and old to new (written), or None
+    _i32_or_none, _i32_or_none,  # the variables renumbered by value, new to old and old to new (written), or None
     _i32, _i32, _f64,  # the couplings within the values as CSR (written)
 ]
 _lib.uhps_labels_inner.restype = ctypes.c_long
