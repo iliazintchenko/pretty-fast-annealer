@@ -1,11 +1,13 @@
 """flowshop()'s tests: optima by enumeration on small random instances, Johnson's rule on two machines, determinism for
 a seed and a budget, the target, one machine, validation. Every returned order's makespan is recomputed here.
 Usage: PYTHONPATH=. python tests/test_flowshop.py"""
+import functools
 import itertools
 
 import numpy as np
 
 import uhps
+from oracles import check_order
 
 
 def span(p, order):
@@ -18,9 +20,7 @@ def span(p, order):
     return int(c[-1])
 
 
-def check(p, mk, order):
-    assert sorted(order.tolist()) == list(range(p.shape[0])), "not a permutation"
-    assert span(p, order) == mk, "the makespan returned is not the order's"
+check = functools.partial(check_order, span)   # check(p, makespan, order)
 
 
 rng = np.random.default_rng(5)
@@ -50,8 +50,10 @@ a, b = uhps.flowshop(p, num_steps=20_000_000, seed=3), uhps.flowshop(p, num_step
 assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
 check(p, *a)
 # the target ends the run at once when the first walk's makespan is at or below it
-mk, order = uhps.flowshop(p, num_steps=10**12, seed=3, target=10**6)
+books = {}
+mk, order = uhps.flowshop(p, num_steps=10**12, seed=3, target=10**6, books=books)
 check(p, mk, order)
+assert books["record"]["why"] == "target" and books["spent"] < 10**12, books["record"]
 # one machine: the makespan is the sum
 q = rng.integers(0, 9, size=(6, 1))
 mk, order = uhps.flowshop(q, num_steps=10_000, seed=1)

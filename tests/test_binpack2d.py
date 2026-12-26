@@ -96,9 +96,9 @@ for label, args in (("too wide", ([11], [1], 10, 10)), ("zero side", ([0], [1], 
         pass
 print("refusals: an item fitting no bin, a zero side, non-integer sizes")
 # storage follows the free rectangles a bin holds, and the overlap check is a sweep: 30,000 unit squares in a
-# 30,000 x 1 bin (one bin, the area bound) in a child process held to 3 GB of address space and 60 s, where room for
-# 4 n + 16 rectangles in each of n bins (57.6 GB) and an n x n overlap matrix were once asked for; and the check
-# refuses two items that overlap, accepts two that touch
+# 30,000 x 1 bin (one bin, the area bound) packed in a child process held to 3 GB of address space and 60 s (room
+# for 4 n + 16 rectangles in each of n bins would take 57.6 GB, an n x n overlap matrix 0.9 GB at a byte an entry);
+# and the check refuses two items that overlap, accepts two that touch
 code = ("import resource, numpy as np, uhps; resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30)); n = 30000\n"
         "bins, pl = uhps.binpack2d(np.ones(n, dtype=np.int64), np.ones(n, dtype=np.int64), n, 1, num_steps=10**6, seed=1)\n"
         "assert bins == 1 and sorted(pl[:, 1].tolist()) == list(range(n)), bins\n")
@@ -113,7 +113,8 @@ except RuntimeError:
 print("30,000 unit squares in one bin within 3 GB and 60 s; the sweep's check refuses an overlap, passes a touch")
 # a put tests only the parts it cuts, against the free rectangles that stay and each other: 8,000 width-one items of
 # heights 8,000 down to 1 in an 8,000 x 8,001 bin (one bin, the area bound, each item leaving one more free rectangle)
-# in a child process held to 30 s, where retesting every pair after each placement took ~n^3 / 3 comparisons a decode
+# packed in a child process held to 30 s (retesting every pair of free rectangles after each placement would take
+# ~n^3 / 3 comparisons a decode)
 code = ("import numpy as np, uhps; n = 8000\n"
         "bins, pl = uhps.binpack2d(np.ones(n, dtype=int), np.arange(n, 0, -1), n, n + 1, num_steps=10**6, seed=1)\n"
         "assert bins == 1 and pl[:, 1].tolist() == list(range(n)) and not pl[:, 2].any(), bins\n")

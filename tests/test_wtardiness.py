@@ -10,15 +10,7 @@ import numpy as np
 import uhps
 import uhps._anneal.scheduling as sch
 from uhps._anneal.run import _run
-
-
-def cost(p, w, d, s, f, order):
-    C, c, prev = 0, 0, None
-    for j in order:
-        C += int(p[j]) + (0 if s is None else int(f[j]) if prev is None else int(s[prev, j]))
-        c += int(w[j]) * max(0, C - int(d[j]))
-        prev = j
-    return c
+from oracles import wt_brute, wt_cost
 
 
 def optimum(p, w, d):
@@ -35,11 +27,6 @@ def optimum(p, w, d):
     return int(g[-1])
 
 
-def brute(p, w, d, s, f):
-    import itertools
-    return min(cost(p, w, d, s, f, o) for o in itertools.permutations(range(len(p))))
-
-
 rng = np.random.default_rng(3)
 cases = 0
 for n in (4, 6, 8):
@@ -49,10 +36,10 @@ for n in (4, 6, 8):
         d = rng.integers(0, int(p.sum()), n)
         s = rng.integers(0, 15, (n, n)) if k >= 2 else None
         f = rng.integers(0, 15, n) if k == 3 else (np.zeros(n, dtype=np.int64) if s is not None else None)
-        opt = brute(p, w, d, s, f) if s is not None else optimum(p, w, d)
+        opt = wt_brute(p, w, d, s=s, f=f) if s is not None else optimum(p, w, d)
         c, order = uhps.wtardiness(p, w, d, setups=s, first=f if k == 3 else None, num_steps=2_000_000, seed=k)
         assert sorted(order.tolist()) == list(range(n))
-        assert c == cost(p, w, d, s, f, order), "the cost returned is not the order's"
+        assert c == wt_cost(p, w, d, order, s=s, f=f), "the cost returned is not the order's"
         assert c == opt, (n, k, c, opt)
         cases += 1
 print(f"optimum on {cases} of {cases} small instances")
@@ -65,10 +52,12 @@ for st in (None, s):
     c1, o1 = uhps.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5, books=b)
     c2, o2 = uhps.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5)
     assert c1 == c2 and (o1 == o2).all(), "not deterministic"
-    assert c1 == cost(p, w, d, st, np.zeros(40, dtype=np.int64), o1)
+    assert c1 == wt_cost(p, w, d, o1, s=st, f=np.zeros(40, dtype=np.int64))
     assert st is not None or b["walks"][0]["dynas"] > 0, "the dynasearch never lowered the cost"   # setups: the RVND
-    c3, _ = uhps.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6)
-    assert c3 <= c1 + 10**6
+    b = {}
+    c3, o3 = uhps.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6, books=b)
+    assert c3 <= c1 + 10**6 and c3 == wt_cost(p, w, d, o3, s=st)
+    assert b["record"]["why"] == "target" and b["spent"] < 10**12, b["record"]
 print("determinism, books and the target")
 
 # with setups the descent's learned filter cannot trap the run: thresholds at the least learned setup change
@@ -83,7 +72,7 @@ S = r.integers(0, 151, (n + 1, n))
 with patch.object(sch, "WT_QUANT", 0.0):
     for seed in (2, 3):
         c, o = uhps.wtardiness(p, w, d, setups=S[:n], first=S[n], num_steps=300_000_000, seed=seed)
-        assert c == cost(p, w, d, S[:n], S[n], o)
+        assert c == wt_cost(p, w, d, o, s=S[:n], f=S[n])
         assert c < 400, f"seed {seed}: {c} under the strictest filter"
 print("with setups, the strictest filter does not trap the run")
 
@@ -114,6 +103,6 @@ print("linear storage for jobs without setups")
 # costs past float64's exact integers: two jobs of processing time and weight 100000001, due at 0; every order costs
 # 3 x 100000001^2, an odd integer above 2^53, returned exactly
 p = np.array([100000001, 100000001])
-cost, order = uhps.wtardiness(p, p, np.zeros(2, dtype=np.int64), num_steps=10**5, seed=1)
-assert cost == 3 * 100000001**2 and sorted(order.tolist()) == [0, 1], (cost, order)
+c, order = uhps.wtardiness(p, p, np.zeros(2, dtype=np.int64), num_steps=10**5, seed=1)
+assert c == 3 * 100000001**2 and sorted(order.tolist()) == [0, 1], (c, order)
 print("a cost above 2^53: exact")

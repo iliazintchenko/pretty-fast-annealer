@@ -3,16 +3,14 @@ Thompson's 6 x 6 (ft06) at its optimum 55; a seed gives the same schedule; refus
 the lower bound. Every returned schedule's makespan is recomputed here from its machine orders. No data.
 Usage: PYTHONPATH=. python tests/test_shop.py"""
 import itertools
-import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 
 import uhps
 from uhps._anneal.bindings import _lib
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def span(mach, dur, orders):   # the semi-active makespan of machine orders, None when they deadlock
@@ -176,16 +174,17 @@ def test_window_queue():
     assert search(1) == search(2**15)
 
 
-test_cyclic_parent()
-test_pool_renewal()
-test_path_cuts()
-test_waiting_keys()
-test_singleton_pool()
-test_shop_budget()
-test_durations()
-test_fjsp_budget()
-test_window_queue()
-print("waiting keys, singleton pool, restart budgets and window queue passed")
+if __name__ == "__main__":
+    test_cyclic_parent()
+    test_pool_renewal()
+    test_path_cuts()
+    test_waiting_keys()
+    test_singleton_pool()
+    test_shop_budget()
+    test_durations()
+    test_fjsp_budget()
+    test_window_queue()
+    print("waiting keys, singleton pool, restart budgets and window queue passed")
 
 rng = np.random.default_rng(13)
 for n, m in ((2, 4), (3, 3), (4, 2), (3, 4), (4, 3)):
@@ -223,7 +222,6 @@ print("refusals: one job, shapes that differ, a machine twice in a job, a zero d
 # the time-window search (from SHOP_WINDOWS operations) ends when nothing is left to search: 50 jobs on 100 machines,
 # unit durations, job j's operation i on machine (2j + i) mod 100; every non-delay start is at the longest job's 100,
 # the lower bound, and the critical path holds no machine arc, so no window has a move
-import time
 mach = np.array([[(2 * j + i) % 100 for i in range(100)] for j in range(50)]); dur = np.ones((50, 100), dtype=int)
 t = time.process_time()
 books = {}

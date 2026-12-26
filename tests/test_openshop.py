@@ -73,9 +73,14 @@ p = rng.integers(1, 100, (7, 6))
 a, b = uhps.openshop(p, num_steps=20, seed=3), uhps.openshop(p, num_steps=20, seed=3)
 assert a[0] == b[0] and np.array_equal(a[1], b[1]), "not deterministic for a seed and a budget"
 check(p, *a)
+p = rng.integers(1, 100, (10, 10))
 books = {}
-mk, start = uhps.openshop(rng.integers(1, 100, (10, 10)), num_steps=200, seed=1, books=books)
-print("10 x 10:", mk, books)
+mk, start = uhps.openshop(p, num_steps=200, seed=1, books=books)
+check(p, mk, start)
+bound = max(p.sum(0).max(), p.sum(1).max())
+assert mk == bound, (mk, bound)
+assert books["record"]["why"] == "target" and books["record"]["spent"] < 200, books["record"]
+print("10 x 10: the lower bound", mk, "reached")
 
 for bad in (np.ones((1, 3)), -np.ones((2, 2)), np.full((2, 2), 1.5)):
     try:

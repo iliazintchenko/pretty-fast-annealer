@@ -3,21 +3,21 @@ recovered when every weight agrees with it, determinism for a seed and a budget,
 order and determinism on the memetic pool's path (LOP_POOL_N items), also with a pool sized above LOP_POP by the
 budget. Every returned order's score is recomputed here.
 Usage: PYTHONPATH=. python tests/test_lop.py"""
+import functools
 import itertools
 
 import numpy as np
 
 import uhps
 from uhps._anneal.ordering import _LopOrder
+from oracles import check_order
 
 
 def score(a, order):
     return int(sum(a[order[i], order[j]] for i in range(len(order)) for j in range(i + 1, len(order))))
 
 
-def check(a, s, order):
-    assert sorted(order.tolist()) == list(range(a.shape[0])), "not a permutation"
-    assert score(a, order) == s, "the score returned is not the order's"
+check = functools.partial(check_order, score)   # check(a, score, order)
 
 
 def test_weight_range():
@@ -30,8 +30,9 @@ def test_weight_range():
             uhps.anneal.run(order=3, cost=a.T, num_steps=100)
 
 
-test_weight_range()
-print("both order interfaces reject signed minima outside the weight range")
+if __name__ == "__main__":
+    test_weight_range()
+    print("both order interfaces reject signed minima outside the weight range")
 rng = np.random.default_rng(7)
 # optimum by enumeration: n = 4 .. 8
 for n in (4, 5, 6, 7, 8):
@@ -59,8 +60,10 @@ a = rng.integers(0, 100, size=(50, 50))
 x, y = uhps.lop(a, num_steps=30_000_000, seed=3), uhps.lop(a, num_steps=30_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 check(a, *x)
-s, order = uhps.lop(a, num_steps=10**12, seed=3, target=0)
+books = {}
+s, order = uhps.lop(a, num_steps=10**12, seed=3, target=0, books=books)
 check(a, s, order)
+assert books["record"]["why"] == "target" and books["spent"] < 10**12, books["record"]
 b = a.copy(); np.fill_diagonal(b, 10**6)
 z = uhps.lop(b, num_steps=30_000_000, seed=3)
 assert z[0] == x[0] and (z[1] == x[1]).all(), "the diagonal changed the run"

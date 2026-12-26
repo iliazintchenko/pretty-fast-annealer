@@ -67,7 +67,8 @@ def test_bad_input():
         raise AssertionError(f"accepted {bad!r}")
 
 
-test_optimum()
-test_larger()
-test_bad_input()
-print("ok: every test passed")
+if __name__ == "__main__":
+    test_optimum()
+    test_larger()
+    test_bad_input()
+    print("ok: every test passed")

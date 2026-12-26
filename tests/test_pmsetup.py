@@ -94,9 +94,11 @@ p = rng.integers(1, 100, size=(60, 8)); s = rng.integers(1, 50, size=(8, 60, 60)
 x, y = uhps.pmsetup(p, s, num_steps=20_000_000, seed=3), uhps.pmsetup(p, s, num_steps=20_000_000, seed=3)
 assert x[0] == y[0] and all((a == b).all() for a, b in zip(x[1], y[1])), "the same seed twice"
 check(p, s, f, *x)
-z = uhps.pmsetup(p, s, num_steps=10**12, seed=3, target=x[0] + 50)
+books = {}
+z = uhps.pmsetup(p, s, num_steps=10**12, seed=3, target=x[0] + 50, books=books)
 check(p, s, f, *z)
 assert z[0] <= x[0] + 50
+assert books["record"]["why"] == "target" and books["spent"] < 10**12, books["record"]
 for bad in ((np.zeros((3, 2), dtype=int), np.zeros((2, 3, 4), dtype=int)), (np.ones((3, 2)), np.zeros((2, 3, 3), dtype=int)),
             (-np.ones((3, 2), dtype=int), np.zeros((2, 3, 3), dtype=int))):
     try:

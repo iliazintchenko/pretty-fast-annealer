@@ -68,6 +68,17 @@ with patch("uhps._anneal.packing._bin_lp", side_effect=AssertionError("LP after 
         check(w, C, k, x)
         assert k == expected
         print(f"{k} bins at the bound without an LP")
+    # Under an unbounded budget first fit at the bound ends the run by the target within 2 n work, also when its
+    # dictionary fits. The second case exceeds the relax-and-fix pricing limit. The last needs L2 beyond the volume
+    # bound.
+    for w, C, expected in (([5_000_000] * 8, 10_000_000, 4), ([9_999_999, 10_000_001] * 4, 20_000_000, 4),
+                           ([6, 6, 6, 1, 1], 10, 3)):
+        books = {}
+        k, x = uhps.binpack(w, C, books=books, num_steps=10**13)
+        check(w, C, k, x)
+        assert k == expected == books["bound"] and books["record"]["why"] == "target", books
+        assert books["spent"] <= 2 * len(w), books
+    print("first fit at the bound: the target ends the run")
 
 # Five small items need three bins above the large ones, one more than L2 allows. Keep the repeated
 # full bins compressed. In the second case a mixed pattern must fit alongside two first-fit patterns.
@@ -154,8 +165,10 @@ w = rng.integers(100, 500, size=120)
 a, b = uhps.binpack(w, 1000, num_steps=50_000_000, seed=3), uhps.binpack(w, 1000, num_steps=50_000_000, seed=3)
 assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
 check(w, 1000, *a)
-k, x = uhps.binpack(w, 1000, num_steps=10**12, seed=3, target=10**6)
+books = {}
+k, x = uhps.binpack(w, 1000, num_steps=10**12, seed=3, target=10**6, books=books)
 check(w, 1000, k, x)
+assert books["record"]["why"] == "target" and books["spent"] < 10**12, books["record"]
 print("determinism, target: ok")
 
 # the relax-and-fix under a CPU end: no LP begun with no time left (the first packing back, no work); an LP given the
