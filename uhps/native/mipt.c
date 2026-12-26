@@ -256,16 +256,6 @@ static int mt_factor(Mt *L) {   // the LU of the basis afresh, then mt_duals; 0 
     return 1;
 }
 
-static inline void mk_out(int32_t *hd, int32_t *nx, int32_t *pv, int v, int c) {
-    if (pv[v] >= 0) nx[pv[v]] = nx[v]; else hd[c] = nx[v];
-    if (nx[v] >= 0) pv[nx[v]] = pv[v];
-}
-static inline void mk_in(int32_t *hd, int32_t *nx, int32_t *pv, int v, int c) {
-    nx[v] = hd[c]; pv[v] = -1;
-    if (hd[c] >= 0) pv[hd[c]] = v;
-    hd[c] = v;
-}
-
 // the LU afresh by right-looking Markowitz: the active matrix's values dense (m x m) with each row's and column's
 // pattern, the pivot of least (r - 1)(c - 1) of threshold 0.1 in its column among the sparsest lines (columns, then
 // rows, of each count; at least 4 searched), the same factors' layout as mt_factor's; 0 when singular
@@ -291,8 +281,8 @@ static int mt_factor_mk(Mt *L) {
         }
     }
     for (int c = 0; c <= m; c++) rhd[c] = chd[c] = -1;
-    for (int i = 0; i < m; i++) { rc[i] = rl[i]; mk_in(rhd, rnx, rpv, i, rc[i]); }
-    for (int p = 0; p < m; p++) { cc[p] = cl[p]; mk_in(chd, cnx, cpv, p, cc[p]); }
+    for (int i = 0; i < m; i++) { rc[i] = rl[i]; red_bucket_push(rhd, rnx, rpv, rc[i], i); }
+    for (int p = 0; p < m; p++) { cc[p] = cl[p]; red_bucket_push(chd, cnx, cpv, cc[p], p); }
     int64_t nl = 0, nu = 0, ops = 2 * (int64_t)m;
     int ok = 1, ucap = 4 * m;
     int32_t *us = malloc(sizeof(int32_t) * 2 * ucap); double *uv = malloc(sizeof(double) * ucap), *uw = malloc(sizeof(double) * m);
@@ -331,7 +321,7 @@ static int mt_factor_mk(Mt *L) {
         }
         if (br < 0) { ok = 0; break; }
         int r = br, p = bp; double d = V[(size_t)r * m + p];
-        mk_out(rhd, rnx, rpv, r, rc[r]); mk_out(chd, cnx, cpv, p, cc[p]);
+        red_bucket_out(rhd, rnx, rpv, rc[r], r); red_bucket_out(chd, cnx, cpv, cc[p], p);
         rd[r] = 1; cd[p] = 1;
         B->prow[t] = r; B->pcol[t] = p; B->Ud[t] = d; B->Lp[t] = (int32_t)nl; stp[p] = t;
         basis_reserve(&B->Li, &B->Lx, &B->lcap, nl + m);
@@ -340,13 +330,13 @@ static int mt_factor_mk(Mt *L) {
         for (int a = 0; a < cl[p]; a++) {
             int i = Cp[a]; if (rd[i]) continue;
             double v = V[(size_t)i * m + p];
-            mk_out(rhd, rnx, rpv, i, rc[i]); rc[i]--;
+            red_bucket_out(rhd, rnx, rpv, rc[i], i); rc[i]--;
             lr[nlr++] = i;
             B->Li[nl] = i; B->Lx[nl++] = v / d;
         }
         for (int a = 0; a < rl[r]; a++) {
             int q = Rr[a]; if (cd[q]) continue;
-            mk_out(chd, cnx, cpv, q, cc[q]); cc[q]--;
+            red_bucket_out(chd, cnx, cpv, cc[q], q); cc[q]--;
             uw[nup] = V[(size_t)r * m + q]; up[nup++] = q;
             if (nu == ucap) { ucap *= 2; us = realloc(us, sizeof(int32_t) * 2 * ucap); uv = realloc(uv, sizeof(double) * ucap); }
             us[2 * nu] = t; us[2 * nu + 1] = q; uv[nu++] = V[(size_t)r * m + q];
@@ -362,8 +352,8 @@ static int mt_factor_mk(Mt *L) {
             }
             ops += nup;
         }
-        for (int a = 0; a < nlr; a++) mk_in(rhd, rnx, rpv, lr[a], rc[lr[a]]);
-        for (int b = 0; b < nup; b++) mk_in(chd, cnx, cpv, up[b], cc[up[b]]);
+        for (int a = 0; a < nlr; a++) red_bucket_push(rhd, rnx, rpv, rc[lr[a]], lr[a]);
+        for (int b = 0; b < nup; b++) red_bucket_push(chd, cnx, cpv, cc[up[b]], up[b]);
         ops += nlr + nup + 8;
     }
     for (int i = 0; i < m; i++) for (int a = 0; a < rl[i]; a++) { size_t x = (size_t)i * m + R[(size_t)i * m + a]; V[x] = 0; M[x] = 0; }

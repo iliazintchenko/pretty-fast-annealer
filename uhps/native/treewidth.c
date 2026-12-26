@@ -54,17 +54,14 @@ static void td_bucket_in(Td *W, int v) {
     if (!W->elig[v]) return;
     W->inb[v] = 1;
     int d = W->dg[v];
-    W->bp[v] = -1; W->bn[v] = W->bh[d];
-    if (W->bh[d] >= 0) W->bp[W->bh[d]] = v;
-    W->bh[d] = v;
+    red_bucket_push(W->bh, W->bn, W->bp, d, v);
     if (d < W->mind) W->mind = d;
 }
 
 static void td_bucket_out(Td *W, int v) {
     if (!W->inb[v]) return;
     W->inb[v] = 0;
-    if (W->bp[v] >= 0) W->bn[W->bp[v]] = W->bn[v]; else W->bh[W->dg[v]] = W->bn[v];
-    if (W->bn[v] >= 0) W->bp[W->bn[v]] = W->bp[v];
+    red_bucket_out(W->bh, W->bn, W->bp, W->dg[v], v);
 }
 
 static void td_push(Td *W, int u, int w) {

@@ -468,24 +468,22 @@ static inline void red_bucket_push(int *head, int *nx, int *pv, int d, int v) {
     if (head[d] >= 0) pv[head[d]] = v;
     head[d] = v;
 }
+static inline void red_bucket_out(int *head, int *nx, int *pv, int d, int v) {
+    if (pv[v] >= 0) nx[pv[v]] = nx[v]; else head[d] = nx[v];
+    if (nx[v] >= 0) pv[nx[v]] = pv[v];
+}
 
-// Save the first suffix within budget, stopping there for a positive floor. Core-only
-// orders use packed buckets initialized in vertex order (Batagelj and Zaversnik).
+// Save the first suffix within budget, stopping there for a positive floor.
 // Ties determine greedy starts. Suffix edge counts always require the true degree.
-typedef struct { const int64_t *budget; int *order, *set, floor, size, *cores; } RedSuffix;
+typedef struct { const int64_t *budget; int *order, *set, floor, size; } RedSuffix;
 
 static int red_degeneracy(int n, const int *off, const int64_t *wide, const int *adj, int *scratch, RedSuffix *s) {
     int *d = scratch, *nx = d + n, *pv = nx + n, *head = pv + n, cur = 0, core = 0;
     int64_t m = (wide ? wide[n] : off[n]) / 2;
-    int *packed = s && s->cores && !s->budget ? s->order : NULL;
-    for (int i = 0; i <= n; i++) head[i] = packed ? 0 : -1;
+    for (int i = 0; i <= n; i++) head[i] = -1;
     for (int v = 0; v < n; v++) {
         d[v] = wide ? wide[v + 1] - wide[v] : off[v + 1] - off[v];
-        if (packed) head[d[v]]++; else red_bucket_push(head, nx, pv, d[v], v);
-    }
-    if (packed) {
-        for (int i = 1; i <= n; i++) head[i] += head[i - 1];
-        for (int v = n; v-- > 0;) packed[pv[v] = --head[d[v]]] = v;
+        red_bucket_push(head, nx, pv, d[v], v);
     }
     for (int i = 0; i < n; i++) {
         int64_t left = n - i;
@@ -494,31 +492,43 @@ static int red_degeneracy(int n, const int *off, const int64_t *wide, const int 
             for (int v = 0; v < n; v++) if (d[v] >= 0) s->set[s->size++] = v;
             if (s->floor) break;
         }
-        int v;
-        if (packed) v = packed[i];
-        else {
-            while (head[cur] < 0) cur++;
-            v = head[cur];
-            head[cur] = nx[v]; if (nx[v] >= 0) pv[nx[v]] = -1;
-            if (s && s->order) s->order[i] = v;
-        }
+        while (head[cur] < 0) cur++;
+        int v = head[cur];
+        red_bucket_out(head, nx, pv, cur, v);
+        if (s && s->order) s->order[i] = v;
         if (d[v] > core) core = d[v];
-        if (s && s->cores) s->cores[v] = core;
         m -= d[v]; d[v] = -1;
         int64_t q = wide ? wide[v] : off[v], end = wide ? wide[v + 1] : off[v + 1];
         for (; q < end; q++) {
             int u = adj[q]; if (d[u] < 0) continue;
-            if (packed) {
-                if (d[u] <= core) continue;
-                int j = pv[u], k = head[d[u]]++, w = packed[k];
-                packed[pv[w] = j] = w; packed[pv[u] = k] = u;
-                d[u]--;
-                continue;
-            }
-            if (pv[u] >= 0) nx[pv[u]] = nx[u]; else head[d[u]] = nx[u];
-            if (nx[u] >= 0) pv[nx[u]] = pv[u];
+            red_bucket_out(head, nx, pv, d[u], u);
             red_bucket_push(head, nx, pv, --d[u], u);
             if (d[u] < cur) cur = d[u];
+        }
+    }
+    return core;
+}
+
+// Core numbers by a bucket sort kept in place: the vertices packed by degree (vertex order within a degree), a removal
+// moving each neighbour of higher degree to the front of its bucket and the bucket's start past it. order gets the
+// removal order, cores each vertex's core number; returns the degeneracy. scratch: red_degree_scratch's.
+static int red_cores(int n, const int64_t *off, const int *adj, int *scratch, int *order, int *cores) {
+    int *d = scratch, *pos = d + n, *head = pos + n, core = 0;
+    for (int i = 0; i <= n; i++) head[i] = 0;
+    for (int v = 0; v < n; v++) { d[v] = (int)(off[v + 1] - off[v]); head[d[v]]++; }
+    for (int i = 1; i <= n; i++) head[i] += head[i - 1];
+    for (int v = n; v-- > 0;) order[pos[v] = --head[d[v]]] = v;
+    for (int i = 0; i < n; i++) {
+        int v = order[i];
+        if (d[v] > core) core = d[v];
+        cores[v] = core;
+        d[v] = -1;
+        for (int64_t q = off[v]; q < off[v + 1]; q++) {
+            int u = adj[q];
+            if (d[u] <= core) continue;   // removed (-1), or already at the core
+            int j = pos[u], k = head[d[u]]++, w = order[k];
+            order[pos[w] = j] = w; order[pos[u] = k] = u;
+            d[u]--;
         }
     }
     return core;
