@@ -354,6 +354,34 @@ int uhps_openshop_schedule(int n, int m, const int *p, const int *state, int *st
 // every operation and pair against its T once. The clock: cd.c's count, OSP_LCG_UNIT shop.c units each.
 #define OSP_LCG_UNIT 40
 #define OSP_TRIAL_CONFLICTS 100000
+
+// Reversible labels. Record the edge and its predecessor at update time so a witness remains
+// valid across subsequent updates. Each id counts whole records in this uniform log.
+typedef struct { RedUndo log; int *last; int64_t *value; } RedPaths;
+enum { RED_EDGE, RED_PREV, RED_TO, RED_OLD, RED_VALUE, RED_STRIDE = RED_VALUE + sizeof(int64_t) / sizeof(int) + 1 };
+static inline const int *red_path(const RedPaths *r, int id) { return r->log.a + (size_t)id * RED_STRIDE; }
+static inline void red_extend(RedPaths *r, int src, int dst, int edge, int64_t value) {
+    int id = r->log.len / RED_STRIDE;
+    int *p = red_record(&r->log, RED_STRIDE - 1);
+    p[RED_EDGE] = edge; p[RED_PREV] = r->last[src]; p[RED_TO] = dst; p[RED_OLD] = r->last[dst];
+    memcpy(p + RED_VALUE, r->value + dst, sizeof(value));
+    r->last[dst] = id; r->value[dst] = value;
+}
+static void red_restore_path(void *ctx, const int *p) {
+    RedPaths *r = ctx;
+    r->last[p[RED_TO]] = p[RED_OLD];
+    memcpy(r->value + p[RED_TO], p + RED_VALUE, sizeof(int64_t));
+}
+static inline void red_rewind(RedPaths *r, size_t mark) {
+    if (mark == r->log.len) return;
+    RedUndo suffix = {.a = r->log.a + mark, .len = r->log.len - mark};
+    red_lift(&suffix, r, red_restore_path);
+    r->log.len = mark;
+}
+static inline void red_explain(const RedPaths *r, int id, void *ctx, void (*emit)(void *, int)) {
+    while (id >= 0) { const int *p = red_path(r, id); emit(ctx, p[RED_EDGE]); id = p[RED_PREV]; }
+}
+
 typedef struct { uint64_t dir[2]; } LcgMask;   // read arcs by adjacency slot, outgoing (0) and incoming (1)
 typedef struct OspLcg {
     CD *S; int n, m, N, D, np, recheck;   // recheck: T fell since the last call

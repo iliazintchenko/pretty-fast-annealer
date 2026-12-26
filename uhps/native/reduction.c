@@ -206,33 +206,6 @@ static void red_lift(const RedUndo *u, void *solution, void (*restore)(void *, c
     red_unwind(&copy, solution, restore, NULL);
 }
 
-// Reversible labels. Record the edge and its predecessor at update time so a witness remains
-// valid across subsequent updates. Each id counts whole records in this uniform log.
-typedef struct { RedUndo log; int *last; int64_t *value; } RedPaths;
-enum { RED_EDGE, RED_PREV, RED_TO, RED_OLD, RED_VALUE, RED_STRIDE = RED_VALUE + sizeof(int64_t) / sizeof(int) + 1 };
-static inline const int *red_path(const RedPaths *r, int id) { return r->log.a + (size_t)id * RED_STRIDE; }
-static inline void red_extend(RedPaths *r, int src, int dst, int edge, int64_t value) {
-    int id = r->log.len / RED_STRIDE;
-    int *p = red_record(&r->log, RED_STRIDE - 1);
-    p[RED_EDGE] = edge; p[RED_PREV] = r->last[src]; p[RED_TO] = dst; p[RED_OLD] = r->last[dst];
-    memcpy(p + RED_VALUE, r->value + dst, sizeof(value));
-    r->last[dst] = id; r->value[dst] = value;
-}
-static void red_restore_path(void *ctx, const int *p) {
-    RedPaths *r = ctx;
-    r->last[p[RED_TO]] = p[RED_OLD];
-    memcpy(r->value + p[RED_TO], p + RED_VALUE, sizeof(int64_t));
-}
-static inline void red_rewind(RedPaths *r, size_t mark) {
-    if (mark == r->log.len) return;
-    RedUndo suffix = {.a = r->log.a + mark, .len = r->log.len - mark};
-    red_lift(&suffix, r, red_restore_path);
-    r->log.len = mark;
-}
-static inline void red_explain(const RedPaths *r, int id, void *ctx, void (*emit)(void *, int)) {
-    while (id >= 0) { const int *p = red_path(r, id); emit(ctx, p[RED_EDGE]); id = p[RED_PREV]; }
-}
-
 // Scatter backwards from row ends to preserve input order and leave row starts in off.
 // Edges normally contribute consecutive arcs. Split order puts all forward arcs before
 // all reverse arcs, with the optional permutation for gathering per-arc data.
@@ -583,61 +556,4 @@ int uhps_twins(int n, const int64_t *off, const int *adj, int *cls) {
     return s.k;
 }
 
-// A clique prefix can still take at most the sum of its remaining neighbours' weights.
-// Keep one continuation per depth. Pushing it before the child tries inclusion first.
-typedef struct { uint64_t chosen, left; double sum, room; } RedPrefix;
-typedef struct {
-    RedQueue q; int budget;
-    double w[64]; uint64_t adj[64], mask;
-    RedPrefix path[65]; Choice best;
-} RedClique;
-
-static void red_extend_clique(void *state, int depth) {
-    RedClique *c = state;
-    RedPrefix *p = c->path + depth;
-    if (p->sum + p->room <= -c->best.cost + 1e-9) return;
-    if (--c->budget <= 0) { c->q.items.len = 0; return; }
-    int v = __builtin_ctzll(p->left);
-    p->left &= p->left - 1; p->room -= c->w[v];
-    if (p->left) red_push(&c->q, depth);
-    RedPrefix *child = p + 1;
-    *child = (RedPrefix){p->chosen | (1ULL << v), p->left & c->adj[v], p->sum + c->w[v], 0};
-    if (choice_price(&c->best, v, depth, -child->sum, 0, NULL, 0, NULL)) c->mask = child->chosen;
-    for (uint64_t q = child->left; q; q &= q - 1) child->room += c->w[__builtin_ctzll(q)];
-    if (child->left) red_push(&c->q, depth + 1);
-}
-
-// Separate a conflict clique around a seed in sorted (-weight, vertex) pairs.
-// Weights are positive. Common neighbours of out are written after the n pairs
-// in lifting order. Only forward edges matter since each prefix grows in order.
-static inline int red_clique(void *ctx, int (*meet)(void *, int, int), int (*common)(void *, int, double *),
-                             double *order, int n, int seed, int budget, double target, int *out, int64_t *work) {
-    RedClique c = {.q = red_queue(64, RED_STACK), .budget = budget};
-    int nb[64], k = 0, root = (int)order[2 * seed + 1];
-    for (int i = 0; i < n && k < 64; i++) {
-        int v = (int)order[2 * i + 1];
-        if (v == root || !meet(ctx, root, v)) continue;
-        nb[k] = v; c.w[k] = -order[2 * i];
-        c.path[0].room += c.w[k]; c.path[0].left |= 1ULL << k; k++;
-    }
-    for (int i = 0; i < k; i++) for (int j = i + 1; j < k; j++)
-        if (meet(ctx, nb[i], nb[j])) c.adj[i] |= 1ULL << j;
-    *work += 16 * (int64_t)(n + k * k);
-    if (k) red_push(&c.q, 0);
-    red_fixpoint(&c, &c.q, red_extend_clique, NULL, 0);
-    if (-order[2 * seed] - c.best.cost <= target) return 0;
-    int size = 1;
-    out[0] = root;
-    for (uint64_t q = c.mask; q; q &= q - 1) out[size++] = nb[__builtin_ctzll(q)];
-    int core = size;
-    double *extra = order + 2 * n;
-    int count = common(ctx, core, extra);
-    for (int t = 0; t < count; t++) {
-        int v = (int)extra[2 * t + 1], u = core;
-        while (u < size && meet(ctx, v, out[u])) u++;
-        if (u == size) out[size++] = v;
-    }
-    *work += 16 * (int64_t)count * (size - core + 1);
-    return size;
-}
 #endif
