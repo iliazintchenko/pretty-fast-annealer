@@ -433,7 +433,6 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
     # must keep the original cost differences through contraction.
     weighted = top and problem.A.max() > 1
     share = LEVEL_SHARE_ALT if alt is not None and not dense else LEVEL_SHARE
-    first = int(cycle * share)
     floor = LEVEL_MIN * (held / 2) ** LEVEL_GROW if dense else LEVEL_MIN
     rated = dense and held > 2
     if greedy is None:
@@ -455,10 +454,7 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         f = done % len(forms) if done < 2 * len(forms) else int(np.argmin(lows))
         vee = vees and done % 2 == 1
         form, root = forms[f], roots[f]
-        x = None
-        if vee:
-            more = root.counts - problem.counts
-            x = np.concatenate((best, np.repeat(np.arange(problem.q), more))).astype(np.int32)
+        x = _padded(problem, root, best) if vee else None
 
         def coarsen(p):   # with vee, x follows the levels down
             nonlocal x
@@ -472,25 +468,14 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         levels, maps = _ladder(root, coarsen)
         if lossy and maps and best is not None and not vee:   # how much of the best's cut the hierarchy keeps
             lossy = False
-            y = np.concatenate((best, np.repeat(np.arange(problem.q), root.counts - problem.counts))).astype(np.int32)
-            for m in maps:
-                y = y[m[0][:, 0]]
-            if levels[-1].fields_of(y)[1] > LEVEL_LOSS * problem.fields_of(best)[1]:
+            if _lost(problem, root, levels, maps, best):
                 z = _halved(problem, max(0, budget - done * cycle), rng.spawn(1)[0], until)
                 return z if problem.fields_of(z)[1] < problem.fields_of(best)[1] else best
-        if not maps:   # no finer level to spend a refinement share
-            first = cycle
-        elif capped:
-            first = min(int(cycle * share), int(LEVEL_CAP * levels[-1].n))
-        if vee:
-            x = _refine(levels[-1], x, first, rng, _level_scale, LEVEL_FROM, until)
-        elif allow:   # the scan's walks stop at its own end, then the run's again
-            scan = min(until, time.process_time() + allow)
-            _lib.uhps_swap_deadline(scan)
-            x = _solve(levels[-1], first, rng, end=lambda: time.process_time() >= scan)
-            _lib.uhps_swap_deadline(until)
-        elif not big:
-            x = _solve(levels[-1], first, rng, end=end)
+        # the coarsest's steps: the whole cycle where no finer level takes a refinement share
+        first = cycle if not maps else min(int(cycle * share), int(LEVEL_CAP * levels[-1].n)) if capped else \
+            int(cycle * share)
+        if vee or allow or not big:
+            x = _coarsest(levels[-1], x, first, rng, until, end, allow, vee)
         if LEVEL_POOL and top and not vee and not skipped and not (end and end()):
             y = _bisected(levels[-1], rng, until, weighted)
             if (maps and skip and not done and y is not None and x is not None and first < LEVEL_SKIP_UNDER * levels[-1].n
@@ -541,6 +526,36 @@ def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None
         pace = (time.process_time() - begun, cycles * cycle)   # the cycles' CPU and steps
         best = _regioned(problem, best, budget - cycles * cycle, rng, until, pace, greedy)
     return best
+
+
+def _padded(problem, root, best):
+    """best, a state of the problem, as a state of root (its slacked form, _slacked): the free variables root adds at
+    each value set to that value."""
+    return np.concatenate((best, np.repeat(np.arange(problem.q), root.counts - problem.counts))).astype(np.int32)
+
+
+def _lost(problem, root, levels, maps, best):
+    """Whether the coarsest of levels (root's, through maps) holds best's state (a pair at its first member's value)
+    at over LEVEL_LOSS times best's energy."""
+    y = _padded(problem, root, best)
+    for m in maps:
+        y = y[m[0][:, 0]]
+    return levels[-1].fields_of(y)[1] > LEVEL_LOSS * problem.fields_of(best)[1]
+
+
+def _coarsest(level, x, steps, rng, until, end, allow, vee):
+    """A cycle's coarsest state on steps steps (_levels): with vee, x (the best's projection) refined (_refine); with
+    allow, _solve's with its scan's walks ending allow seconds of CPU from now (at until at the latest), then at
+    until again; else _solve's, ended by end()."""
+    if vee:
+        return _refine(level, x, steps, rng, _level_scale, LEVEL_FROM, until)
+    if allow:
+        scan = min(until, time.process_time() + allow)
+        _lib.uhps_swap_deadline(scan)
+        x = _solve(level, steps, rng, end=lambda: time.process_time() >= scan)
+        _lib.uhps_swap_deadline(until)
+        return x
+    return _solve(level, steps, rng, end=end)
 
 
 def _halved(problem, budget, rng, until=0.0):
