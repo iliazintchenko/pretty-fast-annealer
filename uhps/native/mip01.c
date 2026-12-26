@@ -10,14 +10,15 @@
 //     easy moves on 5 sampled variables, and last, after the weights rise on every violated row (and on row 0 when
 //     feasible), tight moves over one random violated row (250);
 //   - the score: per row of the variable, +2w for a row it satisfies, -2w for one it breaks, +-w for a violated row's
-//     gap, +-2w on the objective once feasible (off assignment structure, UHPS's: +-2w times the cost change
-//     in units of the mean |cost|, rounded up; on 0-1 programs off it, UHPS's: each row's term times the violation the move
-//     ends, makes or moves, in units of the row's mean |coefficient|, rounded up); ties by a bonus (w where the move beats the best) and then by age;
+//     gap, +-2w on the objective once feasible (off assignment structure: +-2w times the cost change in units of the
+//     mean |cost|, rounded up; on 0-1 programs off it: each row's term times the violation the move ends, makes or
+//     moves, in units of the row's mean |coefficient|, rounded up); ties by a bonus (w where the move beats the best)
+//     and then by age;
 //   - tabu: a variable moved up may not move down for 4 + rng() % 7 steps, and the reverse;
-//   - UHPS's, with par[10] on 0-1 programs: a flip also scored with the literals its new value forces through single rows of both
+//   - with par[10] on 0-1 programs: a flip also scored with the literals its new value forces through single rows of both
 //     signs (the carry), and on a feasible point where the lifts find nothing the carry lift;
 //   - restart from the best (weights back to 1) after 1e6 steps without a new best.
-//   UHPS's, for integer variables (bounds lo, up per variable; 0-1 everywhere is the 0-1 program, unchanged): every move
+//   For integer variables (bounds lo, up per variable; 0-1 everywhere is the 0-1 program): every move
 //   clamped to the variable's bounds; a variable outside 0-1 also takes, in the easy moves, one unit either way and the
 //   jump (its value of least violated row weight, mp_jump); the pair
 //   lift, the assignment and the packing moves only on 0-1 variables (off unless every variable is 0-1).
@@ -27,7 +28,7 @@
 //   The dependent variables (par[8]): continuous ones in few rows follow every move that touches them to their best response
 //   (mp_compound, mp_follow); the breakthrough moves also draw a row reached from the objective through them.
 //   A quadratic objective (quad, 0-1 variables): row 0's coefficients are each variable's field, kept as moves apply (mp_field).
-//   UHPS's, where the lift move finds nothing on a feasible point:
+//   Where the lift move finds nothing on a feasible point:
 //   - the pair lift: under an equality row, one variable at 1 down and one at 0 with the same coefficient up, kept
 //     if every other row stays satisfied; the largest objective gain;
 //   - on assignment structure only (every variable in one equality row with coefficient and right-hand side 1, its
@@ -42,7 +43,7 @@
 //       1, ..., at most 32, each begun only if it ends, at the last one's count, before half of the run (none past
 //       half; a dive's subgradients fitted to the room left to half, its repair stopped there); the best dive's point
 //       replaces the state if lower.
-//   - the steered penalty (par[0] > 0, UHPS's routes' rule): a share 1 - par[5] of KICKs replaced by a descent under a penalty on
+//   - the steered penalty (par[0] > 0): a share 1 - par[5] of KICKs replaced by a descent under a penalty on
 //     excess load that is adapted towards a target share of feasible ends, from the best, a member of a pool of
 //     infeasible results, or their child (mp_penalty_kick); the start the cheapest agents descended under it. On packing
 //     structure (every row <=, nonnegative coefficients, costs at most 0) the same over flips and swaps once the lifts
@@ -62,7 +63,6 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -85,7 +85,7 @@ static uint32_t mp_next(MpMT *r) {
     return y;
 }
 // a uniform draw in 0..hi: w = the bits of hi + 1 (rounded up), each draw the low w bits of one
-// engine output, redrawn while >= hi + 1 (anneal.py keeps every range under 2^32)
+// engine output, redrawn while >= hi + 1 (every caller's range is under 2^32)
 static size_t mp_below(MpMT *r, size_t hi) {
     uint64_t rp = (uint64_t)hi + 1;
     if (rp == 1) return 0;
@@ -123,8 +123,8 @@ typedef struct {
     int found, breakthrough, keep_feas, has_obj, done;
     double best_obj, best_lift; long best_score, best_sub; size_t best_age, best_var; double best_delta;
     uint64_t work, end; double stop_at;
-    size_t *eqcopy, *eqrow_of; unsigned char *eqrel; double *rd; unsigned char *rmark; size_t *rlist, nrl;   // the pair lift
-    int scope; size_t nj, na, *rowjob, *rowagt, *job_of, *agt_of, *jrow, *arow, *jag, *one, *bk, *bage, *rdl, nrdl, *dl;   // SK, KICK
+    size_t *eqcopy; unsigned char *eqrel; double *rd; unsigned char *rmark; size_t *rlist, nrl;   // the pair lift
+    int scope; size_t nj, na, *rowjob, *rowagt, *agt_of, *jrow, *arow, *jag, *one, *bk, *bage, *rdl, nrdl, *dl;   // SK, KICK
     double *acoef, *bgain; unsigned char *rdirty, *jd, *ad; int sk_all;
     int *lcap, dk_done, dk_n, ndive; double lbest, *prices; uint64_t dk_at[32], dk_cnt[32]; long dk_pt[32];   // the dives
     int exact, adirty; unsigned char *dflag; size_t *dlist, nd, hits, period;   // activities: exact doubles, or (a
@@ -158,12 +158,14 @@ static int mp_past(MpS *s) {
     if (s->cpu_end == 0 || s->late) return s->late;
     return s->late = cpu_now() >= s->cpu_end;
 }
-// the run's end in counted work: end, or under a CPU deadline, when less, the work so far at the clock's rate up to it
-static uint64_t mp_end(const MpS *s) {
-    if (s->cpu_end == 0 || s->now <= s->cpu_start) return s->end;
-    double e = (double)s->work * (s->cpu_end - s->cpu_start) / (s->now - s->cpu_start);
+// the run's end in counted work: end, or under a CPU deadline, when less, `work` done by CPU time `now` carried on at
+// that rate up to the deadline
+static uint64_t mp_project(const MpS *s, uint64_t work, double now) {
+    if (s->cpu_end == 0 || now <= s->cpu_start) return s->end;
+    double e = (double)work * (s->cpu_end - s->cpu_start) / (now - s->cpu_start);
     return e < (double)s->end ? (uint64_t)e : s->end;
 }
+static uint64_t mp_end(const MpS *s) { return mp_project(s, s->work, s->now); }   // at the last clock sample
 static void mp_ins(size_t *list, size_t *pos, size_t *n, size_t c) { pos[c] = *n; list[(*n)++] = c; }
 static void mp_del(size_t *list, size_t *pos, size_t *n, size_t c) { size_t p = pos[c], last = list[*n - 1]; list[p] = last; pos[last] = p; (*n)--; pos[c] = SIZE_MAX; }
 static int mp_sat(const MpS *s, size_t c, double a) { return a - s->cst[c] <= MP_FEAS; }   // every row is an inequality after the split
@@ -283,9 +285,6 @@ static void mp_apply(MpS *s, size_t v, double d) {
     if (d > 0) { s->linc[v] = s->step; s->adec[v] = s->step + 4 + off; }
     else { s->ldec[v] = s->step; s->ainc[v] = s->step + 4 + off; }
     if (s->obj_term[v] != SIZE_MAX) mp_lt_mark(s, s->obj_term[v]);
-#ifdef MIP01_TRACE   // trace build only: every applied move
-    printf("t %zu %zu %.17g\n", s->step, v, d);
-#endif
 }
 static void mp_reset_op(MpS *s, int positive) {
     if (++s->token == 0) { memset(s->stamp, 0, s->nv * sizeof *s->stamp); s->token = 1; }
@@ -305,26 +304,29 @@ static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO) || (s-
 #define MP_FL(s, v, d) ((s)->cont[v] ? (d) : floor(d))   // a step down to the variable's grid (integers) or exact (continuous)
 #define MP_CL(s, v, d) ((s)->cont[v] ? (d) : ceil(d))
 static double mp_clamp(const MpS *s, size_t v, double t) { return t < s->lo[v] ? s->lo[v] : t > s->up[v] ? s->up[v] : t; }
-// the jump: v's value in its bounds that leaves the least weight of
-// its rows violated, the others held; ties to the value nearest the current one. Each row of v (not the objective)
-// holds v at or below (coefficient > 0) or at or above (< 0) a threshold; the weight violated at t is the weight of
-// the "at or below" rows whose threshold is under t plus that of the "at or above" rows whose threshold is over t,
-// a step function whose least value is at a threshold or a bound: those read in one sweep over the two lists sorted,
-// O(d log d) for d rows.
-static double mp_jump(MpS *s, size_t v) {
+// The sweep: v's value in its bounds, v at x now, that leaves the least weight of its rows violated, the other variables
+// held. Each row of v (not the objective) holds v at or below (coefficient > 0) or at or above (< 0) a threshold; the
+// weight violated at t is the weight of the "at or below" rows whose threshold is under t plus that of the "at or above"
+// rows whose threshold is over t, a step function whose least value is at a threshold or a bound: those read in one sweep
+// over the two lists sorted, O(d log d) for d rows.
+//   - jump (mp_jump, the easy moves): each threshold moved MP_FEAS outward and, on an integer variable, rounded inward
+//     to the grid; ties to the value nearest x;
+//   - else (the dependent variables' best response): the thresholds exact, the activities read with the deltas of the
+//     rows marked under cdtok when deltas; ties to the cheaper value, then the nearer.
+static double mp_sweep(MpS *s, size_t v, double x, int jump, int deltas) {
     size_t nu = 0, nl = 0, d = s->vb[v + 1] - s->vb[v];
-    double *U = s->jq, *L = s->jq + 2 * d + 2, x = s->x[v], lo = s->lo[v], up = s->up[v];   // (threshold, weight) pairs
+    double *U = s->jq, *L = s->jq + 2 * d + 2, lo = s->lo[v], up = s->up[v], cv = s->cost[v];   // (threshold, weight) pairs
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
         size_t c = s->vc[k]; if (c == 0) continue;
-        double co = s->cc[s->cb[c] + s->vpc[k]], r = (s->cst[c] - s->act[c]) / co;
-        if (co > 0) { U[2 * nu] = x + MP_FL(s, v, r + MP_FEAS); U[2 * nu++ + 1] = (double)s->w[c]; }
-        else { L[2 * nl] = x + MP_CL(s, v, r - MP_FEAS); L[2 * nl++ + 1] = (double)s->w[c]; }
+        double co = s->cc[s->cb[c] + s->vpc[k]], t;
+        if (jump) { double r = (s->cst[c] - s->act[c]) / co; t = co > 0 ? x + MP_FL(s, v, r + MP_FEAS) : x + MP_CL(s, v, r - MP_FEAS); }
+        else t = x + (s->cst[c] - (s->act[c] + (deltas && s->cdm[c] == s->cdtok ? s->cdd[c] : 0))) / co;
+        if (co > 0) { U[2 * nu] = t; U[2 * nu++ + 1] = (double)s->w[c]; } else { L[2 * nl] = t; L[2 * nl++ + 1] = (double)s->w[c]; }
     }
     s->work += 2 * d;
     qsort(U, nu, 2 * sizeof(double), dbl_asc); qsort(L, nl, 2 * sizeof(double), dbl_asc);
     double wl = 0; for (size_t i = 0; i < nl; i++) wl += L[2 * i + 1];
-    double best = x, bw = HUGE_VAL, bdist = HUGE_VAL; size_t iu = 0, il = 0; double wu = 0;
-    size_t nc = 0; double *C = s->jq + 4 * d + 4;   // candidates
+    double best = x, bw = HUGE_VAL, bc = HUGE_VAL, bdist = HUGE_VAL, wu = 0; size_t iu = 0, il = 0, nc = 0; double *C = s->jq + 4 * d + 4;   // candidates
     if (isfinite(lo)) C[nc++] = lo;
     if (isfinite(up)) C[nc++] = up;
     for (size_t i = 0; i < nu; i++) if (U[2 * i] >= lo && U[2 * i] <= up) C[nc++] = U[2 * i];
@@ -335,12 +337,14 @@ static double mp_jump(MpS *s, size_t v) {
         double t = C[i];
         while (iu < nu && U[2 * iu] < t) wu += U[2 * iu++ + 1];   // "at or below" rows now violated
         while (il < nl && L[2 * il] <= t) wl -= L[2 * il++ + 1];  // "at or above" rows now satisfied
-        double w = wu + wl, dist = fabs(t - x);
-        if (w < bw || (w == bw && dist < bdist)) { bw = w; bdist = dist; best = t; }
+        double w = wu + wl, cc = jump ? 0 : cv * t, dist = fabs(t - x);
+        if (w < bw || (w == bw && (jump ? dist < bdist : cc < bc || (cc == bc && dist < bdist)))) { bw = w; bc = cc; bdist = dist; best = t; }
     }
     return best;
 }
-// the tight move on row c's term k (an inequality, binary variables)
+static double mp_jump(MpS *s, size_t v) { return mp_sweep(s, v, s->x[v], 1, 0); }
+// the tight move on row c's term k (an inequality): the step of its variable that makes the row tight, on the variable's
+// grid, else to the bound on the row's side
 static double mp_tight(const MpS *s, size_t c, size_t k) {
     size_t v = s->cv[k]; double co = s->cc[k];
     if (mp_zero(co, MP_ZERO)) return 0;
@@ -391,33 +395,7 @@ static size_t mp_sample_op(MpS *s, size_t max) {
 // cheaper and then the nearer; the move is scored with these responses (a row-wise exact step for the continuous part).
 static void mp_cd_add(MpS *s, size_t c, double v) { if (s->cdm[c] != s->cdtok) { s->cdm[c] = s->cdtok; s->cdd[c] = 0; s->cdl[s->ncl++] = c; } s->cdd[c] += v; }
 static void mp_cd_new(MpS *s) { if (++s->cdtok == 0) { memset(s->cdm, 0, s->nc * sizeof *s->cdm); memset(s->cym, 0, s->nv * sizeof *s->cym); s->cdtok = 1; } s->ncl = 0; s->ny = 0; }
-static double mp_dep_best(MpS *s, size_t y, int deltas, double x) {   // y at x; deltas: the activities read with those of the rows marked under cdtok
-    size_t nu = 0, nl = 0, d = s->vb[y + 1] - s->vb[y];
-    double *U = s->jq, *L = s->jq + 2 * d + 2, lo = s->lo[y], up = s->up[y], cy = s->cost[y];
-    for (size_t k = s->vb[y]; k < s->vb[y + 1]; k++) {
-        size_t c = s->vc[k]; if (c == 0) continue;
-        double co = s->cc[s->cb[c] + s->vpc[k]], a = s->act[c] + (deltas && s->cdm[c] == s->cdtok ? s->cdd[c] : 0), t = x + (s->cst[c] - a) / co;
-        if (co > 0) { U[2 * nu] = t; U[2 * nu++ + 1] = (double)s->w[c]; } else { L[2 * nl] = t; L[2 * nl++ + 1] = (double)s->w[c]; }
-    }
-    s->work += 2 * d;
-    qsort(U, nu, 2 * sizeof(double), dbl_asc); qsort(L, nl, 2 * sizeof(double), dbl_asc);
-    double wl = 0; for (size_t i = 0; i < nl; i++) wl += L[2 * i + 1];
-    double best = x, bw = HUGE_VAL, bc = HUGE_VAL, bdist = HUGE_VAL, wu = 0; size_t iu = 0, il = 0, nc = 0; double *C = s->jq + 4 * d + 4;
-    if (isfinite(lo)) C[nc++] = lo;
-    if (isfinite(up)) C[nc++] = up;
-    for (size_t i = 0; i < nu; i++) if (U[2 * i] >= lo && U[2 * i] <= up) C[nc++] = U[2 * i];
-    for (size_t i = 0; i < nl; i++) if (L[2 * i] >= lo && L[2 * i] <= up) C[nc++] = L[2 * i];
-    if (!nc) return x;
-    qsort(C, nc, sizeof(double), dbl_asc);
-    for (size_t i = 0; i < nc; i++) {
-        double t = C[i];
-        while (iu < nu && U[2 * iu] < t) wu += U[2 * iu++ + 1];
-        while (il < nl && L[2 * il] <= t) wl -= L[2 * il++ + 1];
-        double w = wu + wl, cc = cy * t, dist = fabs(t - x);
-        if (w < bw || (w == bw && (cc < bc || (cc == bc && dist < bdist)))) { bw = w; bc = cc; bdist = dist; best = t; }
-    }
-    return best;
-}
+static double mp_dep_best(MpS *s, size_t y, int deltas, double x) { return mp_sweep(s, y, x, 0, deltas); }   // y at x
 // v moved by d with its dependent variables' responses: the rows' deltas (cdl, cdd), the responses (cy, cyd); the objective's change
 static double mp_compound(MpS *s, size_t v, double d) {
     mp_cd_new(s);
@@ -440,28 +418,41 @@ static double mp_compound(MpS *s, size_t v, double d) {
     }
     return od;
 }
-static void mp_score_compound(MpS *s, size_t v, double d) {
-    double od = mp_compound(s, v, d);
-    long sc = 0, bonus = 0;
-    for (size_t i = 0; i < s->ncl; i++) {
-        size_t c = s->cdl[i]; long w = (long)s->w[c], w2 = 2 * w;
-        double pg = s->act[c] - s->cst[c], ng = pg + s->cdd[c];
-        int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
-        if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
-        else if (!ps && !ns) sc += ng < pg ? w : -w;
+// The score's terms. Row c's, its gap pg before the move and ng after: +2w for a row the move satisfies, -2w for one it
+// breaks, +-w for a violated row's gap moved; on 0-1 programs (rmag) each times the violation it ends, makes or moves, in
+// units of the row's mean |coefficient|.
+static long mp_row_term(const MpS *s, size_t c, double pg, double ng) {
+    long w = (long)s->w[c], w2 = 2 * w;
+    int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
+    if (s->rmag) {
+        double r = s->rmag[c];
+        if (!ps && ns) return w2 * (long)ceil(pg / r - 1e-9);
+        if (ps && !ns) return -w2 * (long)ceil(ng / r - 1e-9);
+        if (!ps && !ns) return (ng < pg ? w : -w) * (long)ceil(fabs(ng - pg) / r - 1e-9);
+        return 0;
     }
-    s->work += s->ncl;
-    if (s->found && fabs(od) > 1e-12) {
-        long w2 = 2 * (long)s->w[0], q = s->omag > 0 ? (long)ceil(fabs(od) / s->omag) : 1;
-        sc += od < 0 ? w2 * q : -w2 * q;
-        if (s->act[0] + od < s->best_obj) bonus += (long)s->w[0];
-    }
-    size_t age = mp_age(s, v);
-    int better = s->best_score < sc;
-    if (s->best_score == sc) better = s->best_sub < bonus || (s->best_sub == bonus && age < s->best_age);
-    if (!better) return;
-    s->best_var = v; s->best_delta = d; s->best_score = sc; s->best_sub = bonus; s->best_age = age;
+    if (!ps && ns) return w2;
+    if (ps && !ns) return -w2;
+    if (!ps && !ns) return ng < pg ? w : -w;
+    return 0;
 }
+// The objective's, a change od (down: it lowers the objective): +-2w times |od| in units of the mean |cost|, rounded
+// up; the bonus w where it beats the best.
+static void mp_obj_term(const MpS *s, double od, int down, long *sc, long *bonus) {
+    long w2 = 2 * (long)s->w[0], q = s->omag > 0 ? (long)ceil(fabs(od) / s->omag) : 1;
+    *sc += down ? w2 * q : -w2 * q;
+    if (s->act[0] + od < s->best_obj) *bonus += (long)s->w[0];
+}
+static void mp_take(MpS *s, size_t v, double d, long sc, long bonus, int carry);
+// a move with its responses or its carry: the rows' summed changes (cdl, cdd) and the objective's od
+static void mp_score_rows(MpS *s, size_t v, double d, double od, int carry) {
+    long sc = 0, bonus = 0;
+    for (size_t i = 0; i < s->ncl; i++) { size_t c = s->cdl[i]; double pg = s->act[c] - s->cst[c]; sc += mp_row_term(s, c, pg, pg + s->cdd[c]); }
+    s->work += s->ncl;
+    if (s->found && fabs(od) > 1e-12) mp_obj_term(s, od, od < 0, &sc, &bonus);
+    mp_take(s, v, d, sc, bonus, carry);
+}
+static void mp_score_compound(MpS *s, size_t v, double d) { mp_score_rows(s, v, d, mp_compound(s, v, d), 0); }
 static void mp_apply(MpS *s, size_t v, double d);
 static void mp_follow(MpS *s, size_t v) {   // after v's move: its dependent variables to their responses, one after the other
     if (v == SIZE_MAX || !s->ndep || !s->hasdep[v] || s->dep[v]) return;
@@ -500,24 +491,7 @@ static void mp_score_carry(MpS *s, size_t v, double d) {
     s->work += s->fb[L + 1] - s->fb[L];
     if (!any) return;
     mp_carry_rows(s, v, d, &od);
-    long sc = 0, bonus = 0;
-    for (size_t i = 0; i < s->ncl; i++) {
-        size_t c = s->cdl[i]; long w = (long)s->w[c], w2 = 2 * w;
-        double pg = s->act[c] - s->cst[c], ng = pg + s->cdd[c];
-        int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
-        if (s->rmag) { double r = s->rmag[c];
-            if (!ps && ns) sc += w2 * (long)ceil(pg / r - 1e-9); else if (ps && !ns) sc -= w2 * (long)ceil(ng / r - 1e-9);
-            else if (!ps && !ns) sc += (ng < pg ? w : -w) * (long)ceil(fabs(ng - pg) / r - 1e-9);
-        } else if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
-        else if (!ps && !ns) sc += ng < pg ? w : -w;
-    }
-    s->work += s->ncl;
-    if (s->found && fabs(od) > 1e-12) {
-        long w2 = 2 * (long)s->w[0], q = s->omag > 0 ? (long)ceil(fabs(od) / s->omag) : 1;
-        sc += od < 0 ? w2 * q : -w2 * q;
-        if (s->act[0] + od < s->best_obj) bonus += (long)s->w[0];
-    }
-    mp_take(s, v, d, sc, bonus, 1);
+    mp_score_rows(s, v, d, od, 1);
 }
 static void mp_carry_apply(MpS *s, size_t v) {   // after v's flip: its forced literals
     size_t L = 2 * v + (s->x[v] > 0.5);
@@ -614,22 +588,8 @@ static void mp_score(MpS *s, size_t v, double d) {
     if (s->vb[v + 1] == s->vb[v]) return;
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
         size_t c = s->vc[k]; double co = s->cc[s->cb[c] + s->vpc[k]];
-        long w = (long)s->w[c], w2 = 2 * w;
-        if (c == 0 && s->found) {
-            double no = s->act[0] + co * d;
-            long q = s->omag > 0 ? (long)ceil(fabs(co * d) / s->omag) : 1;   // the cost change in units of the mean |cost|, at least 1
-            sc += no < s->act[0] ? w2 * q : -w2 * q;
-            if (no < s->best_obj) bonus += w;
-        } else {
-            double na = s->act[c] + co * d, pg = s->act[c] - s->cst[c], ng = na - s->cst[c];
-            int ps = pg <= MP_FEAS, ns = ng <= MP_FEAS;
-            if (s->rmag) {   // each term times the violation it ends, makes or moves, in units of the row's mean |coefficient|
-                double r = s->rmag[c];
-                if (!ps && ns) sc += w2 * (long)ceil(pg / r - 1e-9); else if (ps && !ns) sc -= w2 * (long)ceil(ng / r - 1e-9);
-                else if (!ps && !ns) sc += (ng < pg ? w : -w) * (long)ceil(fabs(ng - pg) / r - 1e-9);
-            } else if (!ps && ns) sc += w2; else if (ps && !ns) sc -= w2;
-            else if (!ps && !ns) sc += ng < pg ? w : -w;
-        }
+        if (c == 0 && s->found) mp_obj_term(s, co * d, s->act[0] + co * d < s->act[0], &sc, &bonus);
+        else sc += mp_row_term(s, c, s->act[c] - s->cst[c], s->act[c] + co * d - s->cst[c]);
     }
     s->work += s->vb[v + 1] - s->vb[v];
     mp_take(s, v, d, sc, bonus, 0);
@@ -664,23 +624,18 @@ static void mp_ops_breakthrough(MpS *s, int latest) {
 static void mp_explore(MpS *s) {
     size_t n;
     mp_reset_op(s, 1);
-    for (int nb = 0; nb < 5; nb++) {
+    for (int nb = 0; nb < 4; nb++) {
         s->nop = 0;
-        if (nb == 4) { mp_reset_op(s, 0); for (size_t i = 0; i < s->nu; i++) s->w[s->unsat[i]]++; if (s->found && !s->nu) s->w[0]++; }
+        if (nb == 3) { mp_reset_op(s, 0); for (size_t i = 0; i < s->nu; i++) s->w[s->unsat[i]]++; if (s->found && !s->nu) s->w[0]++; }
         size_t m = 0;
-        if (nb == 0) {   // unsat_mtm_bm (10, 2250)
+        if (nb == 0) {   // tight moves over 10 violated rows and the breakthrough moves, 2250 of them sampled
             if (s->nu) { const size_t *cs = mp_sample(s, s->unsat, s->nu, 10, &n); for (size_t i = 0; i < n; i++) mp_ops_row(s, cs[i], 0); }
             mp_ops_breakthrough(s, 0); m = mp_sample_op(s, 2250);
-        } else if (nb == 1) {   // sat_mtm (1, 80)
+        } else if (nb == 1) {   // tight moves over 1 satisfied row, 80 sampled
             if (s->nc <= 1 || !s->found) continue;
-            if (s->ns) { const size_t *cs = mp_sample(s, s->sat, s->ns, 1, &n); for (size_t i = 0; i < n; i++) {
-                size_t c = cs[i];
-                for (size_t k = s->cb[c]; k < s->cb[c + 1]; k++) { size_t v = s->cv[k]; double d = mp_tight(s, c, k); if (mp_tabu(s, v, d)) continue; mp_push(s, v, d); }
-                s->work += s->cb[c + 1] - s->cb[c]; } }
+            if (s->ns) { const size_t *cs = mp_sample(s, s->sat, s->ns, 1, &n); for (size_t i = 0; i < n; i++) mp_ops_row(s, cs[i], 0); }
             m = mp_sample_op(s, 80);
-        } else if (nb == 2) {   // flip (0 operations by default)
-            continue;
-        } else if (nb == 3) {   // easy (5)
+        } else if (nb == 2) {   // easy (5)
             const size_t *vs = mp_sample(s, s->nf_list, s->nnf, 5, &n);
             for (size_t i = 0; i < n; i++) {
                 size_t v = vs[i]; double d = s->lo[v] - s->x[v];
@@ -693,7 +648,7 @@ static void mp_explore(MpS *s) {
                 }
             }
             m = s->nop;
-        } else {   // unsat_mtm_bm_random (250)
+        } else {   // the weights raised: tight moves over 1 random violated row and the breakthrough moves, 250 sampled
             if (s->nu) { size_t c = s->unsat[mp_below(&s->rng, s->nu - 1)]; mp_ops_row(s, c, 1); }
             mp_ops_breakthrough(s, 1); m = mp_sample_op(s, 250);
         }
@@ -749,7 +704,7 @@ static int mp_lift(MpS *s) {
 }
 // the pair lift: for every equality row e, u in e at 1 and v in e at 0 with the same coefficient; kept if every other
 // row of u and v stays satisfied; the largest objective gain cost_u - cost_v + P_uv above the optimality tolerance, ties to
-// the older pair; applied as two of the reference's moves
+// the older pair; applied as two moves
 static void mp_rd_add(MpS *s, size_t v, double sign) {
     for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) {
         size_t c = s->vc[k]; if (c == 0) continue;
@@ -830,7 +785,7 @@ static void mp_sk_build(MpS *s) {
         if (s->eqcopy[c]) { s->rowjob[c] = s->rowjob[s->eqcopy[c]] = s->nj; s->jrow[s->nj++] = c; }
         else if (!s->eqrel[c]) { s->rowagt[c] = s->na; s->arow[s->na++] = c; }
     }
-    s->job_of = malloc(s->nv * sizeof(size_t)); s->agt_of = malloc(s->nv * sizeof(size_t)); s->acoef = malloc(s->nv * sizeof(double));
+    s->agt_of = malloc(s->nv * sizeof(size_t)); s->acoef = malloc(s->nv * sizeof(double));
     s->jag = malloc(s->nj * s->na * sizeof(size_t));
     if (s->nj * s->na != s->nv) {
         memset(s->jag, -1, s->nj * s->na * sizeof(size_t));
@@ -840,7 +795,7 @@ static void mp_sk_build(MpS *s) {
         size_t j = 0, a = 0; double co = 0;
         for (size_t k = s->vb[v]; k < s->vb[v + 1]; k++) { size_t c = s->vc[k]; if (!c) continue;
             if (s->eqcopy[c]) j = s->rowjob[c]; else if (s->rowagt[c] != SIZE_MAX) { a = s->rowagt[c]; co = s->cc[s->cb[c] + s->vpc[k]]; } }
-        s->job_of[v] = j; s->agt_of[v] = a; s->acoef[v] = co; s->jag[j * s->na + a] = v;
+        s->agt_of[v] = a; s->acoef[v] = co; s->jag[j * s->na + a] = v;
     }
     s->one = malloc(s->nj * sizeof(size_t)); s->bk = malloc(s->nj * sizeof(size_t)); s->bage = malloc(s->nj * sizeof(size_t)); s->bgain = malloc(s->nj * sizeof(double));
     s->dl = malloc(s->nj * sizeof(size_t)); s->jd = calloc(s->nj, 1); s->ad = calloc(s->na, 1);
@@ -849,6 +804,17 @@ static void mp_sk_build(MpS *s) {
     s->prices = malloc(s->nj * sizeof(double));
     for (size_t a = 0; a < s->na; a++) s->lcap[a] = (int)floor(s->cst[s->arow[a]] + 1e-9);
 }
+static void sk_one(MpS *s, size_t j) {   // job j's variable at 1, if any, into one[j]
+    size_t e = s->jrow[j];
+    for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->x[s->cv[k]] > 0.5) { s->one[j] = s->cv[k]; return; }
+}
+// the exchange of ua (job j at A) and ub (job k at B) for va (j at B) and vb (k at A): whether both agents stay within
+// capacity (integer loads, exact); applied
+static int sk_fits(const MpS *s, size_t ua, size_t va, size_t ub, size_t vb) {
+    size_t ra = s->arow[s->agt_of[ua]], rb = s->arow[s->agt_of[ub]];
+    return s->act[ra] - s->acoef[ua] + s->acoef[vb] - s->cst[ra] <= MP_FEAS && s->act[rb] - s->acoef[ub] + s->acoef[va] - s->cst[rb] <= MP_FEAS;
+}
+static void sk_exchange(MpS *s, size_t ua, size_t va, size_t ub, size_t vb) { mp_apply(s, ua, -1.0); mp_apply(s, va, 1.0); mp_apply(s, ub, -1.0); mp_apply(s, vb, 1.0); }
 static void mp_sk_try(MpS *s, size_t j, size_t k, double *bg, size_t *bage, size_t *bk) {   // pair (j, k) against j's running best
     s->work++;
     size_t ua = s->one[j], ub = s->one[k], A = s->agt_of[ua], B = s->agt_of[ub];
@@ -860,19 +826,14 @@ static void mp_sk_try(MpS *s, size_t j, size_t k, double *bg, size_t *bage, size
     size_t age = mp_age(s, ua); if (mp_age(s, va) > age) age = mp_age(s, va); if (mp_age(s, ub) > age) age = mp_age(s, ub); if (mp_age(s, vb) > age) age = mp_age(s, vb);
     if (!(gain > *bg + 1e-12 || (*bk != SIZE_MAX && fabs(gain - *bg) <= 1e-12 && age < *bage))) return;
     s->work += 4;
-    size_t ra = s->arow[A], rb = s->arow[B];
-    double da = 0, db = 0; da += -1.0 * s->acoef[ua]; db += 1.0 * s->acoef[va]; db += -1.0 * s->acoef[ub]; da += 1.0 * s->acoef[vb];
-    if (s->act[ra] + da - s->cst[ra] > MP_FEAS || s->act[rb] + db - s->cst[rb] > MP_FEAS) return;
+    if (!sk_fits(s, ua, va, ub, vb)) return;
     *bg = gain; *bage = age; *bk = k;
 }
 static int mp_swap_lift(MpS *s) {
     size_t nd = 0;
     if (s->sk_all) { for (size_t j = 0; j < s->nj; j++) s->jd[j] = 1; }
     else for (size_t i = 0; i < s->nrdl; i++) { size_t c = s->rdl[i]; if (s->rowjob[c] != SIZE_MAX) s->jd[s->rowjob[c]] = 1; else if (s->rowagt[c] != SIZE_MAX) s->ad[s->rowagt[c]] = 1; }
-    for (size_t j = 0; j < s->nj; j++) if (s->jd[j]) {   // a touched job row: find its variable at 1 again
-        size_t e = s->jrow[j]; s->work += s->cb[e + 1] - s->cb[e];
-        for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->x[s->cv[k]] > 0.5) { s->one[j] = s->cv[k]; break; }
-    }
+    for (size_t j = 0; j < s->nj; j++) if (s->jd[j]) { size_t e = s->jrow[j]; s->work += s->cb[e + 1] - s->cb[e]; sk_one(s, j); }   // a touched job row
     s->work += s->nj;
     for (size_t j = 0; j < s->nj; j++) { if (s->ad[s->agt_of[s->one[j]]]) s->jd[j] = 1; if (s->jd[j]) s->dl[nd++] = j; }
     for (size_t j = 0; j < s->nj; j++) {
@@ -890,16 +851,14 @@ static int mp_swap_lift(MpS *s) {
     s->nrdl = 0; s->sk_all = 0; memset(s->jd, 0, s->nj); memset(s->ad, 0, s->na);
     if (gj == SIZE_MAX) return 0;
     size_t k = s->bk[gj], ua = s->one[gj], ub = s->one[k];
-    size_t va = s->jag[gj * s->na + s->agt_of[ub]], vb = s->jag[k * s->na + s->agt_of[ua]];
-    mp_apply(s, ua, -1.0); mp_apply(s, va, 1.0); mp_apply(s, ub, -1.0); mp_apply(s, vb, 1.0);
+    sk_exchange(s, ua, s->jag[gj * s->na + s->agt_of[ub]], ub, s->jag[k * s->na + s->agt_of[ua]]);
     return 1;
 }
 // KICK: x to the best, activities recomputed, then three random exchanges of two jobs on different agents that keep
 // both agents within capacity (up to 100 tries each)
 static int mp_kick(MpS *s) {
     mp_bx(s); memcpy(s->x, s->bx, s->nv * sizeof *s->x); mp_refresh(s); s->work += s->cb[s->nc] + s->nv;
-    for (size_t j = 0; j < s->nj; j++) { size_t e = s->jrow[j];
-        for (size_t k = s->cb[e]; k < s->cb[e + 1]; k++) if (s->x[s->cv[k]] > 0.5) { s->one[j] = s->cv[k]; break; } }
+    for (size_t j = 0; j < s->nj; j++) sk_one(s, j);
     s->work += s->nj;
     int made = 0;
     for (int t = 0; t < 3; t++) for (int tries = 0; tries < 100; tries++) {
@@ -907,10 +866,8 @@ static int mp_kick(MpS *s) {
         size_t ua = s->one[j], ub = s->one[k], A = s->agt_of[ua], B = s->agt_of[ub];
         if (j == k || A == B) continue;
         size_t va = s->jag[j * s->na + B], vb = s->jag[k * s->na + A];
-        if (va == SIZE_MAX || vb == SIZE_MAX) continue;
-        size_t ra = s->arow[A], rb = s->arow[B];
-        if (s->act[ra] - s->acoef[ua] + s->acoef[vb] - s->cst[ra] > MP_FEAS || s->act[rb] - s->acoef[ub] + s->acoef[va] - s->cst[rb] > MP_FEAS) continue;
-        mp_apply(s, ua, -1.0); mp_apply(s, va, 1.0); mp_apply(s, ub, -1.0); mp_apply(s, vb, 1.0);
+        if (va == SIZE_MAX || vb == SIZE_MAX || !sk_fits(s, ua, va, ub, vb)) continue;
+        sk_exchange(s, ua, va, ub, vb);
         s->one[j] = va; s->one[k] = vb; made++; break;
     }
     return made;
@@ -1324,7 +1281,6 @@ static void mp_dives(MpS *s) {
     }
     free(D.c); free(D.a); free(asg); free(bestasg); free(D.dp); free(D.r); free(D.w); free(D.idx); free(D.x); free(D.take); free(D.ring);
 }
-// one turn of the search loop; returns 0 when the search is over
 // Hyperplane exploration (a quadratic objective of some coupling on packing structure of one row that holds every variable):
 // iterated, in place of the search above. The start: a greedy randomized
 // construction (each step one of the 20 densest items that fit, density its gain over its weight, rank r drawn with
@@ -1646,9 +1602,9 @@ struct MpEc {
     double refined, mu; uint64_t pairw;   // incumbent last searched, price of capacity and total work on pairs
     double sgL, sgLb, sglam;   // current and best bounds, step multiplier
     int inp, kind, cycp, lg, ready;   // ready: ec_init made; a probe under way, of a random point (0) or of S (1), its cyclic double shifts still to make; log2 n
-    uint64_t sgw, sgat, own, win, pw0; int retired;
-    MpMT rng;   // the chains' own generator, so that the walk draws as it would alone   // the last pricing's work and the clock at its end; the chains' work before this
-                                                      // slice, the clock at its start, their work at the probe's start; retired (ec_stop)
+    uint64_t sgw, sgat, own, win, pw0; int retired;   // the last pricing's work and the clock at its end; the chains' work before
+                                                      // this slice, the clock at its start, their work at the probe's start; retired (ec_stop)
+    MpMT rng;   // the chains' own generator, so that the walk draws as it would alone
 };
 #define EC_S(e, j, i) ((size_t)(j) * (e)->m + (i))
 #define EC_COUNT 2   // the chains' counted work per unit they tally, so that a nominal second of theirs is about one CPU second
@@ -1658,7 +1614,7 @@ struct MpEc {
                      // point, before the candidate lists are priced, may take a few times a later one)
 #define EC_SWEEPS 2000   // the penalty weights' fit: Gauss-Seidel sweeps at most (to a change of 1e-9 of the largest weight)
 #define EC_BLK 16   // the candidate lists' blocks: a block none of whose jobs fits is passed whole
-#define EC_RAMP 20   // > 0: Case 1's step grows by 1 / EC_RAMP of itself for each probe in a row with no point within capacity; 0: fixed
+#define EC_RAMP 20   // the weights' raise grows by 1 / EC_RAMP of itself for each probe in a row with no point within capacity
 static inline double ec_pen(const MpEc *e, int i, long l) { long p = l - e->cap[i]; return p > 0 ? e->alpha[i] * (double)p : 0.0; }
 static inline double ec_shift_at(const MpEc *e, int j, int fr, int to, long lf, long lt) {
     long af = e->A[EC_S(e, j, fr)], at = e->A[EC_S(e, j, to)];
@@ -1675,19 +1631,17 @@ static inline void ec_move(MpEc *e, int j, int to) {
     ec_addload(e, fr, -e->A[EC_S(e, j, fr)]); e->cost -= e->C[EC_S(e, j, fr)];
     e->s[j] = to; ec_addload(e, to, e->A[EC_S(e, j, to)]); e->cost += e->C[EC_S(e, j, to)];
 }
-static uint64_t ec_end(const MpS *s) {   // mp_end on a clock read now
-    double now = s->cpu_end != 0 ? cpu_now() : 0;
-    if (s->cpu_end == 0 || now <= s->cpu_start) return s->end;
-    double e = (double)s->work * (s->cpu_end - s->cpu_start) / (now - s->cpu_start);
-    return e < (double)s->end ? (uint64_t)e : s->end;
-}
+static double ec_clock(const MpS *s) { return s->cpu_end != 0 ? cpu_now() : 0; }   // the CPU clock under a deadline
+static uint64_t ec_end(const MpS *s) { return mp_project(s, s->work, ec_clock(s)); }   // mp_end on a clock read now
 // the slice's end, the deadline, the stop, or the chains retired: a probe whose own work passes EC_PROBE of the run
-// (ec_end) ends them for the rest of the run, its point dropped
+// (ec_end) ends them for the rest of the run, its point dropped. The clock is read once.
 static int ec_stop(MpS *s) {
-    MpEc *e = s->ec;
-    if (e->inp && e->own + (s->work - e->win) - e->pw0 > ec_end(s) / EC_PROBE) e->retired = 1;
-    if (e->Rn < e->rho && e->own + (s->work - e->win) > ec_end(s) / EC_FILL) e->retired = 1;
-    return e->retired || s->done || s->work >= s->until || mp_past(s);
+    MpEc *e = s->ec; double now = ec_clock(s); uint64_t end = mp_project(s, s->work, now);
+    if (e->inp && e->own + (s->work - e->win) - e->pw0 > end / EC_PROBE) e->retired = 1;
+    if (e->Rn < e->rho && e->own + (s->work - e->win) > end / EC_FILL) e->retired = 1;
+    if (e->retired || s->done || s->work >= s->until) return 1;
+    if (!s->late && s->cpu_end != 0) s->late = now >= s->cpu_end;   // mp_past on the same reading
+    return s->late;
 }
 static void ec_build(MpEc *e, const int *x) {   // the probe's point from an assignment
     memcpy(e->s, x, e->n * sizeof(int)); e->cost = 0; e->nover = 0;
@@ -1922,7 +1876,7 @@ static void ec_update_alpha(MpEc *e) {
     for (int i = 0; i < m; i++) { long p = e->load[i] - e->cap[i]; if (p < 0) p = 0;
         q[i] = inc ? (double)p / e->cap[i] : (p == 0 ? -1.0 : 0.0); if (fabs(q[i]) > mx) mx = fabs(q[i]); }
     if (mx > 0) {
-        double D = (inc ? 0.01 * (1.0 + (EC_RAMP > 0 ? (double)e->nfq / EC_RAMP : 0.0)) : 0.1) / mx, mn = HUGE_VAL;
+        double D = (inc ? 0.01 * (1.0 + (double)e->nfq / EC_RAMP) : 0.1) / mx, mn = HUGE_VAL;
         for (int i = 0; i < m; i++) if (e->cap[i] * e->alpha[i] > 0 && e->cap[i] * e->alpha[i] < mn) mn = e->cap[i] * e->alpha[i];
         for (int i = 0; i < m; i++) {
             if (e->alpha[i] > 0) e->alpha[i] *= 1.0 + D * q[i];
@@ -2153,10 +2107,10 @@ static void ec_free(MpS *s) {
 
 // past a tenth of the run by the walk's own work (the chains' left out), the end projected by mp_end's rule on it
 static int mp_walk_tenth(const MpS *s) {
-    uint64_t w = s->work - (s->ec ? s->ec->own : 0), end = s->end;
-    if (s->cpu_end != 0 && s->now > s->cpu_start) { double e = (double)w * (s->cpu_end - s->cpu_start) / (s->now - s->cpu_start); if (e < (double)end) end = (uint64_t)e; }
-    return w >= end / 10;
+    uint64_t w = s->work - (s->ec ? s->ec->own : 0);
+    return w >= mp_project(s, w, s->now) / 10;
 }
+// one turn of the search loop; returns 0 when the search is over
 static int mp_iterate(MpS *s) {
     s->work++;   // a turn is counted, so a slice always ends
     if (s->hx) return hx_iterate(s);
@@ -2233,15 +2187,16 @@ void uhps_mip01_stats(int n, const double *cost, int nz, const double *qv, doubl
     stats[2] = mag;
 }
 
-// The model: n binary variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv
-// (coefficients, none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a
-// row (anneal.py checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired share,
-// crossover share, rate (mp_penalty_kick), the share of KICKs kept, the stall, the ejections, the dependent variables'
-// row limit, the tabu walk, the carry's cap. lo, up: the
-// variables' bounds (+-inf allowed; 0-1 everywhere: the 0-1 program). quad: a quadratic objective, cost x + x P x / 2, P's row v
-// qb[v]..qb[v+1) of qc (variables) and qv (couplings), symmetric, no diagonal (0-1 variables only). scope: the assignment moves on (anneal.py's scope test held). end: the run's count,
-// whose tenth and half bound the dives (under a deadline, mp_end: the count the clock's rate reaches by it, when less). stop_at: the run stops when its best is at or below it (-inf: never, until a
-// bound is proven).
+// The model: n variables, m rows (row r's terms rb[r]..rb[r+1) of rc (variables, increasing) and rv (coefficients,
+// none 0), sense[r] 0 for <=, 1 for >=, 2 for =, right-hand side rhs[r]), cost[n]; at least two terms a row
+// (programs.py's _Binary checks it all). par: the steered penalty's target share (0: off), infeasible pool, repaired
+// share, crossover share, rate (mp_penalty_kick), the share of KICKs kept, the stall, the ejections, the dependent
+// variables' row limit, the tabu walk, the carry's cap. lo, up: the variables' bounds (+-inf allowed; 0-1 everywhere:
+// the 0-1 program); cont: the continuous ones. quad: a quadratic objective, cost x + x P x / 2, P's row v
+// qb[v]..qb[v+1) of qc (variables) and qv (couplings), symmetric, no diagonal (0-1 variables only); stats from
+// uhps_mip01_stats. scope: the assignment moves on (_Binary's scope test held). end: the run's count, whose tenth and
+// half bound the dives (under a deadline, mp_end: the count the clock's rate reaches by it, when less). stop_at: the
+// run stops when its best is at or below it (-inf: never, until a bound is proven).
 void *uhps_mip01_new(int n, int m, const int *rb, const int *rc, const double *rv, const int *sense, const double *rhs,
                     const double *cost, const double *lo, const double *up, const unsigned char *cont, uint64_t seed, int scope, uint64_t end, double stop_at, const double *par,
                     int quad, const int *qb, const int *qc, const double *qv, const double *stats) {
@@ -2273,14 +2228,14 @@ void *uhps_mip01_new(int n, int m, const int *rb, const int *rc, const double *r
     s->cost = calloc(n, sizeof(double)); s->obj_term = malloc(n * sizeof(size_t));
     for (int v = 0; v < n; v++) s->obj_term[v] = SIZE_MAX;
     for (size_t t = 0; t < nobj; t++) { s->cost[s->cv[t]] = s->cc[t]; s->obj_term[s->cv[t]] = t; }
-    s->exact = 1;   // can_use_exact_double_activity: integral coefficients, every row's bound under 2^53
+    s->exact = 1;   // exact activities: integral coefficients, every row's bound under 2^53
     for (c = 0; c < nc && s->exact; c++) { double sb = 0; for (size_t q = s->cb[c]; q < s->cb[c + 1]; q++) { double co = s->cc[q]; if (co != floor(co) || fabs(co) >= 9007199254740992.0) { s->exact = 0; break; } sb += fabs(co); } if (sb > 9007199254740991.0) s->exact = 0; }
     if (quad) {   // the couplings; row 0's terms are the field, at the zero start the costs
         s->quad = 1; s->qb = qb; s->qc = qc; s->qv = qv;
         s->c0 = malloc(n * sizeof(double)); s->gg = malloc(n * sizeof(double)); memcpy(s->c0, s->cost, n * sizeof(double));
         s->exact &= stats[0] != 0;
     }
-    s->eqrel = calloc(nc, 1); s->eqrow_of = calloc(n, sizeof(size_t));
+    s->eqrel = calloc(nc, 1);
     for (c = 1; c < nc; c++) if (s->eqcopy[c]) { s->eqrel[c] = 1; s->eqrel[s->eqcopy[c]] = 1; }
     s->rd = calloc(nc, sizeof(double)); s->rmark = calloc(nc, 1); s->rlist = malloc(nc * sizeof(size_t));
     s->dflag = calloc(nc, 1); s->dlist = malloc(nc * sizeof(size_t)); s->period = 100000;
@@ -2319,7 +2274,9 @@ void *uhps_mip01_new(int n, int m, const int *rb, const int *rc, const double *r
         s->ltl = malloc((nobj / 8 + 16) * sizeof(size_t)); s->ltall = 1;
     }
     s->cbx = n / 8 + 16; s->bxv = malloc(s->cbx * sizeof(size_t)); s->bxo = malloc(s->cbx * sizeof(double));
-    s->opv = malloc((4 * nz + nobj + 16) * sizeof(size_t)); s->opd = malloc((4 * nz + nobj + 16) * sizeof(double));
+    // one neighbourhood's operations: at most 3 nz + nobj (sampled rows, a drawn row's two moves a term, the objective's
+    // terms), or 25 (the easy moves: 5 for each of 5 variables)
+    s->opv = malloc((4 * nz + nobj + 32) * sizeof(size_t)); s->opd = malloc((4 * nz + nobj + 32) * sizeof(double));
     size_t big = (nc > (size_t)n ? nc : (size_t)n) + 1;
     s->bms = malloc(big * sizeof(size_t)); s->rmv = malloc(big * sizeof(size_t)); s->rms = calloc(big, sizeof(size_t));
     s->nf_list = malloc(n * sizeof(size_t)); for (int v = 0; v < n; v++) s->nf_list[s->nnf++] = v;
@@ -2411,7 +2368,6 @@ uint64_t uhps_mip01_first(void *h) {
     }
     mp_refresh(s); return s->work;
 }
-// a start of the caller's (before uhps_mip01_first, in place of the zero start): x clamped to the bounds
 // steps until the clock reads `until` or the run is over; the clock after. A step of more than MP_PAST_WORK counted
 // work (a scan of every term, a kick) reads the deadline after it (mp_past), not only every 16th.
 #define MP_PAST_WORK 100000
@@ -2433,7 +2389,7 @@ void uhps_mip01_deadline(void *h, double cpu_end) {
 }
 // the best's cost (HUGE_VAL: none yet) and, if x is given, the best point. A feasible current state below the
 // registered best counts as the best (a dive's point not yet registered); the ratio greedy's point when below both, and
-// the chains' point kept aside (ec_note) when below all. Read only.
+// the chains' point kept aside (ec_note) when below all. The search is left as it is, bx made whole (mp_bx).
 double uhps_mip01_best(void *h, double *x) {
     MpS *s = h; mp_bx(s);
     int cur = !s->nu && !s->adirty && (!s->found || s->act[0] <= s->best_obj - MP_OPT);
@@ -2462,7 +2418,6 @@ int64_t uhps_mip01_prices(void *h, double end) {
     for (size_t a = 0; a < s->na; a++) {
         int b = s->lcap[a];
         int64_t *dp = calloc((size_t)b + 1, sizeof(*dp));
-        if (!dp) return INT64_MIN;
         for (size_t j = 0; j < s->nj; j++) {
             size_t k = s->jag[j * s->na + a];
             int w = (int)s->acoef[k];
@@ -2477,7 +2432,7 @@ int64_t uhps_mip01_prices(void *h, double end) {
     value = (value + (value > 0 ? unit - 1 : 0)) / unit;
     return value < INT64_MIN || value > INT64_MAX ? INT64_MIN : (int64_t)value;
 }
-// the run's books, out[0..7): over, steps, the clock, dives, a dive's point used, the stop's value; then per dive its
+// the run's books, out[0..7): over, steps, the clock, dives, a dive's point used, the stop's value, a point found; then per dive its
 // clock at the start, its count and its point (-1: infeasible); returns `over` (the run ended before its budget)
 int uhps_mip01_info(void *h, double *out) {
     MpS *s = h;
@@ -2491,7 +2446,7 @@ void uhps_mip01_free(void *h) {
     MpS *s = h;
     void *p[] = {s->cb, s->cv, s->vpc, s->cc, s->vb, s->vc, s->cost, s->obj_term, s->x, s->bx, s->act, s->cst, s->w, s->unsat, s->upos, s->sat,
                  s->spos, s->ainc, s->adec, s->linc, s->ldec, s->stamp, s->lbd, s->ubd, s->ld, s->opv, s->opd, s->bms, s->rmv, s->rms, s->nf_list,
-                 s->touch, s->touched, s->eqcopy, s->eqrow_of, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->job_of, s->agt_of,
+                 s->touch, s->touched, s->eqcopy, s->eqrel, s->rd, s->rmark, s->rlist, s->rowjob, s->rowagt, s->agt_of,
                  s->jrow, s->arow, s->jag, s->one, s->bk, s->bage, s->rdl, s->dl, s->acoef, s->bgain, s->rdirty, s->jd, s->ad, s->lcap, s->dflag, s->dlist,
                  s->pc, s->pw, s->pa, s->pl, s->infeasible.rows, s->infeasible.cost, s->gx, s->gact, s->lo, s->up, s->jq, s->cont,
                  s->dep, s->hasdep, s->db, s->dv, s->cdd, s->cdm, s->cdl, s->cy, s->cyd, s->cym, s->odep, s->orow, s->c0, s->gg, s->gs, s->tb, s->tbx, s->rmag, s->fb, s->fl,
