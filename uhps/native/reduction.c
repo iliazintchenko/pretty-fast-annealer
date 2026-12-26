@@ -420,24 +420,31 @@ static inline int red_candidates(RedGraph *g, int k, int ordered_pair, int64_t c
     return n;
 }
 
-// Mark on enqueue so every vertex enters the FIFO once. Charge the removal hook
-// per vertex and a live minimum, when requested, over the full compaction scan.
+// Peel the live vertices of degree below need. A vertex enters the FIFO once (marked with a fresh stamp) and its
+// degree becomes -1 only once its neighbours are lowered, so every vertex not yet removed keeps its degree among the
+// vertices not yet removed, also where a refusal stops the peel between removals. A later call then removes the rest
+// and drops the removed vertices from live (a live minimum, when kept, is 0 until then). Charge the removal hook per
+// vertex and a live minimum, when requested, over the full compaction scan.
 static inline void red_peel_live(RedGraph *g, int64_t need, void *ctx,
                                  int (*fits)(void *, int64_t), RedRule remove, int *minimum) {
-    int n = g->count, *d = g->deg, *q = g->cand, nq = 0;
+    int n = g->count, *d = g->deg, *q = g->cand, nq = 0, gone = 0;
     if (need <= (minimum ? *minimum : 0) || !fits(ctx, n)) return;
+    g->stamp++;
     for (int i = 0; i < n; i++) {
         int v = g->live[i];
-        if (d[v] < need) { q[nq++] = v; d[v] = -1; }
+        if (d[v] < 0) gone++;
+        else if (d[v] < need) { q[nq++] = v; g->mark[v] = g->stamp; }
     }
     *g->work += n;
+    if (minimum && nq) *minimum = 0;
     for (int i = 0; i < nq; i++) {
         int v = q[i]; int64_t cost = red_deg(g, v) + (remove != NULL);
         if (!fits(ctx, cost)) return;
         for (int64_t e = g->off[v]; e < g->off[v + 1]; e++) {
             int u = g->adj[e];
-            if (d[u] >= 0 && --d[u] < need) { d[u] = -1; q[nq++] = u; }
+            if (d[u] >= 0 && --d[u] < need && g->mark[u] != g->stamp) { g->mark[u] = g->stamp; q[nq++] = u; }
         }
+        d[v] = -1;
         if (remove) remove(ctx, v);
         *g->work += cost;
     }
