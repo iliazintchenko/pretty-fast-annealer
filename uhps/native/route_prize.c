@@ -80,6 +80,15 @@ static int pz_pass(LS *S, int *ck, double *cm, const int *ord) {
     return applied;
 }
 
+// The weighted prizes by city (pzc's per customer, after a zero for the depot), as the kernel reads them; the caller
+// frees them.
+static double *pz_lift(int nc, const double *pzc) {
+    double *pzl = malloc(sizeof(double) * (nc + 1));
+    pzl[0] = 0.0;
+    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    return pzl;
+}
+
 // The kernel's state for prizes (S.pz the weighted prizes, pzl[0] 0), its routes empty; flat (route.c) without
 // windows.
 static void pz_open(LS *S, int nc, int m, const double *x, const double *y, int K, const int *nn, const double *D,
@@ -190,9 +199,7 @@ int uhps_top_loop(int nc, int m, const double *x, const double *y, int K, const 
                  const double *tw, const double *pzc, const double *par, double *st, const double *scores, int *split) {
     const int nc1 = nc + 1, m1 = m + 1, n = nc1 + m1;
     const double target = par[0];
-    double *pzl = malloc(sizeof(double) * (nc + 1));
-    pzl[0] = 0.0;
-    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    double *pzl = pz_lift(nc, pzc);
     int *dem = calloc(nc, sizeof(int)), *order = malloc(sizeof(int) * nc1), *t = malloc(sizeof(int) * n), *child = malloc(sizeof(int) * n);
     int *pos = malloc(sizeof(int) * nc), *jend = malloc(sizeof(int) * nc);
     double *sc = malloc(sizeof(double) * nc), *f = malloc(sizeof(double) * 2 * nc1);
@@ -230,9 +237,7 @@ double uhps_top_cross(int nc, int m, const double *x, const double *y, int K, co
     int *sa = malloc(sizeof(int) * 2 * nc), *sb = sa + nc, *dem = calloc(nc, sizeof(int));
     int *oa = malloc(sizeof(int) * 2 * (m + 1)), *ob = oa + m + 1, *pick = malloc(sizeof(int) * m);
     unsigned char *in = calloc(nc + m, 1), *done = in + nc;
-    double *pzl = malloc(sizeof(double) * (nc + 1));
-    pzl[0] = 0.0;
-    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    double *pzl = pz_lift(nc, pzc);
     const int na = route_unpack(nc, m, a, sa, oa, NULL), nb = route_unpack(nc, m, b, sb, ob, NULL);
     uint64_t rng = seed | 1;
     for (int r = 0; r < m; r++) pick[r] = r;
@@ -328,9 +333,7 @@ int uhps_top_ils(int nc, int m, const double *x, const double *y, int K, const i
     if (ist[0] == 0) ist[0] = 1000 * st[0];
     double mu = ist[0];
     if (!(plen[pool_best(P, plen)] < INFINITY)) return 0;
-    double *pzl = malloc(sizeof(double) * (nc + 1));
-    pzl[0] = 0.0;
-    for (int c = 0; c < nc; c++) pzl[c + 1] = pzc[c];
+    double *pzl = pz_lift(nc, pzc);
     int *dem = calloc(nc, sizeof(int)), *pick = malloc(sizeof(int) * 2 * (kmax + 1));
     int *t = malloc(sizeof(int) * 2 * n), *save = t + n;   // ls_load packs nonempty prize routes, so cur can differ at first
     PairSt *pair = pst_new();

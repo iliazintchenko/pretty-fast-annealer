@@ -370,7 +370,7 @@ static void route_steer(double *st, double target, int period, int mode, double 
 // (a clone, the same length and excess, is not; when full it replaces the member of the highest penalised cost if lower);
 // parents are drawn from both pools, each the better of two drawn by cost. The pool by cost and diversity.
 // par[1]: the share of such results repaired (1 all). par[0] > 0: the penalty is the loop's,
-// st[0], and every 100 restarts it is raised by a fifth when fewer than par[0] - 0.05 of the descents ended within the
+// st[0], and every 100 restarts (TW_UPDATE with time windows) it is raised by a fifth when fewer than par[0] - 0.05 of the descents ended within the
 // capacity and lowered by 15 per cent when more than par[0] + 0.05 did (st[1], st[2]: those descents, all descents).
 // With time windows (tw, see uhps_route_ls): a result is feasible within the capacity and without time warp; the
 // infeasible pool keeps each member's time warp in itw, its penalised cost adding mu per unit; the loop's time-warp
@@ -403,7 +403,6 @@ int uhps_route_loop(int nc, int m, const double *x, const double *y, int round_m
     uint64_t rng = seed | 1;
     int improved = 0;
     double len, ex;
-    long mv;
     LS S;   // one kernel for every descent of the call (ls_solve resets it)
     ls_open(&S, nc, m, x, y, round_mode, demand, Q, lam, K, nn, dist, d16, tw, mu, arcs, md);
     S.plain = !tw && par[3] < 0;
@@ -448,11 +447,11 @@ int uhps_route_loop(int nc, int m, const double *x, const double *y, int round_m
         }
         else if (!rx && !el && uhps_route_split(nc, m, x, y, round_mode, demand, Q, lam, order, t, tw, mu, arcs) < 0) continue;
         if (!rx && !el && model.blocks.begin) vt_assign(&model, t);   // vehicles: the trips to them
-        ls_solve(&S, t, &len, &ex, &mv, bn, lam, mu, &wp, arcs);
+        ls_solve(&S, t, &len, &ex, &(long){0}, bn, lam, mu, &wp);
         if (target > 0) route_steer(st, target, tw ? TW_UPDATE : 100, W ? ROUTE_TIMED : ROUTE_LOAD, ex, wp);
         if ((ex > 0 || wp > 0) && PI > 0) pop_infeasible(&I, &V, t, len, ex, wp, lam, mu);
         PENALTY_REPAIRS(f, repair, ex > 0 || wp > 0, rshare >= 1 || rng_unit(&rng) < rshare)
-            ls_solve(&S, t, &len, &ex, &mv, NULL, f * lam, f * mu, &wp, arcs);
+            ls_solve(&S, t, &len, &ex, &(long){0}, NULL, f * lam, f * mu, &wp);
         if (full && (!filled || (ex == 0 && wp == 0 && len < V.best))) {
             const int *owner = model.blocks.owner;
             for (int i = 0; i < m;) {   // copies are contiguous by type, depot or vehicle
@@ -644,7 +643,7 @@ int uhps_route_ils(void *h, int iters, uint64_t seed, int P, int *pool, double *
     for (int it = 0; it < iters && !route_late(); it++) {
         const double best0 = plen[pool_best(P, plen)];
         S->lambda = st[0]; S->mu = S->tw || S->vof ? st[3] : 0.0;
-        S->eps = S->tw ? fmax(1e-9, 1e-11 * S->mu * fabs(S->tw[1])) : S->vof ? fmax(1e-9, 1e-11 * S->mu * S->vT) : 1e-9;
+        S->eps = ls_eps(S, S->mu);
         const double cur = ils_cost(S, &(double){0}, &(double){0});   // under this iteration's penalties
         for (int r = 0, o = 0; r < m; r++) {   // the routes one after another: nc customers at most
             if (o + S->R[r].len > nc) abort();   // a customer on two routes: a broken state
