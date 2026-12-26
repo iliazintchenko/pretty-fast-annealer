@@ -20,29 +20,44 @@
 #define BW_ROT_IN 4     // a rotation's target reaches this many positions inside the end's window
 #define BW_ROT_STALL 100   // rotations are tried once the walk has made this many steps a vertex without a fall of k
 
-// Score Cuthill-McKee sweeps by width, breaking ties by the fourth moment
-// of edge lengths. The adjacency rows and fallback roots are in degree order.
+// Cuthill-McKee from root, each further component from its first vertex in roots: breadth first, each vertex's
+// unseen neighbours in adj's order. The adjacency rows and roots are in degree order (stable). order: the vertices
+// in sequence; pos: each vertex's position
+static void bw_cm(int n, const int *st, const int *adj, const int *roots, int root, int *order, int *pos) {
+    memset(pos, -1, n * sizeof(int));
+    int count = 0;
+    for (int j = -1; j < n && count < n; j++) {
+        int v = j < 0 ? root : roots[j];
+        if (pos[v] >= 0) continue;
+        int p = count;
+        order[pos[v] = count++] = v;
+        for (; p < count; p++) {
+            int u = order[p];
+            for (int i = st[u]; i < st[u + 1]; i++) { int z = adj[i]; if (pos[z] < 0) order[pos[z] = count++] = z; }
+        }
+    }
+}
+
+void uhps_bw_cm(int n, const int *st, const int *adj, const int *roots, int root, int *order) {
+    int *pos = malloc(n * sizeof(int));
+    bw_cm(n, st, adj, roots, root, order, pos);
+    free(pos);
+}
+
+// Score the Cuthill-McKee sweep from every root by width, breaking ties by the fourth moment of edge lengths.
 void uhps_bw_roots(int n, const int *st, const int *adj, const int *roots, double *score) {
     int *pos = malloc(n * sizeof(int)), *order = malloc(n * sizeof(int));
     for (int r = 0; r < n; r++) {
-        memset(pos, -1, n * sizeof(int));
-        int count = 0, b = 0;
+        bw_cm(n, st, adj, roots, r, order, pos);
+        int b = 0;
         double sum = 0;
-        for (int j = -1; j < n && count < n; j++) {
-            int v = j < 0 ? r : roots[j];
-            if (pos[v] >= 0) continue;
-            int first = count;
-            order[pos[v] = count] = v; count++;
-            for (int p = first; p < count; p++) {
-                int u = order[p];
-                for (int i = st[u]; i < st[u + 1]; i++) {
-                    int z = adj[i];
-                    if (pos[z] < 0) { order[pos[z] = count] = z; count++; }
-                    int d = pos[z] - p;
-                    if (d > b) b = d;
-                    double q = (double)d * d;
-                    sum += q * q;
-                }
+        for (int p = 0; p < n; p++) {
+            int u = order[p];
+            for (int i = st[u]; i < st[u + 1]; i++) {
+                int d = pos[adj[i]] - p;
+                if (d > b) b = d;
+                double q = (double)d * d;
+                sum += q * q;
             }
         }
         score[r] = b + sum / (st[n] * (double)b * b * b * b);

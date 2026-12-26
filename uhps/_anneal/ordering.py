@@ -240,23 +240,12 @@ class _OcmOrder(_Order):
 BW_UNIT = 3e7   # the loop's nominal second in bandwidth.c's counted work (adjacency entries read)
 
 
-def _cuthill_mckee(st, adj, deg, root, n):
-    """Cuthill-McKee from root (each component from its least-degree vertex): breadth first, neighbours by degree."""
-    seen = np.zeros(n, dtype=bool)
-    order = []
-    for r in [root] + np.argsort(deg, kind="stable").tolist():
-        if seen[r]:
-            continue
-        seen[r] = True
-        head = len(order); order.append(r)
-        while head < len(order):
-            v = order[head]; head += 1
-            nb = adj[st[v]:st[v + 1]]
-            nb = nb[~seen[nb]]
-            nb = nb[np.argsort(deg[nb], kind="stable")]
-            seen[nb] = True
-            order.extend(nb.tolist())
-    return np.array(order, dtype=np.int32)
+def _cuthill_mckee(st, near, roots, root):
+    """Cuthill-McKee from root, each further component from its first vertex in roots (by degree): breadth first, each
+    vertex's neighbours in near's order (by degree), bandwidth.c's uhps_bw_cm."""
+    order = np.empty(len(st) - 1, dtype=np.int32)
+    _lib.uhps_bw_cm(len(order), st, near, roots, int(root), order)
+    return order
 
 
 @_clocked
@@ -295,6 +284,10 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
     st, adj, eid = _split_csr(n, eu, ev, order=True)
     eid %= m  # the two orientations carry the same edge index
     deg = np.diff(st).astype(np.int64)
+    # Each vertex's neighbours by degree (ties in adj's order) and the vertices by degree: the sweeps' orders.
+    ends, other = np.concatenate([eu, ev]), np.concatenate([ev, eu])
+    near = np.ascontiguousarray(other[np.lexsort((deg[other], ends))], dtype=np.int32)
+    roots = np.argsort(deg, kind="stable").astype(np.int32)
     lb = int((deg.max() + 1) // 2)
     stop = lb if target is None else max(lb, int(target))
 
@@ -331,7 +324,7 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
         for root in tips[::1 + len(tips) // 16]:
             if cpu_limit and time.process_time() - t0 >= cpu_limit:
                 break
-            candidate = _cuthill_mckee(st, adj, deg, int(root), n)
+            candidate = _cuthill_mckee(st, near, roots, root)
             if count > 1:
                 starts.append(candidate)
             b = width(candidate)
@@ -384,16 +377,13 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
     if (not hub and stop < initial <= n // 3 and n <= 1024 and (n <= 512 or m < 2 * n or initial <= n // 24)
             and scans <= min(8_000_000, num_steps - setup, BW_UNIT * cpu_limit if cpu_limit else np.inf)
             and (not cpu_limit or time.process_time() - t0 < cpu_limit / 2)):
-        ends, other = np.concatenate([eu, ev]), np.concatenate([ev, eu])
-        near = np.ascontiguousarray(other[np.lexsort((deg[other], ends))], dtype=np.int32)
-        roots = np.argsort(deg, kind="stable").astype(np.int32)
         score = np.empty(n)
         _lib.uhps_bw_roots(n, st, near, roots, score)
         setup += scans
         ranked = np.argsort(score)
         project = n > 512 and m < 2 * n and initial > n // 6
         if score[ranked[0]] < initial:
-            start = _cuthill_mckee(st, adj, deg, int(ranked[0]), n)
+            start = _cuthill_mckee(st, near, roots, ranked[0])
             initial = width(start)
     # Give small graphs other starts before one lane spends the entire budget.
     unit = min(BW_UNIT, max(20_000, n**3 / 2))
@@ -442,7 +432,7 @@ def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed
             elif not thin or k % 4 != 2:
                 if ranked is not None and k % 2:
                     root = int(ranked[k // 2 % n])
-                order = _cuthill_mckee(st, adj, deg, root, n)
+                order = _cuthill_mckee(st, near, roots, root)
         # A narrower layout overall can lose the best order of a component.
         if count > 1 and (k or ranked is not None):
             starts.append(order)
