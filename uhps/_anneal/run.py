@@ -185,8 +185,6 @@ def run(
     """
 
     t0 = _entry_t0()
-    if not 0 <= cpu_limit < np.inf:
-        raise ValueError("cpu_limit must be finite and >= 0")
     if sum(f is not None for f in (order, routes, subset, assign, plan)) > 1:
         raise ValueError("order, routes, subset, assign and plan are forms of their own: one at most")
     if routes is not None:
@@ -194,13 +192,13 @@ def run(
             raise ValueError("routes takes cost alone (books get the call's record)")
         if not hasattr(cost, "plan") or int(routes) != cost.nc:
             raise ValueError("routes takes a routing pricer (cost) of that many customers")
-        return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
+        return _run_plan(cost, num_steps, seed, cpu_limit, t0)
     if plan is not None:   # the class's plan on the loop (its moves, lanes and clock)
         if any(a is not None for a in (couplings, fields, sizes, counts, table, start, labels, factors, target)):
             raise ValueError("plan takes cost alone (books get the call's record)")
         if not isinstance(cost, _Plan) or int(plan) != cost.n:
             raise ValueError("plan takes a class's plan (cost) of that many items")
-        return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
+        return _run_plan(cost, num_steps, seed, cpu_limit, t0)
     if cycle and order is None:
         raise ValueError("cycle is taken with order")
     if cycle:   # a tour: the pricer's plan on the loop (tour.c's walks, descents and folds)
@@ -208,25 +206,25 @@ def run(
             raise ValueError("order with cycle takes cost alone (books get the call's record)")
         if not hasattr(cost, "plan") or int(order) != cost.n:
             raise ValueError("order with cycle takes a tour pricer (cost) of that many cities")
-        return _run_plan(cost, num_steps, seed, cpu_limit, _entry_t0())
+        return _run_plan(cost, num_steps, seed, cpu_limit, t0)
     if order is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("order takes cost, start, target and books alone")
         # the CPU limit counts from the entry call (an entry point's setup included)
         return _run_walks(_Order.of(order, cost), num_steps, seed, cpu_limit, None if target is None else int(target),
-                          books, start, _entry_t0())
+                          books, start, t0)
     if subset is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors)):
             raise ValueError("subset takes cost, start, target and books alone")
         if not isinstance(cost, _Subset) or cost.n != int(subset):
             raise ValueError("subset takes a subset pricer (cost) of that many entries")
-        return _run_walks(cost, num_steps, seed, cpu_limit, target, books, start, _entry_t0())
+        return _run_walks(cost, num_steps, seed, cpu_limit, target, books, start, t0)
     if assign is not None:
         if any(a is not None for a in (couplings, fields, sizes, counts, table, labels, factors, start)):
             raise ValueError("assign takes cost, target and books alone")
         if not isinstance(cost, _Assign) or cost.n != int(assign):
             raise ValueError("assign takes an assignment pricer (cost) of that many entries")
-        return _run_walks(cost, num_steps, seed, cpu_limit, target, books, None, _entry_t0())
+        return _run_walks(cost, num_steps, seed, cpu_limit, target, books, None, t0)
     if cost is not None or target is not None:
         raise ValueError("cost and target are taken with order, routes, subset or assign")
     if couplings is None:

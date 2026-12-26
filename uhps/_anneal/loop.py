@@ -70,8 +70,10 @@ def _whole(a, what="demands"):
 
 
 def _check_budget(num_steps, seed, cpu_limit):
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    if num_steps < 1:
+        raise ValueError("num_steps must be at least 1")
+    _check_cpu(cpu_limit)
+    _check_seed(seed)
 
 
 def _check_cpu(cpu_limit):
