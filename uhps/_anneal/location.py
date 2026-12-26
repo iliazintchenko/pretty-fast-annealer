@@ -37,7 +37,7 @@ def _rank_rows(costs, k=None, demand=None):
     return order
 
 
-@_clocked
+@_clocked(meaning="kernel work on a facility, city or sorted list entry")
 def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -94,7 +94,7 @@ def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, c
     return cost, x
 
 
-@_clocked
+@_clocked(meaning="kernel work evaluating a facility or visiting a city")
 def pmedian(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1070,7 +1070,7 @@ class _NoAssignment(RuntimeError):
     """The facility search ran out of budget without a feasible assignment."""
 
 
-@_clocked
+@_clocked(meaning="kernel work on a facility or customer")
 def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int | None = None, seed: int = 42,
          cpu_limit: float = 0.0, target: float | None = None, books: dict | None = None):
     """

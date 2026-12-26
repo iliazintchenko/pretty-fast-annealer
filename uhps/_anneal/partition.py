@@ -266,7 +266,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     return cost, part
 
 
-@_clocked
+@_clocked(unit="steps", meaning="one label step")
 def cluster_edit(edges, n: int, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     Cluster editing: the fewest edges added or deleted that turn the graph (vertices 0 .. n - 1, edges a list of pairs)

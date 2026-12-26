@@ -40,7 +40,7 @@ SETPART_LP_UNIT = 1.2e10  # the LP's counted work (mipt.c) in a nominal second: 
 SETPART_UNIT = 1.5e8   # counted work (column and row entries read) in the loop's nominal second, about one CPU second
 
 
-@_clocked
+@_clocked(meaning="one row or column entry read", feasible=lambda r, b, a: r[1] is not None)
 def setpartition(rows, *, costs=None, columns: int | None = None, num_steps: int | None = None, seed: int = 42,
                  cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray | None]:
     """
@@ -456,7 +456,7 @@ def _binary_params():
                      BINARY_DEPEND, BINARY_TABU, BINARY_CARRY], dtype=np.float64)
 
 
-@_clocked
+@_clocked(meaning="kernel work on a row, column term or knapsack cell", feasible=lambda r, b, a: r[0] is not None)
 def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, target: int | None = None,
                    books: dict | None = None, bounds=None, cpu_limit: float = 0.0, continuous=None, Q=None) -> tuple[int | float | None, np.ndarray | None, int | None]:
     """

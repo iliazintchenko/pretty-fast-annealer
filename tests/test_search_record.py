@@ -30,7 +30,7 @@ r = books["record"]
 print("Native flips", sum(flips), "recorded", r["spent"], r["why"])
 
 
-@_clocked
+@_clocked(stop=True)
 def route(num_steps=10, cpu_limit=0.):
     if not _end(cpu_limit, 1.)():
         _report(3, why="target")

@@ -6,10 +6,37 @@ from contextlib import contextmanager
 import numpy as np
 
 from .bindings import _TwVerify, _lib
+from .certificates import exact as _exact_number
 from .drive import _Move
 from .loop import (_Phase, _check_budget, _clock, _clocked, _end, _entry_t0, _kick_lanes, _report,
-    _resume, _tsptw_kept, _walk_books, _within)
+    _resume, _walk_books, _within)
 from .run import _Plan, _run
+
+
+def _exact_time(t):
+    """A time or distance exactly: an integer or fraction, an infinity as a float."""
+    if isinstance(t, np.bool_):
+        return int(t)
+    return float(t) if t in (-np.inf, np.inf) else _exact_number(t)
+
+
+def _departure(now, travel, ready, due, service=0):
+    """Advance the exact clock through travel, waiting and service. Only the start of service must meet the deadline."""
+    start = max(ready, now + travel)
+    return None if start > due else start + service
+
+
+def _tsptw_kept(matrix, windows, order):
+    """Replay the cycle and its return on the original entries. A leg can be smaller than the spacing of the clock."""
+    C = matrix if isinstance(matrix, np.ndarray) else np.asarray(matrix, dtype=object)
+    W = np.asarray(windows, dtype=object)
+    now = _exact_time(W[0, 0])
+    for a, b in zip(order, [*order[1:], 0]):
+        now = _departure(now, _exact_time(C[a, b]), *map(_exact_time, W[b]))
+        if now is None:
+            return False
+    return True
+
 
 CANDIDATES = 5   # candidates per city for the tour moves: the alpha-nearest
 ATSP_OR3 = 200   # atsp()'s second move: kicks per pull of an iterated orientation-preserving 3-opt on the n cities
@@ -61,7 +88,7 @@ def _tour_clock(end):
         _lib.uhps_tour_deadline(outer)
 
 
-@_clocked
+@_clocked(unit="chains")
 def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """
@@ -99,7 +126,7 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
         return _tour_loop(problem, num_steps, seed, _end(cpu_limit, t0))
 
 
-@_clocked
+@_clocked(unit="chains")
 def atsp(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The shortest closed tour through n cities under an asymmetric distance matrix (n x n, matrix[i, j] the length
@@ -399,7 +426,7 @@ SOP_BEAM_CELLS = 1 << 23   # a pass's width at most this / n (its links)
 SOP_BEAM_STATES = 1 << 21  # the beam's store of prefix states at most this many
 
 
-@_clocked
+@_clocked(unit="pulls")
 def sop(matrix: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The sequential ordering problem: the shortest path from city 0 to city n - 1 through all n cities on an asymmetric
@@ -528,7 +555,7 @@ TSPTW_SPAN = 10      # a kick takes out and puts back 2 .. TSPTW_SPAN cities, or
 TSPTW_TARGET = 0.3   # the time-warp penalty steered towards this share of descents ending without warp
 
 
-@_clocked
+@_clocked(unit="pulls", feasible=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
 def tsptw(matrix: np.ndarray, windows: np.ndarray, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> np.ndarray:
     """
     The TSP with time windows: the shortest cycle from city 0 (the depot) through all n cities back to it on an
@@ -655,7 +682,7 @@ def _beam_widen(run, left):
     return best, spent
 
 
-@_clocked
+@_clocked(meaning="one row entry priced", feasible=lambda r, b, a: b.get("violations", 0) == 0)
 def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
     """
     The traveling tournament problem: n teams (n even, dist an n x n distance matrix, team i's venue i) play a double
@@ -817,7 +844,7 @@ GTSP_DENSE = 4 * 10**8  # the clusters' distances and their tour's ascent dense 
                         # each cluster, their nearest as candidates, and tour()'s chains on it
 
 
-@_clocked
+@_clocked(unit="slices")
 def gtsp(points: np.ndarray, clusters, *, num_steps: int | None = None, seed: int = 42, rounding: str | None = None,
          cpu_limit: float = 0.0) -> np.ndarray:
     """

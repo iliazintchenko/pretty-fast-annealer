@@ -104,7 +104,7 @@ def _bp2_columns(w, h, W, H, goals, steps, seed, seconds):
     return None, 0
 
 
-@_clocked
+@_clocked(meaning="one free rectangle read or item decoded")
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1194,7 +1194,7 @@ def _bin_triples(w, C, bound, limit, end):
     if match(1, 0): return bound, bins
 
 
-@_clocked
+@_clocked(meaning="one move evaluation")
 def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1372,7 +1372,7 @@ CUT_FREE = 2             # on types: the bins released to binpack() hold this ma
 CUT_REPACK = 0.3         # on types: binpack()'s share of the budget left after the dive (the tree's the rest)
 
 
-@_clocked
+@_clocked(meaning="one move evaluation or scaled LP work")
 def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """

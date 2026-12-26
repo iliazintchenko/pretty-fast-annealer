@@ -33,7 +33,7 @@ def _checked_lower(edges, off, adj, lower, walks, minor=None):
     return lower if ok else None
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry read")
 def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -121,7 +121,7 @@ def twinwidth_of(n: int, edges, sequence, *, bound: int | None = None) -> int:
     return w
 
 
-@_clocked
+@_clocked(meaning="one list entry read")
 def twinwidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -242,7 +242,7 @@ def _td_levels(par):
         up = nxt
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry read")
 def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -371,7 +371,7 @@ def _csr(n, u, v):
     return off, np.ascontiguousarray(v[o], dtype=np.int32)
 
 
-@_clocked
+@_clocked(meaning="one arc read")
 def dfvs(n: int, arcs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
          books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -568,7 +568,7 @@ def _fas_reduce(n, out, inn, const, m, late):
             work += (a, b)
 
 
-@_clocked
+@_clocked(meaning="one arc read")
 def fas(n: int, arcs, *, weights=None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -729,7 +729,7 @@ FVS_X = 12.0            # the decimation's re-weighting
 FVS_TB = 0.0            # the temperature of a decimating walk's cycle after its decimation (0: no move grows the set)
 
 
-@_clocked
+@_clocked(meaning="one edge read or parent visited")
 def fvs(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """

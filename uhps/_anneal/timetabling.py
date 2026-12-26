@@ -91,7 +91,7 @@ TT_TIMED = (5.394, 0.069)   # under cpu_limit: one walk, one cycle cooling from 
                             # CPU goes from the call's start to the limit (cb-ctt's tuned start and least temperatures)
 
 
-@_clocked
+@_clocked(meaning="one move or count update")
 def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, min_days, students, curricula,
               *, unavailable=None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
               books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
@@ -289,7 +289,7 @@ def _cs_expected(courses, anc, limit, enrol, K):
     return pairs + pairs.T
 
 
-@_clocked
+@_clocked(meaning="kernel work on moves or clashes")
 def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavailable, distributions, courses_, parent, limit,
             enrolment, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
@@ -537,7 +537,7 @@ EX_REHEAT = 0.3         # below this temperature (in the unit), a timed walk sta
                         # took to its last one, and 1/20 of the span) starts over from its best at it, cooling to the limit
 
 
-@_clocked
+@_clocked(meaning="kernel work scanning clashes or rooms")
 def exams(students, durations, period_days, period_durations, room_capacities, *, period_penalties=None, room_penalties=None,
           after=None, exclusion=None, coincidence=None, room_exclusive=None, two_in_a_row: int = 0, two_in_a_day: int = 0,
           period_spread: int = 0, mixed_durations: int = 0, front_load=(0, 0, 0), num_steps: int | None = None, seed: int = 42,
@@ -734,7 +734,7 @@ def _ro_parts(nsk):
     return sorted(((np.flatnonzero(part == p), np.flatnonzero(of == p)) for p in range(len(roots))), key=lambda q: q[0].size)
 
 
-@_clocked
+@_clocked(meaning="kernel work on a day or scaled pricing work")
 def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work, max_consec_work,
            min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, *, requests=None,
            hist_last_shift=None, hist_consec_shift=None, hist_consec_work=None, hist_consec_off=None, hist_total=None,

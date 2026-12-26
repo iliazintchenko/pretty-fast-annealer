@@ -348,8 +348,16 @@ def run(
         return _run_spins(form, fields, num_steps, seed, tabu_lambda, tabu_tenure, start, until, original)
 
 
+def _run_unit(a):
+    """run()'s unit of num_steps by its form: kernel work for a pricer's walks, restarts for routes, else steps."""
+    if any(a.get(f) is not None for f in ("order", "subset", "assign")):
+        return "work"
+    return "restarts" if a.get("routes") is not None else "steps"
+
+
 _run = run   # Internal calls share the enclosing solver’s budget and record.
-run = _clocked(run)
+run = _clocked(run, unit=_run_unit,
+               meaning=lambda u: "one cost entry read or a unit of work counted by the supplied pricer" if u == "work" else None)
 
 
 class _Walk:

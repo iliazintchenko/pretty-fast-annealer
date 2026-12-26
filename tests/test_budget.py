@@ -21,7 +21,7 @@ from scipy import sparse
 
 import uhps
 from uhps import anneal
-from uhps._anneal.loop import _BLAS, _ROUTING, _UNITS, _drive
+from uhps._anneal.loop import _BLAS, _drive
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -567,7 +567,13 @@ def clocked(name):
 
 
 WHY = {"target", "num_steps", "cpu_limit", "stop", "stalled", "done"}
-UNITS = set(_UNITS.values()) | {"work"}
+UNITS = {"work", "steps", "chains", "pulls", "slices", "moves", "iterations", "exchange steps", "schedules", "restarts"}
+
+
+def stops(name):
+    """Whether the case's entry point takes stop (a routing one); uhps holds the entry points unwrapped."""
+    f = getattr(uhps, name.split("-")[0], None)
+    return f is not None and "stop" in inspect.signature(f).parameters
 
 
 def recorded(name):
@@ -575,7 +581,7 @@ def recorded(name):
     kernel reads the CPU limit alone), of a call at 10^6 of them whose stop() is true after STOP seconds of CPU."""
     f, budgets = CASES[name]
     rows = []
-    for N, stop in ((budgets[0], None),) + (((10**6, STOP),) if name.split("-")[0] in set(_ROUTING) - {"sdvrp"} else ()):
+    for N, stop in ((budgets[0], None),) + (((10**6, STOP),) if stops(name) and name != "sdvrp" else ()):
         b, t = {}, time.process_time()
         k = {} if stop is None else dict(stop=lambda: time.process_time() - t >= stop)
         try:

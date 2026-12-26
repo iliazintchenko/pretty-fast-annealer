@@ -48,7 +48,7 @@ def finished_moves():
 
 def stop_record():
     # Read exactly one event, just as a routing entry point would on its final slice.
-    @_clocked
+    @_clocked(stop=True)
     def route(num_steps=10, cpu_limit=0.):
         return _end(0, 0)()
 
