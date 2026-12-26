@@ -3,6 +3,7 @@ Every function passes its keyword options (num_steps, cpu_limit, seed, books, ..
 import numpy as np
 import scipy.sparse as sp
 
+from ..utils import energy
 from .graphs import cover
 from .programs import binary_program
 from .routing import route, top
@@ -26,9 +27,7 @@ def ising(couplings, fields=None, **options):
     """Ising model: minimise 0.5 s J s + h s over spins s = +-1, couplings J symmetric with zero diagonal (array or
     scipy.sparse), fields h (default zeros). Returns (energy, s). Options as uhps.anneal.run()."""
     s = run(couplings, fields, **options)
-    x = s.astype(np.float64)
-    e = 0.5 * x @ (couplings @ x) + (0.0 if fields is None else np.asarray(fields, dtype=np.float64) @ x)
-    return float(e), s
+    return float(energy(s, couplings, fields=fields)), s
 
 
 def qubo(Q, **options):
