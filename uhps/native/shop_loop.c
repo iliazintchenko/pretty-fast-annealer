@@ -23,34 +23,37 @@ static long shop_inversions(int *v, int *tmp, int lo, int hi) {   // of v[lo..hi
 // The walk uses only orders and positions. Repair sampled copies so the walk keeps its direction.
 static int shop_relink_step(Shop *S, const int *guide, int *diff, long *left, uint64_t *rng) {
     if (!*left) return 0;
-    int i = rng_below(rng, *left), x = diff[i], row = x / S->n * S->n;
-    int a = S->seq[x], b = guide[x], u = S->opof[row + a], v = S->opof[row + b];
-    int y = row + S->pos[v];
-    S->seq[x] = b; S->pos[v] = x - row;
-    S->seq[y] = a; S->pos[u] = y - row;
+    Fj *F = S->F;
+    int *seq = F->seq[0];   // the machines' rows, n each, in turn: the guide's positions
+    int i = rng_below(rng, *left), x = diff[i], row = x / F->n * F->n;
+    int u = seq[x], v = S->opof[row + guide[x]];
+    int y = row + F->pos[v];
+    seq[x] = v; F->pos[v] = x - row;
+    seq[y] = u; F->pos[u] = y - row;
     diff[i] = diff[--*left]; S->mark[diff[i]] = i;
-    if (guide[y] == a) {
+    if (guide[y] == u / F->m) {
         i = S->mark[y];
         diff[i] = diff[--*left]; S->mark[diff[i]] = i;
     }
-    *S->work += 16 * MEM_LINE;
+    *F->work += 16 * MEM_LINE;
     return 1;
 }
 
 // Dispatch the common job and machine fronts. At a deadlock promote the nearest job-ready
 // operation to its machine front. Heads and tails are scratch while walking by position.
 static void shop_repair(Shop *S, int *seq, uint64_t *rng) {
-    int n = S->n, m = S->m, left = S->N, *job = S->r, *front = S->q;
-    memcpy(seq, S->seq, sizeof(int) * left);
+    Fj *F = S->F;
+    int n = F->n, m = F->m, left = F->N, *job = F->r, *front = F->q;
+    shop_store(S, seq);
     for (int j = 0; j < n; j++) job[j] = j * m;
     memset(front, 0, sizeof(int) * m);
-    *S->work += 2 * (uint64_t)left + n + m;
+    *F->work += 2 * (uint64_t)left + n + m;
     while (left) {
         int before = left;
         for (int k = 0; k < m; k++) {
             while (front[k] < n) {
                 int j = seq[k * n + front[k]];
-                *S->work += 3 * MEM_LINE;
+                *F->work += 3 * MEM_LINE;
                 if (job[j] != S->opof[k * n + j]) break;
                 job[j]++; front[k]++; left--;
             }
@@ -61,13 +64,13 @@ static void shop_repair(Shop *S, int *seq, uint64_t *rng) {
             int moved = 0;
             for (int i = 0; i < m; i++) {
                 int k = (first + i) % m;
-                *S->work += 3 * MEM_LINE;
+                *F->work += 3 * MEM_LINE;
                 if (front[k] + d >= n) continue;
                 int *row = seq + k * n + front[k], j = row[d];
                 if (job[j] != S->opof[k * n + j]) continue;
                 memmove(row + 1, row, sizeof(int) * d);
                 row[0] = j;
-                *S->work += 2 * (uint64_t)d;
+                *F->work += 2 * (uint64_t)d;
                 moved = 1;
                 break;
             }
@@ -244,18 +247,18 @@ static int fixed_open(ShopRelink *R, const int *start) {
     ShopSearch *X = R->X;
     int n = R->n, m = R->m;
     X->S = shop_new(n, m, R->mach, R->dur, start);
-    X->S->work = &R->clock;
+    X->S->F->work = &R->clock;
     X->T = shop_tabu_new(n, SHOP_TENURE_MIN + SHOP_TENURE_SPAN - 1, 1);
     if (!shop_eval(X->S)) return 0;
     X->fixed = malloc(sizeof(ShopMove) * 4 * R->N);
     int cap = X->T->Z->cap;
     X->view.head = malloc(sizeof(int) * m); X->view.stamp = calloc(m, sizeof(long));
     X->view.next = malloc(sizeof(int) * cap); X->view.rank = malloc(sizeof(int) * cap);
-    X->V = shop_n7(X->S); X->cmax = &X->S->cmax;
+    X->V = fj_n7(X->S->F); X->cmax = &X->S->F->cmax;
     return 1;
 }
 static void fixed_close(ShopSearch *X) { shop_free(X->S); shop_tabu_free(X->T); }
-static void fixed_store(const ShopRelink *R, int *state) { memcpy(state, R->X->S->seq, sizeof(int) * R->N); }
+static void fixed_store(const ShopRelink *R, int *state) { shop_store(R->X->S, state); }
 static int never(ShopRelink *R) { (void)R; return 0; }
 static int fixed_moves(ShopRelink *R, int plen, int *job_start, int *pair_start) {
     ShopSearch *X = R->X;
@@ -291,7 +294,7 @@ static int fixed_construct(ShopRelink *R) {
 // The differing positions.
 static long fixed_path(ShopRelink *R, const int *A, const int *B) {
     long d = 0;
-    R->S = shop_new(R->n, R->m, R->mach, R->dur, A); R->S->work = &R->clock;
+    R->S = shop_new(R->n, R->m, R->mach, R->dur, A); R->S->F->work = &R->clock;
     if (!shop_eval(R->S)) return -1;
     for (int i = 0; i < R->N; i++) if (A[i] != B[i]) {
         R->S->mark[i] = d;
