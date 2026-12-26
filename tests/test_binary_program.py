@@ -1,5 +1,12 @@
 """binary_program(): the bound against brute force on tiny GAPs, the scope test, input refusals, determinism, target,
-non-assignment models and the MPS reader. No data. Usage: PYTHONPATH=. python tests/test_binary_program.py"""
+non-assignment models and the MPS reader; then one section per check:
+- independent: zero-profit variables drop out before weighted independent set reduction.
+- pairs: unequal coefficients still encode edges if either endpoint suffices.
+- row_feasibility: a small positive row violation cannot supply an incumbent or a cutoff.
+- signs: sign-equivalent rows give the assignment walk the same start.
+- sparse_assignment: missing pairs can never be selected in a shift, exchange or restart.
+- sparse_path: vertex cover can reduce a long path without building its complement.
+No data. Usage: PYTHONPATH=. python tests/test_binary_program.py"""
 import itertools
 import json
 import os
@@ -503,4 +510,99 @@ spent = time.process_time() - t
 assert k is None or feasible(C, R, xx) == k, k
 assert spent < 0.05 + 0.3, spent
 print(f"parity rows at cpu_limit 0.05: {k} in {spent:.2f} s")
+
+
+def independent():
+    """Zero-profit variables drop out before weighted independent set reduction."""
+    rows = [([i, i + 1], [1, 1], "<=", 1) for i in range(4)]
+    books = {}
+    cost, x, _ = uhps.binary_program([-4, -7, -4, 0, -3], rows, books=books, num_steps=1)
+    print(cost, x, books)
+    assert cost == -11 and x.tolist() == [1, 0, 1, 0, 1]
+    assert books["path"] == "independent" and books["work"] == 0
+
+
+def pairs():
+    """Unequal coefficients still encode edges if either endpoint suffices."""
+    books = {}
+    for a, rhs in (([1, 1], 1), ([2, 7], 2)):
+        rows = [([i, i + 1], a, ">=", rhs) for i in range(4)]
+        rows[1] = ([1, 2], [-v for v in a], "<=", -rhs)
+        cost, x, bound = uhps.binary_program([4, 7, 4, 8, 6], rows, books=books, num_steps=1)
+        print(cost, x, books)
+        assert cost == bound == 14 and x.tolist() == [1, 0, 1, 0, 1] and books["work"] == 0
+    assert uhps.binary_program([1, 7], [([0, 1], [1, 2], ">=", 2)], num_steps=10000)[0] == 7
+
+
+def row_feasibility():
+    """A small positive row violation cannot supply an incumbent or a cutoff."""
+    u = 2**-20
+    for sense, price in ((">=", 1), ("<=", -1), ("=", 1)):
+        rows = [([0, 1], [u, u], sense, u)]
+        books = {}
+        cost, x, bound = uhps.binary_program([price, price], rows, books=books, num_steps=10000000000)
+        print(sense, cost, x, bound, books["record"]["feasible"])
+        assert cost == price and x.sum() == 1 and books["record"]["feasible"]
+        assert bound is None or bound <= price
+
+    # The cheaper branch misses the second row by u. Its cost would prune the only feasible branch.
+    rows = [([0, 1], [1, 1], "=", 1), ([0, 1], [u, 2*u], ">=", 2*u)]
+    cost, x, _ = uhps.binary_program([1, 2], rows, num_steps=10000000000)
+    assert cost == 2 and np.array_equal(x, [0, 1])
+
+    # An equality strictly between attainable activities has no binary solution.
+    rows = [([0, 1], [u, u], "=", u / 2)]
+    assert uhps.binary_program([1, 1], rows, books=books, num_steps=10000000000) == (None, None, None)
+    assert not books["record"]["feasible"]
+
+    # A candidate from a heuristic must pass the same test, even through cancellation.
+    model = _Binary([1, 1], [([0, 1], [1, 1], ">=", u)])
+    assert not model.check(np.zeros(2, dtype=int), candidate=True)
+    rows = [([0, 1, 2], [2**54, u, -2**54], "<=", 0)]
+    model = _Binary([0, 0, 0], rows)
+    assert not model.check(np.array([1, 1, 1]), candidate=True)
+    assert model.check(np.array([1, 0, 1]), candidate=True)
+    print("ok: exact binary feasibility")
+
+
+def signs():
+    """Sign-equivalent rows give the assignment walk the same start."""
+    c = [1, 2, 4, 3]*7 + [1, 2]
+    for s in (-1, 1):
+        jobs = [([i, i+1], [s, s], "=", s) for i in range(0, 30, 2)]
+        agents = [(range(i, 30, 2), [s]*15, ">=" if s < 0 else "<=", 14*s) for i in (0, 1)]
+        books = {}
+        cost, x, _ = uhps.binary_program(c, jobs + agents, num_steps=450, books=books)
+        print(cost, books["path"], books["work"])
+        assert cost == 29 and books["path"] == "assignment"
+
+
+def sparse_assignment():
+    """Missing pairs can never be selected in a shift, exchange or restart."""
+    n = 12
+    jobs = [([2*j, 2*j+1], [1, 1], "=", 1) for j in range(n)]
+    agents = [([2*j + k for j in range(n) for k in range(2) if (j+k)%3 == i], [1]*8, "<=", 4) for i in range(3)]
+    for limit in (360, 2500):
+        books = {}
+        cost, x, _ = uhps.binary_program([1, 9]*n, jobs + agents, num_steps=limit, books=books)
+        print(cost, books["path"], books["work"])
+        assert cost == n and x.tolist() == [1, 0]*n and books["path"] == "assignment"
+
+
+def sparse_path():
+    """Vertex cover can reduce a long path without building its complement."""
+    n = 6000
+    rows = [([i, i + 1], [1, 1], "<=", 1) for i in range(n - 1)]
+    books = {}
+    cost, x, _ = uhps.binary_program([-1] * n, rows, num_steps=8000, books=books)
+    assert cost == -n // 2 and (x[1:] + x[:-1] <= 1).all(), cost
+    assert books["path"] == "independent" and books["work"] == 0, books
+
+
+independent()
+pairs()
+row_feasibility()
+signs()
+sparse_assignment()
+sparse_path()
 print("ok: every test passed")

@@ -1,4 +1,10 @@
-"""binary_program(Q=...): a quadratic objective under linear rows, against brute-force optima on small programs."""
+"""binary_program(Q=...): a quadratic objective under linear rows, against brute-force optima on small programs; then
+one section per check:
+- counts: exchanges keep an exact cardinality while growing a profitable interval.
+- linear: the linear search can prove bounds after exact diagonal and pair cancellation.
+- one_hot: favour the third choice throughout a chain of interleaved triples.
+- spins: spin elimination solves a path of interactions before the first flip.
+No data. Usage: PYTHONPATH=. python tests/test_binary_quadratic.py"""
 import itertools
 import time
 from unittest.mock import patch
@@ -106,4 +112,65 @@ for c, rows, Q in [(c, rows, Q), (-rng.integers(1, 50, 30), linear, None)]:
     assert b["late_setup"] and b["work"] == b["steps"] == b["lanes"] == 0, b
     assert cost is None and x is None
 print("setup expiry opens no lane, even when the zero start is infeasible")
+
+
+def counts():
+    """Exchanges keep an exact cardinality while growing a profitable interval."""
+    n = 60
+    books = {}
+    rows = [(range(n), [1]*n, "=", n//2)]
+    cost, x, _ = uhps.binary_program([1]*n, rows, Q=np.diag([-3]*(n-1), 1), num_steps=96*n, books=books)
+    print(cost, x, books)
+    assert cost == 3-n and x.sum() == n//2 and books["path"] == "counts"
+
+
+def linear():
+    """The linear search can prove bounds after exact diagonal and pair cancellation."""
+    rows = [([0, 1, 2], [1, 2, 3], "<=", 3)]
+    for q in (0, 7):
+        Q = [[-4, q, 0], [-q, -6, 0], [0, 0, -8]]
+        cost, x, bound = uhps.binary_program([0]*3, rows, Q=Q, num_steps=10000)
+        print(cost, x, bound)
+        assert cost == bound == -10 and x.tolist() == [1, 1, 0]
+
+    # The unit on the diagonal would be lost by folding.
+    h = 2**54
+    cost, _, bound = uhps.binary_program([-h, -1], [], Q=[[-1, 0], [0, 0]], num_steps=10000)
+    assert cost == -h-2 and bound is None
+
+    # A small price on a variable with a large range can dominate the objective.
+    cost, x, _ = uhps.binary_program([-2**-30], [], bounds=([2**30], [2**50]), num_steps=1000)
+    assert cost == -2**20 and x[0] == 2**50, (cost, x)
+
+
+def one_hot():
+    """Favour the third choice throughout a chain of interleaved triples."""
+    m = 20
+    rows = [(range(i, 3*m, m), [1]*3, "=", 1) for i in range(m)]
+    Q = np.zeros((3*m, 3*m))
+    Q[2*m:, 2*m:] = np.diag([-3]*(m-1), 1)
+    books = {}
+    cost, x, _ = uhps.binary_program([0]*(2*m) + [1]*m, rows, Q=Q, num_steps=64*m, books=books)
+    print(cost, books)
+    assert cost == 3-2*m and x[2*m:].sum() == m and books["path"] == "one_hot"
+
+
+def spins():
+    """Spin elimination solves a path of interactions before the first flip."""
+    n = 32
+    books = {}
+    cost, x, _ = uhps.binary_program([1]*n, [], Q=np.diag([-3]*(n-1), 1), num_steps=48*n, books=books)
+    print(cost, books)
+    assert cost == n-3*(n-1) and x.sum() == n
+    assert books["path"] == "spins" and books["work"] == 0
+    uhps.binary_program([1]*n, [], Q=np.diag([-3]*(n-1), 1), num_steps=48*n-1, books=books)
+    assert books["path"] == "general"
+    cost, _, _ = uhps.binary_program([.5]*n, [], Q=np.diag([-1.5]*(n-1), 1), num_steps=48*n, books=books)
+    assert cost == -30.5 and books["path"] == "spins"
+
+
+counts()
+linear()
+one_hot()
+spins()
 print("ok: every test passed")
