@@ -16,7 +16,6 @@
 typedef struct {
     Perm P;                  // first: a Perm * is a Flow *
     int m, blocking, sum;    // sum: the total flowtime, else the makespan
-    int tie;                 // the makespan's ties broken by flow_key_t
     const int *p;            // p[j m + i]: job j on machine i
     int *w;                  // with sum: a whole sequence less the job moved
     long tot;                // with sum: the flowtime of ts
@@ -98,23 +97,21 @@ static long flow_key_t(Flow *F, const int *px, const int *hd, const int *tl, int
     return k;
 }
 
-// the best of s[0 .. k]: the first of the least, with tie the first of the least flow_key_t among them; *span its value.
+// the best of s[0 .. k] (the makespan, without sum): the first of the least flow_key_t among the least; *span its value.
 // hd, tl: heads and tails kept by machine; with split >= 0 heads hd2 after split and tails tl2 shifted by one from split
 static int flow_pick(Flow *F, const int *px, const int *s, int k, const int *hd, const int *tl, const int *hd2,
                      const int *tl2, int split, long N, long *span) {
     int bp = 0, bs = s[0];
     for (int j = 1; j <= k; j++) if (s[j] < bs) bs = s[j];
     // A descent uses only strict improvements. No tied position is needed on a failed move.
-    if (F->blocking && split >= 0 && bs == s[split]) { *span = bs; return split; }
+    if (split >= 0 && bs == s[split]) { *span = bs; return split; }
     while (s[bp] != bs) bp++;
-    if (F->tie) {
-        long bt = -1;
-        for (int j = bp + 1; j <= k; j++) {
-            if (s[j] != bs) continue;
-            if (bt < 0) bt = flow_key_t(F, px, split >= 0 && bp > split ? hd2 : hd, split >= 0 && bp >= split ? tl2 + 1 : tl, bp, N);
-            long t = flow_key_t(F, px, split >= 0 && j > split ? hd2 : hd, split >= 0 && j >= split ? tl2 + 1 : tl, j, N);
-            if (t < bt) { bt = t; bp = j; }
-        }
+    long bt = -1;
+    for (int j = bp + 1; j <= k; j++) {
+        if (s[j] != bs) continue;
+        if (bt < 0) bt = flow_key_t(F, px, split >= 0 && bp > split ? hd2 : hd, split >= 0 && bp >= split ? tl2 + 1 : tl, bp, N);
+        long t = flow_key_t(F, px, split >= 0 && j > split ? hd2 : hd, split >= 0 && j >= split ? tl2 + 1 : tl, j, N);
+        if (t < bt) { bt = t; bp = j; }
     }
     *span = bs;
     return bp;
@@ -127,8 +124,8 @@ static int flow_span(int m, int blocking, const int *p, const int *seq, int k, i
     return m ? c[m - 1] : 0;
 }
 
-// Taillard: the best position (0 .. k) of job x in seq[0 .. k), the first of the ties (with tie: the first of the least
-// flow_key_t among them); its makespan in *span. Tables kept by machine. Refused at the walk's end (perm_fits), nothing
+// Taillard: the best position (0 .. k) of job x in seq[0 .. k), the first of the least flow_key_t among the ties; its
+// makespan in *span. Tables kept by machine. Refused at the walk's end (perm_fits), nothing
 // is priced
 static int flow_scan(Flow *F, const int *seq, int k, int x, long *span) {
     Perm *P = &F->P;
@@ -378,7 +375,7 @@ void *uhps_flow_new(int n, int m, const int *p, uint64_t seed, int d, double Tp,
     Perm *P = &F->P;
     perm_init(P, n, d, seed);
     P->pos = flow_best_pos; P->out = flow_out; P->cost = flow_cost;
-    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum; F->tie = !sum;
+    F->m = m; F->p = p; F->blocking = blocking; F->sum = sum;
     F->e = malloc(sizeof(int) * (n + 1) * m); F->q = malloc(sizeof(int) * (n + 1) * m); F->d = malloc(sizeof(int) * m);
     if (!sum) { F->pt = malloc(sizeof(int) * (n + 1)); F->ps = malloc(sizeof(int) * (n + 1)); }
     if (reach > 0 || sum) {

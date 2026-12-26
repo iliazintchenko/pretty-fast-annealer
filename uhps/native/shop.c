@@ -30,6 +30,7 @@ typedef struct {
 } Shop;
 
 #define SHOP_STARTS 8                       // non-delay draws the first schedule is the best of
+const int uhps_shop_starts = SHOP_STARTS;   // scheduling.py's SHOP_STARTS
 #define SHOP_KICK 1000                      // a random move after this many iterations without a new best
 
 // The clock counts memory traffic in sixteenths of a 64-byte line: a value of a sequential sweep over an int array is

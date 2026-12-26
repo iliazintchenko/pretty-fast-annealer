@@ -37,7 +37,7 @@ def test_optimum():
 
 def test_local_optimum():   # without don't-look bits the best admits no lowering insertion (the pricing is exact)
     r = np.random.default_rng(5)
-    reach, uhps.anneal.FT_REACH = uhps.anneal.FT_REACH, 0
+    reach, uhps.anneal.FLOW_REACH = uhps.anneal.FLOW_REACH, 0
     for n, m in ((25, 5), (40, 10)):
         p = r.integers(1, 100, size=(n, m))
         b = {}
@@ -53,7 +53,7 @@ def test_local_optimum():   # without don't-look bits the best admits no lowerin
             for j in range(i + 1, min(n, i + w + 1)):
                 x = list(o); x[i], x[j] = x[j], x[i]
                 assert total(p, x) >= ft, (i, j)
-    uhps.anneal.FT_REACH = reach
+    uhps.anneal.FLOW_REACH = reach
     one = r.integers(1, 9, size=(6, 1))   # one machine: shortest processing time first
     assert uhps.flowtime(one, num_steps=10**5)[0] == int(np.cumsum(np.sort(one[:, 0])).sum())
 

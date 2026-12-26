@@ -18,7 +18,8 @@ from .tours import ATSP_REGION, ATSP_SCHEDULE, _atsp
 SHOP_POOL = 30          # the loop's pool of schedules
 SHOP_CUTOFF = 12500     # the long tabu search's cutoff, iterations without a new best; the short one a 25th of it
 SHOP_WINDOWS = 5000     # operations from which (with machines at least half the jobs) the search is one trajectory in time windows; a restart is SHOP_CUTOFF iterations
-SHOP_STARTS = 8         # non-delay Giffler-Thompson draws; the first schedule is the best of them
+SHOP_STARTS = ctypes.c_int.in_dll(_lib, "uhps_shop_starts").value   # non-delay draws; the first schedule is the best
+                        # of them (shop.c's SHOP_STARTS, which the relinks use too)
 SHOP_WIDTH = 25.0       # the window's width in mean durations, times max(1, machines / jobs)
 SHOP_UNIT = 1e10        # counts of the shop's clock (memory traffic in sixteenths of a 64-byte line, shop.c's SHOP_C_*) in the loop's nominal second
 SHOP_FIT = 10           # the relink's pool fitted to the budget: at most num_steps / SHOP_FIT members (at least SHOP_FIT_MIN), so filling it
@@ -1067,15 +1068,14 @@ class _Project:
 
 FLOW_D = 1              # jobs taken out by the destruction-construction kick
 FLOW_TP = 0.4           # the acceptance's temperature: FLOW_TP x the mean processing time / 10
-FLOW_REACH = 10         # the descent with don't-look bits, a move clearing them within this many positions; 0 none
+FLOW_REACH = 10         # the three flow shops' descent with don't-look bits, a move clearing them within this many
+                        # positions; 0 none
 FLOW_UNIT = 2e7         # counted work (cells of Taillard's tables) in the loop's nominal second, about 20 ms
 BFSP_D = 8              # bfsp(): jobs taken out by the kick
 BFSP_TP = 0.5           # bfsp(): the acceptance's temperature, as FLOW_TP's
-BFSP_REACH = 10         # bfsp(): the descent with don't-look bits, a move clearing them within this many positions; 0 none
 FT_D = 12               # flowtime(): jobs taken out by the kick
 FT_TP = 0.1             # flowtime(): the acceptance's temperature, as FLOW_TP's
-FT_REACH = 10           # flowtime(): don't-look bits as BFSP_REACH's; 0 none
-FT_SWAP = 10            # flowtime(): the exchange descent's pairs at most this many positions apart
+FT_SWAP = 10           # flowtime(): the exchange descent's pairs at most this many positions apart
 
 
 @_clocked
@@ -1116,7 +1116,7 @@ def bfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 
     departure from i + 1); the schedule is a max-plus linear function of the machines' free times, so the tails (the
     longest path from each machine's free time to the end) price every insertion position of a job exactly in O(n m).
     The kick takes BFSP_D jobs out, accepted at BFSP_TP; the descent moves a job to its best position with don't-look
-    bits (a job that gained nothing skipped until a move lands within BFSP_REACH positions; after a kick it looks first
+    bits (a job that gained nothing skipped until a move lands within FLOW_REACH positions; after a kick it looks first
     near the jobs put back). One walk, no fold. Above 200 jobs the walk starts from PF_NEH(20): the
     profile-fitting order (each next job the one leaving the least idle and blocked time), its last 19 jobs put back
     by NEH, then the descent; at 200 jobs and below from PF_NEH(n) (every job after the profile-fitting order's first
@@ -1137,7 +1137,7 @@ def flowtime(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     homogeneous (max-plus), so down the sequence the least delay never falls and the greatest never rises. A
     position's pricing stops once its partial sum plus the rest at the least delay reaches the best position so far,
     and is exact at once when the delays are equal (the rest shift by it). NEH by increasing total time; the kick
-    takes FT_D jobs out, accepted at FT_TP; the descent with don't-look bits (FT_REACH), and when an insertion pass
+    takes FT_D jobs out, accepted at FT_TP; the descent with don't-look bits (FLOW_REACH), and when an insertion pass
     gains nothing the exchange of two jobs at most FT_SWAP positions apart, priced from the first by the same bound.
     Lanes and the fold as flowshop()'s: a walk that has stopped falling is joined by a fresh one. Same arguments,
     books and return as flowshop(): (flowtime, order), the flowtime recomputed.
@@ -1216,7 +1216,7 @@ class _FlowOrder(_Order):
         self.fold = "perm" if self.lanes else None
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move, and for flowshop() and flowtime() the fold move
-        cf = ((BFSP_D, BFSP_TP, 1, BFSP_REACH) if self.blocking else (FT_D, FT_TP, 0, FT_REACH) if self.sum_ else
+        cf = ((BFSP_D, BFSP_TP, 1, FLOW_REACH) if self.blocking else (FT_D, FT_TP, 0, FLOW_REACH) if self.sum_ else
               (FLOW_D, FLOW_TP, 0, FLOW_REACH))
         counted = not (cpu_limit and num_steps == UNBOUNDED)
         h = _lib.uhps_flow_new(self.n, self.m, self.pf, seed, *cf, self.sum_, FT_SWAP if self.sum_ else 0,
@@ -1243,7 +1243,9 @@ def _rcmax_vol(W, F, lam, iters, goal, end=0.0):
     """The load rows' Lagrangian dual of R||Cmax's LP: L(lam) = lam . F + sum_j min_i lam_i W[j, i], lam on the simplex
     (W inf on pairs left out; F the fixed loads). Volume steps from lam: the direction the averaged primal's loads less
     their mean, the step toward goal (1 per cent above the best L when not above it), its scale up 1.1 on a rise, down
-    0.66 after 20 steps without, until the process CPU passes end (> 0). Returns (best L, its prices, x-bar)."""
+    0.66 after 20 steps without, until the process CPU passes end (> 0). Returns (best L, its prices, x-bar).
+    The step control (scale, averaging 0.1, the aim above the best) is cflp.c's lg_solve's; here the prices are projected
+    on the simplex and the subproblem is NumPy's."""
     nf, m = W.shape
     r, Wz = np.arange(nf), np.where(np.isfinite(W), W, 0.0)
     best, lb, xb, sc, red, lc = -np.inf, lam, None, 0.1, 0, lam
