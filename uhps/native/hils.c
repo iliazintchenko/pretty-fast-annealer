@@ -40,7 +40,8 @@ typedef struct {
     uint64_t work; long end; int capped;
 } Hils;
 
-// the generator
+// the generator: three steps of a 32-bit linear congruential recurrence, 11 + 10 + 10 bits of their high halves joined
+// into a draw in [0, 2^31)
 static inline int hl_rand(unsigned *seed) {
     unsigned next = *seed; int r;
     next *= 1103515245; next += 12345; r = (unsigned)(next / 65536) % 2048;
@@ -48,6 +49,13 @@ static inline int hl_rand(unsigned *seed) {
     next *= 1103515245; next += 12345; r <<= 10; r ^= (unsigned)(next / 65536) % 1024;
     *seed = next;
     return r;
+}
+
+// A draw in [0, n): one hl_rand (31 bits) below 2^31, two joined (62 bits) above, for weights from 2^30 on.
+static inline long long hl_below(unsigned *seed, int64_t n) {
+    if (n <= 1LL << 31) return hl_rand(seed) % n;
+    uint64_t hi = (uint64_t)hl_rand(seed);
+    return (long long)(((hi << 31) | (uint64_t)hl_rand(seed)) % (uint64_t)n);
 }
 
 static inline int hl_deg(const Hils *G, int v) { return G->off[v + 1] - G->off[v]; }
@@ -164,10 +172,11 @@ static int hl_aap(Hils *G, int u, int imp) {
                 else if (G->in[w]) next = w;
             }
             long long gain = !imp ? (long long)(hl_rand(&G->seed) % (1 << 30)) - (1 << 29)
-                                  : (long long)(hl_rand(&G->seed) % (2 * G->vw[v])) - G->vw[v];
+                                  : hl_below(&G->seed, 2 * G->vw[v]) - G->vw[v];
             long long change = G->vw[v];
             if (next >= 0 && G->mask[next] != 2) change -= G->vw[next];
-            if (valid && !G->tabu[next] && change + gain > INT_MIN) choice_rank(&link, v, next, ~(change + gain));
+            // LLONG_MIN would complement to CHOICE_EMPTY's key
+            if (valid && !G->tabu[next] && change + gain > LLONG_MIN) choice_rank(&link, v, next, ~(change + gain));
         }
         if (link.value < 0) break;
         G->temp[cs++] = link.value; G->mask[link.value] = 1;

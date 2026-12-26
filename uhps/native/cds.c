@@ -1,8 +1,8 @@
 // Minimum (weighted) connected dominating set: the lightest vertex set D with every vertex in D or next to one of
 // its members and D's induced subgraph connected. The walk keeps D connected at every state: a member leaves only
 // when it is no cut vertex of D's subgraph (Tarjan's low points over D, read before each removal), a vertex enters
-// only when it neighbours D. Vertices left undominated carry failure weights pw (covers' edge weights: +1 each step
-// a vertex stays undominated, all halved when their mean passes CDS_PWMAX); gain (pw dominated on entering) and
+// only when it neighbours D. Vertices left undominated carry failure weights pw (decision.c's integer weights: +1 each
+// step a vertex stays undominated, all halved, rounding up, when their mean passes CDS_PWMAX); gain (pw dominated on entering) and
 // loss (pw left undominated on leaving) are kept as D changes. The decision form below the record (dom.c's,
 // colouring's fixed k): at a dominating D the best is recorded and the member of least loss per unit of its own
 // weight leaves; else a swap: a neighbour of D next to a drawn undominated vertex enters, the one of most gain per
@@ -55,13 +55,11 @@ typedef struct {
 
 static inline int cds_fits(CDS *R, long cost) { return cap_try(R->work, cost, R->cend, &R->capped); }
 
-static inline void cds_push(int *L, int *P, int *n, int v) { P[v] = *n; L[(*n)++] = v; }
-static inline void cds_pop(int *L, int *P, int *n, int v) { int u = L[--(*n)]; L[P[v]] = u; P[u] = P[v]; P[v] = -1; }
-
 static int cds_sole(CDS *R, int u, int skip) {   // a member in u's closed neighbourhood other than skip
     if (R->in[u] && u != skip) return u;
     int64_t q = R->off[u];
     for (; q < R->off[u + 1]; q++) { int y = R->adj[q]; if (R->in[y] && y != skip) break; }
+    if (q == R->off[u + 1]) abort();   // the member counts dc say there is one
     R->work += (uint64_t)(q - R->off[u]) + 1;
     return R->adj[q];
 }
@@ -75,10 +73,10 @@ static void cds_spread(CDS *R, int u, int64_t d) {   // gain of u's closed neigh
 static void cds_dom(CDS *R, int u, int v, int on) {   // u, in v's closed neighbourhood, as v enters (on) or leaves
     int c = R->dc[u];
     R->dc[u] += on ? 1 : -1;
-    if (on && c == 0) { cds_pop(R->U, R->upos, &R->nu, u); cds_spread(R, u, -R->pw[u]); R->loss[v] += R->pw[u]; }
+    if (on && c == 0) { red_packed(R->U, R->upos, &R->nu, u, -1); cds_spread(R, u, -R->pw[u]); R->loss[v] += R->pw[u]; }
     else if (on && c == 1) R->loss[cds_sole(R, u, v)] -= R->pw[u];
     else if (!on && c == 1) {
-        cds_push(R->U, R->upos, &R->nu, u); cds_spread(R, u, R->pw[u]); R->loss[v] -= R->pw[u];
+        red_packed(R->U, R->upos, &R->nu, u, 1); cds_spread(R, u, R->pw[u]); R->loss[v] -= R->pw[u];
     }
     else if (!on && c == 2) R->loss[cds_sole(R, u, v)] += R->pw[u];
 }
@@ -86,16 +84,16 @@ static void cds_dom(CDS *R, int u, int v, int on) {   // u, in v's closed neighb
 static void cds_set(CDS *R, int v, int on) {   // v enters (on) or leaves D
     int d = on ? 1 : -1;
     R->in[v] = (char)on; R->wd += d * R->w[v]; R->age[v] = (int64_t)R->step; R->dsum += d * (R->off[v + 1] - R->off[v]);
-    if (on) { cds_push(R->D, R->pos, &R->nd, v); if (R->fpos[v] >= 0) cds_pop(R->F, R->fpos, &R->nf, v); }
-    else { cds_pop(R->D, R->pos, &R->nd, v); if (R->ad[v] > 0) cds_push(R->F, R->fpos, &R->nf, v); }
+    if (on) { red_packed(R->D, R->pos, &R->nd, v, 1); if (R->fpos[v] >= 0) red_packed(R->F, R->fpos, &R->nf, v, -1); }
+    else { red_packed(R->D, R->pos, &R->nd, v, -1); if (R->ad[v] > 0) red_packed(R->F, R->fpos, &R->nf, v, 1); }
     cds_dom(R, v, v, on);
     for (int64_t q = R->off[v]; q < R->off[v + 1]; q++) {
         int u = R->adj[q];
         cds_dom(R, u, v, on);
         R->ad[u] += d;
         if (!R->in[u]) {
-            if (on && R->ad[u] == 1) cds_push(R->F, R->fpos, &R->nf, u);
-            if (!on && R->ad[u] == 0) cds_pop(R->F, R->fpos, &R->nf, u);
+            if (on && R->ad[u] == 1) red_packed(R->F, R->fpos, &R->nf, u, 1);
+            if (!on && R->ad[u] == 0) red_packed(R->F, R->fpos, &R->nf, u, -1);
         }
     }
     R->work += (uint64_t)(R->off[v + 1] - R->off[v]) + 1;
@@ -346,16 +344,15 @@ void uhps_cds_best(void *p, int32_t *x) {
 
 // the cut vertices of a graph (iterative Tarjan from vertex 0): 1 in cut; returns the vertices reached
 int uhps_cds_cuts(int V, const int64_t *off, const int32_t *adj, int32_t *cut) {
-    CDS R = {0};
-    R.V = V; R.off = off; R.adj = adj;
-    R.in = malloc(V); R.cut = calloc(V, 1); R.D = malloc(sizeof(int) * V);
-    R.disc = malloc(sizeof(int) * V); R.low = malloc(sizeof(int) * V); R.par = malloc(sizeof(int) * V);
-    R.it = malloc(sizeof(int64_t) * V);
-    memset(R.in, 1, V);
-    for (int v = 0; v < V; v++) R.D[v] = v;
-    R.nd = V;
-    int t = cds_cuts(&R);
-    for (int v = 0; v < V; v++) cut[v] = R.cut[v];
-    free(R.in); free(R.cut); free(R.D); free(R.disc); free(R.low); free(R.par); free(R.it);
+    if (V == 0) return 0;
+    char *in = malloc(V), *c = malloc(V);
+    int *all = malloc(sizeof(int) * V), *disc = malloc(sizeof(int) * V), *low = malloc(sizeof(int) * V), *par = malloc(sizeof(int) * V);
+    int64_t *it = malloc(sizeof(int64_t) * V);
+    memset(in, 1, V);
+    for (int v = 0; v < V; v++) all[v] = v;
+    int t;
+    red_low64(off, adj, in, 1, it, all, V, 0, (LowLink){disc, low, par, .cut = c}, &t);
+    for (int v = 0; v < V; v++) cut[v] = c[v];
+    free(in); free(c); free(all); free(disc); free(low); free(par); free(it);
     return t;
 }

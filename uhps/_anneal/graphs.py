@@ -216,10 +216,10 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     shares of it, and the tree opens by the rate its first leaf measures. A cover of size target or smaller returns
     early.
     books, a dict when given, gets the loop's books (as
-    _drive's), "region" (cover_region.c's 128 statistics), "pool" when the tree runs, "probe" where cpu_limit weighs it
-    (_cover_pool) and "presolve": (kernel vertices, kernel edges, cover size settled outside the
-    kernel); it does not change the run. Returns (size, cover), cover one 0/1 per
-    vertex.
+    _drive's), "region" (cover_region.c's 40 statistics), "pool" when the tree runs, "probe" where cpu_limit weighs it
+    (_cover_pool) and "presolve": (kernel vertices, kernel edges, cover size settled outside the kernel); with weights
+    "presolve" is (kernel vertices, kernel edges, taken, folds of degree 1, dominated, folds of degree 2, simplicial
+    weight transfers). It does not change the run. Returns (size, cover), cover one 0/1 per vertex.
     weights, when given (one positive int per vertex): the lightest cover is sought (its complement a maximum weight
     independent set), by the weighted presolve (minimum cut on bipartite components), then the same loop and tree
     with weighted exchange, weighted region move (re-solved by a minimum cut) and a local search ((w, 1)
@@ -695,8 +695,8 @@ COVER_PHASE_XMAX = 0.031     # the region move also draws the phase step (X \ S 
 
 
 def _region_stats(region):
-    """cover_region.c's books of a region walk (128 values)."""
-    stats = np.zeros(128)
+    """cover_region.c's books of a region walk (40 values)."""
+    stats = np.zeros(40)
     _lib.uhps_region_stats(region, stats)
     return stats
 

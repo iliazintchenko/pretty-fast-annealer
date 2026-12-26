@@ -35,7 +35,7 @@ static void wcov_add(WCovRun *R, int v) { R->S.touch = 0; cov_add(&R->S, v); R->
 static void wcov_remove(WCovRun *R, int v) { R->S.touch = 0; cov_remove(&R->S, v); R->wc -= R->vw[v]; R->work += R->S.touch + MEM_LINE; }
 
 // The vertex of C to remove: the greatest score / weight, the tabu excepted, ties to the oldest; over all of C or a
-// sample of it.
+// sample of it (the tabu when every draw was the tabu). C is not empty.
 static int wcov_pick_remove(WCovRun *R, int skip_tabu) {
     Cov *S = &R->S;
     int nc = S->nc, b = -1; double bm = -1e300; long bt = 0;
@@ -47,7 +47,8 @@ static int wcov_pick_remove(WCovRun *R, int skip_tabu) {
         if (b < 0 || r > bm || (r == bm && S->ts[v] < bt)) { b = v; bm = r; bt = S->ts[v]; }
     }
     R->work += (uint64_t)n * (MEM_SEQ + 3 * MEM_LINE);
-    return b < 0 ? S->clist[0] : b;
+    if (nc == 0) abort();
+    return b < 0 ? S->tabu : b;
 }
 
 // Greedy independent set by greatest weight / (live degree + 1), ties to the lowest index. Each vertex holds
@@ -156,7 +157,7 @@ int64_t uhps_wcover_slice(WCovRun *R, long max_steps, uint64_t work, double *sta
             R->work += 9 * MEM_LINE;
             if (R->wc + R->vw[av] >= R->best) break;
             wcov_add(R, av);
-            S->ts[av] = S->step; S->tsc[S->cpos[av]] = S->step;
+            S->ts[av] = S->step;
             S->tabu = av;
             R->added[R->na++] = av;
             if (R->na >= V) break;
@@ -264,9 +265,6 @@ void uhps_wmis_kernel(void *h, int *ku, int *kv, int64_t *kw) {
     for (int i = 0; i < M->k; i++) kw[i] = M->w[M->ids[i]];
 }
 
-void uhps_wmis_lift(void *h, const int *kcover, int *cover) { uhps_mis_lift(h, kcover, cover); }
-void uhps_wmis_close(void *h) { uhps_mis_close(h); }
-
 // The parents agree outside the symmetric difference. Compact its left-to-right
 // edges in vertex and adjacency order so the residual cut fixes all ties.
 typedef struct {
@@ -293,7 +291,6 @@ int64_t uhps_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, 
     WComb *K = h;
     const int V = K->V, *off = K->off, *nbr = K->nbr;
     char *side = K->side;
-    uint64_t trav = 0;
     int64_t wa = 0, wb = 0;
     int n = 0;
     for (int v = 0; v < V; v++) {
@@ -303,14 +300,11 @@ int64_t uhps_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, 
             K->loc[v] = n; K->lside[n] = side[v]; K->weight[n++] = vw[v];
         }
     }
+    uint64_t trav = comb_parents(V, off, nbr, side);
     int edges = 0;
-    for (int v = 0; v < V; v++) if (side[v]) {
-        if (side[v] != 3) K->loff[K->loc[v]] = edges;
-        for (int j = off[v]; j < off[v + 1]; j++) {
-            int u = nbr[j]; trav++;
-            if (side[v] & side[u]) abort();   // both parents must be independent
-            if (side[v] == 1 && side[u] == 2) K->ladj[edges++] = K->loc[u];
-        }
+    for (int v = 0; v < V; v++) if (side[v] == 1 || side[v] == 2) {
+        K->loff[K->loc[v]] = edges;
+        if (side[v] == 1) for (int j = off[v]; j < off[v + 1]; j++) if (side[nbr[j]] == 2) K->ladj[edges++] = K->loc[nbr[j]];
     }
     K->loff[n] = edges;
     trav += edges + wflow_mwis(&K->flow, n, K->lside, K->weight, K->loff, K->ladj, K->in);
@@ -320,8 +314,7 @@ int64_t uhps_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, 
         child[v] = !in; wchild += child[v] ? vw[v] : 0;
     }
     if (wchild > wa || wchild > wb) abort();
-    for (int v = 0; v < V; v++)
-        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
+    trav += comb_child(V, off, nbr, child);
     K->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
     return wchild;
 }

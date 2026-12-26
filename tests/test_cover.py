@@ -531,6 +531,7 @@ for a, b in DEFECTS:
     s1[b] = False
 for start, before_want, label in ((1 - s1, 792, "the other phase"), (par, 800, "the maximum")):
     R = L.uhps_region_open(VT, len(eu), eu, ev, np.ascontiguousarray(start, dtype=np.int32), 3, 6, 11)
+    L.uhps_region_phase_init(R, 1.0)
     try:
         out = np.empty(VT, dtype=np.int32)
         L.uhps_region_best(R, out)
@@ -553,6 +554,7 @@ for seed in range(300):
     if len(e) == 0:
         continue
     R = L.uhps_region_open(n, len(eu), eu, ev, greedy_of(n, eu, ev), seed + 1, 6, 6)
+    L.uhps_region_phase_init(R, 1.0)
     try:
         out = np.empty(n, dtype=np.int32)
         L.uhps_region_best(R, out)
@@ -592,7 +594,7 @@ for label, n, el, share, want_x, live in (("the planted torus", VT, PLANTED, XMA
         L.uhps_region_best(R, out)
         b0 = int(out.sum())
         b1 = L.uhps_region_phase_step(R)
-        stats = np.zeros(128)
+        stats = np.zeros(40)
         L.uhps_region_stats(R, stats)
         assert stats[16 + 23] == (1 if live else 0) and (live or b1 == b0) and b1 <= b0, f"{label}: steps {stats[16 + 23]}, {b0} -> {b1}"
     finally:
