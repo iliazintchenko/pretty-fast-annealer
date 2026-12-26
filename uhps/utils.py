@@ -75,7 +75,7 @@ def validate(
     if fields is not None and len(fields) != couplings.shape[0]:
         raise ValueError("Fields must have the same length as couplings matrix")
     sparse = hasattr(couplings, "tocsr")   # a scipy.sparse matrix
-    if not np.allclose(couplings.diagonal() if sparse else np.diag(couplings), 0.0):
+    if np.any((couplings.diagonal() if sparse else np.diag(couplings)) != 0):
         raise ValueError("Couplings diagonal must be zero")
     if (couplings != couplings.T).nnz if sparse else not is_symmetric(couplings):
         raise ValueError("Couplings must be symmetric matrix")
@@ -93,7 +93,7 @@ def from_binary(
     Parameters
     ----------
     couplings : np.ndarray
-        An n x n symmetric matrix with zero diagonal, the couplings between the 0/1 variables.
+        An n x n symmetric array with zero diagonal, the couplings between the 0/1 variables (not a sparse matrix).
     fields : np.ndarray, optional
         A vector of length n. Defaults to zeros.
     offset: float, optional
@@ -110,6 +110,8 @@ def from_binary(
     """
 
     validate(couplings, fields=fields)
+    if hasattr(couplings, "tocsr"):
+        raise ValueError("from_binary takes the couplings as a dense array")
 
     fields = np.zeros(len(couplings)) if fields is None else np.asarray(fields)
     dtype = np.result_type(couplings.dtype, fields.dtype, np.float64)
