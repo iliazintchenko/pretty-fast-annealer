@@ -36,7 +36,8 @@ typedef struct {
     int *swo, *sat, upper;
     int *freq, *dep, *thr, *lb, nlb, built;   // moves, deposits, thresholds; the cycle's best set
     int64_t *ts, *mom, cyc;   // last banned add step, momentum, cycle's first step
-    int dense, maxcd, *miss, *satm, *cls, *p1, *p2;   // the dense form: members missed, saturated members missed, class
+    int dense, maxcd, *miss, *satm, *cls, *at;   // the dense form: members missed, saturated members missed, class,
+                                                 // place in the class's list
     uint64_t *inb, *satb; int64_t depa, *nadd, *dofs;   // members and saturated members as bits; deposits by counts
     uint64_t rng, work, step;
     WorkClock clock;
@@ -72,10 +73,10 @@ static inline int64_t kp_mcost(KPlex *R, int v) { return R->dense ? (int64_t)(R-
 
 static void kp_list(KPlex *R, int w, int c) {   // w into list c (-1: none)
     if (c == R->cls[w]) return;
-    if (R->cls[w] == 0) { int i = R->p1[w], l = R->g.addl[--R->g.na]; R->g.addl[i] = l; R->p1[l] = i; }
-    else if (R->cls[w] == 1) { int i = R->p2[w], l = R->g.swl[--R->g.ns]; R->g.swl[i] = l; R->p2[l] = i; }
-    if (c == 0) { R->p1[w] = R->g.na; R->g.addl[R->g.na++] = w; R->ent[w] = ++R->tick; }
-    else if (c == 1) { R->p2[w] = R->g.ns; R->g.swl[R->g.ns++] = w; }
+    if (R->cls[w] == 0) red_packed(R->g.addl, R->at, &R->g.na, w, -1);
+    else if (R->cls[w] == 1) red_packed(R->g.swl, R->at, &R->g.ns, w, -1);
+    if (c == 0) { red_packed(R->g.addl, R->at, &R->g.na, w, 1); R->ent[w] = ++R->tick; }
+    else if (c == 1) red_packed(R->g.swl, R->at, &R->g.ns, w, 1);
     R->cls[w] = c;
 }
 
@@ -338,7 +339,7 @@ void *uhps_kp_open(int V, int k, const int64_t *off, const int32_t *adj, uint64_
             }
         }
         R->miss = calloc(V, sizeof(int)); R->satm = calloc(V, sizeof(int)); R->cls = malloc(sizeof(int) * V);
-        R->p1 = malloc(sizeof(int) * V); R->p2 = malloc(sizeof(int) * V);
+        R->at = malloc(sizeof(int) * V);
         R->inb = calloc(R->g.words, sizeof(uint64_t)); R->satb = calloc(R->g.words, sizeof(uint64_t));
         R->nadd = calloc(V, sizeof(int64_t)); R->dofs = calloc(V, sizeof(int64_t)); R->ent = calloc(V, sizeof(int64_t));
         for (int v = 0; v < V; v++) { int cd = V - 1 - (int)red_deg(&R->g, v); if (cd > R->maxcd) R->maxcd = cd; R->cls[v] = -1; kp_reclass(R, v); }
@@ -351,7 +352,7 @@ void uhps_kp_close(void *p) {
     KPlex *R = p;
     red_graph_free(&R->g); free(R->non); free(R->swo); free(R->lb); free(R->sat);
     free(R->freq); free(R->dep); free(R->thr); free(R->ts); free(R->mom);
-    free(R->miss); free(R->satm); free(R->cls); free(R->p1); free(R->p2); free(R->inb); free(R->satb); free(R->nadd); free(R->dofs);
+    free(R->miss); free(R->satm); free(R->cls); free(R->at); free(R->inb); free(R->satb); free(R->nadd); free(R->dofs);
     free(R->ent); free(R);
 }
 

@@ -274,8 +274,8 @@ typedef struct {
 } SWalk;
 
 static void sw_unset(SWalk *R, int v) {   // v out of S0 or S1
-    if (R->where[v] == 1) { int l = R->S0[--R->n0]; R->S0[R->at[v]] = l; R->at[l] = R->at[v]; }
-    else if (R->where[v] == 2) { int l = R->S1[--R->n1]; R->S1[R->at[v]] = l; R->at[l] = R->at[v]; }
+    if (R->where[v] == 1) red_packed(R->S0, R->at, &R->n0, v, -1);
+    else if (R->where[v] == 2) red_packed(R->S1, R->at, &R->n1, v, -1);
     R->where[v] = 0;
 }
 
@@ -283,14 +283,14 @@ static void sw_place(SWalk *R, int v, int miss) {   // v outside C into the set 
     int s = miss == 0 ? 1 : miss == 1 ? 2 : 0;
     if (R->where[v] == s) return;
     sw_unset(R, v);
-    if (s == 1) { R->at[v] = R->n0; R->S0[R->n0++] = v; }
-    else if (s == 2) { R->at[v] = R->n1; R->S1[R->n1++] = v; }
+    if (s == 1) red_packed(R->S0, R->at, &R->n0, v, 1);
+    else if (s == 2) red_packed(R->S1, R->at, &R->n1, v, 1);
     R->where[v] = (uint8_t)s;
 }
 
 static void sw_in(SWalk *R, int v) {   // v joins C; its non-neighbours' counts rise
     sw_unset(R, v);
-    R->where[v] = 3; R->pos[v] = R->nc; R->C[R->nc++] = v; R->cw += R->w[v];
+    R->where[v] = 3; red_packed(R->C, R->pos, &R->nc, v, 1); R->cw += R->w[v];
     const uint64_t one = 1 + ((uint64_t)v << 32);
     for (int64_t k = R->coff[v]; k < R->coff[v + 1]; k++) {
         int u = R->cadj[k];
@@ -302,8 +302,7 @@ static void sw_in(SWalk *R, int v) {   // v joins C; its non-neighbours' counts 
 }
 
 static void sw_out(SWalk *R, int v) {   // v leaves C: conf 0, its wait, its non-neighbours' counts fall
-    int p = R->pos[v], l = R->C[--R->nc];
-    R->C[p] = l; R->pos[l] = p; R->pos[v] = -1; R->cw -= R->w[v]; R->where[v] = 0;
+    red_packed(R->C, R->pos, &R->nc, v, -1); R->cw -= R->w[v]; R->where[v] = 0;
     const uint64_t one = 1 + ((uint64_t)v << 32);
     for (int64_t k = R->coff[v]; k < R->coff[v + 1]; k++) {
         int u = R->cadj[k];

@@ -67,13 +67,12 @@ static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s
 static void mcs_add(Mcs *R, int a, int b) {
     R->key[a] = split_next(&R->rng);
     mcs_rows(R, a, b, 1);
-    R->f[a] = b; R->g[b] = a; R->pos[a] = R->k; R->mu[R->k++] = a;
+    R->f[a] = b; R->g[b] = a; red_packed(R->mu, R->pos, &R->k, a, 1);
 }
 
 static void mcs_drop(Mcs *R, int a) {
     mcs_rows(R, a, R->f[a], -1);
-    int p = R->pos[a], last = R->mu[--R->k];
-    R->mu[p] = last; R->pos[last] = p; R->pos[a] = -1; R->g[R->f[a]] = -1; R->f[a] = -1;
+    red_packed(R->mu, R->pos, &R->k, a, -1); R->g[R->f[a]] = -1; R->f[a] = -1;
 }
 
 static void mcs_record(Mcs *R) {
