@@ -7,7 +7,7 @@
 // the contract, incomplete weekends and shift-off requests. A nurse's own terms are recomputed over her row (days are
 // few), the cover terms per (day, shift, skill). Moves: one nurse's run of 1-4 days to a drawn (shift, skill) or off;
 // one of her assignments moved to a day she is off (her total kept); the swap of a block of days between two nurses
-// (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a drawn half of the rows of another
+// (cover unchanged), annealed in cycles (tc.c's walk); the fold copies a drawn half of the rows of another
 // roster at the start of a cycle. The first walk, after a short slice, goes on from a column-generation master over
 // its best, solved by branch-and-price on the whole horizon or, when the whole does not fit, on a rolling horizon's
 // windows (dived when it takes over from a whole horizon's root that left no room) (uhps_ro_cg), the whole horizon's
@@ -17,7 +17,7 @@
 #include <string.h>
 #include <math.h>
 #include <limits.h>
-#include "timetabling.c"
+#include "tc.c"
 
 #define RO_W 100000L   // the weight of a nurse missing below a minimum cover
 
@@ -1309,7 +1309,7 @@ void uhps_ro_free(void *h) {
     tc_free(&S->c); free(S);
 }
 
-// the walk's API (timetabling.c): books (the seventh: the cover missing now), the best roster with no cover missing
+// the walk's API (tc.c): books (the seventh: the cover missing now), the best roster with no cover missing
 // into x and its penalty (2^60 when there is none), a slice, the fold with another roster
 long uhps_ro_work(void *h) { return ((Tc *)h)->work; }
 void uhps_ro_books(void *h, int64_t *out) { tc_books(h, out); }

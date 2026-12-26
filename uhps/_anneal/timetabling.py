@@ -31,7 +31,7 @@ def _tt_fold(pre):   # their fold with the run's best (its walk's slice before t
 
 
 class _TtAssign(_Assign):
-    """timetable()'s and exams()'s pricer (run()'s assign form): timetabling.c's annealing walk (uhps_tt_*, uhps_ex_*)
+    """timetable()'s and exams()'s pricer (run()'s assign form): tc.c's annealing walk (uhps_tt_*, uhps_ex_*)
     over a (period, room) per entry, its fold with the run's best; the first state lane 0's first walk's (its work
     counted), a complete one at the target ends the run; the best checked by the class's own count (uhps_<pre>_check)
     and, for exams, its coincidences (co: pairs in one period). timed: (start, end) temperatures of a timed walk
@@ -310,7 +310,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     class choices a course) and the walk continues from that best with their pairs, moving students too: a student's
     class to a sibling (same subpart and parent; a full one in exchange with one of its students), his classes under
     it to their counterparts under the sibling, at a share the walk adapts; a phase's sections are its best lane's.
-    The walk (courses.c on timetabling.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a
+    The walk (courses.c on tc.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a
     large weight and places it by insert-and-eject, weighs a hard distribution's violation at a large weight (priced
     at a weight that grows while it stays broken; a walk whose first cycle ends infeasible prices the hard terms
     alone until feasible), and anneals over a class's time or room (the classes in its way moved to free rooms at

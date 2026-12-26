@@ -1,4 +1,4 @@
-// The timetabling core, shared by timetable.c, exams.c and roster.c (each includes it; each prices its own
+// The timetabling core, shared by ctt.c, exams.c, courses.c and roster.c (each includes it; each prices its own
 // constraints): the walk's state, its annealing in cycles (T0 -> T1 geometrically over a cycle's work, the cycle's
 // length doubling; T1 at most TC_END of the light rise (the lower tenth of the rises moves offer, never below the
 // smallest), so a cycle ends as a descent on the lightest term; a later cycle starts from the walk's best at TR, or
@@ -8,8 +8,8 @@
 // books, best, slice and fold; and, for the classes whose items take a (period, room), the unassigned items, the move's
 // log and its undo, and the Kempe chain between two periods and its swap. A class's state begins with a Tc and sets its
 // hooks.
-#ifndef UHPS_TIMETABLING_C
-#define UHPS_TIMETABLING_C
+#ifndef UHPS_TC_C
+#define UHPS_TC_C
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>

@@ -424,7 +424,7 @@ _lib.uhps_route_adapt.argtypes = [ctypes.c_void_p]   # the iterated local search
 _lib.uhps_route_adapt.restype = None
 _lib.uhps_perm_deadline.argtypes = [ctypes.c_double]   # perm.c's process-CPU deadline (0: none)
 _lib.uhps_perm_deadline.restype = None
-_lib.uhps_tc_deadline.argtypes = [ctypes.c_double]   # timetabling.c's process-CPU deadline for greedy starts and ejections
+_lib.uhps_tc_deadline.argtypes = [ctypes.c_double]   # tc.c's process-CPU deadline for greedy starts and ejections
 _lib.uhps_tc_deadline.restype = None
 _lib.uhps_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.uhps_route_types.restype = None
@@ -879,7 +879,7 @@ _lib.uhps_rf_price.restype = _I   # relax-and-fix pricing: m, sizes, prices, cop
                                  # apart (m x m uint8 or None); cuts: count, sizes (3 each), prices; table, out, best,
                                  # work; the CPU end (0: none; -1 returned once reached)
 _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
-# course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
+# course and exam timetabling (ctt.c, exams.c): the data, then the annealing's walk, its fold and the check
 for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32, _f64])):
     _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
           ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))

@@ -18,11 +18,11 @@
 // its time would violate; insert-and-eject places the unassigned (the place
 // with the fewest classes in the way, which leave, tabu there for a while). A walk whose best still breaks a hard
 // constraint at its work threshold repairs that best with displacement prices.
-// The walk, its cycles, repair and fold are timetabling.c's. uhps_cs_*().
+// The walk, its cycles, repair and fold are tc.c's. uhps_cs_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "timetabling.c"
+#include "tc.c"
 
 #define CS_U 1000000L   // the weight of an unassigned class
 #define CS_H 10000L     // the weight of a hard distribution's violation

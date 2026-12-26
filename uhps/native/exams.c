@@ -11,13 +11,13 @@
 // rooms with an exam there when it is full), the exchange of two drawn exams' (period, room) with their groups, the
 // exchange of all the exams of two drawn periods (priced before it is made) and the Kempe chain between two periods
 // (the exams of both linked by shared students or an exclusion change periods; refused unpriced when a period would
-// need more seats than its rooms hold). The walk, its cycles and the Kempe chain's swap are timetabling.c's; the
+// need more seats than its rooms hold). The walk, its cycles and the Kempe chain's swap are tc.c's; the
 // fold starts a cycle
 // from the walk's best with the other timetable's periods for a drawn half of the groups that differ. uhps_ex_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "timetabling.c"
+#include "tc.c"
 
 #define EX_W 1000000L   // the weight of an unassigned exam
 
@@ -568,7 +568,7 @@ void uhps_ex_free(void *h) {
     tc_free(&S->c); free(S);
 }
 
-// the walk's API (timetabling.c): books (the seventh: the energy now), the best timetable into P, R and its energy,
+// the walk's API (tc.c): books (the seventh: the energy now), the best timetable into P, R and its energy,
 // a slice, the fold with another timetable
 long uhps_ex_work(void *h) { return ((Tc *)h)->work; }
 void uhps_ex_books(void *h, int64_t *out) { tc_books(h, out); }

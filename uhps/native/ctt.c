@@ -11,11 +11,11 @@
 // It can also move two neighbouring lectures together, with their rooms.
 // Each annealing cycle after the first starts from the walk's best; the fold
 // starts it instead from that best with the other timetable's places for a drawn half of the courses on which the two
-// differ. The walk, its cycles and the Kempe chain's swap are timetabling.c's. uhps_tt_*().
+// differ. The walk, its cycles and the Kempe chain's swap are tc.c's. uhps_tt_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "timetabling.c"
+#include "tc.c"
 
 #define TT_W 100000L   // the weight of an unassigned lecture
 
@@ -469,7 +469,7 @@ void uhps_tt_free(void *h) {
     tc_free(&S->c); free(S);
 }
 
-// the walk's API (timetabling.c): books (the seventh: the energy now), the best timetable into P, R (lecture order:
+// the walk's API (tc.c): books (the seventh: the energy now), the best timetable into P, R (lecture order:
 // course by course) and its energy, a slice, the fold with another timetable
 long uhps_tt_work(void *h) { return ((Tc *)h)->work; }
 void uhps_tt_books(void *h, int64_t *out) { tc_books(h, out); }

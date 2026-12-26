@@ -141,7 +141,7 @@ def run(
 
     With assign, the state is an assignment of assign entries (a value each, or a tuple of arrays: a period and a
     room each), and cost is a class's pricer (_Assign: timetable(), exams(), binpack() and cflp() build theirs): its
-    walk (the annealing of timetabling.c, binpack.c's tabu search), its fold, extra moves per lane (binpack()'s LP
+    walk (the annealing of tc.c, binpack.c's tabu search), its fold, extra moves per lane (binpack()'s LP
     tree), its first state (lane 0's first walk's, or the LP's dive); a first state at the target ends the run
     before the loop. num_steps counts the pricer's work; books as with order; returns the best assignment.
 
