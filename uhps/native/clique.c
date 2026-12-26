@@ -241,22 +241,20 @@ int uhps_cwalk_take(void *p, const int32_t *x) {
     return 1;
 }
 
-// The clique search on a kernel given as adjacency and non-adjacency lists.
-// For each vertex one word: the members it misses (low half) and their index sum mod 2^32 (high half), so the add set
-// S0 (misses 0) and the swap set S1 (misses 1, the member missed is the index sum) change only along the non-neighbours
-// of a vertex moved, one addition each. Strong configuration checking: a vertex taken out may not re-enter (conf 0)
-// until a neighbour of it is added; a restart sets every conf to 1, a swap's or a jump's entering vertex unlocks no
-// one. A step takes the
-// heaviest allowed add or the best allowed swap (an add only when heavier); with no allowed add, the better of the
-// best swap and dropping the lightest of a random half of the clique (a tie swaps); every choice ties to the vertex
-// that moved least recently. After maxu steps without raising the restart's best, a walk perturbation: of
+// The clique search on a kernel given as adjacency and non-adjacency lists. For each vertex one word: the members it
+// misses (low half) and their index sum mod 2^32 (high half), so the add set S0 (misses 0) and the swap set S1 (misses
+// 1, the member missed is the index sum) change only along the non-neighbours of a vertex moved, one addition each.
+// Strong configuration checking: a vertex taken out may not re-enter (conf 0) until a neighbour of it is added; a
+// restart sets every conf to 1, a swap's or a jump's entering vertex unlocks no one. A step takes the heaviest allowed
+// add or the best allowed swap (an add only when heavier); with no allowed add, the better of the best swap and
+// dropping the lightest of a random half of the clique (a tie swaps); every choice ties to the vertex that moved least
+// recently. After maxu steps without raising the restart's best (500; 3000 on a dense kernel), a walk perturbation: of
 // 1 + SW_JUMPS vertices drawn from those allowed and missing at least two members, the one gaining most enters and the
-// members it misses leave, whatever the weight. On returning to the same core, take the first draw if a
-// uniform jump can be expected to break that core.
-// After L such steps the walk restarts: every member out, then random
-// adds to a maximal clique. A dense kernel (the caller's flag) takes the long periods and a removed vertex also waits
-// SW_TABU steps. The state offered to the loop is the complement's cover, as the clique walk's. A slice or take
-// makes no step whose most work would pass the run's end (common.c's cap).
+// members it misses leave, whatever the weight. On returning to the same core, take the first draw if a uniform jump
+// can be expected to break that core. After L steps without raising it (4000; 15000 on a dense kernel) the walk
+// restarts: every member out, then random adds to a maximal clique. On a dense kernel (the caller's flag) a removed
+// vertex also waits SW_TABU steps. The state offered to the loop is the complement's cover, as the clique walk's. A
+// slice or take makes no step whose most work would pass the run's end (common.c's cap).
 #define SW_JUMPS 100
 #define SW_TABU 7
 #define SW_TICK 256
