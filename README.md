@@ -191,8 +191,9 @@ and `columns` (default largest ID plus one). Use at least one row.
   `qkp(profits, weights, capacity)` adds pair profits: `profits[i, j]` for i < j, item profits on the
   diagonal. `gap(costs, loads, capacities)` assigns each of n jobs to one of m agents (m × n inputs) and
   returns cost, an agent per job and a bound. Knapsacks return value, mask and an upper bound.
-- `qubo(Q)` minimises xᵀQx over 0/1 vectors. Both triangles count and the diagonal is the linear term.
-  `ising(J, h)` minimises ½ sᵀJs + hᵀs over ±1 spins. Both return the value and the state.
+- [`qubo(Q)`](examples/qubo.py) minimises xᵀQx over 0/1 vectors. Both triangles count and the diagonal is the
+  linear term. `ising(couplings, fields=None)` minimises ½ sᵀJs + hᵀs over ±1 spins for couplings J and
+  fields h (zero by default). Both return the value and the state.
 - `sidechain(singles, pairs)` picks one choice per position. `singles[r][a]` costs choice a at position r
   and `pairs[(r, s)]` is a table of joint costs. It returns total cost and one choice per position.
 - [`maxsat`](examples/maxsat.py) takes hard and soft clause lists. Use nonempty clauses of signed,
@@ -342,9 +343,9 @@ service (positive demand) and every such edge must be reachable from the depot.
 Processing times are integers. Unless stated otherwise, `p` has job rows and machine columns. Makespan
 is the last completion time. Most shop solvers return it first, followed by the schedule.
 
-- [`shop`](examples/shop.py) takes `machines, durations` in operation order, at least two jobs and two
+- [`shop`](examples/machining.py) takes `machines, durations` in operation order, at least two jobs and two
   machines. Each job visits every machine once, with positive durations. Each output row lists jobs on
-  one machine. [Machining](examples/machining.py) combines these orders with job precedence to get starts.
+  one machine. The example combines these orders with job precedence to get starts.
 - `fjsp` takes jobs of ordered operations, each with (machine, duration) alternatives. It returns each
   machine's sequence of (job, operation index) pairs alongside the makespan.
 - `openshop` takes `p` and allows any machine order. It returns makespan and a job × machine start matrix.
@@ -574,7 +575,10 @@ the kernels. Rebuild after changing C sources. Force a rebuild with Make's `-B` 
 counted spin steps per process CPU second, including setup.
 
 The [solver modules](uhps/_anneal/) document settings. Set them on `uhps.anneal` before starting concurrent
-solves, as changes affect all threads. Run the [Python tests](tests/) as standalone scripts with the
-repository root on `PYTHONPATH` to test a built checkout. `test_locate.py` needs `UHPS_LOCATE_DATA` set
-to the directory containing UflLib's `gs250a-1` and `gs250a-1.opt`. `test_project.py` needs `UHPS_PROJECT_DATA`
-set to the parent of PSPLIB's `j120/` with `j1201_2.sm` and `j12036_4.sm`.
+solves, as changes affect all threads. The [Python tests](tests/) are standalone scripts that test a built
+checkout with the repository root on `PYTHONPATH`. [run.py](tests/run.py) runs them one at a time, all or
+those named, and lists the failures. Three files read benchmark data and print a skip without it.
+`test_locate_ufllib.py` reads `UHPS_LOCATE_DATA`, the directory containing UflLib's `gs250a-1` and
+`gs250a-1.opt`. `test_project_psplib.py` reads `UHPS_PROJECT_DATA`, the parent of PSPLIB's `j120/` with
+`j1201_2.sm` and `j12036_4.sm`. `test_pdptw.py` also solves Li and Lim's `lc106` from the directory in
+`PDPTW_LILIM`.
