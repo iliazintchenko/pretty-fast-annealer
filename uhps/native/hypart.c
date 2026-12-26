@@ -3,14 +3,18 @@
 // a 64-bit set of the blocks it touches, so a vertex's gain to every block is read in O(its degree): leaving its block
 // saves a net where it is the last pin there, entering a block costs a net that does not touch it. By levels: clusters
 // of vertices joined by heavy nets (rating w(e) / (d - 1) over the weights' product for the d clusters on the net as
-// contracted so far), contracted with parallel nets merged, until about max(cmin, t k) vertices (at k > 2 on a fresh
-// cycle KaHyPar's coarsening: within the input's Louvain communities from the finest until they stall, then free when
-// above HP_COMEND times it, by KaHyPar's rating; at k = 2 with Louvain's arcs not weighted by degree the first fresh
-// cycle makes both the plain levels and KaHyPar's coarsening and goes on from the one whose coarsest partition costs
-// less, the second cycle is fresh by the other while the time left holds the first's, and later fresh ones take the
-// coarsening whose fresh cycles ended lower; at k = 2 and with KaHyPar's rating levels that stall above HP_STALL times it go on with pairs
-// else clusters); the coarsest partitioned by recursive bisection, each bisection by the same levels on to about cmin
-// vertices and KaHyPar's pool of flat starts there (or by annealed tries at k). Uncoarsening splits one cluster at
+// contracted so far), contracted with parallel nets merged, until about max(cmin, t k) vertices. The community
+// coarsening, on the fresh cycles of a walk with lcom (the loop's first walk): within the input's Louvain communities
+// from the finest until they stall, then free when above HP_COMEND times it, by the community rating (pair 3, the
+// rating not divided by the weights). At k > 2 the first fresh cycle makes the communities and every fresh cycle of
+// that walk coarsens so; at k = 2 with Louvain's arcs not weighted by degree its first fresh cycle makes both the plain
+// levels and the community coarsening and goes on from the one whose coarsest partition costs less, the second cycle
+// is fresh by the other while the time left holds the first's, and later fresh ones take the coarsening whose fresh
+// cycles ended lower. A walk without lcom coarsens free, by the community rating when the first walk's coarsening was
+// the community one as it opened (uhps_hp_follow), else by the plain one. At k = 2 or with the community rating,
+// levels that stall above HP_STALL times the coarsest's size go on with pairs else clusters. The coarsest is
+// partitioned by recursive bisection, each bisection by the same levels on to about cmin vertices and a pool of flat
+// starts there (or by annealed tries at k). Uncoarsening splits one cluster at
 // a time and searches around each split. The levels allow slack in lmax. At the finest level the cheapest moves out
 // of overloaded blocks restore the bound before the quench. A cycle may be restricted to one or two partitions
 // (clusters only within a block of each): the V-cycle from the walk's best (after a cycle that lowered it, else a fresh
@@ -1256,7 +1260,7 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
             if (tag[x]) continue;
             for (int ar = F->aoff[x]; ar < F->aoff[x + 1]; ar++) { int y = F->ato[ar]; if (F->cap[ar] > 0 && !tag[y] && comp[y] != comp[x]) cnt[comp[x]]++; }
         }
-        int nr = 0, no = 0;
+        int nr = 0, no = 0, fell = 0;   // fell: a prefix of this order is the best (bp of it)
         for (int c = 0; c < nc; c++) if (!cnt[c]) rd[nr++] = c;
         long d = d0;
         while (nr > 0) {
@@ -1270,8 +1274,9 @@ static int mbc(Hyp *H, WFlow *F, int N, int snk, int R, const int *list, St *s, 
                 }
             }
             long hv = hp_over(s, a, b, wa + d, wb - d);
-            if (inc_lower(wa + d <= ba && wb - d <= bb, hv, &bv)) { bp = no; memcpy(bord, ord, sizeof(int) * no); }
+            if (inc_lower(wa + d <= ba && wb - d <= bb, hv, &bv)) { bp = no; fell = 1; }
         }
+        if (fell) { int *t = bord; bord = ord; ord = t; }   // the order only grew past its best prefix
     }
     int fit = bv < LONG_MAX && !H->capped;   // past the run's end: no split
     if (fit) {

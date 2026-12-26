@@ -118,14 +118,17 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     Louvain communities with up to 15 % of the run's time. With 3 to 8 blocks and at most three pins per net, if at
     least three quarters as many nodes move on pass 32 as on pass 8, the first level can take up to 200 passes
     and Louvain gets 40 % of the run's time. Below 0.75 nets a vertex Louvain weighs its arcs by degree,
-    a hybrid. At k > 2 every lane uses the community coarsening within communities from the finest level
+    a hybrid. The community coarsening runs on the first lane's fresh cycles: within communities from the finest level
     until the levels stall, free from there when above 4 times the goal, a vertex joining the
-    cluster of the highest rating, one not yet clustered on ties, the rating not divided; at k = 2 on an input of at
-    least 0.75 nets a vertex the first fresh cycle makes both
+    cluster of the highest rating, one not yet clustered on ties, the rating not divided. At k > 2 every fresh cycle of
+    the first lane coarsens so (unless Louvain gave up); at k = 2 on an input of at least 0.75 nets a vertex its first
+    fresh cycle makes both
     the plain levels and the community coarsening, partitions both coarsest levels and goes on from the cheaper partition,
     the second cycle is fresh by the other coarsening (while the time left holds the first's), and later fresh cycles
-    take the coarsening whose fresh cycles ended lower; at k = 2 and with community levels that stall above twice
-    that go on, a vertex with no free neighbour joining its best cluster. The cycle partitions the coarsest by recursive
+    take the coarsening whose fresh cycles ended lower. The other lanes coarsen free, by the community rating when the
+    first lane's coarsening was the community one as they opened, else by the plain one. At k = 2 or with the
+    community rating, levels that stall above twice the goal
+    go on, a vertex with no free neighbour joining its best cluster. The cycle partitions the coarsest by recursive
     bisection (each bisection by the same levels on to about HP_CMIN vertices, HP_POOL rounds there of
     flat starts when the levels reached at most 2 HP_CMIN vertices: breadth-first search, greedy growing by the cost
     saved, the pins or the nets on the grown block, label propagation, and round-robin growing (both blocks
