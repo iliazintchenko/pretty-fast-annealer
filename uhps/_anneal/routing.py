@@ -109,9 +109,7 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
     original_points, original_windows = points, windows
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
-    if points.ndim != 2 or points.shape[1] != 2 or len(points) < 4 or len(demands) != len(points):
-        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first "
-                         "(n >= 4 including the depot)")
+    _check_routing(points, demands, capacity if pickups is None else None)
     if pickups is not None:
         pickups = _whole(pickups, "pickups")
         if len(pickups) != len(points) or pickups[0] != 0 or demands[0] != 0 or (demands < 0).any() or (pickups < 0).any() \
@@ -122,8 +120,6 @@ def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
             demands, pickups = pickups, None
         elif windows is None:   # open windows: the time warp is the load over the capacity alone
             windows = _open_windows(points)
-    elif demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any():
-        raise ValueError("the depot's demand must be zero and every customer's between one and the capacity")
     if windows is not None:
         windows = np.ascontiguousarray(windows, dtype=np.float64)
         if windows.shape != (len(points), 3) or (windows[:, 0] > windows[:, 1]).any() or (windows[:, 2] < 0).any():
@@ -213,13 +209,9 @@ def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     points = _route_coordinates(points)
     demands = _whole(demands)
     n = len(points)
-    if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1 \
-            or not duration > 0:
-        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
-                         "more; vehicles and duration positive")
-    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any() or demands.sum() >= 2**28:
-        raise ValueError("the depot's demand must be zero, every customer's between one and the capacity, the total "
-                         "below 2^28")
+    _check_routing(points, demands, capacity)
+    if int(vehicles) < 1 or not duration > 0 or demands.sum() >= 2**28:
+        raise ValueError("vehicles and duration must be positive, the total demand below 2^28")
     s = np.zeros(n) if service is None else np.asarray(service, dtype=np.float64)
     if s.shape != (n,) or (s < 0).any() or s[0] != 0:
         raise ValueError("service must be n values at least zero, zero at the depot")
@@ -238,6 +230,25 @@ def _route_coordinates(points):
     if np.abs(xy).max(initial=0) >= 2**53 and not _exact_distances(points, xy):
         raise ValueError("large coordinates must be exactly representable as doubles")
     return xy
+
+
+def _check_routing(points, demands, capacity=None, depots=1):
+    """points n x 2 with a demand each, the `depots` depots first and at least three customers after them; with
+    capacity, the depots' demands zero and every customer's 1 .. capacity."""
+    if points.ndim != 2 or points.shape[1] != 2 or len(demands) != len(points) or len(points) < depots + 3:
+        raise ValueError(f"points must be n x 2 coordinates with a demand each, the depot{'s' if depots > 1 else ''} "
+                         "first, at least three customers")
+    if capacity is not None and ((demands[:depots] != 0).any() or (demands[depots:] <= 0).any()
+                                 or (demands[depots:] > capacity).any()):
+        raise ValueError("the depots' demands must be zero and every customer's between one and the capacity")
+
+
+def _solve_routes(problem, num_steps, seed, cpu_limit, what):
+    """The routes run() finds on the routing problem; RuntimeError where it finds none within what (the constraints)."""
+    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
+    if routes is None:
+        raise RuntimeError(f"no routes within {what} were found in num_steps restarts")
+    return routes
 
 
 def _within_shifts(points, service, duration, shifts):
@@ -359,22 +370,15 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     n = len(points)
-    if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or int(vehicles) < 1:
-        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
-                         "more; vehicles positive")
-    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any():
-        raise ValueError("the depot's demand must be zero and every customer's between one and the capacity")
-    if int(demands.sum()) > int(vehicles) * int(capacity):
-        raise ValueError("the demand exceeds what the vehicles carry")
+    _check_routing(points, demands, capacity)
+    if int(vehicles) < 1 or int(demands.sum()) > int(vehicles) * int(capacity):
+        raise ValueError("the demand exceeds what the vehicles carry (vehicles positive)")
     tw = _open_windows(points)   # no windows: the rows carry the (zero) service
     long = n > 6 and _long_routes(points, tw, int(capacity), demands)   # route()'s rule: then its long routes' candidates
     # No route exchange; the iterated local search a move beside the restarts.
     problem = _Routes(points, demands.astype(np.int64), int(capacity), 0, tw, restarts=num_steps, copies=int(vehicles),
                       cum=True, cand=ROUTE_ILS_NEAR if long else ROUTE_CANDIDATES, exchange=0.0, search=True)
-    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:
-        raise RuntimeError("no routes within the capacity and the vehicles were found in num_steps restarts")
-    return routes
+    return _solve_routes(problem, num_steps, seed, cpu_limit, "the capacity and the vehicles")
 
 
 @_clocked
@@ -415,12 +419,9 @@ def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.nd
     stations = _route_coordinates(stations).reshape(-1, 2)
     demands = _whole(demands)
     n, ns = len(points), len(stations)
-    if points.ndim != 2 or points.shape[1] != 2 or n < 4 or len(demands) != n or ns < 1:
-        raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, three customers or "
-                         "more; one station at least")
-    if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > capacity).any() or demands.sum() >= 2**28:
-        raise ValueError("the depot's demand must be zero, every customer's between one and the capacity, the total "
-                         "below 2^28")
+    _check_routing(points, demands, capacity)
+    if ns < 1 or demands.sum() >= 2**28:
+        raise ValueError("one station at least, the total demand below 2^28")
     reach = float(battery) / float(consumption)   # the travel between two charges
     hubs = np.concatenate([points[:1], stations])
     back = np.concatenate([[0.0], np.sqrt(((points[1:, None, :] - hubs[None, :, :]) ** 2).sum(-1)).min(1)])
@@ -805,7 +806,14 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
             raise RuntimeError("sdvrp(): no delivery of every demand found")
         assert done.value <= iters, f"sdvrp(): {done.value} iterations made of {iters}"
         _report(done.value, per=SDVRP_ITERS, loops=False)
-        return [dict(visits[offsets[r]:offsets[r + 1]]) for r in range(nr)]
+        out = [dict(visits[offsets[r]:offsets[r + 1]]) for r in range(nr)]
+        delivered = np.zeros(N, dtype=np.int64)
+        for a in out:
+            for c, x in a.items():
+                delivered[c] += x
+        if (delivered[1:] != dem[1:]).any():
+            raise RuntimeError("sdvrp(): a demand is not delivered in full")
+        return out
     finally:
         _lib.uhps_sdvrp_free(visits)
 
@@ -1692,9 +1700,10 @@ def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, f
     the run after that many seconds of process CPU, its setup included, read at slice ends and inside each restart and
     iteration of the local search. Returns (depot, customers) per route, indices into points.
     """
+    _check_budget(num_steps, seed, cpu_limit)
     problem = _Depots(points, demands, capacity, depots, fleet, duration, service, restarts=num_steps)
-    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None or (duration is not None and not _within_shifts(points, service, duration, ((d, [r]) for d, r in routes))):
+    routes = _solve_routes(problem, num_steps, seed, cpu_limit, "the capacity and duration")
+    if duration is not None and not _within_shifts(points, service, duration, ((d, [r]) for d, r in routes)):
         raise RuntimeError("no routes within the capacity and duration were found in num_steps restarts")
     return routes
 
@@ -1716,10 +1725,9 @@ class _Depots(_Routes):
         points = _route_coordinates(points)
         demands = _whole(demands)
         k, n = int(depots), len(points)
-        if points.ndim != 2 or points.shape[1] != 2 or len(demands) != n or not 1 <= k <= n - 3:
-            raise ValueError("points must be n x 2 coordinates with a demand each, the depots first, at least three customers")
-        if (demands[:k] != 0).any() or (demands[k:] <= 0).any() or (demands[k:] > capacity).any():
-            raise ValueError("the depots' demands must be zero and every customer's between one and the capacity")
+        if k < 1:
+            raise ValueError("one depot at least")
+        _check_routing(points, demands, capacity, k)
         fleet = np.broadcast_to(np.asarray(fleet, dtype=np.int64), (k,))
         if (fleet < 1).any():
             raise ValueError("every depot needs a vehicle")
@@ -1845,9 +1853,7 @@ def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, *, num_steps: int | No
     if end is not None and not callable(end):
         raise TypeError("end must be callable")
     problem = _Fleet(points, demands, fleet, restarts=num_steps, halt=end)
-    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:
-        raise RuntimeError("no routes within the capacities were found in num_steps restarts")
+    routes = _solve_routes(problem, num_steps, seed, cpu_limit, "the capacities")
     types = np.array([t for t, r in routes], dtype=np.int64)
     _check_choices(types, len(routes), problem.nt, problem.limit)
     if sorted(c for _, r in routes for c in r) != list(range(1, problem.nc + 1)) or any(
@@ -1875,10 +1881,9 @@ class _Fleet(_Depots):
         if (rate <= 0).any():
             raise ValueError("a type's cost per unit of length must be positive")
         n = len(points)
-        if points.ndim != 2 or points.shape[1] != 2 or len(demands) != n or n < 4:
-            raise ValueError("points must be n x 2 coordinates with a demand each, the depot first, at least three customers")
-        if demands[0] != 0 or (demands[1:] <= 0).any() or (demands[1:] > caps.max()).any() or (caps <= 0).any() or (fixed < 0).any() or (avail < 0).any():
-            raise ValueError("the depot's demand must be zero, every customer's between one and the largest capacity")
+        _check_routing(points, demands, caps.max())
+        if (caps <= 0).any() or (fixed < 0).any() or (avail < 0).any():
+            raise ValueError("every type's capacity must be positive, its fixed cost and number available at least zero")
         if (avail > 0).all() and (caps * avail).sum() < demands.sum():
             raise ValueError("the fleet cannot carry the total demand")
         total = int(demands.sum())
@@ -1980,10 +1985,11 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     q = _whole(demands)
     k, n = int(depots), len(pts)
     W, O = np.asarray(depot_capacities, dtype=np.int64), np.asarray(open_costs, dtype=np.float64)
-    if pts.ndim != 2 or pts.shape[1] != 2 or len(q) != n or not 1 <= k <= n - 3 or W.shape != (k,) or O.shape != (k,):
-        raise ValueError("points must be n x 2 with a demand each, the depots first, at least three customers; a capacity and opening cost per depot")
-    if (q[:k] != 0).any() or (q[k:] <= 0).any() or (q[k:] > capacity).any() or (W <= 0).any() or (O < 0).any() or vehicle_cost < 0:
-        raise ValueError("the depots' demands must be zero, every customer's between one and the capacity, capacities positive, costs non-negative")
+    if k < 1 or W.shape != (k,) or O.shape != (k,):
+        raise ValueError("one depot at least, a capacity and opening cost per depot")
+    _check_routing(pts, q, capacity, k)
+    if (W <= 0).any() or (O < 0).any() or vehicle_cost < 0:
+        raise ValueError("depot capacities must be positive, the costs non-negative")
     # Total demand fits the native load type. Keep representable capacities for fleet sizing.
     W = np.where(W > np.iinfo(np.int32).max, q.sum(), W)
     if W.sum() < q.sum() or q[k:].max() > W.max():
@@ -3161,6 +3167,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     inside each restart and iteration of the local search.
     Returns the routes as lists of customer indices into points (1 .. n - 1).
     """
+    _check_budget(num_steps, seed, cpu_limit)
     points = np.ascontiguousarray(points, dtype=np.float64)
     demands = _whole(demands)
     if end is not None and not callable(end):
@@ -3168,10 +3175,9 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     rm = _rounding(rounding, floor=True)
     back = np.asarray(backhauls, dtype=bool)
     n = len(points)
-    if points.ndim != 2 or points.shape[1] != 2 or not 4 <= n <= 3001 or len(demands) != n or len(back) != n:
-        raise ValueError("points must be n x 2 coordinates (4 to 3001) with a demand and a backhaul flag each, the depot first")
-    if demands[0] != 0 or back[0] or (demands[1:] <= 0).any() or (demands[1:] > capacity).any() or back[1:].all():
-        raise ValueError("the depot's demand must be zero, every customer's between one and the capacity, one linehaul at least")
+    _check_routing(points, demands, capacity)
+    if n > 3001 or len(back) != n or back[0] or back[1:].all():
+        raise ValueError("at most 3000 customers, a backhaul flag each, False at the depot, one linehaul at least")
     line = np.where(back, 0, demands)
     if vehicles is not None and vehicles < max(1, -(-int(line.sum()) // capacity), -(-int(demands[back].sum()) // capacity)):
         raise ValueError("too few vehicles for the linehaul or the backhaul load")
@@ -3213,11 +3219,8 @@ def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, *, depot: int = 
     process CPU, its setup included, read at slice ends and inside each restart. Returns the routes, each the required
     edges in service order as (from, to) node pairs.
     """
-    problem = _Arcs(edges, demands, capacity, depot)
-    routes = _run(routes=problem.nc, cost=problem, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit)
-    if routes is None:
-        raise RuntimeError("no routes within the capacity were found in num_steps restarts")
-    return routes
+    _check_budget(num_steps, seed, cpu_limit)
+    return _solve_routes(_Arcs(edges, demands, capacity, depot), num_steps, seed, cpu_limit, "the capacity")
 
 
 class _Arcs(_Routes):
@@ -3327,6 +3330,7 @@ def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, 
     setup included, read inside each restart and iteration (a run whose restarts reach no solution in time visits none).
     Returns (the total score, the routes as lists of point indices in visiting order).
     """
+    _check_budget(num_steps, seed, cpu_limit)
     points = np.ascontiguousarray(points, dtype=np.float64)
     scores = np.asarray(scores, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] != 2 or len(scores) != len(points) or not 0 <= end < len(points) or vehicles < 1:
