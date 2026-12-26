@@ -33,7 +33,6 @@ typedef struct {
     long soft;
     int *adq_off, *adq;                  // each course's rooms of enough seats (all rooms when none has one)
     int paired;                          // link the room's occupant as well, to keep each lecture in its room
-    long timed_move;                     // covers the second chain and room exchanges
 } TT;
 
 static inline long tt_energy(const TT *S) { return S->soft + TT_W * S->c.nun; }
@@ -378,6 +377,14 @@ static void tt_cross(void *h) {
     S->c.work += S->L;
 }
 
+static void tt_free(void *h) {
+    TT *S = h;
+    free(S->cq_off); free(S->cq); free(S->adq_off); free(S->adq); free(S->avail); free(S->lc);
+    free(S->lp); free(S->lr); free(S->occ); free(S->first);
+    free(S->tp); free(S->qp); free(S->cd); free(S->cr); free(S->cdays); free(S->crooms);
+    tc_free(&S->c); free(S);
+}
+
 // the walk's structures, every lecture unassigned
 static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const int *nlec, const int *mwd, const int *stud,
                     const int *cap, const int *q_off, const int *q_courses, const unsigned char *avail, uint64_t seed,
@@ -391,7 +398,7 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     tc_init(&S->c, L, 1, seed, T0, T1, TR, kempe, cycle);
     S->c.put = tt_put; S->c.lift = tt_lift; S->c.keep = tt_keep; S->c.restore = tt_restore; S->c.cross = tt_cross;
     S->c.eject = tt_eject; S->c.move = tt_direct; S->c.move2 = tt_kempe; S->c.links = tt_conflicts; S->c.search = tt_search;
-    S->c.home = tt_home; S->c.book = tt_book;
+    S->c.home = tt_home; S->c.book = tt_book; S->c.release = tt_free;
     S->cq_off = calloc(C + 1, sizeof(int)); S->cq = malloc(sizeof(int) * (q_off[Q] + 1));
     for (int i = 0; i < q_off[Q]; i++) S->cq_off[q_courses[i] + 1]++;
     for (int c = 0; c < C; c++) S->cq_off[c + 1] += S->cq_off[c];
@@ -422,10 +429,10 @@ static TT *tt_alloc(int C, int R, int D, int H, int Q, const int *teacher, const
     long U = 0;
     for (int c = 0; c < C; c++) if (4L + S->cq_off[c + 1] - S->cq_off[c] > U) U = 4L + S->cq_off[c + 1] - S->cq_off[c];
     S->c.most_move = 2L * R * (R + 5 * U);
-    // Two period chains with resource scans, or a room chain visiting
+    // The timed walk's move: two period chains with resource scans, or a room chain visiting
     // each course at most twice and moving at most two rooms.
     long rooms = 2L * L + 8L * P * U;
-    S->timed_move = 3 * S->c.most_move > rooms ? 3 * S->c.most_move : rooms;
+    S->c.most_move_timed = 3 * S->c.most_move > rooms ? 3 * S->c.most_move : rooms;
     S->c.most_round = P * (2L * R + U) + (R + 2L) * U;
     S->c.most_restore = 2L * L * U;
     S->c.most_cross = 4L * L * U + L;
@@ -461,27 +468,8 @@ void *uhps_tt_new(int C, int R, int D, int H, int Q, const int *teacher, const i
     return S;
 }
 
-void uhps_tt_free(void *h) {
-    TT *S = h;
-    free(S->cq_off); free(S->cq); free(S->adq_off); free(S->adq); free(S->avail); free(S->lc);
-    free(S->lp); free(S->lr); free(S->occ); free(S->first);
-    free(S->tp); free(S->qp); free(S->cd); free(S->cr); free(S->cdays); free(S->crooms);
-    tc_free(&S->c); free(S);
-}
-
-// the walk's API (tc.c): books (the seventh: the energy now), the best timetable into P, R (lecture order:
-// course by course) and its energy, a slice, the fold with another timetable
-long uhps_tt_work(void *h) { return ((Tc *)h)->work; }
-void uhps_tt_books(void *h, int64_t *out) { tc_books(h, out); }
-long uhps_tt_best(void *h, int *P, int *R) { return tc_best(h, P, R); }
-long uhps_tt_slice(void *h, long left) { return tc_slice(h, left); }
-// the walk timed (one cycle cooling as the process CPU goes from t0 to t1) and its move directed
-void uhps_tt_clock(void *h, double t0, double t1) {
-    TT *S = h;
-    tc_clock(h, t0, t1);
-    S->c.most_move = S->timed_move;
-}
-int uhps_tt_fold(void *h, const int *P, const int *R, long left) { return tc_fold(h, P, R, left); }
+// The walk's API is tc.c's uhps_tc_*(): its books' seventh entry the energy now, its states in lecture order (course
+// by course).
 
 // the soft penalty of a complete timetable, -1 when a lecture has no place or a hard constraint fails
 long uhps_tt_check(int C, int R, int D, int H, int Q, const int *teacher, const int *nlec, const int *mwd, const int *stud,
@@ -493,6 +481,6 @@ long uhps_tt_check(int C, int R, int D, int H, int Q, const int *teacher, const 
         else tt_put(S, l, P[l], Rm[l]);
     }
     if (e == 0) e = S->soft;
-    uhps_tt_free(S);
+    tt_free(S);
     return e;
 }

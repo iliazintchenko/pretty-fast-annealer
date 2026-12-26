@@ -15,7 +15,7 @@ def exams(steps, penalty=0, limit=1, target=None):
 
 
 start = exams(1, limit=0)["spent"]
-with patch.object(lib, "uhps_ex_slice", wraps=lib.uhps_ex_slice) as probe:
+with patch.object(lib, "uhps_tc_slice", wraps=lib.uhps_tc_slice) as probe:
     for b in (exams(1), exams(10000, 3, target=3), exams(1, 3)):
         assert b["spent"] == start and b["walks"][0]["moves"] == 0, b
     probe.assert_not_called()

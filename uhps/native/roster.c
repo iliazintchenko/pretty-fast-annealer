@@ -1233,6 +1233,12 @@ static RO *ro_data(int N, int D, int Sn, int K, int NR, const int *smin, const i
     return S;
 }
 
+static void ro_free(void *h) {
+    RO *S = h;
+    free(S->rq_off); free(S->rq); free(S->opts); free(S->nopt); free(S->x); free(S->cov); free(S->rc);
+    tc_free(&S->c); free(S);
+}
+
 // Prefer nurses below their soft total, then lighter loads, then shuffled order.
 typedef struct { RO *S; int day, *cnt, *ord; } RoCover;
 static void ro_cover_row(void *ctx, int v, int pass, Choice *c) {
@@ -1252,7 +1258,7 @@ void *uhps_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const in
     long ND = (long)N * D;
     tc_init(&S->c, ND, 0, seed, T0, T1, TR, swapshare, cycle);
     S->c.keep = ro_keep; S->c.restore = ro_restore; S->c.cross = ro_cross; S->c.move = ro_change; S->c.move2 = ro_swap;
-    S->c.book = ro_book;
+    S->c.book = ro_book; S->c.release = ro_free;
     // A swap prices two rows. Restoring or crossing a roster can price every row.
     S->c.most_move = 2L * D;
     S->c.most_restore = S->c.most_cross = ND;
@@ -1303,20 +1309,9 @@ void *uhps_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const in
     return S;
 }
 
-void uhps_ro_free(void *h) {
-    RO *S = h;
-    free(S->rq_off); free(S->rq); free(S->opts); free(S->nopt); free(S->x); free(S->cov); free(S->rc);
-    tc_free(&S->c); free(S);
-}
-
-// the walk's API (tc.c): books (the seventh: the cover missing now), the best roster with no cover missing
-// into x and its penalty (2^60 when there is none), a slice, the fold with another roster
-long uhps_ro_work(void *h) { return ((Tc *)h)->work; }
-void uhps_ro_books(void *h, int64_t *out) { tc_books(h, out); }
-long uhps_ro_best(void *h, int *x) { return tc_best(h, x, NULL); }
+// The walk's API is tc.c's uhps_tc_*() with no rooms: its books' seventh entry the cover missing now, its best the
+// roster with no cover missing and its penalty (2^60 when there is none). The whole horizon's bound:
 double uhps_ro_bound(void *h) { return ((RO *)h)->lb; }
-long uhps_ro_slice(void *h, long left) { return tc_slice(h, left); }
-int uhps_ro_fold(void *h, const int *x, long left) { return tc_fold(h, x, NULL, left); }
 
 // The penalty of roster x, or the walk's missing-roster value on a hard violation.
 long uhps_ro_check(int N, int D, int Sn, int K, int NR, const int *smin, const int *smax, const unsigned char *forb,
@@ -1339,6 +1334,6 @@ long uhps_ro_check(int N, int D, int Sn, int K, int NR, const int *smin, const i
         valid = S->cov[i] >= cmin[i];
         out += w[0] * ro_under(copt[i], S->cov[i]);
     }
-    uhps_ro_free(S);
+    ro_free(S);
     return valid ? out : 1L << 60;
 }

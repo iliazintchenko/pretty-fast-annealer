@@ -10,13 +10,13 @@ from test_budget import ro_draw
 
 def check(d, steps):
     work, books = [], {}
-    release = _lib.uhps_ro_free
+    release = _lib.uhps_tc_free
 
     def finish(h):
-        work.append(_lib.uhps_ro_work(h))
+        work.append(_lib.uhps_tc_work(h))
         release(h)
 
-    with patch.object(_lib, "uhps_ro_free", finish):
+    with patch.object(_lib, "uhps_tc_free", finish):
         uhps.roster(**d, seed=1, num_steps=steps, books=books)
     spent = books["record"]["spent"]
     assert spent == books["spent"] == sum(work) <= steps, (steps, spent, work)

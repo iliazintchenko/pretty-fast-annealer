@@ -847,6 +847,18 @@ static void cs_most(CS *S, const int *soff, const int *sj) {
     free(a); free(u); free(P); free(gq);
 }
 
+static void cs_free(void *h) {
+    CS *S = h;
+    free(S->cdoff); free(S->cd); free(S->cdpos); free(S->rmoff); free(S->rm); free(S->rmn); free(S->rmpos); free(S->dval); free(S->hw);
+    free(S->ct); free(S->cr); free(S->buf); free(S->gj); free(S->gt); free(S->gr);
+    for (int i = 0; i < S->n; i++) { free(S->aj[i]); free(S->aw[i]); }
+    free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl);
+    for (int i = 0; i < S->n; i++) free(S->sl[i]);
+    free(S->sl); free(S->sln); free(S->slcap); free(S->spos); free(S->sst);
+    free(S->choff); free(S->ch); free(S->pk); free(S->pc); free(S->sc);
+    tc_free(&S->c); free(S);
+}
+
 void *uhps_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *tw, const int *td, const int *ts,
                  const int *tl, const int *tpen, const int *roff, const int *rid, const int *rpen, const int *uoff,
                  const uint64_t *uw, const int *ud, const int *us, const int *ul, const int *trav, int m, const int *dtype,
@@ -889,6 +901,7 @@ void *uhps_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *t
     tc_init(&S->c, n, 1, seed, T0 * ws, T1 * ws, TR * ws, mix, cycle);
     S->c.put = cs_put; S->c.lift = cs_lift; S->c.keep = cs_keep; S->c.restore = cs_restore; S->c.cross = cs_cross;
     S->c.eject = cs_eject; S->c.move = cs_step; S->c.move2 = cs_swap; S->c.search = cs_search; S->c.book = cs_book;
+    S->c.release = cs_free;
     S->cdoff = calloc(n + 1, sizeof(int));
     for (int k = 0; k < doff[m]; k++) S->cdoff[dmem[k] + 1]++;
     for (int i = 0; i < n; i++) S->cdoff[i + 1] += S->cdoff[i];
@@ -925,18 +938,6 @@ void *uhps_cs_new(int n, int R, int W, int D, const int *toff, const uint64_t *t
     return S;
 }
 
-void uhps_cs_free(void *h) {
-    CS *S = h;
-    free(S->cdoff); free(S->cd); free(S->cdpos); free(S->rmoff); free(S->rm); free(S->rmn); free(S->rmpos); free(S->dval); free(S->hw);
-    free(S->ct); free(S->cr); free(S->buf); free(S->gj); free(S->gt); free(S->gr);
-    for (int i = 0; i < S->n; i++) { free(S->aj[i]); free(S->aw[i]); }
-    free(S->aj); free(S->aw); free(S->an); free(S->acap); free(S->scl); free(S->bscl);
-    for (int i = 0; i < S->n; i++) free(S->sl[i]);
-    free(S->sl); free(S->sln); free(S->slcap); free(S->spos); free(S->sst);
-    free(S->choff); free(S->ch); free(S->pk); free(S->pc); free(S->sc);
-    tc_free(&S->c); free(S);
-}
-
 // the walk restarted from the timetable (T, Rm): places that do not fit unassigned, then insert-and-eject; it is the best
 void uhps_cs_load(void *h, const int *T, const int *Rm) {
     CS *S = h;
@@ -946,12 +947,8 @@ void uhps_cs_load(void *h, const int *T, const int *Rm) {
     cs_keep(S);
 }
 
-long uhps_cs_work(void *h) { return ((Tc *)h)->work; }
-void uhps_cs_books(void *h, int64_t *out) { tc_books(h, out); }
-long uhps_cs_best(void *h, int *T, int *Rm) { return tc_best(h, T, Rm); }
+// The walk's API is tc.c's uhps_tc_*(); the sections of the walk's best into out, and its energy
 long uhps_cs_sections(void *h, int *out) { CS *S = h; memcpy(out, S->bscl, sizeof(int) * S->stoff[S->ns]); return S->c.beste; }
-long uhps_cs_slice(void *h, long left) { return tc_slice(h, left); }
-int uhps_cs_fold(void *h, const int *T, const int *Rm, long left) { return tc_fold(h, T, Rm, left); }
 
 // a timetable's terms recomputed from empty: out = objective, hard violations, unassigned, room clashes; and the parts
 // (time, room, distribution, student) unweighted

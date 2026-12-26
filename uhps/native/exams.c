@@ -498,6 +498,13 @@ static EX *ex_make(int E, int P, int R, int ND, int G, const int *size, const in
     return S;
 }
 
+static void ex_free(void *h) {
+    EX *S = h;
+    free(S->pc); free(S->pl); free(S->ep); free(S->er); free(S->load); free(S->cnt); free(S->dcnt); free(S->exc); free(S->plist);
+    free(S->pn); free(S->ppos); free(S->wt);
+    tc_free(&S->c); free(S);
+}
+
 void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int *dur, const int *dcl, const int *pday,
                  const int *pdur, const int *ppen, const int *rcap, const int *rpen, const int *adj_off, const int *adj,
                  const int *adjw, const int *hc_off, const int *hc_oth, const int *hc_typ, const int *g_of, const int *g_off,
@@ -509,7 +516,7 @@ void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int
     tc_init(&S->c, E, 1, seed, T0, T1, TR, kempe, cycle);
     S->c.put = ex_put; S->c.lift = ex_lift; S->c.keep = ex_keep; S->c.restore = ex_restore; S->c.cross = ex_cross;
     S->c.eject = ex_eject; S->c.move = ex_move; S->c.move2 = ex_kempe; S->c.links = ex_links; S->c.search = ex_search;
-    S->c.home = ex_home; S->c.book = ex_book;
+    S->c.home = ex_home; S->c.book = ex_book; S->c.release = ex_free;
     S->wt = malloc(sizeof(long) * E);
     for (int e = 0; e < E; e++) S->wt[e] = 1;
     // the greedy start: groups by falling degree (exams sharing a student, period constraints, their share of the
@@ -561,21 +568,7 @@ void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int
     return S;
 }
 
-void uhps_ex_free(void *h) {
-    EX *S = h;
-    free(S->pc); free(S->pl); free(S->ep); free(S->er); free(S->load); free(S->cnt); free(S->dcnt); free(S->exc); free(S->plist);
-    free(S->pn); free(S->ppos); free(S->wt);
-    tc_free(&S->c); free(S);
-}
-
-// the walk's API (tc.c): books (the seventh: the energy now), the best timetable into P, R and its energy,
-// a slice, the fold with another timetable
-long uhps_ex_work(void *h) { return ((Tc *)h)->work; }
-void uhps_ex_books(void *h, int64_t *out) { tc_books(h, out); }
-long uhps_ex_best(void *h, int *P, int *R) { return tc_best(h, P, R); }
-long uhps_ex_slice(void *h, long left) { return tc_slice(h, left); }
-int uhps_ex_fold(void *h, const int *P, const int *R, long left) { return tc_fold(h, P, R, left); }
-void uhps_ex_clock(void *h, double t0, double t1) { tc_clock(h, t0, t1); }
+// The walk's API is tc.c's uhps_tc_*(), its books' seventh entry the energy now.
 void uhps_ex_kwork(void *h, double w) { ((Tc *)h)->mixw = w; }   // Kempe chains' share of the work from now on
 
 // Pack a missing group jointly, fewest rooms first. Backtrack over room choices,
@@ -640,6 +633,6 @@ long uhps_ex_check(int E, int P, int R, int ND, int G, const int *size, const in
         else ex_put(S, e, Pe[e], Re[e]);
     }
     if (out == 0) out = S->soft;
-    uhps_ex_free(S);
+    ex_free(S);
     return out;
 }

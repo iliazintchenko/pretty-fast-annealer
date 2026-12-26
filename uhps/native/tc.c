@@ -43,14 +43,15 @@ struct Tc {
     long work, moves, accepted, folds, fold_falls, cycles;
     // the run's end (common.c's cap): the count a slice may reach (LONG_MAX outside one) and whether a unit was refused
     // there (the slice stops); the class's most work of a unit, set when its walk is made: the restore to the best, the
-    // fold's cross, one round of insert-and-eject, one move of either kind
+    // fold's cross, one round of insert-and-eject, one move of either kind (most_move_timed in a timed walk where set)
     long end; int capped;
-    long most_restore, most_cross, most_round, most_move;
+    long most_restore, most_cross, most_round, most_move, most_move_timed;
     // the class: an item placed and lifted; the energy moves are priced by; the best kept; the state set to the walk's
     // best at a cycle's start; the fold; insert-and-eject; the two moves; the room of period p an item of a Kempe chain
-    // takes, r its old one (-1: none fits); the books' last entry; the items of period p linked to x marked on a side
+    // takes, r its old one (-1: none fits); the books' last entry; the items of period p linked to x marked on a side;
+    // the state freed
     void (*put)(void *, int, int, int), (*lift)(void *, int), (*keep)(void *), (*restore)(void *), (*cross)(void *),
-         (*eject)(void *, long), (*move)(void *), (*move2)(void *), (*links)(void *, int, int, int);
+         (*eject)(void *, long), (*move)(void *), (*move2)(void *), (*links)(void *, int, int, int), (*release)(void *);
     double (*search)(void *);
     int (*home)(void *, int, int, int);
     long (*book)(void *);
@@ -288,8 +289,11 @@ static void tc_step(Tc *W) {
     W->cyc_at += W->work - w0;
 }
 
-// a timed walk: one cycle cooling T0 -> T1 as the process CPU goes from t0 to t1
-static void tc_clock(Tc *W, double t0, double t1) { W->clk0 = W->ft = W->bt = t0; W->clk1 = t1; W->cyc_len = LONG_MAX; }
+// a timed walk: one cycle cooling T0 -> T1 as the process CPU goes from t0 to t1, its move's most work the timed one's
+static void tc_clock(Tc *W, double t0, double t1) {
+    W->clk0 = W->ft = W->bt = t0; W->clk1 = t1; W->cyc_len = LONG_MAX;
+    if (W->most_move_timed) W->most_move = W->most_move_timed;
+}
 
 // the walk for `left` work or to a best of zero, no step past the run's end (common.c's cap)
 static long tc_slice(Tc *W, long left) {
@@ -330,4 +334,15 @@ static void tc_books(Tc *W, int64_t *out) {
     out[0] = W->moves; out[1] = W->accepted; out[2] = W->folds; out[3] = W->fold_falls; out[4] = W->cycles; out[5] = W->work;
     out[6] = W->book(W);
 }
+
+// the walk's API for every class (the handle is the class's state, which begins with its Tc): the state freed, the
+// work, the books (the seventh: the class's entry), the best state into P and, where the class has rooms, R (NULL
+// otherwise) and its energy, a slice, the fold with another state, the walk timed (tc_clock)
+void uhps_tc_free(void *h) { ((Tc *)h)->release(h); }
+long uhps_tc_work(void *h) { return ((Tc *)h)->work; }
+void uhps_tc_books(void *h, int64_t *out) { tc_books(h, out); }
+long uhps_tc_best(void *h, int *P, int *R) { return tc_best(h, P, R); }
+long uhps_tc_slice(void *h, long left) { return tc_slice(h, left); }
+int uhps_tc_fold(void *h, const int *P, const int *R, long left) { return tc_fold(h, P, R, left); }
+void uhps_tc_clock(void *h, double t0, double t1) { tc_clock(h, t0, t1); }
 #endif
