@@ -1332,30 +1332,6 @@ static int pierce_copy(Hyp *H, const WFlow *F, int N, int src, int snk, int R) {
     return 1;
 }
 
-// Draw a batch from the overweight side in distance order and attach it to the other terminal.
-typedef struct {
-    WFlow *flow; int side, *order, *next, *heavy; char *used;
-    const int *list; const long *weight; long excess;
-} HPBatch;
-
-static int hp_draw(void *ctx, int x, int y) {
-    HPBatch *p = ctx;
-    (void)x; (void)y;
-    if (p->excess <= 0) return RUIN_STOP;
-    int i = p->order[(*p->next)++];
-    if (p->used[i] || !p->heavy[i]) return RUIN_SKIP;
-    p->used[i] = 1; p->excess -= p->weight[p->list[i]];
-    return i;
-}
-
-static int hp_attach(void *ctx, int i, int site) {
-    HPBatch *p = ctx;
-    (void)site;
-    int arc = p->flow->aoff[i + 1] - 2;
-    p->flow->cap[p->side ? arc + 1 : p->flow->rev[arc]] = INT64_MAX / 4;
-    return 1;
-}
-
 // FlowCutter's piercing order (HyperFlowCutter) on the network pierce_copy left in H->P, whose minimum cuts do
 // not fit (c0: the current split's cut in it; list, dist: the region's vertices and their distances from the cut).
 // While b stays too heavy with every region node that does not reach the sink in a, nodes that reach it become sources
@@ -1388,9 +1364,17 @@ static int pierce(Hyp *H, int N, int src, int snk, int R, const int *list, const
         if (wb0 + wt > bb) { side = 0; ex = wb0 + wt - bb; }
         else if (wa0 + ws > ba) { side = 1; ex = wa0 + ws - ba; }
         else break;
-        HPBatch batch = {P, side, side ? ot : os, side ? &pt : &ps, side ? P->lev : tt, pd, list, g->vw, ex};
-        Ruin draw = ruin_draw((Ruin){P->qu}, R - *batch.next, 0, 0, &H->rng, &batch, hp_draw);
-        if (!draw.n || !ruin_rebuild(draw, &batch, hp_attach, NULL)) break;
+        // the heavy side's nodes not pierced yet, in its order, up to the excess: each one's terminal arc opened
+        const int *order = side ? ot : os, *heavy = side ? P->lev : tt;
+        int *next = side ? &pt : &ps, opened = 0;
+        while (*next < R && ex > 0) {
+            int i = order[(*next)++];
+            if (pd[i] || !heavy[i]) continue;
+            pd[i] = 1; ex -= g->vw[list[i]]; opened++;
+            int arc = P->aoff[i + 1] - 2;
+            P->cap[side ? arc + 1 : P->rev[arc]] = INT64_MAX / 4;
+        }
+        if (!opened) break;
         P->tend = (H->end > H->work ? (uint64_t)(H->end - H->work) / MEM_LINE : 0) + 1;
         H->work += (long)wflow_cut(P, N, src, snk) * MEM_LINE;
         if ((P->tstop && !hp_fits(H, MEM_LINE)) || !P->cut) break;
