@@ -3,6 +3,7 @@ import ctypes
 import functools
 import time
 from sys import float_info as _float_info
+from typing import NamedTuple
 
 import numpy as np
 
@@ -421,7 +422,7 @@ BINARY_LPTREE = 0.05    # > 0: a program off assignment structure (no Q; a 0-1 p
                         # BINARY_LPTREE_CAP of the run; the search follows from the zero start, the better point kept
 BINARY_LPTREE_CAP = 0.5
 BINARY_FLIPS = 1       # > 0: on 0-1 programs off packing structure the LP tree's dual simplex flips bounds in its ratio test; 0: off
-BINARY_MERGE = 1        # > 0: the LP tree's rows of a 0-1 program with implication rows merged into at-most-one rows (merged()); 0: off
+BINARY_MERGE = 1        # > 0: the LP tree's rows of a 0-1 program with implication rows merged into at-most-one rows (_Binary.merged); 0: off
 BINARY_LPTREE_ROOT = 0.02   # a 0-1 program off packing structure takes the LP tree only when its root LP solves within this share of the run
 BINARY_RINS = 0.1       # > 0: with the LP tree, this share of the run (once the walk holds a point) goes to the tree below the best,
 BINARY_RINS_ROUNDS = 8  # in rounds of at most 1/BINARY_RINS_ROUNDS of it, each with the integers the best shares with the root LP fixed
@@ -650,7 +651,50 @@ def _certify_program(c, rows, result, books, bounds, continuous, Q, dual):
     return (None, None, None) if rejected else (cost, x, None)
 
 
+class _LpTree(NamedTuple):
+    """_Binary.lptree()'s result. cost, x: its point (None: no point, or none below its start); books: "exhausted",
+    "nodes", "pivots", "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts"
+    (the cuts kept); work: its counted work; xlp, dlp: the root LP's point and reduced costs (inf: fixed by the
+    presolve; None: the root unsolved); trace: the tree's branches, which a certificate's replay of the tree follows
+    (None: not recorded)."""
+    cost: object
+    x: object
+    books: dict
+    work: float
+    xlp: object
+    dlp: object
+    trace: object = None
+
+
+class _Run(NamedTuple):
+    """What the stages of one _solve_program run read: the program, the seed and target, cpu_limit and its clock (t0
+    the call's start, end its absolute deadline or 0, expired()), the books the stages collect (out), whether the
+    caller keeps books (keep) and the certificate's data (dual)."""
+    problem: object
+    seed: int
+    target: object
+    cpu_limit: float
+    t0: float
+    end: float
+    expired: object
+    out: dict
+    keep: bool
+    dual: dict
+
+
 def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, continuous, Q, dual):
+    """binary_program's search, its stages' books collected in one dict and copied into books (when given) as it ends"""
+    out = {}
+    try:
+        return _solve_stages(c, rows, num_steps, seed, target, out, books is not None, bounds, cpu_limit, continuous, Q, dual)
+    finally:
+        if books is not None:
+            books.update(out)
+
+
+def _solve_stages(c, rows, num_steps, seed, target, out, keep, bounds, cpu_limit, continuous, Q, dual):
+    """the structure routes in turn, the first that applies ending the run; then the depth-first tree, the LP tree and
+    the search (_solve_search)"""
     _check_budget(num_steps, seed, cpu_limit)
     t0, end = _entry_t0(), _cpu_end()
     expired = _end(cpu_limit, t0)
@@ -658,100 +702,147 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
     if problem.low:
         raise ValueError("integer terms in this program must be exactly representable as doubles")
     dual["model"] = problem
-
-    def late_setup():
-        if books is not None:
-            books.update(path="assignment" if problem.scope else "general", late_setup=True, work=0, steps=0, lanes=0)
-        return None, None, None
-
     if expired():
-        return late_setup()
-    if Q is not None and not len(problem.quad[3]) and problem.Q.has_canonical_format and (
-            getattr(Q, "has_canonical_format", True) or Q.dtype.kind in "iu"):
-        # Antisymmetric terms cancel. Fold the diagonal only if the sum loses no low bits.
-        a, d, lin = problem.cost, problem.Q.diagonal(), problem.lin
-        exact = np.where(abs(a) >= abs(d), lin - a == d, lin - d == a)
-        if np.array_equal(a, c) and np.all(exact):
-            dual["original"] = problem
-            problem = dual["model"] = _Binary(lin, rows, bounds, continuous)
-            # The unconstrained minimum can settle even a packing before the first search step.
-            x = (lin < 0).astype(np.int64)
-            if problem.check(x, candidate=True):
-                if books is not None:
-                    books.update(path="linear", work=0)
-                cost = problem.integer_cost(x) if problem.integer_objective else float(lin @ x)
-                return cost, x, cost
+        return _late_setup(problem, out)
+    problem, result = _fold_couplings(problem, c, rows, bounds, continuous, Q, dual, out)
+    if result is not None:
+        return result
     if problem.Q is not None and np.all(problem.sense == 2) and (
             not problem.m or sum(np.count_nonzero(a) for _, a, _, _ in rows) == problem.n):
-        result = problem.anneal(num_steps, seed, cpu_limit, books)
+        result = problem.anneal(num_steps, seed, cpu_limit, out if keep else None)
         if result is not None:
             return result
-    prices = problem.cost
-    agg = _aggregate(prices, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
-    if agg is not None:   # the search on the program without its defined integers, its point carried back
-        c2, rows2, bounds2, cont2, off, post = agg
-        if expired():
-            return late_setup()
-        if len(c2):
-            if target is not None:
-                target = int(target) - off if isinstance(off, int) else int(np.ceil(target - off - 1e-9))
-            _, x, bound = _solve_program(c2, rows2, num_steps, seed, target, books, bounds2, cpu_limit, cont2, None, {})
-            if x is None:
-                return None, None, None
-        else:   # all variables defined, the residual problem has exactly one point
-            x = np.empty(0)
-            if books is not None:
-                books.update(path="aggregate", work=0)
-        x = post(x)
-        if not problem.check(x, candidate=True):
-            return None, None, None
-        if problem.integer_objective:
-            cost = problem.integer_cost(x)
-        elif np.max(np.abs(prices * x)) >= 2**53 / len(x):
-            from fractions import Fraction
-            cost = float(sum(Fraction(a) * Fraction(v) for a, v in zip(prices.tolist(), x.tolist())))
-        else:
-            cost = float(prices @ x)
-        if not len(c2):
-            return cost, x, cost
-        return cost, x, None if bound is None else bound + off
-    par = _parity_solve(problem, expired) if BINARY_PARITY else None
-    if par is not None:
-        if books is not None:
-            books.update(path="parity")
-        if par is False:
-            return None, None, None
-        if np.all(problem.cost == np.floor(problem.cost)):
-            return problem.integer_cost(par), par, None
-        # Include prices of columns absent from the rows before rounding the sum.
-        from fractions import Fraction
-        return float(sum(map(Fraction, problem.cost[par != 0]))), par, None
+    run = _Run(problem, seed, target, cpu_limit, t0, end, expired, out, keep, dual)
+    agg = _aggregate(problem.cost, rows, problem.lo, problem.up, problem.cont) if BINARY_AGGREGATE >= 0 and bounds is not None and Q is None else None
+    if agg is not None:
+        return _solve_aggregated(run, agg, num_steps)
+    result = _solve_parity(run)
+    if result is not None:
+        return result
     if expired():
-        return late_setup()
-    scale = problem.partition()
-    if scale:
-        b = {}
-        parts = [problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)]
-        if expired():
-            return late_setup()
-        scaled = np.rint(problem.cost * scale).astype(np.int64)
-        # Division by the decimal scale is exact only if its odd part cancels.
-        dual["scaled"] = scale != 1 and np.any(scaled % (scale // (scale & -scale)))
-        dual["scale"] = scale
-        _, x = _solve_partition(parts, scaled, problem.n, int(num_steps), seed, cpu_limit, b if books is not None else None, dual)
-        if books is not None:
-            books.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
+        return _late_setup(problem, out)
+    result = _solve_partitioned(run, num_steps)
+    if result is None:
+        result = _solve_covering(run, num_steps)
+    if result is not None:
+        return result
+    if expired():
+        return _late_setup(problem, out)
+    tree, result, num_steps = _solve_tree(run, num_steps)
+    if result is not None:
+        return result
+    return _solve_search(run, num_steps, tree)
+
+
+def _late_setup(problem, out):
+    """no point: the setup has spent cpu_limit"""
+    out.update(path="assignment" if problem.scope else "general", late_setup=True, work=0, steps=0, lanes=0)
+    return None, None, None
+
+
+def _fold_couplings(problem, c, rows, bounds, continuous, Q, dual, out):
+    """A Q whose couplings all cancel (antisymmetric terms) and whose diagonal folds into the costs exactly makes the
+    program linear (dual "original" the program with Q, "model" the linear one). Returns (the program to solve, the
+    result when the unconstrained minimum is feasible, else None)."""
+    if not (Q is not None and not len(problem.quad[3]) and problem.Q.has_canonical_format and (
+            getattr(Q, "has_canonical_format", True) or Q.dtype.kind in "iu")):
+        return problem, None
+    # Fold the diagonal only if the sum loses no low bits.
+    a, d, lin = problem.cost, problem.Q.diagonal(), problem.lin
+    exact = np.where(abs(a) >= abs(d), lin - a == d, lin - d == a)
+    if not (np.array_equal(a, c) and np.all(exact)):
+        return problem, None
+    dual["original"] = problem
+    problem = dual["model"] = _Binary(lin, rows, bounds, continuous)
+    # The unconstrained minimum can settle even a packing before the first search step.
+    x = (lin < 0).astype(np.int64)
+    if not problem.check(x, candidate=True):
+        return problem, None
+    out.update(path="linear", work=0)
+    cost = problem.integer_cost(x) if problem.integer_objective else float(lin @ x)
+    return problem, (cost, x, cost)
+
+
+def _solve_aggregated(run, agg, num_steps):
+    """the search on the program without its defined integers (agg: _aggregate()'s), its point carried back"""
+    problem, target = run.problem, run.target
+    c2, rows2, bounds2, cont2, off, post = agg
+    if run.expired():
+        return _late_setup(problem, run.out)
+    if len(c2):
+        if target is not None:
+            target = int(target) - off if isinstance(off, int) else int(np.ceil(target - off - 1e-9))
+        _, x, bound = _solve_program(c2, rows2, num_steps, run.seed, target, run.out if run.keep else None, bounds2, run.cpu_limit,
+                                     cont2, None, {})
         if x is None:
             return None, None, None
-        problem.check(x)
-        return (problem.integer_cost(x) if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
+    else:   # all variables defined, the residual problem has exactly one point
+        x = np.empty(0)
+        run.out.update(path="aggregate", work=0)
+    x = post(x)
+    if not problem.check(x, candidate=True):
+        return None, None, None
+    prices = problem.cost
+    if problem.integer_objective:
+        cost = problem.integer_cost(x)
+    elif np.max(np.abs(prices * x)) >= 2**53 / len(x):
+        from fractions import Fraction
+        cost = float(sum(Fraction(a) * Fraction(v) for a, v in zip(prices.tolist(), x.tolist())))
+    else:
+        cost = float(prices @ x)
+    if not len(c2):
+        return cost, x, cost
+    return cost, x, None if bound is None else bound + off
+
+
+def _solve_parity(run):
+    """with BINARY_PARITY, a program of parity rows solved by elimination mod 2 (_parity_solve); None off that structure"""
+    problem = run.problem
+    par = _parity_solve(problem, run.expired) if BINARY_PARITY else None
+    if par is None:
+        return None
+    run.out.update(path="parity")
+    if par is False:
+        return None, None, None
+    if np.all(problem.cost == np.floor(problem.cost)):
+        return problem.integer_cost(par), par, None
+    # Include prices of columns absent from the rows before rounding the sum.
+    from fractions import Fraction
+    return float(sum(map(Fraction, problem.cost[par != 0]))), par, None
+
+
+def _solve_partitioned(run, num_steps):
+    """set partitioning (_Binary.partition()) by setpartition(); None off that structure"""
+    problem, dual = run.problem, run.dual
+    scale = problem.partition()
+    if not scale:
+        return None
+    b = {}
+    parts = [problem.rc[problem.rb[r]:problem.rb[r + 1]] for r in range(problem.m)]
+    if run.expired():
+        return _late_setup(problem, run.out)
+    scaled = np.rint(problem.cost * scale).astype(np.int64)
+    # Division by the decimal scale is exact only if its odd part cancels.
+    dual["scaled"] = scale != 1 and np.any(scaled % (scale // (scale & -scale)))
+    dual["scale"] = scale
+    _, x = _solve_partition(parts, scaled, problem.n, int(num_steps), run.seed, run.cpu_limit, b if run.keep else None, dual)
+    run.out.update(b, path="partition", work=b.get("spent", 0))   # no spent when a row has no column
+    if x is None:
+        return None, None, None
+    problem.check(x)
+    return (problem.integer_cost(x) if scale == 1 else float(problem.cost @ x)), x.astype(np.int64), None
+
+
+def _solve_covering(run, num_steps):
+    """set covering (_Binary.cover()) by cover() on rows of two terms, else setcover(); an independent set
+    (_Binary.independent()) as the complement of cover()'s least vertex cover of its conflict graph; None off both"""
+    problem, seed, cpu_limit, out = run.problem, run.seed, run.cpu_limit, run.out
     graph = {}
 
     def pairs(edges, n, weights):
         steps = max(1, int(num_steps * BINARY_INDEP_STEPS / BINARY_UNIT))
         _, y = cover(edges, num_steps=steps, seed=seed, vertices=n, cpu_limit=cpu_limit, books=graph, weights=weights)
-        if books is not None:
-            books.update(work=int(graph.get("spent", 0)))
+        out.update(work=int(graph.get("spent", 0)))
         return y
 
     def lifted(x):
@@ -763,16 +854,15 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
     covers = problem.cover()
     if covers is not None:
         x, rows = covers
-        if books is not None:
-            books.update(path="cover")
+        out.update(path="cover")
         if any(len(r) == 0 for r in rows):   # a row whose every variable is fixed at 0
             return None, None, None
         if rows:
             free = np.flatnonzero((x == 0) & (problem.lo < problem.up))   # every unfixed variable of positive cost
             at = np.full(problem.n, -1); at[free] = np.arange(len(free))
             parts = [at[r] for r in rows]
-            if expired():
-                return late_setup()
+            if run.expired():
+                return _late_setup(problem, out)
             w = problem.cost[free].astype(np.int64)
             if all(len(r) == 2 for r in parts) and _cover_weight(w) < (2**63 - 1) // 4:
                 x[free] = pairs(np.asarray(parts), len(free), None if np.all(w == w[0]) else w)
@@ -783,144 +873,191 @@ def _solve_program(c, rows, num_steps, seed, target, books, bounds, cpu_limit, c
                 x[free] = y
         return lifted(x)
     ind = problem.independent()
-    if ind is not None:   # an independent set: the complement of a least vertex cover of the conflict graph, by cover()
-        weights, on, e = ind
-        x = np.zeros(problem.n, dtype=np.int64)
-        x[on] = 1
-        if books is not None:
-            books.update(path="independent", work=0)
-        if len(e):
-            if expired():
-                return late_setup()
-            x[on] = 1 - pairs(e, len(on), weights)
-        return lifted(x)
-    if expired():
-        return late_setup()
-    tree = None
-    if BINARY_TREE and problem.binary and problem.Q is None and problem.n <= BINARY_TREE:
-        done, tree, work = problem.tree(int(BINARY_TREE_SHARE * num_steps), t0 + BINARY_TREE_SHARE * cpu_limit if cpu_limit > 0 else 0.0)
-        if done:
-            dual["tree"] = problem.tree_bound
-        if books is not None:
-            books.update(tree=(done, work))
-        if done or (tree is not None and target is not None and tree[0] <= int(target)):
-            if books is not None:
-                books.update(path="tree", work=work)
-            # exhausted: the optimum on integer costs; on fractional ones only that no point lies below the best less the threshold
-            if tree is None:
-                return None, None, None
-            return (*tree, None if not done else tree[0] if isinstance(tree[0], int) else tree[0] - BINARY_TREE_DELTA)
-        num_steps = max(1, num_steps - work)
+    if ind is None:
+        return None
+    weights, on, e = ind
+    x = np.zeros(problem.n, dtype=np.int64)
+    x[on] = 1
+    out.update(path="independent", work=0)
+    if len(e):
+        if run.expired():
+            return _late_setup(problem, out)
+        x[on] = 1 - pairs(e, len(on), weights)
+    return lifted(x)
 
+
+def _solve_tree(run, num_steps):
+    """with BINARY_TREE, a 0-1 program of at most that many variables searched depth first (_Binary.tree()) on
+    BINARY_TREE_SHARE of the run. Returns (its point (cost, x) or None, the result when it ends the run (searched
+    through, or at the target) else None, the budget left)."""
+    problem, target, out = run.problem, run.target, run.out
+    if not (BINARY_TREE and problem.binary and problem.Q is None and problem.n <= BINARY_TREE):
+        return None, None, num_steps
+    done, tree, work = problem.tree(int(BINARY_TREE_SHARE * num_steps),
+                                    run.t0 + BINARY_TREE_SHARE * run.cpu_limit if run.cpu_limit > 0 else 0.0)
+    if done:
+        run.dual["tree"] = problem.tree_bound
+    out.update(tree=(done, work))
+    if not (done or (tree is not None and target is not None and tree[0] <= int(target))):
+        return tree, None, max(1, num_steps - work)
+    out.update(path="tree", work=work)
+    # exhausted: the optimum on integer costs; on fractional ones only that no point lies below the best less the threshold
+    if tree is None:
+        return None, (None, None, None), num_steps
+    return tree, (*tree, None if not done else tree[0] if isinstance(tree[0], int) else tree[0] - BINARY_TREE_DELTA), num_steps
+
+
+def _solve_search(run, num_steps, tree):
+    """the LP tree (with BINARY_LPTREE, its root probed first off packing structure), RENS, the walk or the
+    pseudo-Boolean search, and the RINS rounds; the best point of these and the depth-first tree's (tree)"""
+    problem, out, expired = run.problem, run.out, run.expired
     share = BINARY_LPTREE if BINARY_LPTREE > 0 and (not problem.binary or problem.packing or problem.n > max(BINARY_TREE, problem.m)) \
         and not problem.scope and problem.Q is None and problem.m > 0 and not expired() else 0.0
     pr = None
     if share and problem.binary and not problem.packing:   # off packing: the pipeline only when its root LP solves within BINARY_LPTREE_ROOT
-        unit = int(BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT)
-        share = share if unit >= 1 else 0.0   # (no unit of work for it: no pipeline)
-    if share and problem.binary and not problem.packing:
-        now = time.process_time() if end else 0.0
-        span = BINARY_LPTREE_ROOT * (end - now)
-        # With no new cuts the probe can branch from its own basis under the full tree limits.
-        problem.merged()
-        extend = None if problem.rins_children is not None else (
-            BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
-            now + BINARY_LPTREE_CAP * (end - now), share * (end - now))
-        pr = problem.lptree(unit, unit, now + span, span, seed, extend=extend)
-        if books is not None:
-            books.update(lproot=pr[2])
-        if pr[2]["exhausted"]:
-            if books is not None:
-                books.update(path="lptree", work=int(pr[3]))
-            return pr[0], pr[1], pr[0] if isinstance(pr[0], int) else None
-        num_steps = max(1, int(num_steps - pr[3] / BINARY_LPTREE_UNIT))
-        share = share if pr[4] is not None else 0.0
+        pr = _lp_probe(run, num_steps, share)
+        if pr is None:   # no unit of work for it: no pipeline
+            share = 0.0
+        else:
+            out.update(lproot=pr.books)
+            if pr.books["exhausted"]:
+                return _lp_exhausted(run, pr)
+            num_steps = max(1, int(num_steps - pr.work / BINARY_LPTREE_UNIT))
+            share = share if pr.xlp is not None else 0.0
     lp = None
     if share and not expired():
-        now = time.process_time() if end else 0.0
-        left = end - now
-        # After the probe merges cliques, tighten the root used by branching and RINS.
-        cuts = int(problem.rins_children is not None)
-        if pr is not None and not cuts:
+        if pr is not None and problem.rins_children is None:
             lp = pr   # already charged for the whole tree
         else:
-            lp = problem.lptree(BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
-                                now + BINARY_LPTREE_CAP * left, share * left, seed, cuts=cuts)
-            num_steps = max(1, int(num_steps - lp[3] / BINARY_LPTREE_UNIT))
-        if books is not None:
-            books.update(lptree=lp[2])
-        if lp[2]["exhausted"]:
-            if books is not None:
-                books.update(path="lptree", work=int(lp[3]))
-            return lp[0], lp[1], lp[0] if isinstance(lp[0], int) else None
-        if lp[4] is not None and int(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT) >= 1 and not expired():
-            now = time.process_time() if end else 0.0
-            left = end - now
-            ren = problem.lptree(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT, 0 if lp[0] is not None else share * num_steps * BINARY_LPTREE_UNIT,
-                                 now + BINARY_RENS * left, share * left if lp[0] is None else 0.0, seed,
-                                 start=lp[:2] if lp[0] is not None else None, cuts=BINARY_RINS_CUTS, rens=True)
-            if books is not None:
-                books.update(rens=(ren[2]["nodes"], ren[0]))
-            num_steps = max(1, int(num_steps - ren[3] / BINARY_LPTREE_UNIT))
-            if ren[0] is not None:
-                lp = ren[:2] + lp[2:]
-    rins = BINARY_RINS if lp is not None and lp[4] is not None and lp[2]["nodes"] > 1 else 0.0   # the rounds follow a tree that branched
+            lp = _lp_main(run, num_steps, share)
+            num_steps = max(1, int(num_steps - lp.work / BINARY_LPTREE_UNIT))
+        out.update(lptree=lp.books)
+        if lp.books["exhausted"]:
+            return _lp_exhausted(run, lp)
+        if lp.xlp is not None and int(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT) >= 1 and not expired():
+            ren = _rens(run, num_steps, share, lp)
+            out.update(rens=(ren.books["nodes"], ren.cost))
+            num_steps = max(1, int(num_steps - ren.work / BINARY_LPTREE_UNIT))
+            if ren.cost is not None:
+                lp = lp._replace(cost=ren.cost, x=ren.x)
+    rins = BINARY_RINS if lp is not None and lp.xlp is not None and lp.books["nodes"] > 1 else 0.0   # the rounds follow a tree that branched
     probe = None   # the walk's probation against the tree's point: (its value, counted work, CPU second)
-    if rins and lp[0] is not None and BINARY_PROBE > 0:
-        probe = (lp[0], BINARY_PROBE * num_steps if cpu_limit == 0 else 0,
-                 time.process_time() - t0 + BINARY_PROBE * cpu_limit if cpu_limit > 0 else 0)
+    if rins and lp.cost is not None and BINARY_PROBE > 0:
+        probe = (lp.cost, BINARY_PROBE * num_steps if run.cpu_limit == 0 else 0,
+                 time.process_time() - run.t0 + BINARY_PROBE * run.cpu_limit if run.cpu_limit > 0 else 0)
     pb = problem.clauses() if problem.binary and not problem.packing and not problem.scope and problem.m and not expired() else None
     if expired():
-        points = [p for p in (tree, pr, lp) if p is not None and p[0] is not None]
-        if books is not None:
-            books.update(path="lptree" if pr or lp else "tree", lanes=0, steps=0)
-        return (*min(points, key=lambda p: p[0])[:2], None) if points else (None, None, None)
-    if pb is not None:   # the pseudo-Boolean search over the clauses (in the pipeline, the walk's share)
-        cost, x, info = problem.pbw(pb, int((1 - rins) * num_steps) if rins and cpu_limit == 0 else num_steps, seed,
-                                    end, target, t0 + (1 - rins) * cpu_limit if rins and end else 0.0,
-                                    None if probe is None else (probe[0], probe[1], t0 + probe[2] if probe[2] else 0.0))
-        bound = None
-    else:
-        cost, x, bound, info = problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), seed, target, cpu_limit, t0,
-                                           (1 - rins) * cpu_limit, probe, dual)
-    if books is not None:
-        books.update(info, path="assignment" if problem.scope else "clauses" if pb is not None else "general")
-    if lp is not None and lp[0] is not None and (cost is None or lp[0] < cost):
-        cost, x = lp[0], lp[1]
-    if rins and cost is not None:   # rounds of the tree below the best with a share of the integers it shares with the root LP fixed
-        if info.get("probed"):   # the walk ended on its probation: the rounds take what it leaves
-            rins = max(rins, 1 - info["work"] / num_steps if cpu_limit == 0 else (cpu_limit - (time.process_time() - t0)) / cpu_limit)
-        work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
-        wide, narrow = 0.0, 2.0   # since the last point: the share fixed in the last round that ran out, in the last searched through
-        while int(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS)) >= 1 and not expired():
-            fix = (problem.cont == 0) & (np.abs(x - lp[4]) < 1e-6)
-            if problem.packing:   # the core: the shared integers farthest from the root LP's threshold (|reduced cost|, jittered) fixed
-                far = np.where(fix, np.abs(lp[5]) * (0.5 + rng.random(problem.n)), -1.0)
-                fix = np.zeros(problem.n, dtype=bool); fix[np.argsort(-far, kind="stable")[:int(frac * (far >= 0).sum())]] = True
-            else:
-                fix &= rng.random(problem.n) < frac
-                if problem.rins_children is not None:
-                    # A zero parent forces all its children off. Otherwise keep their alternatives open.
-                    fix[problem.rins_children] = False
-            stop = min(end, time.process_time() + rins * cpu_limit / BINARY_RINS_ROUNDS) if end else 0.0
-            sub = problem.lptree(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS), 0,
-                                 stop, 0.0, seed + len(rounds), start=(cost, x), bounds=(np.where(fix, x, problem.lo), np.where(fix, x, problem.up)),
-                                 cuts=BINARY_RINS_CUTS)
-            work -= sub[3]
-            rounds.append((int(fix.sum()), sub[2]["nodes"], sub[2]["exhausted"], sub[0]))
-            if sub[0] is not None:
-                cost, x = sub[0], sub[1]
-                wide, narrow = 0.0, 2.0
-            if sub[2]["exhausted"]:   # searched through: a wider neighbourhood, halfway to the last that ran out when below
-                narrow, frac = frac, (frac + wide) / 2 if 0 < wide < frac else frac * BINARY_RINS_FREE
-            else:
-                wide, frac = frac, (frac + narrow) / 2 if frac < narrow <= 1 else min(1.0, frac / BINARY_RINS_FREE)
-        if books is not None:
-            books.update(rins=rounds)
+        points = [p[:2] for p in (tree, pr, lp) if p is not None and p[0] is not None]
+        out.update(path="lptree" if pr is not None or lp is not None else "tree", lanes=0, steps=0)
+        return (*min(points, key=lambda p: p[0]), None) if points else (None, None, None)
+    cost, x, bound, info = _walk(run, num_steps, rins, probe, pb)
+    out.update(info, path="assignment" if problem.scope else "clauses" if pb is not None else "general")
+    if lp is not None and lp.cost is not None and (cost is None or lp.cost < cost):
+        cost, x = lp.cost, lp.x
+    if rins and cost is not None:
+        cost, x = _rins(run, num_steps, rins, info, lp, cost, x)
     for point in (tree, pr):
         if point is not None and point[0] is not None and (cost is None or point[0] < cost):
             cost, x = point[:2]
     return cost, x, bound
+
+
+def _lp_probe(run, num_steps, share):
+    """the LP tree's root probe (a 0-1 program off packing structure) on BINARY_LPTREE_ROOT of the run, its tree
+    continued to `share` of the run (at most BINARY_LPTREE_CAP) when no rows were merged; None when its share holds no
+    unit of the tree's work"""
+    problem, end = run.problem, run.end
+    unit = int(BINARY_LPTREE_ROOT * num_steps * BINARY_LPTREE_UNIT)
+    if unit < 1:
+        return None
+    now = time.process_time() if end else 0.0
+    span = BINARY_LPTREE_ROOT * (end - now)
+    # With no new cuts the probe can branch from its own basis under the full tree limits.
+    problem.merged   # the LP tree's rows, made here: they set rins_children
+    extend = None if problem.rins_children is not None else (
+        BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
+        now + BINARY_LPTREE_CAP * (end - now), share * (end - now))
+    return problem.lptree(unit, unit, now + span, span, run.seed, extend=extend)
+
+
+def _lp_main(run, num_steps, share):
+    """the LP tree past `share` of the run, at most BINARY_LPTREE_CAP of it; with one round of root cuts on merged rows"""
+    problem, end = run.problem, run.end
+    now = time.process_time() if end else 0.0
+    left = end - now
+    # After the probe merges cliques, tighten the root used by branching and RINS.
+    cuts = int(problem.rins_children is not None)
+    return problem.lptree(BINARY_LPTREE_CAP * num_steps * BINARY_LPTREE_UNIT, share * num_steps * BINARY_LPTREE_UNIT,
+                          now + BINARY_LPTREE_CAP * left, share * left, run.seed, cuts=cuts)
+
+
+def _lp_exhausted(run, lp):
+    """the result of an LP tree searched through, which ends the run: its point and, on integer costs, the optimum as
+    the bound; its trace kept for the certificate's replay (dual "trace")"""
+    run.out.update(path="lptree", work=int(lp.work))
+    run.dual["trace"] = lp.trace
+    return lp.cost, lp.x, lp.cost if isinstance(lp.cost, int) else None
+
+
+def _rens(run, num_steps, share, lp):
+    """RENS on BINARY_RENS of what the LP tree lp leaves, below its point (given none, under `share` of the run as
+    patience)"""
+    end = run.end
+    now = time.process_time() if end else 0.0
+    left = end - now
+    found = lp.cost is not None
+    return run.problem.lptree(BINARY_RENS * num_steps * BINARY_LPTREE_UNIT, 0 if found else share * num_steps * BINARY_LPTREE_UNIT,
+                              now + BINARY_RENS * left, 0.0 if found else share * left, run.seed,
+                              start=(lp.cost, lp.x) if found else None, cuts=BINARY_RINS_CUTS, rens=True)
+
+
+def _walk(run, num_steps, rins, probe, pb):
+    """the search: pbw.c's over the clauses pb (_Binary.clauses()) when given, else the walk (_Binary.run()), on 1 - rins
+    of the run; probe: its probation against the LP tree's point. Returns (cost, x, bound, books)."""
+    problem, t0, cpu_limit, end = run.problem, run.t0, run.cpu_limit, run.end
+    if pb is not None:   # the pseudo-Boolean search over the clauses (in the pipeline, the walk's share)
+        cost, x, info = problem.pbw(pb, int((1 - rins) * num_steps) if rins and cpu_limit == 0 else num_steps, run.seed,
+                                    end, run.target, t0 + (1 - rins) * cpu_limit if rins and end else 0.0,
+                                    None if probe is None else (probe[0], probe[1], t0 + probe[2] if probe[2] else 0.0))
+        return cost, x, None, info
+    return problem.run(int((1 - rins) * num_steps) if cpu_limit == 0 else int(num_steps), run.seed, run.target, cpu_limit, t0,
+                       (1 - rins) * cpu_limit, probe, run.dual)
+
+
+def _rins(run, num_steps, rins, info, lp, cost, x):
+    """rounds of the LP tree below the best (cost, x) with a share of the integers it shares with the root LP of lp
+    fixed, on rins of the run (what the walk leaves, books info, when it ended on its probation); books "rins". Returns
+    the best (cost, x)."""
+    problem, cpu_limit, t0, end, seed = run.problem, run.cpu_limit, run.t0, run.end, run.seed
+    if info.get("probed"):   # the walk ended on its probation: the rounds take what it leaves
+        rins = max(rins, 1 - info["work"] / num_steps if cpu_limit == 0 else (cpu_limit - (time.process_time() - t0)) / cpu_limit)
+    work, rounds, frac, rng = rins * num_steps * BINARY_LPTREE_UNIT, [], 1.0, np.random.default_rng(seed)
+    wide, narrow = 0.0, 2.0   # since the last point: the share fixed in the last round that ran out, in the last searched through
+    while int(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS)) >= 1 and not run.expired():
+        fix = (problem.cont == 0) & (np.abs(x - lp.xlp) < 1e-6)
+        if problem.packing:   # the core: the shared integers farthest from the root LP's threshold (|reduced cost|, jittered) fixed
+            far = np.where(fix, np.abs(lp.dlp) * (0.5 + rng.random(problem.n)), -1.0)
+            fix = np.zeros(problem.n, dtype=bool); fix[np.argsort(-far, kind="stable")[:int(frac * (far >= 0).sum())]] = True
+        else:
+            fix &= rng.random(problem.n) < frac
+            if problem.rins_children is not None:
+                # A zero parent forces all its children off. Otherwise keep their alternatives open.
+                fix[problem.rins_children] = False
+        stop = min(end, time.process_time() + rins * cpu_limit / BINARY_RINS_ROUNDS) if end else 0.0
+        sub = problem.lptree(min(work, rins * num_steps * BINARY_LPTREE_UNIT / BINARY_RINS_ROUNDS), 0,
+                             stop, 0.0, seed + len(rounds), start=(cost, x), bounds=(np.where(fix, x, problem.lo), np.where(fix, x, problem.up)),
+                             cuts=BINARY_RINS_CUTS)
+        work -= sub.work
+        rounds.append((int(fix.sum()), sub.books["nodes"], sub.books["exhausted"], sub.cost))
+        if sub.cost is not None:
+            cost, x = sub.cost, sub.x
+            wide, narrow = 0.0, 2.0
+        if sub.books["exhausted"]:   # searched through: a wider neighbourhood, halfway to the last that ran out when below
+            narrow, frac = frac, (frac + wide) / 2 if 0 < wide < frac else frac * BINARY_RINS_FREE
+        else:
+            wide, frac = frac, (frac + narrow) / 2 if frac < narrow <= 1 else min(1.0, frac / BINARY_RINS_FREE)
+    run.out.update(rins=rounds)
+    return cost, x
 
 
 def _lossy_integer(v):
@@ -1565,16 +1702,15 @@ class _Binary:
             cost = float(self.cost @ x)
         return done, (cost, x), work.value
 
+    @functools.cached_property
     def merged(self):
         """the LP tree's rows: on a 0-1 program, each implication row (two terms a x_c - a x_p, "<=" 0, or its negation)
         whose child x_c shares an at-most-one row (every coefficient a > 0, "<=" a, or "=" a; or the negation) with
         another child of the same parent becomes part of sum_S x_c - x_p <= 0 over the children S of p in that row, and
-        the implication rows so covered are dropped (the same 0-1 points, a tighter LP). (rb, rc, rv, rlo, rup), the program's own rows when no such row is made (BINARY_MERGE 0: always)"""
-        if getattr(self, "_merged", None) is not None:
-            return self._merged
+        the implication rows so covered are dropped (the same 0-1 points, a tighter LP); when such a row is made,
+        rins_children holds every implication row's child. (rb, rc, rv, rlo, rup), the program's own rows when no such row is made (BINARY_MERGE 0: always)"""
         rlo, rup = np.where(self.sense == 0, -np.inf, self.rhs), np.where(self.sense == 1, np.inf, self.rhs)
         own = (self.rb, self.rc, self.rv, rlo, rup)
-        self._merged = own
         if not (BINARY_MERGE and self.binary and self.m):
             return own
         size, first = np.diff(self.rb), self.rb[:-1]
@@ -1626,8 +1762,7 @@ class _Binary:
         rv = np.ones(len(rc))
         rv[:start] = _spans(self.rb, self.rv, keep)
         rv[rb[-k:] - 1] = -1
-        self._merged = (rb, rc, rv, np.r_[rlo[keep], np.full(k, -np.inf)], np.r_[rup[keep], np.zeros(k)])
-        return self._merged
+        return rb, rc, rv, np.r_[rlo[keep], np.full(k, -np.inf)], np.r_[rup[keep], np.zeros(k)]
 
     def _point(self, x):
         """Round the native point before checking it. Exact double bounds can exceed int64."""
@@ -1645,9 +1780,8 @@ class _Binary:
         bounds (lo, up) in place of the program's; cuts: rounds of cuts at the root
         (Gomory's from the tableau, c-MIR and flow covers on the rows and their aggregates, lifted knapsack covers,
         implied bounds from probing); rens: RENS's neighbourhood of the root LP's point alone (no proof follows but the
-        presolve's): (cost, x, books, work, root LP point, its reduced costs (inf: fixed by the presolve)), cost and x None when no point (below start); books "exhausted", "nodes", "pivots",
-        "root" (the root LP's value, its cuts in), "last" (the counted work at its last point), "cuts" (the cuts kept)"""
-        rb, rc, rv, rlo, rup = self.merged()
+        presolve's). Returns an _LpTree."""
+        rb, rc, rv, rlo, rup = self.merged
         whole = self.integer_objective
         lo, up = (self.lo, self.up) if bounds is None else (np.ascontiguousarray(bounds[0], dtype=np.float64), np.ascontiguousarray(bounds[1], dtype=np.float64))
         best = np.inf if start is None else float(start[0])
@@ -1658,25 +1792,25 @@ class _Binary:
         if extend is not None:
             w, p, t, s = extend
             extend = np.array([min(w, 2**62), min(p, 2**62), t, s], dtype=np.float64)
-        self.trace = None
+        trace = None
         if whole and not self.cont.any() and not rens and start is None:
-            self.trace = np.zeros((min(262144, 2 + int(work) // self.n), 4), np.int32)
-            self.trace[0, 0] = len(self.trace)
+            trace = np.zeros((min(262144, 2 + int(work) // self.n), 4), np.int32)
+            trace[0, 0] = len(trace)
         st = _lib.uhps_mipt(self.n, len(rb) - 1, rb, rc, rv, rlo, rup, self.cost, lo, up, (1 - self.cont).astype(np.uint8),
                            best, None if x0 is None else x0.ctypes.data, 1 - 1e-6 if whole else 1e-6, int(min(work, 2**62)), int(min(patience, 2**62)),
                            end, spat, int(cuts), int(rens), seed, x, xlp, out, int(BINARY_FLIPS > 0 and self.binary and not self.packing),
-                           None if extend is None else extend.ctypes.data, None if self.trace is None else self.trace.ctypes.data)
+                           None if extend is None else extend.ctypes.data, None if trace is None else trace.ctypes.data)
         books = dict(exhausted=st >= 2, nodes=int(out[1]), pivots=int(out[2]), root=float(out[3]), last=int(out[5]), cuts=int(out[6]))
         xlp, dlp = (None, None) if np.isnan(xlp[0]) else (xlp[:self.n], xlp[self.n:])
         if out[0] >= best:
-            return None, None, books, out[4], xlp, dlp
+            return _LpTree(None, None, books, out[4], xlp, dlp, trace)
         x = self._point(x)
         if not self.check(x, candidate=True):
             if self.binary:
                 books["exhausted"] = False   # a rejected point may have cut off feasible branches
-            return None, None, books, out[4], xlp, dlp
+            return _LpTree(None, None, books, out[4], xlp, dlp, trace)
         cost = self.integer_cost(x) if whole else float(self.cost @ x)
-        return cost, x, books, out[4], xlp, dlp
+        return _LpTree(cost, x, books, out[4], xlp, dlp, trace)
 
     def run(self, num_steps, seed, target, cpu_limit=0.0, t0=None, soft=0.0, probe=None, dual=None):
         """the search under the one loop until num_steps of counted work, cpu_limit, or the stop: (cost, x, bound, books);
