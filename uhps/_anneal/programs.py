@@ -395,7 +395,7 @@ def _sp_duals(coff, crow, roff, rcol, c, iters, end):
 BINARY_UNIT = 2.814e8   # counted work in the loop's nominal second (about one CPU second of the kernel)
 BINARY_SENSES = {"<=": 0, ">=": 1, "=": 2}
 BINARY_TARGET = 0.2     # > 0: on assignment structure the kick is a descent under an excess-load penalty adapted towards this share of feasible results
-                        # (mip01.c's mp_pkick), on packing structure the same over flips and swaps (mp_gkick); 0: KICK, and the base moves alone
+                        # (gap.c's mp_pkick), on packing structure the same over flips and swaps (mp_gkick); 0: KICK, and the base moves alone
 BINARY_INFEASIBLE = 25  # the infeasible pool's size: results over a capacity kept as starts
 BINARY_REPAIRED = 0.5   # the share of the results over a capacity that are repaired
 BINARY_CROSS = 0.5      # the share of the starts drawn from the infeasible pool that are children of it and the best (each job's agent from one)
@@ -444,7 +444,7 @@ BINARY_PARITY = 16      # > 0: a program of parity rows (every row "=", one term
 
 
 BINARY_EC = 0.9        # > 0: on assignment structure of two agents or more, this share of the search's work goes to path relinking
-                        # with ejection chains (mip01.c's ec_*) beside the walk, on its handle and best, from the
+                        # with ejection chains (gap.c's ec_*) beside the walk, on its handle and best, from the
                         # walk's first point (the walk's overrun of its share taken from its next); 0: off
 BINARY_TABU = 200       # > 0: with a quadratic objective on packing structure, the descent of the steered penalty is a tabu walk over
                         # flips and swaps of candidates, ended this many steps after its last new best (mip01.c's pg_tabu); 0: the descent
@@ -490,7 +490,7 @@ def binary_program(c, rows, *, num_steps: int | None = None, seed: int = 42, tar
     coefficient and rhs 1, its job, and in exactly one other row, a "<=" row of nonnegative integer coefficients and
     rhs, its agent, either row optionally negated; at most one variable per pair; integer costs) also the exchange of two jobs'
     agents and the kick from the best. Complete job-agent tables also have pool dives with their Lagrangian bound (see the README); with BINARY_EC, of two
-    agents or more, path relinking with ejection chains (mip01.c's ec_*)
+    agents or more, path relinking with ejection chains (gap.c's ec_*)
     takes that share of the search's work on the same best (the walk first in each slice, a step that outruns its share
     paid from its next shares; from the walk's first point on, else its dives or half the run; its own generator;
     the walk's dives at a tenth of its own work),

@@ -92,7 +92,10 @@
 //   courses.c              course timetabling with time patterns (ITC2019): annealing over time and room moves, uhps_cs_*()
 //   uflp.c                 facility location flip/swap tabu search, uhps_uflp_*(); p-median swap tabu search, uhps_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, uhps_cflp_*(); multi-source open-set search over exact transportation, uhps_cflms_*()
-//   mip01.c                0-1 linear programs: local search, uhps_mip01_*()
+//   mip01.c                0-1 and integer linear programs: local search, uhps_mip01_*()
+//   gap.c                  (after mip01.c) its assignment structure: exchanges, kicks, penalty descents, pool dives and
+//                          the ejection chains, uhps_mip01_ec*(), uhps_mip01_bound(), uhps_mip01_prices()
+//   qkp.c                  (after mip01.c) its quadratic knapsack: hyperplane exploration
 //   tree01.c               small 0-1 programs: depth-first search with bound propagation, uhps_tree01()
 //   presolve.c             exact set-cover reductions, uhps_scp_presolve()
 //   steiner.c              Steiner trees in graphs: the reduction presolve and the local search walks, uhps_steiner_*()
@@ -303,6 +306,8 @@ uint64_t uhps_route_tries(void) { return route_tries; }
 #include "cflp.c"
 #include "steiner.c"
 #include "mip01.c"
+#include "gap.c"
+#include "qkp.c"
 #include "pbw.c"
 #include "tree01.c"
 #include "mipt.c"

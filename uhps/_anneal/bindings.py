@@ -936,8 +936,8 @@ _bind("cflg", ("new", [_I, _I, _i64, _i64, _i64, _i64], _V), ("free", [_V], None
       ("node", [_V, _I, _D, _u8, _f64, _f64], _D),
       ("read", [_V, _f64], None), ("dive", [_V, _I, _D, _D, _D, _I, ctypes.c_uint64, _u8], _I), ("work", [_V], _L),
       ("deadline", [_V, _D], None), ("capon", [_V, _I], None))
-# 0-1 linear programs (mip01.c): local search with the pair lift and, on assignment structure, SK, KICK and the
-# pool dives, as one move of the loop
+# 0-1 linear programs (mip01.c): local search with the pair lift and, on assignment structure (gap.c), SK, KICK and
+# the pool dives, as one move of the loop
 _lib.uhps_mip01_whole.argtypes = [ctypes.c_int64, _f64]
 _lib.uhps_mip01_whole.restype = ctypes.c_int
 _lib.uhps_mip01_stats.argtypes = [_I, _f64, _I, _f64, _f64]
