@@ -103,12 +103,13 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
 // Jt: m x m couplings between slots; F: m fields (updated in place); grp: variable of each slot, 0..V-1, grouped;
 // cur: V current slots (updated in place); noise: m noise values stored twice; best_cur: V slots (in: the initial
 // state, out: the lowest of the first half of the moves); late_cur: V slots (out: the lowest of the second half).
-// As uhps_anneal_spin otherwise.
+// As uhps_anneal_spin otherwise, with a tenure of 0 or more (no drawn tenure) and no aspiration.
 void uhps_anneal_categorical(const double *Jt, double *F, int m, int V, const int *grp, int *cur, const float *noise,
                             long nmoves, double beta_start, double beta_max, double *E_io, double *best_io,
                             int *best_cur, double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
                             int tenure) {
-    SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
+    if (tenure < 0) __builtin_trap();   // no drawn tenure: the moves leave the tabu in FIFO order
+    SoftTabu tabu = soft_tabu(V, tenure, seed);
     double *zero = calloc(m, sizeof(double));
     float *o = calloc(V + 64, sizeof(float)), *S = malloc(sizeof(float) * m);
     int *multi = malloc(sizeof(int) * V), nmulti = 0;

@@ -87,7 +87,8 @@ void uhps_anneal_sparse_categorical(const int *first, const int *vptr, const int
                                    double beta_start, double beta_max, double *E_io, double *best_io, int *best_cur,
                                    double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
                                    int tenure) {
-    SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
+    if (tenure < 0) __builtin_trap();   // no drawn tenure: the moves leave the tabu in FIFO order
+    SoftTabu tabu = soft_tabu(V, tenure, seed);
     float *S = malloc(sizeof(float) * m);
     long *len = calloc(V, sizeof(long));
     int *moved = malloc(sizeof(int) * V), *grp = malloc(sizeof(int) * m);
