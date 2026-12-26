@@ -180,12 +180,13 @@ def gap(costs, loads, capacities, **options):
     """Generalized assignment: each of n jobs to one of m agents, costs and loads m x n, each agent's load at most its
     capacity; the cost minimised. Returns (cost, agent, lower bound or None), agent one per job; (None, None, bound)
     if no feasible assignment was found. Options as binary_program()."""
-    c, a = np.asarray(costs), np.asarray(loads)
+    # the values as Python numbers (integers exact at any size), as given
+    c, a, cap = (v.astype(np.int64) if v.dtype.kind == "b" else v for v in map(np.asarray, (costs, loads, capacities)))
     m, n = c.shape
     # x[i, j] at j * m + i: the job rows, then the agent rows.
     rows = [(list(range(j * m, j * m + m)), [1] * m, "=", 1) for j in range(n)]
-    rows += [(list(range(i, n * m, m)), [int(a[i, j]) for j in range(n)], "<=", int(capacities[i])) for i in range(m)]
-    cost, x, bound = binary_program(np.array([int(c[i, j]) for j in range(n) for i in range(m)]), rows, **options)
+    rows += [(list(range(i, n * m, m)), a[i].tolist(), "<=", cap[i].item()) for i in range(m)]
+    cost, x, bound = binary_program(np.array(c.T.ravel().tolist()), rows, **options)
     return cost, None if x is None else np.asarray(x).reshape(n, m).argmax(axis=1), bound
 
 
