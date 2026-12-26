@@ -643,12 +643,11 @@ _lib.uhps_hils_close.argtypes = [ctypes.c_void_p]
 _lib.uhps_maxsat_solve.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, _i32, _i32, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_double, ctypes.c_int64,
                                   ctypes.c_uint64, ctypes.c_int, _u8, ctypes.c_void_p, ctypes.c_long, _f64]
 _lib.uhps_maxsat_solve.restype = ctypes.c_int64
-# set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, mutant (0), passes, candidate cap, seconds
-# (0: none), the rows' fate out (1 live), the columns' fate out (1 live, 2 fixed in, 3 folded away), the folds' log (3 per
-# fold), the folded live columns' entries (rows, columns), stats (13), the work at which the tests stop (0: none); returns
-# the live columns
-_lib.uhps_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_double, _u8, _u8, _i32, _i32, _i32, _f64, ctypes.c_uint64]
+# set covering's exact presolve (presolve.c): m, n, CSR rows, CSC columns, costs, seconds (0: none), the rows' fate out
+# (1 live), the columns' fate out (1 live, 2 fixed in, 3 folded away), the folds' log (3 per fold), the folded live
+# columns' entries (rows, columns), stats (13), the work at which the tests stop (0: none); returns the live columns
+_lib.uhps_scp_presolve.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i32, _i32, _i64,
+                                  ctypes.c_double, _u8, _u8, _i32, _i32, _i32, _f64, ctypes.c_uint64]
 _lib.uhps_scp_presolve.restype = ctypes.c_int
 # set covering's local search on a unit-cost kernel (setcover_swap.c): m, n, nnz, the entries' rows and columns, seed, budget in
 # counted work, target size (0: none), the start (n ints, or NULL), the best cover out (n ints), stats (13); returns the best size
