@@ -78,8 +78,7 @@ static void *ws_take(Ws *w, size_t bytes, int zero) {
         if (!c) abort();
         c->next = NULL; c->cap = cap; c->used = 0;
         if (last) last->next = c;
-        else if (w->head) { WsChunk *e = w->head; while (e->next) e = e->next; e->next = c; }
-        else w->head = c;
+        else w->head = c;   // no chunk yet: cur is NULL only before the first take
     }
     w->cur = c;
     void *out = (char *)c + WS_HEAD + c->used;
@@ -200,7 +199,7 @@ static inline void swap_pass(const Swap *S, const float *g, float T, int *t_out,
 static void swap_fill(Swap *S, Ws *w) {
     const int n = S->n, q = S->q;
     double *FT = ws_take(w, sizeof(double) * (long)n * q, 0);   // F by value, then variable
-    for (int w = 0; w < n; w++) for (int k = 0; k < q; k++) FT[(long)k * n + w] = S->F[(long)w * q + k];
+    for (int v = 0; v < n; v++) for (int k = 0; k < q; k++) FT[(long)k * n + v] = S->F[(long)v * q + k];
     for (int t = 0; t < n; t++) S->Fcur[t] = S->F[(long)S->pos[t] * q + S->val[t]];
     for (int t = 0; t < n; t++) {
         const int r = S->pos[t], a = S->val[t], e = S->e[t];
@@ -312,11 +311,13 @@ void uhps_anneal_swap(const double *A, const double *B, int n, int q, const int 
     ws_reset(w);
     int *start = ws_take(w, sizeof(int) * q, 1);   // first position of each value present
     for (int t = n - 1; t >= 0; t--) start[val[t]] = t;
-    Swap S = {n, q, A, B, val, e, rs, pos, ws_take(w, sizeof(int) * n, 0), F, D, ws_take(w, sizeof(double) * n, 0),
-              ws_take(w, sizeof(double) * (long)q * q, 0), ws_take(w, sizeof(double) * n, 0), ws_take(w, sizeof(double) * q, 0),
-              ws_take(w, sizeof(double) * (n + 64), 1), ws_take(w, sizeof(double) * (n + 64), 1), ws_take(w, sizeof(double) * n, 0),
-              ws_take(w, sizeof(double) * n, 0), start, n + 64, ws_take(w, sizeof(float) * (long)n * (n + 64), 1),
-              ws_take(w, sizeof(float) * (long)q * (n + 64), 1)};
+    Swap S = {.n = n, .q = q, .A = A, .B = B, .val = val, .e = e, .rs = rs, .pos = pos,
+              .at = ws_take(w, sizeof(int) * n, 0), .F = F, .D = D, .Fcur = ws_take(w, sizeof(double) * n, 0),
+              .kappa = ws_take(w, sizeof(double) * (long)q * q, 0), .alpha = ws_take(w, sizeof(double) * n, 0),
+              .beta = ws_take(w, sizeof(double) * q, 0), .ap = ws_take(w, sizeof(double) * (n + 64), 1),
+              .bp = ws_take(w, sizeof(double) * (n + 64), 1), .Fa = ws_take(w, sizeof(double) * n, 0),
+              .Fb = ws_take(w, sizeof(double) * n, 0), .start = start, .W = n + 64,
+              .R = ws_take(w, sizeof(float) * (long)n * (n + 64), 1), .C = ws_take(w, sizeof(float) * (long)q * (n + 64), 1)};
     for (int t = 0; t < n; t++) S.at[pos[t]] = t;
     for (int a = 0; a < q; a++)
         for (int b = 0; b < q; b++)
