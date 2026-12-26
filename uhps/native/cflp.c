@@ -30,8 +30,8 @@ typedef struct {
     double P, target, deadline; long wst, wfe; uint64_t rs;
     long end; int capon, capped;   // common.c's cap: the count this call may reach (LONG_MAX: none), on, a unit refused
 } Cf;
-#define CF_OPEN(u) long w0_ = (u)->work; (u)->end = (u)->capon ? cap_open((u)->work) : LONG_MAX; (u)->capped = 0
-#define CF_CLOSE(u) do { if ((u)->capon) cap_close((u)->work - w0_); (u)->end = LONG_MAX; (u)->capped = 0; } while (0)
+#define CF_OPEN(u) CAP_OPEN(u, end, (u)->capon)
+#define CF_CLOSE(u) CAP_CLOSE(u, end, (u)->capon)
 static inline int cf_fits(Cf *u, long cost) { return cap_try(u->work, cost, u->end, &u->capped); }
 #define CF_BIG (1L << 60)
 #define CF_STOPPED(u) ((u)->stop && (u)->work >= (u)->stop)
@@ -528,8 +528,8 @@ typedef struct {
     double *u, *ub, *x, *xb, *yb, *v, *vb, *g, *it; int *ix; unsigned char *fix; double best, D, cap, end; long work, cend; int capon, capped;
 } Lg;   // end: the process CPU deadline (0: none); cend, capon, capped: common.c's cap as Cf's (an evaluation n x m)
 static inline int lg_fits(Lg *L) { return cap_try(L->work, (long)L->n * L->m, L->cend, &L->capped); }
-#define LG_OPEN(L) long w0_ = (L)->work; (L)->cend = (L)->capon ? cap_open((L)->work) : LONG_MAX; (L)->capped = 0
-#define LG_CLOSE(L) do { if ((L)->capon) cap_close((L)->work - w0_); (L)->cend = LONG_MAX; (L)->capped = 0; } while (0)
+#define LG_OPEN(L) CAP_OPEN(L, cend, (L)->capon)
+#define LG_CLOSE(L) CAP_CLOSE(L, cend, (L)->capon)
 // the knapsack's fill: items it[0..k) (ratio, index) taken least ratio first up to room, by weighted selection; the
 // taken fractions into xi, the value added to *val
 static void lg_fill(Lg *L, double *it, int k, double room, double *xi, double *val) {

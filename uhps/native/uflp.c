@@ -94,8 +94,8 @@ typedef struct {
     Relink link;
 } Uf;
 // common.c's cap: end, the count this call may reach (LONG_MAX outside a counted entry)
-#define UF_OPEN(u) long w0_ = (u)->work; (u)->end = cap_open((u)->work); (u)->capped = 0
-#define UF_CLOSE(u) do { cap_close((u)->work - w0_); (u)->end = LONG_MAX; (u)->capped = 0; } while (0)
+#define UF_OPEN(u) CAP_OPEN(u, end, 1)
+#define UF_CLOSE(u) CAP_CLOSE(u, end, 1)
 static inline int uf_fits(Uf *u, long cost) { return cap_try(u->work, cost, u->end, &u->capped); }
 static inline int uf_start_fits(Uf *u, long cost) { if (u->capped) return 0; if (cap_start_fits(u->work, cost, u->end)) return 1; u->capped = 1; return 0; }
 // city j's cost c as the weighted walk (uhps_uflp_wstart) reads it: the part above its cheapest cost plus the least

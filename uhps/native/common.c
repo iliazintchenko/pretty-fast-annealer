@@ -353,6 +353,11 @@ static inline int cap_try_clock(WorkClock *clock, uint64_t work, long cost, long
     if (!*capped && work_late(clock, work)) *capped = 1;
     return cap_try((long)work, cost, end, capped);
 }
+// A counted kernel call on a walk u with a long work count, an end field and a capped flag: CAP_OPEN sets the end the
+// call may reach (LONG_MAX, no cap, while on is 0) and clears capped; CAP_CLOSE, in the same block, charges the cap
+// what the call counted.
+#define CAP_OPEN(u, field, on) long w0_ = (u)->work; (u)->field = (on) ? cap_open((u)->work) : LONG_MAX; (u)->capped = 0
+#define CAP_CLOSE(u, field, on) do { if (on) cap_close((u)->work - w0_); (u)->field = LONG_MAX; (u)->capped = 0; } while (0)
 
 static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
 // the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)
