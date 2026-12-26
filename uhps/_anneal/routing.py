@@ -17,14 +17,14 @@ from .loop import (_Phase, _Rate, _check_budget, _clocked, _cpu_end, _departure,
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _planned, _run
-from .tours import WALK_SHARE, _rounding, tour
+from .tours import WALK_SHARE, _round, _rounding, tour
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_NEAR = 40         # route() without windows or pickups: this many (the neighbourhood size, varphi 40), and its
                         # iterated local search in the adaptive mode (uhps_route_ils: ruins, recreate and acceptance)
 ROUTE_POOL = 40         # the loop's pool of solutions
 ROUTE_FIT = 150         # without time windows the pool fitted to the budget: num_steps / ROUTE_FIT members, from ROUTE_FIT_MIN up to
-ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion; 0: ROUTE_POOL at any budget
+ROUTE_FIT_MIN = 15      # ROUTE_POOL, the infeasible pool in proportion
 ROUTE_FLEET = 1.3       # initial depot copies: ceil(ROUTE_FLEET * total demand / capacity) + 3;
                         # a free fleet at least _fleet_floor's
 ROUTE_REPAIR = 2        # extra attempts after the tenfold repair. Pairs apply each multiplier to the last descent's prices.
@@ -40,21 +40,21 @@ ROUTE_EVIDENCE = 8      # those moves (and evrp()'s search beside them) yield on
 ROUTE_ILS = 300         # with time windows and long routes (ROUTE_ILS_LONG) the loop's move is an iterated local search from
 ROUTE_ILS_K = 12        # the pool's best, this many iterations a slice: k <= ROUTE_ILS_K customers near a random one out and
 ROUTE_ILS_H = 300       # back after random candidates, a descent from the customers it touched, late acceptance over
-ROUTE_ILS_TARGET = 0.65 # ROUTE_ILS_H costs, the penalties steered towards this feasible share; 0: off
+ROUTE_ILS_TARGET = 0.65 # ROUTE_ILS_H costs, the penalties steered towards this feasible share
 ROUTE_ILS_LONG = 45     # long routes: the least of the depot's horizon over (service + mean distance to the 5 nearest) and the
 ROUTE_ILS_NEAR = 40     # capacity over the mean demand at least this; then ROUTE_ILS_NEAR candidates per customer
 ROUTE_ILS_REGION = 900  # beside the region move (route()) the search's iterations a slice (about a region slice's CPU), its
                         # late acceptance strict (the history advances only past a lower current cost)
 ROUTE_SREX = 0.5        # with time windows the share of children made by route exchange of the parents, the rest by
                         # order crossover and Split
-ROUTE_REGION = 200      # > 0: a further loop move: a region of the best (routes adjacent by the angle of their centres about
+ROUTE_REGION = 200      # a further loop move: a region of the best (routes adjacent by the angle of their centres about
                         # the depot, min(this, a third of the customers) customers) solved as an instance of its own from its
                         # present routes, spliced back when lower; on long routes beside the iterated local search
 ROUTE_REGION_MIN = 100  # regions from three times this many customers, twice on short capacitated routes
 ROUTE_REGION_MIN_TW = 30   # ... with time windows
 ROUTE_REGION_STEPS = 300  # the region's restarts a pull
 ROUTE_COMPLEMENT = 1600   # restarts when a short trip leaves almost the whole instance to solve
-ROUTE_CILS = 1600       # > 0: without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
+ROUTE_CILS = 1600       # without windows a further loop move, the iterated local search (ROUTE_ILS's) kept
                         # between pulls, this many iterations a pull, reopened from the pool's best when another
                         # move lowers the best; the loop asks its moves a pull each in turn, so the pull is its share
 ROUTE_CILS_NEAR = 4800  # route() without windows or pickups, beside the region move, on long routes (ROUTE_CILS_LOAD): that
@@ -849,20 +849,17 @@ def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: 
                 need -= take
         return routes
 
-    round_ = (None, np.floor, np.ceil, np.floor)[_rounding(rounding, floor=True)]
+    rm = _rounding(rounding, floor=True)
     if n == 2 or late():   # one customer: every trip costs the same and packing uses the fewest
         return packed()
     x, y = points.T
     d = np.empty((n, n))
-    for rows in _sd_blocks(n):
+    for rows in _row_blocks(n):
         if late():
             return packed()
         block = d[rows]
         np.hypot(x[rows, None] - x, y[rows, None] - y, out=block)
-        if rounding == "nint":
-            block += 0.5
-        if round_:
-            round_(block, out=block)
+        _round(block, rm)
     start = []
     remaining = end - time.process_time() if end else 0.0
     if n >= 8 and (not end or remaining > 0):
@@ -888,8 +885,9 @@ SDVRP_REGION = 40   # target visits per region, raised to five average routes fo
 SDVRP_TOUR = 200   # tour()'s steps for the giant tour whose exact split starts the walk
 
 
-def _sd_blocks(n):
-    """Bound the work and temporary storage of distance and neighbour construction between clock reads."""
+def _row_blocks(n):
+    """Slices of n rows that bound the work and temporary storage of distance and neighbour construction (and, where
+    read, between clock reads)."""
     width = max(1, (1 << 17) // n)
     for i in range(0, n, width):
         yield slice(i, min(n, i + width))
@@ -955,7 +953,7 @@ def _sd_visits(d, demands, Q, routes, seed, cpu_end, iters):
     dem = np.ascontiguousarray(demands, dtype=np.int32)
     K = min(N - 2, 40)
     nn = np.empty((N, K), dtype=np.int32)
-    for rows in _sd_blocks(N):
+    for rows in _row_blocks(N):
         if cpu_end and time.process_time() >= cpu_end:
             K = 0   # no search iterations, only the initial delivery
             break
@@ -1026,16 +1024,16 @@ def _route_moves(p, restarts, region=False, fixed=False, *, lane=None, after=Non
     options = dict(before=p._grow, state=p.best_routes) if lane is not None else dict(after=after)
     best = lambda: float(p.plen.min())
     if getattr(p, "long", False):
-        strict = bool(region and ROUTE_REGION and not cum and p.nc // 3 >= ROUTE_REGION_MIN_TW)
+        strict = bool(region and not cum and p.nc // 3 >= ROUTE_REGION_MIN_TW)
         moves = [_pool_search(p, restarts, strict, **options)]
         if strict:
             moves.append(_resume(p.region, best, **options))
         return moves
 
     big = not cum and p.nc // 3 >= (ROUTE_REGION_MIN_TW if tw else ROUTE_REGION_MIN)
-    areas = region and ROUTE_REGION and (big or getattr(p, "small_region", False))
+    areas = region and (big or getattr(p, "small_region", False))
     sectors = areas and not md and p.region_move
-    search = (region or fixed) and ROUTE_CILS and (not tw or cum or fixed or md) and p.nc > 5
+    search = (region or fixed) and (not tw or cum or fixed or md) and p.nc > 5
     measured = (areas and not md) or search
     rate, per, tests = _Rate(), ROUTE_CILS_WORK, 0
     tries = _lib.uhps_route_tries
@@ -1098,7 +1096,7 @@ def _route_moves(p, restarts, region=False, fixed=False, *, lane=None, after=Non
 def _route_distances(points, out):
     """Fill the kernel's distance matrix a block of rows at a time."""
     x, y = points.T
-    for rows in _sd_blocks(len(points)):
+    for rows in _row_blocks(len(points)):
         np.sqrt((x[rows, None] - x) ** 2 + (y[rows, None] - y) ** 2, out=out[rows])
 
 
@@ -1112,7 +1110,7 @@ def _route_near(d, K, windows, *, stable):
         return dist + 0.2 * wait + warp
 
     nn = np.empty((len(d), K), dtype=np.int32)
-    for rows in _sd_blocks(len(d)):
+    for rows in _row_blocks(len(d)):
         if d.ndim == 4:   # an arc in either orientation, the shortest connection in either direction
             prox = np.minimum(d[rows], d.transpose(2, 3, 0, 1)[rows]).min(axis=(1, 3))
         elif windows is None:
@@ -1177,7 +1175,7 @@ def _fleet_floor(demands, capacity):
 
 
 def _route_fit(cap, restarts):
-    return int(min(cap, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT))) if ROUTE_FIT and restarts is not None else cap
+    return int(min(cap, max(ROUTE_FIT_MIN, restarts // ROUTE_FIT))) if restarts is not None else cap
 
 
 def _route_pool(n, restarts):
@@ -1339,10 +1337,7 @@ class _Routes:
         if matrix:   # beyond that the kernel computes distances
             self.D = np.empty((nc + 1, nc + 1))
             _route_distances(points, self.D)
-            if round_mode == 1:
-                self.D += 0.5
-            if round_mode:
-                (np.ceil if round_mode == 2 else np.floor)(self.D, out=self.D)
+            _round(self.D, round_mode)
             maxd = self.D.max()
             if ROUTE_COMPACT and round_mode and maxd < 2 ** 15:
                 self.D16 = np.ascontiguousarray(self.D.astype(np.int16))
@@ -1356,7 +1351,7 @@ class _Routes:
         self.y = np.concatenate([points[1:, 1], np.full(m, points[0, 1])])
         self.demand = _native(np.concatenate([demands[1:], np.zeros(m, dtype=np.int64)]), "demands", total=True)
         self.long = False
-        if ils and windows is not None and ROUTE_ILS and nc > 5:   # (route()'s) long routes possible: by time and by load
+        if ils and windows is not None and nc > 5:   # (route()'s) long routes possible: by time and by load
             near = _cKDTree(points[1:]).query(points[1:], k=6)[0][:, 1:].mean()
             by_time = (windows[0, 1] - windows[0, 0]) / (windows[1:, 2].mean() + near)
             self.long = min(by_time, capacity / size[1:].mean()) >= ROUTE_ILS_LONG
@@ -1459,8 +1454,7 @@ class _Routes:
             return float(self.D[a + 1, c + 1])
         xa, ya = (self.x[self.nc], self.y[self.nc]) if a < 0 else (self.x[a], self.y[a])
         xc, yc = (self.x[self.nc], self.y[self.nc]) if c < 0 else (self.x[c], self.y[c])
-        d = float(np.hypot(xa - xc, ya - yc))
-        return float(np.floor(d + 0.5)) if self.round_mode == 1 else float(np.ceil(d)) if self.round_mode == 2 else float(np.floor(d)) if self.round_mode == 3 else d
+        return float(_round(float(np.hypot(xa - xc, ya - yc)), self.round_mode))
 
     def _k(self, name):
         """the kernel's function: with pickups or trips, its copy with their load segments"""
@@ -1862,8 +1856,7 @@ def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, dep
     Q, F = int(capacity), float(vehicle_cost)
 
     def dist(a, b):
-        r = np.sqrt(((pts[a] - pts[b]) ** 2).sum(-1))
-        return np.floor(r + 0.5) if rm == 1 else np.ceil(r) if rm == 2 else r
+        return _round(np.sqrt(((pts[a] - pts[b]) ** 2).sum(-1)), rm)
 
     rng = np.random.default_rng(seed)
     sets, spent = {}, [0]
@@ -2103,9 +2096,9 @@ def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.
         raise ValueError("demands, inventories, holding costs and production must be non-negative, each start at "
                          "most the maximum")
     rm = _rounding(rounding)
-    D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
-    D = np.floor(D + 0.5) if rm == 1 else np.ceil(D) if rm == 2 else D
-    d = D.tolist()
+    D = np.empty((n, n))
+    _route_distances(pts, D)
+    d = _round(D, rm).tolist()
     rng = np.random.default_rng(seed)
     supply = [float(I0[0] + production * (t + 1)) for t in range(H)]   # cumulative stock to day t's end
     const = float(sum(h[i] * (H * I0[i] - r[i] * H * (H + 1) / 2) for i in range(1, n)) + h[0] * sum(supply))
@@ -2718,12 +2711,6 @@ class _Pairs(_Routes):
         finally:
             _lib.uhps_route_deadline(0.0)
 
-    def best_cost(self):
-        """(routes, length) of the best"""
-        b = float(np.min(self.plen))
-        k = int(b // self.fixed)
-        return k, b - k * self.fixed
-
 
 def _path_cuts(lp, cover, x, offset):
     """At most one chosen path can contain two or more of any three customers. Separate on fractional
@@ -2758,10 +2745,7 @@ def _path_cover(paths, d, back, fleet, best, deadline):
     Pickup paths run backwards. A delivery end can connect straight to the depot. Only the path
     columns need branching: once integral, the remaining problem is an assignment."""
     from scipy.optimize import linear_sum_assignment
-    try:
-        from scipy.optimize._highspy._core import _Highs, HighsStatus
-    except ImportError:   # older SciPy without the incremental simplex interface
-        return None
+    from scipy.optimize._highspy._core import _Highs, HighsStatus
 
     n, p = len(d), len(paths)
     # Row zero counts delivery paths, 1 .. n-1 cover customers, n+c balances paths and links at c.
@@ -2976,9 +2960,10 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
         raise ValueError("more routes than linehauls: every route serves one at least")
     windows = np.zeros((n, 3))
     if vehicles:
-        d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-        d = np.floor(d + 0.5) if rounding == "nint" else np.ceil(d) if rounding == "ceil" else np.floor(d) if rounding == "floor" else d
-        C = 2.0 * (float(d.max()) + 1.0)
+        d = np.empty((n, n))
+        _route_distances(points, d)
+        _round(d, rm)
+        C =2.0 * (float(d.max()) + 1.0)
         S = H = float(n + 1) * (float(d.max()) + C) + 2.0
         windows[:, 1] = H
         windows[back, 0] = H
