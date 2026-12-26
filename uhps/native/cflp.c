@@ -733,7 +733,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
     for (int q = 0; q < k; q++) {
         int i = arcs[q].i, j = arcs[q].j;
         if (a[j] < 0 && room[i] >= t->d[j]) {
-            e[count++] = (CfArc){i, j, 0, 0}; step += fabs(u[j] - t->c[i * m + j]);
+            e[count++] = (CfArc){i, j, 0, 0}; step += fabs(u[j] - t->c[(long)i * m + j]);
         }
     }
     k = count;
@@ -762,7 +762,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
             if (sum <= room[i] && (!g->unit || room[i] <= g->slack)) {
                 for (int r = q; r < end; r++) {
                     int j = e[r].j;
-                    e[r].delta = t->c[i * m + j] - u[j];
+                    e[r].delta = t->c[(long)i * m + j] - u[j];
                     if (e[r].delta < 0) {
                         lb += e[r].delta;
                         if (pricing) { x[j] = i; one[j]--; e[r].hits += it >= rounds / 2; }
@@ -792,7 +792,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
                 two[j] = .8 * two[j] + .2 * one[j]; u[j] += step * two[j] + shift * t->d[j];
             }
             if (!mismatch) {
-                for (int j = 0; j < m; j++) if (a[j] < 0) paid += t->c[x[j] * m + j];
+                for (int j = 0; j < m; j++) if (a[j] < 0) paid += t->c[(long)x[j] * m + j];
                 memcpy(a, x, m * sizeof(int)); break;
             }
             step *= g->unit ? (depth ? .91 : .994) : (depth ? .9 : .991);
@@ -809,7 +809,7 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
         for (int j = 0; j < m; j++) if (a[j] < 0) {
             if (zero[j] + one[j] > gap) goto done;
             if (zero[j] + two[j] > gap) {
-                forced++; a[j] = b[j]; paid += t->c[a[j] * m + j];
+                forced++; a[j] = b[j]; paid += t->c[(long)a[j] * m + j];
                 if ((room[a[j]] -= t->d[j]) < 0) goto done;
             } else {
                 if (branch < 0 || zero[j] + one[j] > zero[branch] + one[branch]) branch = j;
@@ -831,13 +831,13 @@ static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *pri
         }
         int i = b[branch];
         if (g->margin) {
-            a[branch] = i; cf_pack_tree(g, e, k, a, u, paid + t->c[i * m + branch], depth + 1); a[branch] = -1;
+            a[branch] = i; cf_pack_tree(g, e, k, a, u, paid + t->c[(long)i * m + branch], depth + 1); a[branch] = -1;
         }
         count = 0;
         for (int q = 0; q < k; q++) if (e[q].i != i || e[q].j != branch) e[count++] = e[q];
         cf_pack_tree(g, e, count, a, u, paid, depth + 1);
         if (!g->margin) {
-            a[branch] = i; cf_pack_tree(g, e, count, a, u, paid + t->c[i * m + branch], depth + 1);
+            a[branch] = i; cf_pack_tree(g, e, count, a, u, paid + t->c[(long)i * m + branch], depth + 1);
         }
         goto done;
     }
@@ -907,7 +907,7 @@ static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) 
         }
         if (!free_count) {
             long cost = 0;
-            for (int j = 0; j < t->m; j++) cost += t->c[x[j] * t->m + j];
+            for (int j = 0; j < t->m; j++) cost += t->c[(long)x[j] * t->m + j];
             if (cost < g->best) { g->best = cost; memcpy(g->out, x, m * sizeof(int)); }
             b->nodes = 0; goto done;
         }
@@ -983,7 +983,7 @@ static void cf_balance(CfPack *g, double peak, long work) {
             for (int q = 0; q < t->no; q++) {
                 int i = t->opl[q];
                 for (int j = 0; j < m; j++) {
-                    double v = j < t->m ? t->c[i * t->m + j] + (t->pi[t->n + j] - t->pi[i]) * t->d[j] : peak - t->pi[i];
+                    double v = j < t->m ? t->c[(long)i * t->m + j] + (t->pi[t->n + j] - t->pi[i]) * t->d[j] : peak - t->pi[i];
                     if (v > window + 1e-8 || cf_size(t, j) > t->s[i]) continue;
                     double w = exp(-v / temp + (rng_unit(&b.rng) - .5) * (wide ? 1.5 : .5));
                     e[k++] = (CfChoice){i, j, w, w, 0};
@@ -1005,7 +1005,7 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
     long fixed = 0; double peak = 0, service = 0;
     for (int q = 0; q < t->no; q++) {
         int i = t->opl[q]; fixed += t->f[i]; peak = fmax(peak, t->pi[i]);
-        for (int j = 0; j < m; j++) service += t->x[i * m + j] * tr_cu(t, i, j);
+        for (int j = 0; j < m; j++) service += t->x[(long)i * m + j] * tr_cu(t, i, j);
     }
     double mean = service / m;
     double unit = cover ? fmax(1, .5 * mean) : 0;
@@ -1026,7 +1026,7 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
             int i = t->opl[q];
             double v = round((peak - t->pi[i]) * 65536) / 65536;
             for (int j = 0; j < m; j++) if (t->s[i] >= t->d[j])
-                price[j] = fmin(price[j], t->c[i * m + j] + v * t->d[j]);
+                price[j] = fmin(price[j], t->c[(long)i * m + j] + v * t->d[j]);
         }
         for (int j = 0; j < m; j++) if (!isfinite(price[j])) goto done;
     }
@@ -1043,14 +1043,14 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
         for (int q = 0; q < t->no; q++) {
             int i = t->opl[q];
             for (int j = 0; j < m; j++) if ((!cover || t->d[j] <= t->s[i]) && ((pass >= 5 && out[j] == i) ||
-                    t->c[i * m + j] + (peak - t->pi[i]) * t->d[j] - price[j] <= tol)) {
+                    t->c[(long)i * m + j] + (peak - t->pi[i]) * t->d[j] - price[j] <= tol)) {
                 if (k == maxarcs) goto done;
                 e[k++] = (CfArc){i, j, 0, 0}; count[j]++; a[j] = i;
             }
         }
         long paid = 0;
         for (int j = 0; j < m; j++) {
-            if (count[j] == 1) paid += t->c[a[j] * m + j];
+            if (count[j] == 1) paid += t->c[(long)a[j] * m + j];
             else a[j] = -1;
         }
         g.cutoff = limit; g.margin = pass < 5 ? mean * (pass + 1) * .25 : 0;
