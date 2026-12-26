@@ -91,6 +91,10 @@ HEAP_SIFTS(P, T, I, C, Before, Track, Charge, 0) \
 static inline void P##up(C ctx, I i) { P##rise(ctx, Data, i, (Data)[i]); } \
 static inline void P##down(C ctx, I i) { P##sift_down(ctx, Data, Size, i, (Data)[i]); }
 
+// qsort comparators on a record's leading double, ascending and descending.
+static int dbl_asc(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+static int dbl_desc(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x < y) - (x > y); }
+
 // Set the tie order before ranking, either by index or by a single shuffle.
 static void order_init(int *a, int n, uint64_t *rng) {
     for (int i = 0; i < n; i++) a[i] = i;

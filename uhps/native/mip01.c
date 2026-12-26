@@ -305,7 +305,6 @@ static void mp_push(MpS *s, size_t v, double d) { if (mp_zero(d, MP_ZERO) || (s-
 #define MP_FL(s, v, d) ((s)->cont[v] ? (d) : floor(d))   // a step down to the variable's grid (integers) or exact (continuous)
 #define MP_CL(s, v, d) ((s)->cont[v] ? (d) : ceil(d))
 static double mp_clamp(const MpS *s, size_t v, double t) { return t < s->lo[v] ? s->lo[v] : t > s->up[v] ? s->up[v] : t; }
-static int mp_dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
 // the jump: v's value in its bounds that leaves the least weight of
 // its rows violated, the others held; ties to the value nearest the current one. Each row of v (not the objective)
 // holds v at or below (coefficient > 0) or at or above (< 0) a threshold; the weight violated at t is the weight of
@@ -322,7 +321,7 @@ static double mp_jump(MpS *s, size_t v) {
         else { L[2 * nl] = x + MP_CL(s, v, r - MP_FEAS); L[2 * nl++ + 1] = (double)s->w[c]; }
     }
     s->work += 2 * d;
-    qsort(U, nu, 2 * sizeof(double), mp_dcmp); qsort(L, nl, 2 * sizeof(double), mp_dcmp);
+    qsort(U, nu, 2 * sizeof(double), dbl_asc); qsort(L, nl, 2 * sizeof(double), dbl_asc);
     double wl = 0; for (size_t i = 0; i < nl; i++) wl += L[2 * i + 1];
     double best = x, bw = HUGE_VAL, bdist = HUGE_VAL; size_t iu = 0, il = 0; double wu = 0;
     size_t nc = 0; double *C = s->jq + 4 * d + 4;   // candidates
@@ -331,7 +330,7 @@ static double mp_jump(MpS *s, size_t v) {
     for (size_t i = 0; i < nu; i++) if (U[2 * i] >= lo && U[2 * i] <= up) C[nc++] = U[2 * i];
     for (size_t i = 0; i < nl; i++) if (L[2 * i] >= lo && L[2 * i] <= up) C[nc++] = L[2 * i];
     if (!nc) return x;
-    qsort(C, nc, sizeof(double), mp_dcmp);
+    qsort(C, nc, sizeof(double), dbl_asc);
     for (size_t i = 0; i < nc; i++) {
         double t = C[i];
         while (iu < nu && U[2 * iu] < t) wu += U[2 * iu++ + 1];   // "at or below" rows now violated
@@ -401,7 +400,7 @@ static double mp_dep_best(MpS *s, size_t y, int deltas, double x) {   // y at x;
         if (co > 0) { U[2 * nu] = t; U[2 * nu++ + 1] = (double)s->w[c]; } else { L[2 * nl] = t; L[2 * nl++ + 1] = (double)s->w[c]; }
     }
     s->work += 2 * d;
-    qsort(U, nu, 2 * sizeof(double), mp_dcmp); qsort(L, nl, 2 * sizeof(double), mp_dcmp);
+    qsort(U, nu, 2 * sizeof(double), dbl_asc); qsort(L, nl, 2 * sizeof(double), dbl_asc);
     double wl = 0; for (size_t i = 0; i < nl; i++) wl += L[2 * i + 1];
     double best = x, bw = HUGE_VAL, bc = HUGE_VAL, bdist = HUGE_VAL, wu = 0; size_t iu = 0, il = 0, nc = 0; double *C = s->jq + 4 * d + 4;
     if (isfinite(lo)) C[nc++] = lo;
@@ -409,7 +408,7 @@ static double mp_dep_best(MpS *s, size_t y, int deltas, double x) {   // y at x;
     for (size_t i = 0; i < nu; i++) if (U[2 * i] >= lo && U[2 * i] <= up) C[nc++] = U[2 * i];
     for (size_t i = 0; i < nl; i++) if (L[2 * i] >= lo && L[2 * i] <= up) C[nc++] = L[2 * i];
     if (!nc) return x;
-    qsort(C, nc, sizeof(double), mp_dcmp);
+    qsort(C, nc, sizeof(double), dbl_asc);
     for (size_t i = 0; i < nc; i++) {
         double t = C[i];
         while (iu < nu && U[2 * iu] < t) wu += U[2 * iu++ + 1];
@@ -549,7 +548,6 @@ static int mp_carry_lift(MpS *s) {
     mp_apply(s, bv, s->cost[bv] > 0 ? -s->x[bv] : 1.0 - s->x[bv]); mp_carry_apply(s, bv);
     return 1;
 }
-static int mp_abscmp(const void *a, const void *b) { double x = ((const double *)a)[0], y = ((const double *)b)[0]; return (x < y) - (x > y); }
 // Literal 2 v + t (v at t). A row a x <= b of both signs (a variable with its switch; packing rows give none) with v at t
 // forces u (to 0 if a_u > 0, to 1 if a_u < 0) when |a_u| exceeds the slack b - (v's term + every other term at its least);
 // the forced literals closed under the same rule, breadth first, up to par[10] of them; a literal whose closure holds both
@@ -567,7 +565,7 @@ static void mp_carry_build(MpS *s) {
         s->work += L;
         if (!(pos && neg) || S0 < -MP_FEAS || S0 - amax >= amax - MP_FEAS) continue;   // a row of one sign, always violated, or nothing forced
         for (size_t q = b; q < e; q++) { ord[2 * (q - b)] = fabs(s->cc[q]); ord[2 * (q - b) + 1] = (double)(q - b); }
-        qsort(ord, L, 2 * sizeof(double), mp_abscmp);
+        qsort(ord, L, 2 * sizeof(double), dbl_desc);
         for (size_t q = b; q < e; q++) for (int t = 0; t < 2; t++) {
             size_t v = s->cv[q]; double a = s->cc[q], sl = (a > 0) == (t == 1) ? S0 - fabs(a) : S0;
             if (sl < -MP_FEAS) continue;
@@ -1541,7 +1539,7 @@ static void hx_build(MpS *s) {
     MpHx *H = s->hx = calloc(1, sizeof(MpHx)); size_t n = s->nv;
     H->n = n; H->cap = s->cst[1]; H->wt = malloc(n * sizeof(double));
     for (size_t q = s->cb[1]; q < s->cb[2]; q++) H->wt[s->cv[q]] = s->cc[q];
-    double *ws = malloc(n * sizeof(double)); memcpy(ws, H->wt, n * sizeof(double)); qsort(ws, n, sizeof(double), mp_dcmp);
+    double *ws = malloc(n * sizeof(double)); memcpy(ws, H->wt, n * sizeof(double)); qsort(ws, n, sizeof(double), dbl_asc);
     double t = 0; for (size_t i = n; i-- > 0 && t + ws[i] <= H->cap;) { t += ws[i]; H->kLB++; }
     free(ws);
     hx_new(H, &H->xp); hx_new(H, &H->xb); hx_new(H, &H->bk); hx_new(H, &H->y);
@@ -1704,13 +1702,12 @@ static double ec_price(MpEc *e) {
 }
 static double ec_pcost(MpEc *e, MpS *s, const int *x) { ec_build(e, x); EC_W(s, e->n + e->m); return ec_price(e); }
 static void ec_shuffle(MpS *s, int *l, int k) { for (int i = k; i > 1; i--) { int j = (int)mp_below(&s->ec->rng, i - 1), t = l[i - 1]; l[i - 1] = l[j]; l[j] = t; } }
-static int ec_kcmp(const void *p, const void *q) { double a = *(const double *)p, b = *(const double *)q; return (a > b) - (a < b); }
 // the candidate lists: agent i's jobs by c_ij - vt_j ascending, ties by weight
 static void ec_lists(MpEc *e, MpS *s) {
     int m = e->m, n = e->n; double *k = e->kr;
     for (int i = 0; i < m; i++) {
         for (int j = 0; j < n; j++) { k[2 * j] = (double)e->C[EC_S(e, j, i)] - e->vt[j] + 1e-9 * e->A[EC_S(e, j, i)] / (1.0 + e->cap[i]); k[2 * j + 1] = j; }
-        qsort(k, n, 2 * sizeof(double), ec_kcmp);
+        qsort(k, n, 2 * sizeof(double), dbl_asc);
         for (int r = 0; r < n; r++) { int j = (int)k[2 * r + 1]; e->jo[(size_t)i * n + r] = j; e->jw[(size_t)i * n + r] = e->A[EC_S(e, j, i)]; }
         for (int b = 0; b < e->nb; b++) { int lo = INT_MAX, r1 = (b + 1) * EC_BLK < n ? (b + 1) * EC_BLK : n;
             for (int r = b * EC_BLK; r < r1; r++) if (e->jw[(size_t)i * n + r] < lo) lo = e->jw[(size_t)i * n + r];
@@ -1742,7 +1739,7 @@ static double ec_lagr(MpEc *e, MpS *s, const double *v, double *g) {
     for (int i = 0; i < m; i++) {
         int q = 0;
         for (int j = 0; j < n; j++) { double r = (double)e->C[EC_S(e, j, i)] - v[j]; if (r < 0) { k[2 * q] = r / e->A[EC_S(e, j, i)]; k[2 * q + 1] = j; q++; } }
-        qsort(k, q, 2 * sizeof(double), ec_kcmp);
+        qsort(k, q, 2 * sizeof(double), dbl_asc);
         double c = e->cap[i];
         for (int t = 0; t < q && c > 0; t++) { int j = (int)k[2 * t + 1]; double a = e->A[EC_S(e, j, i)], x = c / a < 1 ? c / a : 1;
             L += x * ((double)e->C[EC_S(e, j, i)] - v[j]); g[j] -= x; c -= x * a; }
@@ -2526,7 +2523,7 @@ void uhps_mip01_ec_new(void *h) {
 // the chains' start, at their first round: each agent's weights sorted, the penalty weights' fit, the lists
 static void ec_init(MpEc *e, MpS *s) {
     int m = e->m, n = e->n; double *k = e->kr;
-    for (int i = 0; i < m; i++) { for (int j = 0; j < n; j++) k[j] = e->A[EC_S(e, j, i)]; qsort(k, n, sizeof(double), mp_dcmp);
+    for (int i = 0; i < m; i++) { for (int j = 0; j < n; j++) k[j] = e->A[EC_S(e, j, i)]; qsort(k, n, sizeof(double), dbl_asc);
         for (int j = 0; j < n; j++) e->sa[(size_t)i * n + j] = (int)k[j]; }
     EC_W(s, (uint64_t)m * n * (2 * (uint64_t)e->lg + 4));
     ec_alpha0(e, s);

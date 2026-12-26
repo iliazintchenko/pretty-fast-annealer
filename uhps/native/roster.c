@@ -1026,7 +1026,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 double *fv = G->fv, th = RO_BPB;
                 for (int i = 0; i < N * Lw * Q && !xv; i++) if (G->fix[i / (Lw * Q)] < 0 && cv[i] > 1e-6 && cv[i] < 1 - 1e-6) fv[nf++] = -cv[i];
                 if (nf / RO_BPF > 0) {
-                    qsort(fv, nf, sizeof(double), mf_cmp);
+                    qsort(fv, nf, sizeof(double), dbl_asc);
                     if (-fv[nf / RO_BPF - 1] < th) th = -fv[nf / RO_BPF - 1];
                 }
                 if (th < RO_BPL) th = RO_BPL;

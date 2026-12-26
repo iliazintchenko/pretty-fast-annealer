@@ -77,8 +77,6 @@ typedef struct {
     int rounds, per;
 } Mt;
 
-static int mf_cmp(const void *a, const void *b) { double x = ((const double *)a)[0], y = ((const double *)b)[0]; return x < y ? -1 : x > y ? 1 : 0; }
-
 // Positive part of the dual minus the cutoff on a grid of 2^-32. Each term has magnitude
 // below 2^95 and each sum fewer than 2^31 terms. The column corrections only lower the bound.
 static __int128 mt_incidence_certificate(const Mt *L, const int64_t *cost, const double *price, double sign,
@@ -846,7 +844,7 @@ static int mt_working_price(Mt *L) {
             }
             if (nc == 0) return -1;
             int keep = m > 50 ? m : 50;
-            if (nc > keep) qsort(cd, nc, 2 * sizeof(double), mf_cmp); else keep = nc;
+            if (nc > keep) qsort(cd, nc, 2 * sizeof(double), dbl_asc); else keep = nc;
             for (int t = 0; t < keep; t++) { int j = (int)cd[2 * t + 1]; L->inW[j] = 1; L->W[L->nw++] = j; }
             continue;
         }
@@ -1013,7 +1011,7 @@ static int mt_separate(Mt *L, MtConflicts graph, double end) {
         int k = L->head[r];
         if (k < n && L->xb[r] > 1e-6 && L->xb[r] < 1 - 1e-6) { S[2 * ns] = -L->xb[r]; S[2 * ns + 1] = k; ns++; }
     }
-    qsort(S, ns, 2 * sizeof(double), mf_cmp);
+    qsort(S, ns, 2 * sizeof(double), dbl_asc);
     // Nonbasics in this form stay at zero. Reuse the status bytes as cut marks.
     for (int t = 0; t < ns; t++) L->st[(int)S[2 * t + 1]] = 0;
     for (int s = 0; s < ns && added < L->per && L->m < L->cap; s++) {
@@ -1712,7 +1710,7 @@ static void mt_gmi(Mtree *T, MtRows *W, MtPool *P) {
         if (f < 0.01 || f > 0.99) continue;
         fr[nf][0] = fabs(f - 0.5); fr[nf][1] = r; nf++;
     }
-    qsort(fr, nf, sizeof(double) * 2, mf_cmp);
+    qsort(fr, nf, sizeof(double) * 2, dbl_asc);
     if (nf > MT_CANDS) nf = MT_CANDS;
     for (int a = 0; a < nf; a++) {
         int r = (int)fr[a][1], bad = 0;
@@ -1799,7 +1797,7 @@ static int mt_cmir(Mtree *T, MtPool *P, const int *sj, const double *A, int k, d
         int j = sj[q]; double l = L->blo[j], u = L->bup[j];
         if (T->isint[j] && !isinf(l) && !isinf(u) && xp[q] > 1e-6 && xp[q] < u - l - 1e-6) { fl[2 * nf] = fabs(xs[j] - 0.5 * (l + u)); fl[2 * nf + 1] = q; nf++; }
     }
-    if (nf > MT_FLIPS / 2) qsort(fl, nf, sizeof(double) * 2, mf_cmp);
+    if (nf > MT_FLIPS / 2) qsort(fl, nf, sizeof(double) * 2, dbl_asc);
     for (int t = 0; t < nf && t < MT_FLIPS; t++) {
         int q = (int)fl[2 * t + 1], j = sj[q]; double l = L->blo[j], u = L->bup[j], c = A[j];
         double b2 = cp[q] ? beta + c * u - c * l : beta + c * l - c * u;
@@ -1843,7 +1841,7 @@ static int mt_flow(Mtree *T, MtPool *P, const int *sj, const double *A, int k, d
     }
     L->work += 4 * (int64_t)k;
     if (no < 1) return 0;
-    qsort(ord, no, sizeof(double) * 2, mf_cmp);
+    qsort(ord, no, sizeof(double) * 2, dbl_asc);
     double be = 1e-9; int bt = -1, bc2 = 0; double blam = 0;
     for (int c2 = 0; c2 < 2; c2++) {
         double u2 = 0;
@@ -2016,7 +2014,7 @@ static int mt_knap(Mtree *T, const MtRows *W, MtKn *K, int i, int sg, int *lt, d
     L->work += 2 * (int64_t)(W->b[i + 1] - W->b[i] + K->nj);
     K->nj = 0;
     if (bad) return -1;
-    qsort(S, k, sizeof(double) * 2, mf_cmp);
+    qsort(S, k, sizeof(double) * 2, dbl_asc);
     for (int t = 0; t < k; t++) { lw[t] = -S[2 * t]; lt[t] = (int)S[2 * t + 1]; }
     *s = b;
     return k;
@@ -2057,7 +2055,7 @@ static void mt_kcover(Mtree *T, MtRows *W, int m0, MtPool *P) {
             for (int t = 0; t < k; t++) { double v = mt_lv(xs, lt[t]); tw += lw[t]; fr |= v > 1e-6 && v < 1 - 1e-6; }
             if (k < 2 || !fr || tw <= s + tol) continue;
             for (int t = 0; t < k; t++) { double v = mt_lv(xs, lt[t]); S[2 * t] = v >= 1 - 1e-9 ? -1 : (1 - v) / lw[t]; S[2 * t + 1] = t; }
-            qsort(S, k, sizeof(double) * 2, mf_cmp);
+            qsort(S, k, sizeof(double) * 2, dbl_asc);
             double sw = 0; int r = 0;
             for (int t = 0; t < k && sw <= s + tol; t++) { int q = (int)S[2 * t + 1]; in[r++] = q; sw += lw[q]; }
             if (sw <= s + tol) continue;
@@ -2070,7 +2068,7 @@ static void mt_kcover(Mtree *T, MtRows *W, int m0, MtPool *P) {
             double lam = sw - s, lhs = 0;
             if (r < 2 || lam <= tol) continue;
             for (int t = 0; t < r; t++) a[t] = lw[in[t]];
-            qsort(a, r, sizeof(double), mf_cmp);
+            qsort(a, r, sizeof(double), dbl_asc);
             for (int t = 0; t < r / 2; t++) { double e = a[t]; a[t] = a[r - 1 - t]; a[r - 1 - t] = e; }
             mu[0] = 0; for (int t = 0; t < r; t++) mu[t + 1] = mu[t] + a[t];
             double rho1 = fmax(0, a[1] - a[0] + lam);
@@ -2107,7 +2105,7 @@ static void mt_implb(Mtree *T, MtPool *P) {
         if (!T->isint[j] || L->blo[j] != 0 || L->bup[j] != 1 || xs[j] < 0.01 || xs[j] > 0.99) continue;
         fr[nf][0] = fabs(xs[j] - 0.5); fr[nf][1] = j; nf++;
     }
-    qsort(fr, nf, sizeof(double) * 2, mf_cmp);
+    qsort(fr, nf, sizeof(double) * 2, dbl_asc);
     if (nf > MT_CANDS) nf = MT_CANDS;
     memcpy(bl, L->blo, sizeof(double) * n); memcpy(bu, L->bup, sizeof(double) * n);
     int64_t cap = 4 * (int64_t)(T->m + 1);
@@ -2312,7 +2310,7 @@ static int mt_rel(Mtree *T, MtSave *S, int nc, const int *cj, const double *cx, 
     cap = cap < MT_SBMIN ? MT_SBMIN : cap > MT_SBMAX ? MT_SBMAX : cap;
     MtStrong p = {T, S, cj, cx, z, end, side, cap, T->L->work, 0};
     *side = -1;
-    int best = mt_branch(nc, cs, nc, MT_SBLOOK, &p, mt_probe, mf_cmp);
+    int best = mt_branch(nc, cs, nc, MT_SBLOOK, &p, mt_probe, dbl_asc);
     T->sbw += T->L->work - p.w0;
     return best;
 }
@@ -2324,8 +2322,8 @@ static inline int mt_pair(void *ctx, int k, double *g) {
     return p->unreliable[k] ? p->probe(k, g) : MT_ESTIMATE;
 }
 static int mt_stable(const void *a, const void *b) {
-    int c = mf_cmp(a, b);
-    return c ? c : mf_cmp((const double *)a + 1, (const double *)b + 1);
+    int c = dbl_asc(a, b);
+    return c ? c : dbl_asc((const double *)a + 1, (const double *)b + 1);
 }
 int uhps_mipt_branch(int n, const double *score, const int32_t *unreliable, int limit, int look, int (*probe)(int, double *)) {
     MtPair p = {unreliable, probe};
