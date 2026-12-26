@@ -1190,9 +1190,11 @@ static int mt_prop(Mtree *T, int64_t cap) {
                 continue;
             }
             if (!T->isint[j] && L->bup[j] - L->blo[j] < 1e-3) continue;
-            // c x_j <= ru - the others' least, then c x_j >= rl - the others' greatest, j's ends read again after the first
+            // c x_j <= ru - the others' least, then c x_j >= rl - the others' greatest; j's greatest end read again after
+            // the first, unless the range summed it as infinite (the others' greatest is then the range's whole sum)
+            double hi = c > 0 ? L->bup[j] : L->blo[j];
             ok = mt_imply(T, j, c > 0, rr_upper(&rr, j, c, c > 0 ? L->blo[j] : L->bup[j], ru));
-            if (ok) ok = mt_imply(T, j, c < 0, rr_lower(&rr, j, c, c > 0 ? L->bup[j] : L->blo[j], rl));
+            if (ok) ok = mt_imply(T, j, c < 0, rr_lower(&rr, j, c, isinf(hi) ? hi : c > 0 ? L->bup[j] : L->blo[j], rl));
         }
     }
     red_reset(&T->q);
