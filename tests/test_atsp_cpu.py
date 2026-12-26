@@ -4,6 +4,7 @@ from time import process_time
 import numpy as np
 
 import uhps
+from budgets import cpu_within
 
 with np.testing.assert_raises_regex(ValueError, "cpu_limit"):
     uhps.atsp(np.ones((5, 5)), num_steps=15, cpu_limit=-1)
@@ -15,4 +16,4 @@ for n in (400, 100):
     elapsed = process_time() - t
     print("atsp", n, elapsed)
     assert np.array_equal(np.sort(order), np.arange(n))
-    assert .19 <= elapsed <= .202, elapsed
+    cpu_within(elapsed, .2)

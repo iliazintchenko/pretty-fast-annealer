@@ -5,13 +5,11 @@ the types' counts, and their cost (length at the type's rate plus fixed costs) i
 same routes.
 Usage: PYTHONPATH=. python tests/test_hfvrp.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import partition_optimum, route_length
 
 
 def instance(seed, n=8):
@@ -23,33 +21,15 @@ def instance(seed, n=8):
 
 def optimum(D, dem, fleet):
     n = len(dem) - 1
-    T = len(fleet)
-    tsp = {}
+    best = {}   # (subset, type): the route's cost on that type, where it fits the type's capacity
     for mask in range(1, 1 << n):
         cs = [1 + i for i in range(n) if mask >> i & 1]
-        tsp[mask] = min(D[0, p[0]] + sum(D[a, b] for a, b in zip(p, p[1:])) + D[p[-1], 0] for p in itertools.permutations(cs))
+        tsp = min(route_length(D, p) for p in itertools.permutations(cs))
+        for t, row in enumerate(fleet):
+            q, fx = row[0], row[1]; rate = row[3] if len(row) > 3 else 1.0
+            if dem[cs].sum() <= q: best[(mask, t)] = rate * tsp + fx
     cap = [n if row[2] == 0 else int(row[2]) for row in fleet]   # per type the most routes (unlimited: n)
-    full = (1 << n) - 1
-    best = np.inf
-    frontier = {(0, (0,) * T): 0.0}
-    while frontier:   # states (covered, routes per type), the lowest uncovered customer placed in the next route
-        nxt = {}
-        for (mask, cnt), v in frontier.items():
-            if mask == full: best = min(best, v); continue
-            rest = full & ~mask; low = rest & -rest; sub = rest
-            while sub:
-                if sub & low:
-                    load = dem[[1 + i for i in range(n) if sub >> i & 1]].sum()
-                    for t, row in enumerate(fleet):
-                        q, fx = row[0], row[1]; rate = row[3] if len(row) > 3 else 1.0
-                        if load <= q and cnt[t] < cap[t]:
-                            c2 = cnt[:t] + (cnt[t] + 1,) + cnt[t + 1:]
-                            w = v + rate * tsp[sub] + fx
-                            key = (mask | sub, c2)
-                            if w < nxt.get(key, np.inf): nxt[key] = w
-                sub = (sub - 1) & rest
-        frontier = nxt
-    return best
+    return min(partition_optimum(n, best, cap).values())
 
 
 def check(routes, D, dem, fleet):
@@ -61,7 +41,7 @@ def check(routes, D, dem, fleet):
         q, fx, a = fleet[t][:3]; rate = fleet[t][3] if len(fleet[t]) > 3 else 1.0
         assert dem[r].sum() <= q, (t, r)
         used[t] += 1
-        cost += rate * (D[0, r[0]] + sum(D[a_, b] for a_, b in zip(r, r[1:])) + D[r[-1], 0]) + fx
+        cost += rate * route_length(D, r) + fx
     for t, row in enumerate(fleet):
         assert row[2] == 0 or used[t] <= row[2]
     return cost

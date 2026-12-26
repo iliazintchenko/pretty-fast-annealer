@@ -1,15 +1,14 @@
 """tsptw(): on small random instances (8 cities, asymmetric lengths, windows of random width around a random tour, so
 that one tour at least keeps them) the result is a tour from city 0 that keeps every window and whose length is the
-optimum found by enumeration; a seed gives the same tour; a tour with a fraction of time warp never beats one without.
+optimum found by enumeration; a seed gives the same tour; a tour with a fraction of time warp never beats one without,
+whatever the matrix's unused diagonal (inf, 1e308 or 0).
 Usage: PYTHONPATH=. python tests/test_tsptw.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 n = 8
 
 
@@ -49,4 +48,13 @@ for seed in range(1, 6):
     o = uhps.tsptw(C, W, num_steps=100, seed=seed)
     assert list(o) == [0, 2, 1, 3], (seed, o)
 print("a fraction of time warp: the tour without it kept on seeds 1-5")
+# the same instance with an unused diagonal of inf, 1e308 or 0: the feasible tour is returned and recorded feasible,
+# and the caller's matrix keeps its diagonal
+for diagonal in (np.inf, 1e308, 0):
+    np.fill_diagonal(C, diagonal)
+    books = {}
+    o = uhps.tsptw(C, W, num_steps=100, seed=1, books=books)
+    assert list(o) == [0, 2, 1, 3] and books["record"]["feasible"], (diagonal, o)
+    assert (C.diagonal() == diagonal).all()
+print("any unused diagonal: the feasible tour kept")
 print("ok")

@@ -5,13 +5,11 @@ feasible order, the subsets partitioned at least cost); a seed gives the same ro
 windows every route keeps its windows and its load.
 Usage: PYTHONPATH=. python tests/test_spd.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import partition_optimum, route_length, windows_ok
 
 
 def instance(seed, n):
@@ -30,33 +28,20 @@ def peak(r, dl, pk):   # the most aboard along r: all deliveries at the start, t
     return top
 
 
-def length(r, D):
-    return D[0, r[0]] + sum(D[a, b] for a, b in zip(r, r[1:])) + D[r[-1], 0]
-
-
 def optimum(D, dl, pk, cap):
     n = len(dl) - 1
     best = {}
     for mask in range(1, 1 << n):
         cs = [1 + i for i in range(n) if mask >> i & 1]
-        lo = min((length(p, D) for p in itertools.permutations(cs) if peak(p, dl, pk) <= cap), default=np.inf)
+        lo = min((route_length(D, p) for p in itertools.permutations(cs) if peak(p, dl, pk) <= cap), default=np.inf)
         if lo < np.inf: best[mask] = lo
-    f = {0: 0.0}
-    for mask in range(1 << n):   # f[mask]: the least length of routes covering mask; the lowest uncovered customer next
-        if mask not in f: continue
-        rest = ((1 << n) - 1) & ~mask
-        if not rest: continue
-        low, sub = rest & -rest, rest
-        while sub:
-            if sub & low and sub in best and f[mask] + best[sub] < f.get(mask | sub, np.inf): f[mask | sub] = f[mask] + best[sub]
-            sub = (sub - 1) & rest
-    return f[(1 << n) - 1]
+    return partition_optimum(n, best)
 
 
 def check(routes, D, dl, pk, cap):
     assert sorted(c for r in routes for c in r) == list(range(1, len(dl)))
     for r in routes: assert peak(r, dl, pk) <= cap, (r, peak(r, dl, pk))
-    return sum(length(r, D) for r in routes)
+    return sum(route_length(D, r) for r in routes)
 
 
 # Beyond the distance matrix, capacity alone still requires one route per customer.
@@ -83,9 +68,6 @@ for c in range(1, 41):
 routes = uhps.route(pts, dl, 30, num_steps=200, seed=1, windows=tw, pickups=pk)
 check(routes, D, dl, pk, 30)
 for r in routes:
-    t, prev = 0.0, 0
-    for c in r:
-        t = max(t + tw[prev, 2] + D[prev, c], tw[c, 0]); assert t <= tw[c, 1] + 1e-6, (r, c); prev = c
-    assert t + tw[prev, 2] + D[prev, 0] <= tw[0, 1] + 1e-6
+    assert windows_ok(D, tw, r, 1e-6), r
 print(f"windows: {len(routes)} routes, every window and load kept")
 print("ok: every test passed")

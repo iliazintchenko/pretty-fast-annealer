@@ -5,59 +5,15 @@ customer, by subsets, then the best m disjoint subsets); a seed gives the same r
 service give routes within the limit, their score recounted, and top()'s own routes without windows (no window binds:
 the same search); of two prizes one unit apart, below any score, the higher kept. No data.
 Usage: PYTHONPATH=. python tests/test_toptw.py"""
-import os
-
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-
-
-def optimum(points, scores, m, limit, end, win, svc):
-    """the best total score by enumeration: earliest service starts over the subsets, then m disjoint feasible ones"""
-    d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-    cust = [i for i in range(1, len(points)) if i != end]
-    k = len(cust)
-    f = np.full((1 << k, k), np.inf)   # f[S][j]: the earliest service start at cust[j] after visiting S
-    for j in range(k):
-        a = max(win[cust[j], 0], win[0, 0] + d[0, cust[j]])
-        if a <= win[cust[j], 1]: f[1 << j, j] = a
-    for S in range(1, 1 << k):
-        for j in range(k):
-            if f[S, j] == np.inf: continue
-            for q in range(k):
-                if S >> q & 1: continue
-                a = max(win[cust[q], 0], f[S, j] + svc[cust[j]] + d[cust[j], cust[q]])
-                if a <= win[cust[q], 1]: f[S | 1 << q, q] = min(f[S | 1 << q, q], a)
-    g = [0.0] + [-np.inf] * ((1 << k) - 1)   # g[S]: S's score when one route can visit it
-    for S in range(1, 1 << k):
-        if min(f[S, j] + svc[cust[j]] + d[cust[j], end] for j in range(k) if S >> j & 1) <= limit + 1e-9:
-            g[S] = sum(scores[cust[j]] for j in range(k) if S >> j & 1)
-    h = list(g)
-    for _ in range(m - 1):
-        nh = list(h)
-        for S in range(1, 1 << k):
-            T = S
-            while T:
-                if g[T] + h[S ^ T] > nh[S]: nh[S] = g[T] + h[S ^ T]
-                T = (T - 1) & S
-        h = nh
-    return max(h)
+from oracles import top_optimum, top_recount
 
 
 def check(points, scores, m, limit, end, win, svc, seed, budget):
     score, routes = uhps.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end, windows=win, service=svc)
-    d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
-    seen = [c for r in routes for c in r]
-    assert len(routes) == m and len(seen) == len(set(seen)) and 0 not in seen and (end == 0 or end not in seen)
-    for r in filter(None, routes):
-        t, prev = win[0, 0], 0
-        for c in r:
-            t = max(win[c, 0], t + svc[prev] + d[prev, c]); prev = c
-            assert t <= win[c, 1] + 1e-9, "a window missed"
-        assert t + svc[prev] + d[prev, end] <= limit + 1e-9, "the limit missed"
-    assert abs(score - sum(scores[c] for c in seen)) < 1e-9
+    top_recount(points, scores, m, limit, end, score, routes, win, svc)
     again = uhps.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end, windows=win, service=svc)
     assert (score, routes) == again, "a seed gives the same routes"
     return score
@@ -78,7 +34,7 @@ for trial in range(100):
     win = np.stack([ready, ready + rng.uniform(0.05, 0.5) * limit], 1)
     win[0] = (float(rng.uniform(0, 0.1 * limit)), limit)
     svc = rng.uniform(0, 0.1 * span, n); svc[0] = 0
-    opt = optimum(points, scores, m, limit, end, win, svc)
+    opt = top_optimum(points, scores, m, limit, end, win, svc)
     got = check(points, scores, m, limit, end, win, svc, seed=trial, budget=1000)
     assert abs(got - opt) < 1e-9, (trial, n, m, end, got, opt)
     runs += 1

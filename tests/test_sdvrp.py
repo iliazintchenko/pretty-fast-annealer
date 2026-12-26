@@ -7,15 +7,14 @@ search over whole visits from a needlessly split delivery meets every demand and
 no more iterations than its budget, a region's walk among them.
 Usage: PYTHONPATH=. python tests/test_sdvrp.py"""
 import itertools
-import os
 import time
 
 import numpy as np
 
 import uhps
-from uhps._anneal.routing import _sd_visits
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import partition_optimum, route_length
+from uhps._anneal.bindings import _lib
+from uhps._anneal.routing import _sd_cost, _sd_visits
 
 
 def test_full_deliveries():
@@ -29,12 +28,8 @@ def test_full_deliveries():
         assert elapsed < 1., elapsed
 
 
-test_full_deliveries()
-
-
-def length(seq, D):
-    seq = [0] + list(seq) + [0]
-    return sum(D[a, b] for a, b in zip(seq, seq[1:]))
+if __name__ == "__main__":
+    test_full_deliveries()
 
 
 def check(routes, dem, cap, D):
@@ -44,7 +39,7 @@ def check(routes, dem, cap, D):
         assert len({c for c, _ in r}) == len(r), r   # a customer at most once per route
         for c, a in r: got[c] += a
     assert (got == dem).all(), (got, dem)
-    return sum(length([c for c, _ in r], D) for r in routes)
+    return sum(route_length(D, [c for c, _ in r]) for r in routes)
 
 
 def unsplit_optimum(D, dem, cap):   # each customer whole on one route (demands at most the capacity)
@@ -52,18 +47,8 @@ def unsplit_optimum(D, dem, cap):   # each customer whole on one route (demands 
     best = {}
     for mask in range(1, 1 << n):
         cs = [1 + i for i in range(n) if mask >> i & 1]
-        if dem[cs].sum() <= cap: best[mask] = min(length(p, D) for p in itertools.permutations(cs))
-    f = {0: 0.0}
-    for mask in range(1 << n):
-        if mask not in f: continue
-        rest = ((1 << n) - 1) & ~mask
-        if not rest: continue
-        low, sub = rest & -rest, rest
-        while sub:
-            if sub & low and sub in best and f[mask] + best[sub] < f.get(mask | sub, np.inf):
-                f[mask | sub] = f[mask] + best[sub]
-            sub = (sub - 1) & rest
-    return f[(1 << n) - 1]
+        if dem[cs].sum() <= cap: best[mask] = min(route_length(D, p) for p in itertools.permutations(cs))
+    return partition_optimum(n, best)
 
 
 for seed in range(6):
@@ -86,7 +71,6 @@ D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
 assert abs(check(routes, np.array([0, 20, 20, 20]), 30, D) - 200.0) < 1e-9, routes
 # the search over whole visits from a delivery split needlessly (each customer on two routes): every demand met, the
 # capacity kept, never longer than its start, a seed gives the same routes
-from uhps._anneal.routing import _sd_cost
 rng = np.random.default_rng(7)
 pts = rng.uniform(0, 100, (13, 2))
 D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
@@ -99,8 +83,7 @@ cost = check([list(a.items()) for a in out], dem, 60, D)
 assert cost <= _sd_cost(D, start) + 1e-9 and len(out) < len(start), (cost, out)
 assert _sd_visits(D, dem, 60, start, 3, 0.0, 3000) == out
 # the budget: the search's iterations, a region's walk among them, never pass it (num_steps 1: 20 iterations on three
-# customers of demand 1 against capacity 1, where a region's walk alone was 150), nor on the instances above
-from uhps._anneal.bindings import _lib
+# customers of demand 1 against capacity 1, where a region's walk alone would take 150), nor on the instances above
 rr, made = _lib.uhps_sdvrp_rr, []
 def counted(*a):
     out = rr(*a)
@@ -120,7 +103,6 @@ assert made and all(m <= b for m, b in made), made
 print(f"budget: {len(made)} searches, each within its iterations (three customers: {made[0][0]} of {made[0][1]})")
 # cpu_limit past the start: one route of 1500 unit demands (two split DPs of about a million Python steps each) at
 # 0.3 s: the tour and splits are left once the limit passes and the search recreates every demand
-import time
 rng = np.random.default_rng(7)
 pts, dem = rng.uniform(0, 1000, (1501, 2)), np.r_[0, np.ones(1500, dtype=np.int64)]
 t = time.process_time()

@@ -4,6 +4,7 @@ from time import process_time
 import numpy as np
 
 import uhps
+from budgets import cpu_within
 
 n = 1600
 points = np.random.default_rng(42).random((n + 2, 2)) * 100
@@ -13,4 +14,4 @@ routes = uhps.mdvrp(points, demands, 10, 2, n // 10, seed=2, cpu_limit=.3)
 cpu = process_time() - t
 print("mdvrp", cpu)
 assert sorted(c for _, route in routes for c in route) == list(range(2, n + 2))
-assert .95 * .3 <= cpu <= 1.01 * .3, cpu
+cpu_within(cpu, .3)

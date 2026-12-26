@@ -5,15 +5,13 @@ depot and order, the subsets partitioned at least cost, a depot's vehicles count
 Usage: PYTHONPATH=. python tests/test_mdvrp.py"""
 import ctypes
 import itertools
-import os
 
 import numpy as np
 
 import uhps
+from oracles import partition_optimum, route_length
 from uhps._anneal.bindings import _lib
 from uhps._anneal.routing import _Depots
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, k=3, n=8):
@@ -33,33 +31,15 @@ def optimum(D, dem, srv, cap, k, fleet, duration):
         cs = [k + i for i in range(n) if mask >> i & 1]
         if dem[cs].sum() > cap: continue
         for d in range(k):
-            lo = min(D[d, p[0]] + sum(D[a, b] for a, b in zip(p, p[1:])) + D[p[-1], d] for p in itertools.permutations(cs))
+            lo = min(route_length(D, p, d) for p in itertools.permutations(cs))
             if duration is None or lo + srv[cs].sum() <= duration + 1e-9: best[(mask, d)] = lo
-    full = (1 << n) - 1
-    f = {(0,) + (0,) * k: 0.0}   # state: (mask, routes per depot)
-    for mask in range(full + 1):
-        for cnt in itertools.product(range(fleet + 1), repeat=k):
-            v = f.get((mask,) + cnt)
-            if v is None or mask == full: continue
-            low = (~mask & full) & -(~mask & full)   # the lowest customer not served opens the next route
-            rest = ~mask & full
-            sub = rest
-            while sub:
-                if sub & low:
-                    for d in range(k):
-                        if cnt[d] < fleet and (sub, d) in best:
-                            c2 = list(cnt); c2[d] += 1; key = (mask | sub,) + tuple(c2)
-                            w = v + best[(sub, d)]
-                            if w < f.get(key, np.inf): f[key] = w
-                sub = (sub - 1) & rest
-    return min(v for key, v in f.items() if key[0] == full)
+    return min(partition_optimum(n, best, (fleet,) * k).values())
 
 
 def check(routes, D, dem, srv, cap, k, fleet, duration):
     seen, per, total = [], np.zeros(k, int), 0.0
     for d, r in routes:
-        seq = [d] + r + [d]
-        L = sum(D[a, b] for a, b in zip(seq, seq[1:]))
+        L = route_length(D, r, d)
         assert 0 <= d < k and dem[r].sum() <= cap
         assert duration is None or L + srv[r].sum() <= duration + 1e-6
         per[d] += 1; seen += r; total += L

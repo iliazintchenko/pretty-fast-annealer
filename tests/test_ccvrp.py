@@ -1,8 +1,11 @@
 """ccvrp(): the cumulative capacitated VRP. Plain script: python3 tests/test_ccvrp.py"""
 import itertools
 import time
+
 import numpy as np
+
 import uhps
+from budgets import cpu_within
 
 
 def cost(points, routes):   # the sum of the arrival times at the customers
@@ -54,7 +57,9 @@ Q = 100
 m = int(np.ceil(dem.sum() / Q)) + 1
 t0 = time.process_time()
 r = uhps.ccvrp(pts, dem, Q, m, num_steps=10**9, seed=1, cpu_limit=3.0)
-assert time.process_time() - t0 < 6.0, "cpu_limit"
+spent = time.process_time() - t0
+print(f"cpu_limit 3.0: {spent:.3f} s")
+cpu_within(spent, 3.0)
 check(pts, dem, Q, m, r)
 short = uhps.route(pts, dem, Q, num_steps=200, seed=1)
 assert cost(pts, r) < cost(pts, short), "below the shortest routes' sum of arrival times"

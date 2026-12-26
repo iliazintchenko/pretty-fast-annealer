@@ -1,12 +1,15 @@
 """cluster_edit(): the optimum on small random graphs against every set partition, the returned edits against a recount,
 with and without critical cliques and chains, a run ending at its cpu_limit, input refusals and determinism. No data.
 Usage: PYTHONPATH=. python tests/test_cluster_edit.py"""
+import ctypes
 import time
 from unittest.mock import patch
 
 import numpy as np
+from scipy.sparse import csr_matrix
 
 import uhps
+from oracles import growth_strings
 from uhps import anneal
 from uhps._anneal.bindings import _lib
 from uhps._anneal.labels import _Labels, _run_labels
@@ -28,18 +31,6 @@ with patch("uhps._anneal.partition._run_labels", side_effect=AssertionError("unn
         assert books["record"]["spent"] == 0 and not anneal.LABEL_LOG
 
 
-def partitions(n):   # every set partition of 0 .. n - 1, as a block per vertex (restricted growth strings)
-    x = [0] * n
-    def rec(i, top):
-        if i == n:
-            yield list(x)
-            return
-        for b in range(top + 2):
-            x[i] = b
-            yield from rec(i + 1, max(top, b))
-    yield from rec(1, 0)
-
-
 def cost(E, part):
     part = np.asarray(part)
     within = int(np.count_nonzero(part[E[:, 0]] == part[E[:, 1]])) if len(E) else 0
@@ -53,7 +44,7 @@ for trial in range(24):
     n = int(rng.integers(3, 9))
     p = rng.uniform(0.2, 0.8)
     E = np.array([(i, j) for i in range(n) for j in range(i + 1, n) if rng.random() < p], dtype=np.int64).reshape(-1, 2)
-    best = min(cost(E, x) for x in partitions(n))
+    best = min(cost(E, x) for x in growth_strings(n))
     k, part = uhps.cluster_edit(E, n, num_steps=200 * n, seed=trial)
     assert k == cost(E, part), (trial, k, cost(E, part))
     assert k == best, (trial, k, best)
@@ -94,8 +85,6 @@ assert k == cost(E, part) and len(ends) >= 2 and ends[-1] - gaps.max() < 0.15 + 
 # swaps (uhps_labels_swaps) on the label form: the energy they report against a recount, never higher, the counts and
 # factor sums kept, the next call's first variable in range; from states where no single move lowers the energy (the
 # zero-temperature queue's end), swaps still lower it on some graphs
-import ctypes
-from scipy.sparse import csr_matrix
 swapped = beyond = 0
 for trial in range(60):
     n = int(rng.integers(6, 40))

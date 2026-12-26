@@ -5,13 +5,11 @@ enumeration (every partition into routes at each block's shortest order from eac
 depots); a seed gives the same routes. On a 60-customer instance every capacity holds; bad input raises ValueError.
 Usage: PYTHONPATH=. python tests/test_lrp.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import partitions, route_length
 
 
 def instance(seed, k, n, Q):
@@ -30,21 +28,9 @@ def cost(routes, pts, q, Q, k, W, O, F, D):   # checks every capacity and the co
     for d, r in routes:
         assert 0 <= d < k and q[r].sum() <= Q, (d, r)
         load[d] += q[r].sum()
-        t = [d] + list(r) + [d]
-        total += sum(D[a, b] for a, b in zip(t, t[1:])) + F
+        total += route_length(D, r, d) + F
     assert (load <= W).all(), load
     return total + O[load > 0].sum()
-
-
-def partitions(items):
-    if not items:
-        yield []
-        return
-    first, rest = items[0], items[1:]
-    for p in partitions(rest):
-        yield [[first]] + p
-        for i in range(len(p)):
-            yield p[:i] + [[first] + p[i]] + p[i + 1:]
 
 
 def optimum(pts, q, Q, k, W, O, F, D):
@@ -56,8 +42,8 @@ def optimum(pts, q, Q, k, W, O, F, D):
         for b in p:
             key = tuple(sorted(b))
             if key not in best_block:
-                best_block[key] = [min(D[d, t[0]] + sum(D[a, c] for a, c in zip(t, t[1:])) + D[t[-1], d]
-                                       for t in itertools.permutations(key)) + F for d in range(k)]
+                best_block[key] = [min(route_length(D, t, d) for t in itertools.permutations(key)) + F
+                                   for d in range(k)]
     best = np.inf
     for p in partitions(list(range(k, n))):
         if any(q[b].sum() > Q for b in p):

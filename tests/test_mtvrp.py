@@ -6,13 +6,11 @@ vehicles); a seed gives the same trips. On a 40-customer instance with service t
 and every vehicle the duration; bad input raises ValueError, a duration no vehicle can keep RuntimeError.
 Usage: PYTHONPATH=. python tests/test_mtvrp.py"""
 import itertools
-import os
 
 import numpy as np
 
 import uhps
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+from oracles import partitions, route_length
 
 
 def instance(seed, n):
@@ -22,10 +20,6 @@ def instance(seed, n):
     return pts, q, np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
 
 
-def tour_len(D, t):
-    return D[0, t[0]] + sum(D[a, b] for a, b in zip(t, t[1:])) + D[t[-1], 0]
-
-
 def check(veh, D, q, Q, m, T, s):   # every customer once, trips within Q, vehicles within T; returns the length
     assert len(veh) == m and sorted(c for v in veh for t in v for c in t) == list(range(1, len(q)))
     total = 0.0
@@ -33,21 +27,10 @@ def check(veh, D, q, Q, m, T, s):   # every customer once, trips within Q, vehic
         work = 0.0
         for t in v:
             assert q[t].sum() <= Q, t
-            work += tour_len(D, t) + s[t].sum()
-            total += tour_len(D, t)
+            work += route_length(D, t) + s[t].sum()
+            total += route_length(D, t)
         assert work <= T + 1e-6, (work, T)
     return total
-
-
-def partitions(items):
-    if not items:
-        yield []
-        return
-    first, rest = items[0], items[1:]
-    for p in partitions(rest):
-        yield [[first]] + p
-        for i in range(len(p)):
-            yield p[:i] + [[first] + p[i]] + p[i + 1:]
 
 
 def optimum(D, q, Q, m, T):   # each feasible subset at its shortest order; partitions packed into m vehicles
@@ -60,7 +43,7 @@ def optimum(D, q, Q, m, T):   # each feasible subset at its shortest order; part
             if q[list(key)].sum() > Q:
                 break
             if key not in best_of:
-                best_of[key] = min(tour_len(D, list(o)) for o in itertools.permutations(key))
+                best_of[key] = min(route_length(D, list(o)) for o in itertools.permutations(key))
             trips.append(best_of[key])
         else:
             yield sum(trips), trips

@@ -1,10 +1,15 @@
-"""The first facility dive and the route relocations share the caller's process CPU budget."""
+"""The first facility dive and the route relocations share the caller's process CPU budget: cflp() on an instance
+whose relaxed assignment is integral ends within its cpu_limit; lrp() on 1500 customers returns routes within every
+capacity at num_steps 1, and under a cpu_limit returns routes (found in about a fifth of it) within that limit; a
+cancelled transportation leaves its output untouched; a longer limit is handed down to the location calls, each
+shorter."""
 import time
 from unittest.mock import patch
 
 import numpy as np
 
 import uhps
+from budgets import cpu_within
 from uhps._anneal.bindings import _lib
 
 
@@ -16,6 +21,7 @@ v, a = uhps.cflp(np.zeros(2, int), np.full(2, n), np.ones(n, int), cost, num_ste
 cpu = time.process_time() - t
 print("cflp limit 0.1 cpu", cpu, "cost", v, flush=True)
 assert v == 0 and np.array_equal(a, np.arange(n) % 2)
+cpu_within(cpu, 0.1, full=False)
 
 rng = np.random.default_rng(7)
 k, n = 10, 1500
@@ -23,25 +29,24 @@ points = rng.uniform(0, 100, (k + n, 2))
 q = np.r_[np.zeros(k, int), rng.integers(1, 10, n)]
 W = np.full(k, int(q.sum() * 0.6))
 O = rng.uniform(20, 80, k)
-t = time.process_time()
-try:
-    routes = uhps.lrp(points, q, 40, k, W, O, vehicle_cost=10., seed=1, cpu_limit=0.25)
-except RuntimeError as error:
-    if str(error) != "no routes within the capacities were found in num_steps restarts":
-        raise
-    routes = None
-finally:
-    elapsed = time.process_time() - t
-    print("lrp limit 0.25 cpu", elapsed, flush=True)
-if routes is None:
-    assert elapsed >= 0.25
-else:
+
+
+def check(routes):   # every customer once, each route within the vehicle's and its depot's capacity
     assert sorted(i for _, route in routes for i in route) == list(range(k, n + k))
     loads = np.zeros(k, int)
     for d, route in routes:
         assert 0 <= d < k and q[route].sum() <= 40
         loads[d] += q[route].sum()
     assert (loads <= W).all()
+
+
+check(uhps.lrp(points, q, 40, k, W, O, vehicle_cost=10., seed=1, num_steps=1))
+t = time.process_time()
+routes = uhps.lrp(points, q, 40, k, W, O, vehicle_cost=10., seed=1, cpu_limit=0.25)
+elapsed = time.process_time() - t
+print("lrp limit 0.25 cpu", elapsed, flush=True)
+check(routes)
+cpu_within(elapsed, 0.25)
 
 # A cancelled transportation must leave the output untouched. Assigning everyone to the cheaper
 # depot overloads it, so at least one augmenting path is needed.
@@ -57,7 +62,6 @@ try:
 finally:
     lib.uhps_cflms_free(h)
 print("expired transportation", value, "flows", flows)
-assert cpu <= 0.151 and elapsed <= 0.3025, (cpu, elapsed)
 assert np.isnan(value) and (flows == -1).all()
 
 # With time for several trials, check both the initial location and the reassignment of whole routes.
