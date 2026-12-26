@@ -150,7 +150,7 @@ _UNITS = dict(run="steps", cluster_edit="steps", sdvrp="steps", clique="steps", 
 _ROUTING = ("route", "mtvrp", "ccvrp", "evrp", "sdvrp", "mdvrp", "hfvrp", "lrp", "irp", "pdptw", "vrpb", "carp", "top")
 # Where an entry point can return a result that breaks a hard constraint: its test (result, books, arguments).
 _FEASIBLE = dict(maxsat=lambda r, b, a: r[0] >= 0, setpartition=lambda r, b, a: r[1] is not None,
-                 binary_program=lambda r, b, a: r[0] is not None, ttp=lambda r, b, a: b.get("violations", 0) == 0,
+                 binary_program=lambda r, b, a: r[0] is not None,
                  top=lambda r, b, a: _top_reachable(a["points"], a.get("end", 0), a["limit"], a.get("windows")),
                  tsptw=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
 

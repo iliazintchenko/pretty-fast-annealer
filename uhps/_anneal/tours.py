@@ -620,7 +620,6 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, *, num_steps: int | None = No
     return verified if verified is not None else order
 
 
-TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next
 TTP_TARGET = 0.5     # the penalty per broken constraint steered towards this share of states keeping every one
 TTP_P = (0.1, 0.1, 0.1, 0.35, 0.35)   # shares of swap homes, swap rounds, swap teams, partial swap rounds, partial swap teams
 TTP_UNIT = 1e8       # counted work (row entries priced) in the loop's nominal second
@@ -675,9 +674,9 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     when it is given, else counted work against num_steps), from where the beam left it.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU.
     Returns (travel, schedule): schedule[t, r] = o + 1 when t hosts o in round r, -(o + 1) when t plays at o; it breaks
-    no constraints. Without a beam solution the walk starts from a feasible mirrored round robin.
-    books, a dict when given, gets "violations" and
-    "spent", "log", "lanes" and "walks" (moves, accepted, cycles, folds, fold_falls, work, lam).
+    no constraints (RuntimeError if it did). Without a beam solution the walk starts from a feasible mirrored round
+    robin; MemoryError when the beam's bound tables do not fit.
+    books, a dict when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, work, lam).
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
     D = np.ascontiguousarray(dist, dtype=np.float64)
@@ -693,7 +692,10 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     budget = _Phase(num_steps, cpu_limit, t0)
     opening = budget.part(TTP_BEAM)
     first = (np.inf, None, 0)
-    bh = _lib.uhps_ttp_beam_new(n, Df, opening.deadline)
+    oom = ctypes.c_int(0)
+    bh = _lib.uhps_ttp_beam_new(n, Df, opening.deadline, ctypes.byref(oom))
+    if oom.value:
+        raise MemoryError(f"the beam's bound tables for {n} teams do not fit in memory")
     if bh:   # the beam construction's best is the walk's start and the run's first best
         def beam(width, k):
             out, wk, c0 = np.empty(n * R, dtype=np.int32), ctypes.c_long(0), time.process_time()
@@ -706,7 +708,7 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
         if bx is not None:
             first = (float(c), bx, int(spent * TTP_UNIT) if cpu_limit > 0 else int(spent))
 
-    h = _lib.uhps_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p, first[1] is None)
+    h = _lib.uhps_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_TARGET, p, first[1] is None)
     log, spent, buf = {}, first[2], np.empty(n * R, dtype=np.int32)
 
     def step(rng, left):
@@ -724,15 +726,17 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
         plan = _Plan(n, dict(first=first, moves=[move], budget=int(num_steps), books=log, **_clock(TTP_UNIT, cpu_limit, t0)))
         x = _run(plan=n, cost=plan, num_steps=num_steps, seed=None)
         e = plan.energy
-        walks = _walk_books([h], _lib.uhps_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
+        walks = _walk_books([h], _lib.uhps_ttp_books, ("moves", "accepted", "work", "lam"))
     finally:
         _lib.uhps_ttp_free(h)
     S = np.asarray(x, dtype=np.int64).reshape(n, R)
     travel, viol = _ttp_cost(D, S)
-    if viol == 0 and abs(e - travel) > 1e-6 * max(1.0, travel):
+    if viol:
+        raise RuntimeError(f"the best schedule breaks {viol} constraints")
+    if abs(e - travel) > 1e-6 * max(1.0, travel):
         raise RuntimeError(f"the best schedule travels {travel}, the search's best {e}")
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, violations=viol)
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return travel, S
 
 
