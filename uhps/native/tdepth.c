@@ -357,7 +357,7 @@ static int dp_exact(Dp *D, const int *v, int c, int np) {
     }
     memset(D->ex, 0, (size_t)1 << c);
     uint32_t stk[64]; int spar[64], sp = 0;
-    stk[sp] = (c == 32 ? 0xffffffffu : (1u << c) - 1); spar[sp++] = D->tpar[v[0]];
+    stk[sp] = (1u << c) - 1; spar[sp++] = D->tpar[v[0]];
     while (sp) {
         sp--;
         uint32_t S = stk[sp]; int pa = spar[sp];
@@ -397,8 +397,7 @@ static int dp_liu(Dp *D, int k, int p, int pl) {
         D->work += D->off[v + 1] - D->off[v];
     }
     if (!dp_fits(D, 3L * k)) return pl;
-    int nr = 0;
-    for (int i = 0; i < k; i++) { int v = D->tpre[i]; if (D->tpar[v] == p) nr++; else co[rk[D->tpar[v]] + 1]++; }
+    for (int i = 0; i < k; i++) { int v = D->tpre[i]; if (D->tpar[v] != p) co[rk[D->tpar[v]] + 1]++; }
     for (int i = 0; i < k; i++) co[i + 1] += co[i];
     int *fill = D->uf;
     for (int i = 0; i < k; i++) fill[i] = co[i];
@@ -407,7 +406,6 @@ static int dp_liu(Dp *D, int k, int p, int pl) {
         int v = D->tpre[i];
         if (D->tpar[v] == p) st[t++] = v; else ch[fill[rk[D->tpar[v]]]++] = v;
     }
-    (void)nr;
     int np = 0;
     for (int i = 0; i < t; i++) D->tlev[st[i]] = pl + 1;
     while (t) {
