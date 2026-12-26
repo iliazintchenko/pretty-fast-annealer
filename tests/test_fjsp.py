@@ -8,6 +8,8 @@ import numpy as np
 
 import uhps
 
+from instances import fjsp_draw as draw
+
 
 def span(jobs, orders):   # the makespan of machine orders, None when they deadlock
     nxt, jend, mt, ptr = [0] * len(jobs), [0] * len(jobs), [0] * len(orders), [0] * len(orders)
@@ -38,11 +40,6 @@ def optimum(jobs, m):   # every assignment, every interleaving, appended in orde
             c = span(jobs, orders)
             best = c if best is None else min(best, c)
     return best
-
-
-def draw(rng, sizes, m, wide):
-    return [[[(int(k), int(rng.integers(1, 20))) for k in sorted(rng.choice(m, int(rng.integers(1, wide + 1)), replace=False))]
-             for _ in range(s)] for s in sizes]
 
 
 def check(jobs, mk, orders):

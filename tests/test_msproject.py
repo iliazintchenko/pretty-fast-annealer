@@ -8,6 +8,8 @@ import numpy as np
 
 import uhps
 
+from instances import msp_instance as instance
+
 
 def able(needs, levels):
     return levels[:, needs[:, 0]].T >= needs[:, 1][:, None]
@@ -42,20 +44,6 @@ def optimum(dur, needs, levels, succ):   # every list and assignment, each activ
                 busy[asg[a]].append((t, t + dur[a])); fin[a] = t + dur[a]
             best = min(best, max(fin))
     return best
-
-
-def instance(rng, n, W, Q, arcs):
-    dur = rng.integers(1, 10, n)
-    levels = np.where(rng.random((W, Q)) < 0.6, rng.integers(0, 3, (W, Q)), -1)
-    needs = np.array([[rng.integers(Q), 0] for _ in range(n)])
-    for a in range(n):   # a level some worker has
-        q = needs[a, 0]; ls = levels[:, q][levels[:, q] >= 0]
-        needs[a, 1] = rng.choice(ls) if len(ls) else 0
-        if not len(ls):
-            levels[rng.integers(W), q] = 0
-    succ = [sorted({int(b) for b in rng.integers(a + 1, n, rng.integers(0, arcs + 1))}) if a < n - 1 else []
-            for a in range(n)]
-    return dur, needs, levels, succ
 
 
 rng = np.random.default_rng(5)

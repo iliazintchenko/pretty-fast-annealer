@@ -8,6 +8,8 @@ import numpy as np
 
 import uhps
 
+from instances import mmp_instance as instance
+
 
 def check(inst, mk, starts, modes):
     D, Q, C, cap, stock, succ = inst
@@ -41,16 +43,6 @@ def optimum(inst):   # every mode vector within the stock and every list, the se
                 use[t:t + d] += r; fin[a] = t + d
             best = min(best, max(fin))
     return best
-
-
-def instance(rng, n, M, arcs):
-    D = [rng.integers(1, 8, rng.integers(1, M + 1)) for _ in range(n)]
-    Q = [rng.integers(0, 6, (len(d), 2)) for d in D]
-    C = [rng.integers(0, 8, (len(d), 2)) for d in D]
-    lo, hi = sum(c.min(axis=0) for c in C), sum(c.max(axis=0) for c in C)
-    stock = lo + (hi - lo) // 2
-    succ = [sorted({int(b) for b in rng.integers(a + 1, n, rng.integers(0, arcs + 1))}) if a < n - 1 else [] for a in range(n)]
-    return D, Q, C, np.array([6, 7]), stock, succ
 
 
 rng = np.random.default_rng(5)

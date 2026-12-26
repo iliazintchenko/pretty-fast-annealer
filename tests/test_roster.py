@@ -10,8 +10,11 @@ import numpy as np
 
 import uhps
 from uhps._anneal.bindings import _lib
+from uhps._anneal.timetabling import _roster
 
-WT = (30, 30, 30, 15, 10, 30, 20, 30)
+from instances import ro_draw as draw
+
+WT =(30, 30, 30, 15, 10, 30, 20, 30)
 
 
 def runs(seq, start_len, start_in):   # (length, days in the horizon, reaches the end) of each maximal run of True
@@ -76,19 +79,6 @@ def penalty(d, x, end_min=False):   # None when a hard constraint fails or a min
     return int(s)
 
 
-def draw(rng, N, S, K, D=7):
-    r = lambda lo, hi, size=N: rng.integers(lo, hi + 1, size)
-    sk = rng.random((N, K)) < 0.7
-    sk[np.arange(N), rng.integers(0, K, N)] = True
-    last = r(-1, S - 1)
-    return dict(shift_min_consec=r(1, 2, S), shift_max_consec=r(2, 4, S), forbidden=rng.random((S, S)) < 0.3, nurse_skills=sk,
-                min_total=r(1, 4), max_total=r(4, 6), min_consec_work=r(1, 3), max_consec_work=r(3, 5), min_consec_off=r(1, 2),
-                max_consec_off=r(2, 4), max_weekends=r(0, 1), complete_weekends=r(0, 1), cover_min=rng.integers(0, 2, (D, S, K)) * (rng.random((D, S, K)) < 0.3),
-                cover_opt=rng.integers(0, 3, (D, S, K)), requests=np.array([(rng.integers(N), rng.integers(D), rng.integers(-1, S)) for _ in range(3)]),
-                hist_last_shift=last, hist_consec_shift=np.where(last >= 0, r(1, 2), 0), hist_consec_work=np.where(last >= 0, r(1, 3), 0),
-                hist_consec_off=np.where(last < 0, r(1, 3), 0), hist_total=np.zeros(N, int), hist_weekends=np.zeros(N, int))
-
-
 def optimum(d, end_min=False):
     N, D = len(d["min_total"]), d["cover_min"].shape[0]
     S, K = d["cover_min"].shape[1:]
@@ -140,7 +130,6 @@ for lim in (1e-6, 1e-4, 1e-3):
 # a part's first run under a clock (the rest / work tree from its dual simplex root): its open nodes' bound proves the
 # roster optimal where the root bound alone does not (the roster's penalty above the root bound's grain), and no long
 # run finds a better one
-from uhps._anneal.timetabling import _roster
 KEYS = ("shift_min_consec", "shift_max_consec", "forbidden", "nurse_skills", "min_total", "max_total", "min_consec_work",
         "max_consec_work", "min_consec_off", "max_consec_off", "max_weekends", "complete_weekends", "cover_min", "cover_opt",
         "requests", "hist_last_shift", "hist_consec_shift", "hist_consec_work", "hist_consec_off", "hist_total", "hist_weekends")

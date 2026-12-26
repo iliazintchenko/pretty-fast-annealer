@@ -1,4 +1,5 @@
-"""Audit whole calls, including setup and finalization. Run with PYTHONPATH=. python3 tests/test_budget_audit.py."""
+"""Audit whole calls, including setup and finalization, on the cases of tests/cases.py.
+Run with PYTHONPATH=. python3 tests/test_budget_audit.py."""
 import inspect
 import time
 from contextlib import ExitStack
@@ -10,7 +11,8 @@ from uhps._anneal.labels import _Labels
 from uhps._anneal.routing import _Routes
 from uhps._anneal.scheduling import _Project
 from uhps._anneal.tours import _Tour
-from test_budget import CASES
+
+from cases import table
 
 
 def measured(name, solve, n):
@@ -110,4 +112,5 @@ def audit():
 
 
 if __name__ == "__main__":
+    CASES = table()
     audit()

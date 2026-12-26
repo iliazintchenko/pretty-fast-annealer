@@ -8,6 +8,8 @@ import numpy as np
 
 import uhps
 
+from instances import tt_draw as draw
+
 
 def penalty(d, per, room):   # None when a hard constraint fails, else the ITC2007 soft penalty
     D, H, cap = d["days"], d["periods_per_day"], d["capacities"]
@@ -36,18 +38,6 @@ def penalty(d, per, room):   # None when a hard constraint fails, else the ITC20
         at = {int(per[l]) for l in range(len(lc)) if lc[l] in set(int(x) for x in q)}
         s += 2 * sum(1 for p in at if not ((p % H > 0 and p - 1 in at) or (p % H < H - 1 and p + 1 in at)))
     return int(s)
-
-
-def draw(rng, D, H, R, C, L):
-    lec = np.zeros(C, dtype=np.int64)
-    for _ in range(L):
-        lec[rng.integers(C)] += 1
-    lec[lec == 0] = 1
-    q = [np.array(sorted(rng.choice(C, 2, replace=False))) for _ in range(int(rng.integers(1, 3)))]
-    un = [(int(rng.integers(C)), int(rng.integers(D * H))) for _ in range(int(rng.integers(0, 3)))]
-    return dict(days=D, periods_per_day=H, capacities=rng.integers(10, 40, R), teachers=rng.integers(0, C, C), lectures=lec,
-                min_days=rng.integers(1, 3, C), students=rng.integers(5, 45, C), curricula=q,
-                unavailable=np.array(un, dtype=np.int64).reshape(-1, 2))
 
 
 def optimum(d):

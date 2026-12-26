@@ -5,7 +5,8 @@ import numpy as np
 
 import uhps
 from uhps._anneal.bindings import _lib
-from test_budget import ro_draw
+
+from instances import ro_draw
 
 
 def check(d, steps):

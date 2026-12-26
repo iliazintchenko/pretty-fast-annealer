@@ -2,28 +2,22 @@
 on both sides of the supplier's) every day has at most the fleet's routes, each within the capacity, no delivery lifts
 a customer above its maximum, no inventory (the supplier's included) ends a day below zero; on a 3-customer instance
 the cost is the optimum found by enumeration (every visit pattern, each day's routes by every order, quantities by
-the linear program); a seed gives the same plan; bad input raises ValueError.
+the linear program); a seed gives the same plan; bad input raises ValueError; the CPU limit is read while the options
+are tabled, a run whose tables outlast it raising as one that finds no plan at the first read past it; a stop at the
+first poll or between construction and the first move keeps the constructed plan.
 Usage: PYTHONPATH=. python tests/test_irp.py"""
 import itertools
-import os
+import time
+from unittest.mock import patch
 
 import numpy as np
 from scipy.optimize import linprog
 
 import uhps
+from uhps._anneal import routing
+from uhps._anneal.routing import IRP_NONE
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-
-
-def instance(seed, n, H):
-    rng = np.random.default_rng(seed)
-    pts = rng.uniform(0, 500, (n + 1, 2))
-    r = np.concatenate([[0], rng.integers(10, 100, n)])
-    U = r * rng.integers(2, 4, n + 1)
-    I0 = U - r
-    h = np.concatenate([[0.3], rng.uniform(0.1, 0.5, n)])
-    I0[0] = 2 * r.sum()
-    return pts, r, I0, U, h, float(r.sum())
+from instances import irp_instance as instance
 
 
 def cost(plan, pts, r, I0, U, h, prod, Q, K, H):   # checks every constraint; returns routing + holding
@@ -107,18 +101,35 @@ for bad in (dict(days=0), dict(vehicles=0), dict(capacity=-1)):
         pass
     else:
         raise AssertionError(bad)
-# cpu_limit read while the options are tabled: 12 days (4095 day sets a customer) at 0.2 s; tables that outlast the
-# limit leave no walk, so the run raises as one that finds no plan, at once
-import time
+# cpu_limit read while the options are tabled: 12 days (4095 day sets a customer). routing.py's clock passes every
+# deadline at its 100th read, inside the first customer's table; tables that outlast the limit leave no walk, so the
+# run raises as one that finds no plan, at that read.
+reads = []
+
+
+class Clock:   # process CPU as routing.py reads it, past any deadline from the 100th read on
+    @staticmethod
+    def process_time():
+        reads.append(None)
+        return time.process_time() + (1e9 if len(reads) >= 100 else 0.0)
+
+
 pts, r, I0, U, h, prod = instance(9, 12, 12)
-t = time.process_time()
-try:
-    uhps.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=0.2)
-except RuntimeError:
-    pass
-else:
-    raise AssertionError("12 days at 0.2 s: a plan")
-spent = time.process_time() - t
-assert spent < 0.2 + 0.3, spent
-print(f"cpu_limit 0.2 on 12 days: no plan, {spent:.2f} s")
+with patch.object(routing, "time", Clock):
+    try:
+        uhps.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=1.0)
+    except RuntimeError as e:
+        assert str(e) == IRP_NONE, e
+    else:
+        raise AssertionError("12 days, the limit passed while tabled: a plan")
+assert len(reads) == 100, len(reads)
+print("cpu_limit passed while 12 days are tabled: no plan, at the first read past it")
+
+# A stop at the first poll, and one between construction and the first move, keep the constructed plan.
+for stop in (lambda: True, iter([False, True]).__next__):
+    books = {}
+    plan = uhps.irp([[0, 0], [1, 0]], [0, 1], [0, 0], [0, 1], [0, 0], 1, 1, 1, 1, num_steps=1, stop=stop, books=books)
+    assert plan == [[[(1, 1.)]]], plan
+    assert books["record"]["spent"] == 0 and books["record"]["why"] == "stop", books
+print("stopped before the first move: the constructed plan")
 print("ok: every test passed")

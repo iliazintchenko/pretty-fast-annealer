@@ -1,6 +1,5 @@
-"""A reused diagnostics dictionary describes only the current solver call."""
-import inspect
-
+"""A reused diagnostics dictionary describes only the current solver call. (Every entry point given num_steps 0
+empties it: tests/test_budget.py.)"""
 import numpy as np
 
 import uhps
@@ -25,13 +24,3 @@ assert set(books) == {"record"} and books["record"]["feasible"], books
 with np.testing.assert_raises(TypeError):
     uhps.clique([], weights=None, num_steps=1, seed=42, vertices=None, books=books, unexpected=True)
 assert not books, books
-
-for name, solve in inspect.getmembers(uhps, inspect.isfunction):
-    params = inspect.signature(solve).parameters
-    if "books" not in params:
-        continue
-    books.update(record={"feasible": True}, log=[1])
-    required = {k: None for k, p in params.items() if p.default is p.empty}
-    with np.testing.assert_raises_regex(ValueError, "num_steps"):
-        solve(**required, num_steps=0, books=books)
-    assert not books, (name, books)

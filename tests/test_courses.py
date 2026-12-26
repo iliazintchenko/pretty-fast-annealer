@@ -6,54 +6,12 @@ at an unavailable time, every required distribution holds, each student has one 
 with one class of each of its subparts, parents taken, seats kept; and the cost returned equals the weighted time,
 room, distribution and student penalties recounted. A seed and budget give the same result; bad input raises.
 Usage: PYTHONPATH=. python tests/test_courses.py"""
-import os
-
 import numpy as np
 
 import uhps
 
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-
-PAIRWISE = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDays", "SameWeeks", "DifferentWeeks",
-            "Overlap", "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap")
-PARAMS = {"WorkDay": (48,), "MinGap": (6,), "MaxDays": (1,), "MaxDayLoad": (24,), "MaxBreaks": (0, 6), "MaxBlock": (24, 6)}
-
-
-def instance(seed, nc=5, R=4, nst=20, W=2, D=5):
-    """nc courses: course 0 has two configurations (a lecture subpart with a lab subpart whose labs have the lectures
-    as parents; a single subpart), the others one or two subparts without parents; seats for every student."""
-    r = np.random.default_rng(seed)
-    courses, parent, limit = [], [], []
-    n = 0
-
-    def sub(k, lim, par=None):
-        nonlocal n
-        ids = np.arange(n, n + k)
-        for x in range(k):
-            parent.append(-1 if par is None else int(par[x % len(par)])); limit.append(lim)
-        n += k
-        return ids
-    lec = sub(2, nst)
-    courses.append([[lec, sub(4, nst // 2 + 1, lec)], [sub(2, nst)]])
-    for c in range(1, nc):
-        courses.append([[sub(int(r.integers(1, 4)), nst) for _ in range(int(r.integers(1, 3)))]])
-    times = []
-    for i in range(n):
-        starts = r.choice(np.arange(0, 72, 6), int(r.integers(2, 5)), replace=False)
-        times.append([(int(r.integers(1, 1 << W)), int(r.choice([1, 2, 4, 8, 16, 5, 10, 21])), int(s), 12, int(r.integers(0, 3)))
-                      for s in starts])
-    rooms = [[] if i % 7 == 3 else [(int(q), int(r.integers(0, 3))) for q in r.choice(R, int(r.integers(1, R + 1)), replace=False)]
-             for i in range(n)]
-    t = r.integers(0, 4, (R, R)); travel = np.triu(t, 1) + np.triu(t, 1).T
-    unavailable = [[(1, 1, 0, 12)]] + [[] for _ in range(R - 1)]
-    dists = [(k, False, int(r.integers(1, 5)), sorted(r.choice(n, 3, replace=False).tolist()), PARAMS.get(k, ()))
-             for k in PAIRWISE + ("MaxDays", "MaxDayLoad", "MaxBreaks", "MaxBlock")]
-    a, b = r.choice(n, 2, replace=False).tolist()
-    dists.append(("NotOverlap", True, 0, [a, b], ()))
-    a, b = r.choice(n, 2, replace=False).tolist()
-    dists.append(("DifferentRoom", True, 0, [a, b], ()))
-    enrol = [sorted(r.choice(nc, int(r.integers(1, 4)), replace=False).tolist()) for _ in range(nst)]
-    return (D, W, (1, 1, 2, 5), times, rooms, travel, unavailable, dists, courses, parent, limit, enrol)
+from instances import CS_PAIRWISE as PAIRWISE
+from instances import cs_instance as instance
 
 
 def recount(inst, cost, ti, ri, secs):
@@ -181,7 +139,8 @@ def test_bad_input():
     raises(put(7, dists + [("Nearby", False, 1, [0, 1], ())]))   # an unknown kind
 
 
-test_recount()
-test_seed()
-test_bad_input()
-print("ok: every test passed")
+if __name__ == "__main__":
+    test_recount()
+    test_seed()
+    test_bad_input()
+    print("ok: every test passed")
