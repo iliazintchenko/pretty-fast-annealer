@@ -87,8 +87,7 @@ def tour(points: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ro
     with _tour_clock(deadline):
         # Integral coordinates keep squared lengths exact below the proof's 2**24 distance limit.
         prove = np.abs(points).max() < 2**53 and np.array_equal(points, np.trunc(points))
-        problem = _Tour(points, _rounding(rounding), schedule=-1 if prove else 0,
-                        end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0)
+        problem = _Tour(points, _rounding(rounding), prove=prove, end=t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0)
         if deadline and time.process_time() >= deadline:   # candidate rows may be incomplete
             _report(0, why="cpu_limit")
             return np.arange(len(points), dtype=np.int64)
@@ -997,11 +996,12 @@ class _Tour:
     cycle = None
     stop = 0.0   # the descents' process-CPU deadline (uhps_tour_deadline); 0: none
 
-    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
-        # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
-        # on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city i and
-        # i + pairs are twins, each walk going from one to the other; pi: given penalties, the candidates read off them
-        # without an ascent
+    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None, prove=False):   # round_mode 4:
+        # points is the n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap;
+        # 2: the same on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city
+        # i and i + pairs are twins, each walk going from one to the other; pi: given penalties, the candidates read off
+        # them without an ascent; prove (the dense ascent, schedule 0, rounding 1 or 2): a first 1-tree that is a tour
+        # is kept as the cycle, proved optimal
         self.n = n = len(points)
         sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4
         extra = TOUR_QUADRANT if sparse else 0
@@ -1025,9 +1025,10 @@ class _Tour:
         elif sparse:   # returns the Held-Karp bound, not used
             _lib.uhps_tour_alpha_sparse(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, extra, end)
         else:
-            self.nn[0] = -1
-            _lib.uhps_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end)
-            if schedule < 0 and self.nn[0] == 0:   # a candidate list never starts with its own city
+            proved = np.zeros(1, dtype=np.int32)
+            _lib.uhps_tour_alpha(n, self.x, self.y, round_mode, self.K, self.nn, self.pi, schedule, end,
+                                 proved.ctypes.data if prove else None)
+            if proved[0]:   # the first 1-tree is a tour: nn holds that cycle
                 self.cycle = self.nn[:n].astype(np.int64)
         if round_mode == 4:   # integral penalties: on an integral matrix the chains' gains stay exact where the
             self.pi = np.round(self.pi)   # lengths reach n M (fractional ones let rounding pass as gains, without end)

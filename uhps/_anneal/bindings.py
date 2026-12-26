@@ -309,8 +309,11 @@ _lib.uhps_ring_run.argtypes = [ctypes.c_int, _i64, _i32, _f64, _f64_2d, _i32, _f
                               ctypes.c_int, ctypes.c_int, ctypes.c_int64, _i64, ctypes.c_int64, ctypes.c_int64,
                               _i32, _i32, _f64, _i64, _u8]
 _lib.uhps_ring_run.restype = ctypes.c_int64
-# n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K); returns the Held-Karp bound
-_lib.uhps_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
+# n, x, y, rounding (0 none, 1 nearest integer, 2 ceiling), K, the candidates out (n x K), the penalties out, schedule,
+# end, and where a proof is wanted, one int32 set when the first 1-tree is a tour (the candidates out then hold that
+# cycle; None: no proof); returns the Held-Karp bound
+_lib.uhps_tour_alpha.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double,
+                                 ctypes.c_void_p]
 _lib.uhps_tour_alpha.restype = ctypes.c_double
 # the same on a sparse graph, for many cities
 _lib.uhps_tour_alpha_sparse.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_int, _i32, _f64, ctypes.c_int, ctypes.c_double]
