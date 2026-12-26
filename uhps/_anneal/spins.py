@@ -626,15 +626,15 @@ def _spin_levels(problem, budget, rng, until=0.0, rate=0.0):
             return None
         return got[0], got[1:3]
     levels, maps = _ladder(problem, coarsen)
-    top = levels[-1]
-    if not rate:
+    top, share = levels[-1], SPIN_LEVEL_SHARE if len(levels) > 1 else 1.0
+    if rate:
+        first = min(budget, int(rate * max(0.0, until - time.process_time()) * share))
+    else:
         first = int(budget * SPIN_LEVEL_SHARE) if len(levels) > 1 else budget
-        x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
+    if not rate:
         refine = lambda p, y, steps: _refine(p, y, steps, rng, _random_scale, SPIN_LEVEL_FROM, until)
         return _descend(levels, maps, x, budget - first, refine).astype(np.float32)
-    now = time.process_time()
-    first = min(budget, int(rate * max(0.0, until - now) * (SPIN_LEVEL_SHARE if len(levels) > 1 else 1.0)))
-    x = _solve(top, first, rng, more=_cold_move, partial=PARTIAL if top.sparse else (), end=_ends(until))
     for i in range(len(levels) - 2, -1, -1):   # each level ends at its size's share of what is left of the time
         now = time.process_time()
         end = now + max(0.0, until - now) * levels[i].n / sum(p.n for p in levels[:i + 1])
