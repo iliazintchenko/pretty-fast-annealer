@@ -1142,13 +1142,22 @@ static int mt_tighten(Mtree *T, int j, int side, double v) {
     return 1;
 }
 
+// side's bound of j (1 upper) to v from a row's activity range (NAN: none): a continuous bound only when it moves by
+// 1e-3 of v; 0 when the bounds cross
+static int mt_imply(Mtree *T, int j, int side, double v) {
+    const Mt *L = T->L;
+    double b = side ? L->bup[j] : L->blo[j];
+    if (isnan(v) || (!T->isint[j] && fabs(v - b) < 1e-3 * (1 + fabs(v)))) return 1;
+    return (side ? v < b : v > b) ? mt_tighten(T, j, side, v) : 1;
+}
+
 // the queued rows' activity ranges tighten their variables' bounds until none moves; 0 when a row cannot hold
 static int mt_prop(Mtree *T, int64_t cap) {
     Mt *L = T->L;
     int ok = 1;
     while (T->q.items.len && ok && cap-- > 0) {
         int r = red_pop(&T->q);
-        double mn = 0, mx = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, ng = 0;
+        RowRange rr = ROW_RANGE; int ng = 0;
         T->gs++;
         for (int a = T->prb[r]; a < T->prb[r + 1]; a++) {
             int j = T->prc[a], p = T->pid[j]; double c = T->prv[a];
@@ -1163,40 +1172,26 @@ static int mt_prop(Mtree *T, int64_t cap) {
                 }
                 T->g1[p] |= L->blo[j] == 1;
             }
-            double lo = c > 0 ? L->blo[j] : L->bup[j], hi = c > 0 ? L->bup[j] : L->blo[j];
-            if (isinf(lo)) { nmn++; imn = j; } else mn += c * lo;
-            if (isinf(hi)) { nmx++; imx = j; } else mx += c * hi;
+            rr_term(&rr, j, c, L->blo[j], L->bup[j]);
         }
         for (int t = 0; t < ng; t++) {   // one free member at 1 when the row holds every member of an exactly-one row, none at 1
             int p = T->gl[t];
-            if (!T->gct[p]) continue;
-            if (T->pkd[p] != 2 || T->g1[p] || T->gall[p] != T->plen[p]) { T->gmn[p] = fmin(T->gmn[p], 0); T->gmx[p] = fmax(T->gmx[p], 0); }
-            mn += T->gmn[p]; mx += T->gmx[p];
+            if (T->gct[p]) rr_group(&rr, T->gmn + p, T->gmx + p, T->pkd[p] == 2 && !T->g1[p] && T->gall[p] == T->plen[p]);
         }
         L->work += 2 * (int64_t)(T->prb[r + 1] - T->prb[r]);
         double rl = T->plo[r], ru = T->pup[r], tol = 1e-6 * (1 + fmax(isinf(rl) ? 0 : fabs(rl), isinf(ru) ? 0 : fabs(ru)));
-        if ((!nmn && mn > ru + tol) || (!nmx && mx < rl - tol)) { ok = 0; continue; }
-        if (nmn > 1 && nmx > 1) continue;
+        if (rr_empty(&rr, rl, ru, tol)) { ok = 0; continue; }
+        if (rr.nmn > 1 && rr.nmx > 1) continue;
         for (int a = T->prb[r]; a < T->prb[r + 1] && ok; a++) {
             int j = T->prc[a]; double c = T->prv[a];
             if (T->gq[a] >= 0) {   // a free member at 1 makes its group's activity c: at 0 when that breaks a side
-                int p = T->gq[a];
-                if ((!isinf(ru) && !nmn && mn - T->gmn[p] + c > ru + tol) || (!isinf(rl) && !nmx && mx - T->gmx[p] + c < rl - tol)) ok = mt_tighten(T, j, 1, 0);
+                if (rr_member_breaks(&rr, T->gmn[T->gq[a]], T->gmx[T->gq[a]], c, rl, ru, tol)) ok = mt_tighten(T, j, 1, 0);
                 continue;
             }
             if (!T->isint[j] && L->bup[j] - L->blo[j] < 1e-3) continue;
-            double lo = c > 0 ? L->blo[j] : L->bup[j], hi = c > 0 ? L->bup[j] : L->blo[j];
-            if (!isinf(ru) && (nmn == 0 || (nmn == 1 && imn == j))) {   // c x_j <= ru - the others' least
-                double rest = isinf(lo) ? mn : mn - c * lo, v = (ru - rest) / c;
-                if (!T->isint[j] && fabs(v - (c > 0 ? L->bup[j] : L->blo[j])) < 1e-3 * (1 + fabs(v))) v = c > 0 ? INFINITY : -INFINITY;
-                if (c > 0 ? v < L->bup[j] : v > L->blo[j]) ok = mt_tighten(T, j, c > 0, v);
-            }
-            if (ok && !isinf(rl) && (nmx == 0 || (nmx == 1 && imx == j))) {   // c x_j >= rl - the others' greatest
-                lo = c > 0 ? L->blo[j] : L->bup[j]; hi = c > 0 ? L->bup[j] : L->blo[j];
-                double rest = isinf(hi) ? mx : mx - c * hi, v = (rl - rest) / c;
-                if (!T->isint[j] && fabs(v - (c > 0 ? L->blo[j] : L->bup[j])) < 1e-3 * (1 + fabs(v))) v = c > 0 ? -INFINITY : INFINITY;
-                if (c > 0 ? v > L->blo[j] : v < L->bup[j]) ok = mt_tighten(T, j, c < 0, v);
-            }
+            // c x_j <= ru - the others' least, then c x_j >= rl - the others' greatest, j's ends read again after the first
+            ok = mt_imply(T, j, c > 0, rr_upper(&rr, j, c, c > 0 ? L->blo[j] : L->bup[j], ru));
+            if (ok) ok = mt_imply(T, j, c < 0, rr_lower(&rr, j, c, c > 0 ? L->bup[j] : L->blo[j], rl));
         }
     }
     red_reset(&T->q);

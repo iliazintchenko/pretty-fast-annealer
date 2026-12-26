@@ -1,6 +1,45 @@
 // The presolve of an integer program (uhps_mipt's, mipt.c): lpp_presolve() reduces the rows lo <= a x <= hi and the
-// bounds, lpp_post() carries a point of the reduced program back.
+// bounds, lpp_post() carries a point of the reduced program back. The row activity ranges (rr_*) also serve the LP
+// tree's node propagation (mipt.c's mt_prop).
 #include "common.c"
+
+// A row's activity range over the terms summed so far, in the row's order: mn and mx the sums of the terms' least and
+// greatest ends where finite, nmn and nmx the terms whose least or greatest end is infinite, imn and imx the last of each.
+typedef struct { double mn, mx; int nmn, nmx, imn, imx; } RowRange;
+#define ROW_RANGE {0, 0, 0, 0, -1, -1}
+
+static inline void rr_term(RowRange *s, int j, double c, double l, double u) {   // the term c x_j, x_j in [l, u]
+    double lo = c > 0 ? l : u, hi = c > 0 ? u : l;
+    if (isinf(lo)) { s->nmn++; s->imn = j; } else s->mn += c * lo;
+    if (isinf(hi)) { s->nmx++; s->imx = j; } else s->mx += c * hi;
+}
+
+// a clique group's free members' terms, their least *gmn and greatest *gmx: exactly one member at 1 when `one`, else at
+// most one (*gmn and *gmx widened to 0)
+static inline void rr_group(RowRange *s, double *gmn, double *gmx, int one) {
+    if (!one) { *gmn = fmin(*gmn, 0); *gmx = fmax(*gmx, 0); }
+    s->mn += *gmn; s->mx += *gmx;
+}
+
+static inline int rr_empty(const RowRange *s, double rl, double ru, double tol) {   // the range misses [rl, ru] by tol
+    return (!s->nmn && s->mn > ru + tol) || (!s->nmx && s->mx < rl - tol);
+}
+
+// a free member at 1 of the group of range [gmn, gmx] makes the group's activity its term c: the row then misses a side
+static inline int rr_member_breaks(const RowRange *s, double gmn, double gmx, double c, double rl, double ru, double tol) {
+    return (!isinf(ru) && !s->nmn && s->mn - gmn + c > ru + tol) || (!isinf(rl) && !s->nmx && s->mx - gmx + c < rl - tol);
+}
+
+// x_j's bound from c x_j <= ru less the other terms' least (lo: the least end j's term was summed at), NAN when that least
+// is unbounded or ru infinite; rr_lower: from c x_j >= rl less the others' greatest (hi: j's greatest end)
+static inline double rr_upper(const RowRange *s, int j, double c, double lo, double ru) {
+    if (isinf(ru) || !(s->nmn == 0 || (s->nmn == 1 && s->imn == j))) return NAN;
+    return (ru - (isinf(lo) ? s->mn : s->mn - c * lo)) / c;
+}
+static inline double rr_lower(const RowRange *s, int j, double c, double hi, double rl) {
+    if (isinf(rl) || !(s->nmx == 0 || (s->nmx == 1 && s->imx == j))) return NAN;
+    return (rl - (isinf(hi) ? s->mx : s->mx - c * hi)) / c;
+}
 
 // Textbook reductions to a fixpoint, each exact or keeping some optimum: a row's activity range
 // tightens its variables' bounds (integers rounded; a continuous bound only when it moves by 1e-3 of itself), a side it
@@ -148,7 +187,8 @@ static LppRed *lpp_presolve(int n, int m, const int *rb, const int *rc, const do
             }
         for (int r = 0; r < m && !bad; r++) {   // the rows: sides, singletons, bounds, coefficients
             if (rdead[r]) continue;
-            double mn = 0, mx = 0, al = 0, amax = 0; int nmn = 0, nmx = 0, imn = -1, imx = -1, k = 0, jl = -1, ng = 0;
+            RowRange rr = ROW_RANGE;
+            double al = 0, amax = 0; int k = 0, jl = -1, ng = 0;
             double magnitude = 0;
             gs++;
             for (int q = rb[r]; q < rb[r + 1]; q++) {
@@ -164,15 +204,13 @@ static LppRed *lpp_presolve(int n, int m, const int *rb, const int *rc, const do
                     else { gmn[p] = fmin(gmn[p], c); gmx[p] = fmax(gmx[p], c); gct[p]++; }
                     continue;
                 }
-                double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];
-                if (isinf(lo_)) { nmn++; imn = j; } else mn += c * lo_;
-                if (isinf(hi_)) { nmx++; imx = j; } else mx += c * hi_;
+                rr_term(&rr, j, c, l[j], u[j]);
             }
             for (int t = 0; t < ng; t++) {   // a group's activity: one member at 1 (exactly-one, all members here) or none
                 int p = gl[t];
-                if (pkind[p] != 2 || gct[p] < plive[p]) { gmn[p] = fmin(gmn[p], 0); gmx[p] = fmax(gmx[p], 0); }
-                mn += gmn[p]; mx += gmx[p];
+                rr_group(&rr, gmn + p, gmx + p, pkind[p] == 2 && gct[p] >= plive[p]);
             }
+            double mn = rr.mn, mx = rr.mx; int nmn = rr.nmn, nmx = rr.nmx;
             w += rb[r + 1] - rb[r];
             if (magnitude >= 0x1p52) {
                 int status = lpp_wide(rb[r], rb[r + 1], rc, a, rl + r, ru + r, l, u, isint, cdead, &ch);
@@ -187,7 +225,7 @@ static LppRed *lpp_presolve(int n, int m, const int *rb, const int *rc, const do
             }
             double sz = 1 + fmax(isinf(rl[r]) ? 0 : fabs(rl[r]), isinf(ru[r]) ? 0 : fabs(ru[r])), tI = 1e-6 * sz, tR = 1e-9 * fmin(sz, 100);
             if (k == 0) { bad = rl[r] > tI || ru[r] < -tI; rdead[r] = 1; ch = 1; continue; }
-            if ((!nmn && mn > ru[r] + tI) || (!nmx && mx < rl[r] - tI)) { bad = 1; break; }
+            if (rr_empty(&rr, rl[r], ru[r], tI)) { bad = 1; break; }
             // Don't drop a side if rounding its extreme activity hid a violation.
             double err = magnitude * ((k + 1.) * 0x1p-51);
             if (!ng && err >= 1e-6 - tR) {
@@ -223,16 +261,12 @@ static LppRed *lpp_presolve(int n, int m, const int *rb, const int *rc, const do
                     int j = rc[q]; double c = a[q];
                     if (cdead[j] || fabs(c) < 1e-9 * amax) continue;
                     if (gq[q] >= 0) {   // a member at 1 makes its group's activity c: fixed at 0 when that breaks a side
-                        int p = gq[q];
-                        if ((!isinf(ru[r]) && !nmn && mn - gmn[p] + c > ru[r] + tI) || (!isinf(rl[r]) && !nmx && mx - gmx[p] + c < rl[r] - tI))
-                            bad = !lpp_bound(l, u, j, 1, 1, 0, 1, &ch);
+                        if (rr_member_breaks(&rr, gmn[gq[q]], gmx[gq[q]], c, rl[r], ru[r], tI)) bad = !lpp_bound(l, u, j, 1, 1, 0, 1, &ch);
                         continue;
                     }
-                    double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];
-                    if (!isinf(ru[r]) && (nmn == 0 || (nmn == 1 && imn == j)))   // c x_j <= ru - the others' least
-                        bad = !lpp_bound(l, u, j, isint[j], c > 0, (ru[r] - (isinf(lo_) ? mn : mn - c * lo_)) / c, 0, &ch);
-                    if (!bad && !isinf(rl[r]) && (nmx == 0 || (nmx == 1 && imx == j)))   // c x_j >= rl - the others' greatest
-                        bad = !lpp_bound(l, u, j, isint[j], c < 0, (rl[r] - (isinf(hi_) ? mx : mx - c * hi_)) / c, 0, &ch);
+                    double lo_ = c > 0 ? l[j] : u[j], hi_ = c > 0 ? u[j] : l[j];   // the sides' bounds (lpp_bound leaves a NAN)
+                    bad = !lpp_bound(l, u, j, isint[j], c > 0, rr_upper(&rr, j, c, lo_, ru[r]), 0, &ch);
+                    if (!bad) bad = !lpp_bound(l, u, j, isint[j], c < 0, rr_lower(&rr, j, c, hi_, rl[r]), 0, &ch);
                 }
             if (bad || !isinf(rl[r]) == !isinf(ru[r])) continue;
             double sg = isinf(ru[r]) ? -1 : 1, b = sg > 0 ? ru[r] : -rl[r], M = 0;   // sg a x <= b, M its greatest activity
