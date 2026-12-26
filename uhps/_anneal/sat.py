@@ -103,7 +103,7 @@ def maxsat(hard, soft, *, weights=None, num_steps: int | None = None, seed: int 
 
 _LP_F_ASIS = 4   # uhps_maxsat_solve's flag: the clauses as given (a column's cost not read as a relaxed row)
 SETCOVER_PRESOLVE_SHARE = 0.5   # the exact presolve before the search (mandatory columns, dominated rows, columns
-                                # dominated by cost, and set folding as in setcoveringsolver): its work at most this
+                                # dominated by cost, and set folding): its work at most this
                                 # share of num_steps or SETCOVER_PRESOLVE_LEAST, the larger
 SETCOVER_PRESOLVE_LEAST = 10**8  # (its tests stop there; about a tenth of a second); SHARE 0: no limit
 SETCOVER_PRESOLVE_CPU = 0.25   # with cpu_limit, the presolve's tests also stop at this share of it from the call
@@ -143,10 +143,14 @@ def _setcover_loopless(km, nnz, kc):
     return km > 0 and bool(np.all(kc == kc[0])) and SETCOVER_SWAP_RHO * km < nnz <= SETCOVER_LOOPLESS_RHO * km
 
 
+def _setcover_floor_ok(km, kn, nnz, budget):
+    """The gate's floor: budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work."""
+    return int(budget) >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz)
+
+
 def _setcover_floor(km, kn, nnz, budget):
-    """The gate's floor alone, for the no-loop band: budget at least SETCOVER_SWAP_FLOOR times the exchange's set-up work;
-    a refusal is counted in SETCOVER_SWAP_FLOORED."""
-    if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
+    """The gate's floor alone, for the no-loop band (_setcover_floor_ok); a refusal is counted in SETCOVER_SWAP_FLOORED."""
+    if not _setcover_floor_ok(km, kn, nnz, budget):
         SETCOVER_SWAP_FLOORED[0] += 1
         return False
     return True
@@ -154,14 +158,10 @@ def _setcover_floor(km, kn, nnz, budget):
 
 def _setcover_gate(km, kn, nnz, kc, budget):
     """Whether the exchange runs after the loop: rows present, equal column costs, nnz / km outside the no-loop band
-    (at most SETCOVER_SWAP_RHO or above SETCOVER_LOOPLESS_RHO), and budget at least SETCOVER_SWAP_FLOOR times the
-    exchange's set-up work."""
+    (at most SETCOVER_SWAP_RHO or above SETCOVER_LOOPLESS_RHO), and the floor (_setcover_floor, counted there)."""
     if not (km > 0 and bool(np.all(kc == kc[0]))) or _setcover_loopless(km, nnz, kc):
         return False
-    if int(budget) < SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, nnz):
-        SETCOVER_SWAP_FLOORED[0] += 1
-        return False
-    return True
+    return _setcover_floor(km, kn, nnz, budget)
 
 
 def _setcover_presolve(m, n, c, ri, cj, mutant=0, cap=0, cpu_end=0.0):
@@ -339,7 +339,7 @@ def setcover(rows, *, costs=None, num_steps: int | None = None, seed: int = 42, 
             _report(proven=not len(kr))
             return finish(exchange=log["spent"])
         wswap = bool(SETCOVER_WSWAP) and not swap and not loopless and not np.all(kc == unit) \
-            and int(num_steps) - nl >= SETCOVER_SWAP_FLOOR * _setcover_swap_setup(km, kn, len(kri))   # the weighted exchange follows
+            and _setcover_floor_ok(km, kn, len(kri), int(num_steps) - nl)   # the weighted exchange follows
         ns = nl if swap or wswap else int(num_steps)
         if swap and loopless:   # no loop runs, so no clauses are built; best is never read on this path
             nv = kn
