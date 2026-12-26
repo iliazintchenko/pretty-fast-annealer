@@ -393,6 +393,7 @@ static double pop_near(const double *row, int n, int skip) {
         for (int j = 0; j < n; j++) if (j != skip && row[j] > last) {
             if (row[j] < lo) { lo = row[j]; k = 1; } else if (row[j] == lo) k++;
         }
+        if (!k) break;   // the rest are NaN: no distance above the last
         if (k > close - taken) k = close - taken;
         s += k * lo; taken += k; last = lo;
     }
