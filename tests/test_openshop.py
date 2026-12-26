@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from budgets import cpu_within
 from uhps._anneal.bindings import _lib
 
 
@@ -148,5 +149,5 @@ mk, start = uhps.openshop(p, seed=1, cpu_limit=limit)
 elapsed = time.process_time() - t
 check(p, mk, start)
 print("open shop construction CPU", elapsed)
-assert 0.95 * limit <= elapsed <= 1.01 * limit, elapsed
+cpu_within(elapsed, limit)
 print("ok")

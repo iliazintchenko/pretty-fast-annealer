@@ -5,10 +5,10 @@ labels. Skipped, with a message, when UHPS_PROJECT_DATA is unset.
 Usage: UHPS_PROJECT_DATA=<folder holding PSPLIB's j120/> PYTHONPATH=. python tests/test_project_psplib.py"""
 import ctypes
 import os
-import threading
 
 import numpy as np
 
+from budgets import check_thread_determinism
 from native import load_c
 import psplib
 import uhps
@@ -37,15 +37,7 @@ assert (mk, list(st)) == (lambda m, s, i: (m, list(P.starts(s))))(*P.run(50_000,
     "project() is _Project.run with the bound"
 
 # determinism: the same seed twice; two threads, each equal to its sequential run
-a = uhps.project(dur, req, cap, succ, num_steps=5000, seed=3)
-b = uhps.project(dur, req, cap, succ, num_steps=5000, seed=3)
-assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
-seq = {s: uhps.project(dur, req, cap, succ, num_steps=20_000, seed=s) for s in (4, 5)}
-par = {}
-th = [threading.Thread(target=lambda s=s: par.__setitem__(s, uhps.project(dur, req, cap, succ, num_steps=20_000,
-                                                                          seed=s))) for s in (4, 5)]
-[t.start() for t in th]; [t.join() for t in th]
-assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
+seq = check_thread_determinism(lambda **kw: uhps.project(dur, req, cap, succ, **kw), 5000, 20_000, seed=3)
 print("determinism: the same seed twice equal; two threads equal to their sequential runs (makespans",
       [int(seq[s][0]) for s in (4, 5)], ")")
 
