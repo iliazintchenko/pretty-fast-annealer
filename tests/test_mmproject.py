@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def check(inst, mk, starts, modes):
@@ -56,20 +56,20 @@ def instance(rng, n, M, arcs):
 rng = np.random.default_rng(5)
 for k in range(12):   # optima on small instances
     inst = instance(rng, 5, 3, 2)
-    mk, st, md = pfa.mmproject(*inst, num_steps=4000, seed=k)
+    mk, st, md = uhps.mmproject(*inst, num_steps=4000, seed=k)
     check(inst, mk, st, md)
     assert mk == optimum(inst), (k, mk, optimum(inst))
 
 for k in range(6):   # larger: valid schedules, the shortest modes' critical path a bound
     inst = instance(rng, 40, 3, 3)
-    mk, st, md = pfa.mmproject(*inst, num_steps=3000, seed=k)
+    mk, st, md = uhps.mmproject(*inst, num_steps=3000, seed=k)
     check(inst, mk, st, md)
 
 # one activity has a mode that alone fills the stock and a short mode no stock allows: the run ends at the bound
 D = [np.array([3, 1]), np.array([2]), np.array([4, 2])]
 Q = [np.zeros((2, 1), int), np.zeros((1, 1), int), np.zeros((2, 1), int)]
 C = [np.array([[0], [5]]), np.array([[0]]), np.array([[1], [4]])]
-mk, st, md = pfa.mmproject(D, Q, C, np.array([1]), np.array([4]), [[1], [2], []], num_steps=10**6, seed=1)
+mk, st, md = uhps.mmproject(D, Q, C, np.array([1]), np.array([4]), [[1], [2], []], num_steps=10**6, seed=1)
 assert (mk, list(md)) == (7, [0, 0, 1]), (mk, md)
 
 
@@ -102,19 +102,19 @@ def chains_optimum(inst, w, L):   # the least longest chain within the stock: a 
 crng = np.random.default_rng(13)
 for k in range(8):   # precedence-bound: the run must find how to spend the stock along every chain; the cut walk does
     inst = chains(crng, 4, 6)
-    mk, st, md = pfa.mmproject(*inst, num_steps=10_000, seed=k)
+    mk, st, md = uhps.mmproject(*inst, num_steps=10_000, seed=k)
     check(inst, mk, st, md)
     assert mk == chains_optimum(inst, 4, 6), (k, mk, chains_optimum(inst, 4, 6))
 
 inst = instance(np.random.default_rng(9), 30, 3, 3)   # determinism
-a = pfa.mmproject(*inst, num_steps=2000, seed=3)
-b = pfa.mmproject(*inst, num_steps=2000, seed=3)
+a = uhps.mmproject(*inst, num_steps=2000, seed=3)
+b = uhps.mmproject(*inst, num_steps=2000, seed=3)
 assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all()
 
-for bad in (lambda: pfa.mmproject([np.array([1])], [np.array([[9]])], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12),
-            lambda: pfa.mmproject([np.array([1]), np.array([1])], [np.zeros((1, 1), int)] * 2, [np.array([[3]])] * 2,
+for bad in (lambda: uhps.mmproject([np.array([1])], [np.array([[9]])], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12),
+            lambda: uhps.mmproject([np.array([1]), np.array([1])], [np.zeros((1, 1), int)] * 2, [np.array([[3]])] * 2,
                                   np.array([5]), np.array([5]), [[1], []], num_steps=10**12),
-            lambda: pfa.mmproject([np.array([1.5])], [np.zeros((1, 1), int)], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12)):
+            lambda: uhps.mmproject([np.array([1.5])], [np.zeros((1, 1), int)], [np.zeros((1, 0), int)], np.array([5]), np.zeros(0, int), [[]], num_steps=10**12)):
     try:
         bad()
         raise AssertionError("no error raised")

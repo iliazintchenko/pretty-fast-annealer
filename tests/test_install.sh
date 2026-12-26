@@ -11,10 +11,10 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pfa
+import uhps
 
-assert Path(pfa.__file__).is_relative_to(sys.argv[1] if "-e" in sys.argv else sys.prefix)
-_, spins = pfa.ising(np.array([[0., 1.], [1., 0.]]), num_steps=100)
+assert Path(uhps.__file__).is_relative_to(sys.argv[1] if "-e" in sys.argv else sys.prefix)
+_, spins = uhps.ising(np.array([[0., 1.], [1., 0.]]), num_steps=100)
 assert spins[0] * spins[1] == -1
-print(pfa.__file__, pfa.simd_path(), spins)
+print(uhps.__file__, uhps.simd_path(), spins)
 PY

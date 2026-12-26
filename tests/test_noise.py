@@ -1,4 +1,4 @@
-"""The spin kernel's noise against the exact law. A slice of the kernel (pfa_anneal_spin, as _Spins.walk calls it)
+"""The spin kernel's noise against the exact law. A slice of the kernel (uhps_anneal_spin, as _Spins.walk calls it)
 draws one Gumbel vector and reads it at a random offset each step, so the draws of successive steps share entries. The
 ideal sampler draws fresh noise each step, p_j proportional to e^(-beta dE_j); at a fixed beta and without the tabu
 its stationary law is known (pi(x) proportional to e^(-2 beta E(x)) Z(x), Z(x) the sum of the moves' weights), found
@@ -14,10 +14,10 @@ import sys
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)), flush=True)
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)), flush=True)
 L = anneal._lib
 W = anneal.W   # sweeps per slice: one noise vector serves W n steps
 
@@ -89,7 +89,7 @@ def walk(J, h, beta, calls, flips, seed, lam=0.0, tenure=0, once=False):
         kernel_vec = -np.log(-np.log(rng.random(n))) if once else noise_vec
         noise = np.concatenate((kernel_vec, kernel_vec)).astype(np.float32)
         first = int(np.argmax(4.0 * beta * s.astype(np.float64) * phi + noise_vec))
-        L.pfa_anneal_spin(J, phi, s, noise, n, flips, beta, beta, first, ctypes.byref(energy), ctypes.byref(first_c),
+        L.uhps_anneal_spin(J, phi, s, noise, n, flips, beta, beta, first, ctypes.byref(energy), ctypes.byref(first_c),
                           s_first, ctypes.byref(late_c), s_late, marks, int(rng.integers(1, 2 ** 63)), lam, tenure)
         out[k] = bits[s < 0].sum()
     x = states(n)[out[-1]]

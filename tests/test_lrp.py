@@ -9,9 +9,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, k, n, Q):
@@ -77,18 +77,18 @@ def optimum(pts, q, Q, k, W, O, F, D):
 pts = np.c_[[0, 10] + [1] * 25 + [9] * 25, np.zeros(52)]
 q = np.array([0, 0] + [51] * 50)
 W, O = np.full(2, 1275), np.zeros(2)
-r = pfa.lrp(pts, q, 100, 2, W, O, num_steps=80, seed=1)
+r = uhps.lrp(pts, q, 100, 2, W, O, num_steps=80, seed=1)
 assert cost(r, pts, q, 100, 2, W, O, 0, np.abs(pts[:, None, 0] - pts[None, :, 0])) == 100
 
 for seed in range(3):
     a = instance(seed, 3, 7, 15)
-    r = pfa.lrp(*a[:6], vehicle_cost=a[6], num_steps=400, seed=seed)
+    r = uhps.lrp(*a[:6], vehicle_cost=a[6], num_steps=400, seed=seed)
     got, want = cost(r, *a), optimum(*a)
     assert abs(got - want) < 1e-6, (seed, got, want)
-    assert r == pfa.lrp(*a[:6], vehicle_cost=a[6], num_steps=400, seed=seed)
+    assert r == uhps.lrp(*a[:6], vehicle_cost=a[6], num_steps=400, seed=seed)
 
 a = instance(7, 5, 60, 40)
-r = pfa.lrp(*a[:6], vehicle_cost=a[6], num_steps=300, seed=1)
+r = uhps.lrp(*a[:6], vehicle_cost=a[6], num_steps=300, seed=1)
 cost(r, *a)
 
 pts, q, Q, k, W, O, F, D = instance(9, 3, 10, 15)
@@ -96,7 +96,7 @@ for bad in (dict(depot_capacities=W[:2]), dict(open_costs=-O), dict(depot_capaci
     args = dict(points=pts, demands=q, capacity=Q, depots=k, depot_capacities=W, open_costs=O, vehicle_cost=F)
     args.update(bad)
     try:
-        pfa.lrp(**args, num_steps=10)
+        uhps.lrp(**args, num_steps=10)
         raise AssertionError(bad)
     except ValueError:
         pass

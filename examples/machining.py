@@ -3,7 +3,7 @@ from graphlib import TopologicalSorter
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def data():
@@ -46,7 +46,7 @@ def starts(machines, durations, result):
 if __name__ == "__main__":
     machines, durations = data()
     books = {}
-    result = pfa.shop(machines, durations, num_steps=10, seed=42, books=books)
+    result = uhps.shop(machines, durations, num_steps=10, seed=42, books=books)
     print("Makespan", result[0], "minutes. Start times by job (rows) and machine (columns)")
     print(starts(machines, durations, result))
     record = books["record"]

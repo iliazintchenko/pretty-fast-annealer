@@ -7,25 +7,25 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 # Dropping an always true clause must still account for every literal, including its unread suffix.
 hard = [[1], [2, -2, 3]]
-cost, x = pfa.maxsat(hard, [], num_steps=10000000000)
+cost, x = uhps.maxsat(hard, [], num_steps=10000000000)
 assert cost == 0 and len(x) == 3 and x[0] == 1
 with np.testing.assert_raises_regex(ValueError, "variables"):
-    pfa.maxsat(hard, [], variables=1, num_steps=10000000000)
-assert len(pfa.maxsat([[1]], [iter([7, -7, 3])], num_steps=10000000000)[1]) == 7
+    uhps.maxsat(hard, [], variables=1, num_steps=10000000000)
+assert len(uhps.maxsat([[1]], [iter([7, -7, 3])], num_steps=10000000000)[1]) == 7
 with np.testing.assert_raises_regex(ValueError, "literal"):
-    pfa.maxsat([[1]], [[2, -2, 0]], num_steps=10000000000)
+    uhps.maxsat([[1]], [[2, -2, 0]], num_steps=10000000000)
 
 with np.testing.assert_raises_regex(ValueError, "num_steps"):
-    pfa.maxsat([[1]], [], num_steps=0)
+    uhps.maxsat([[1]], [], num_steps=0)
 
 books = {}
-assert pfa.maxsat([[1]], [[1, 2]], books=books, num_steps=10000000000)[0] == 0
+assert uhps.maxsat([[1]], [[1, 2]], books=books, num_steps=10000000000)[0] == 0
 record = books["record"]
 assert record["why"] == "target" and 0 < record["spent"] <= record["num_steps"], record
 print("MaxSAT rejects zero work and reports work to target")
@@ -52,9 +52,9 @@ def brute(n, hard, soft, w):
 
 
 def bounded(hard, soft, flags, budget):
-    off, lits, w, n = pfa.anneal._clauses(hard + soft, [0] * len(hard) + [1] * len(soft))
+    off, lits, w, n = uhps.anneal._clauses(hard + soft, [0] * len(hard) + [1] * len(soft))
     x, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
-    cost = pfa.anneal._lib.pfa_maxsat_solve(n, len(w), len(hard), off, lits, None, budget, 0.0, 0, 5, flags, x, None, 0, st)
+    cost = uhps.anneal._lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, None, budget, 0.0, 0, 5, flags, x, None, 0, st)
     assert 0 <= st[9] <= st[5] <= budget and st[5] == sum(st[6:9]), (budget, flags, st)
     if cost >= 0:
         assert all(holds(c, x) for c in hard) and cost == sum(not holds(c, x) for c in soft), (budget, flags, st)
@@ -77,20 +77,20 @@ rng = np.random.default_rng(7)
 # random 3-SAT below the threshold, hard clauses alone: a model within a nominal second of work
 for n, ratio, seed in ((20000, 3.5, 1), (20000, 3.5, 2), (5000, 4.0, 3)):
     hard = three_sat(n, ratio, rng)
-    cost, x = pfa.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)
+    cost, x = uhps.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)
     assert cost == 0, (n, ratio, seed, cost)
     assert all(holds(c, x) for c in hard), (n, ratio, seed)
-    assert pfa.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)[0] == cost   # a function of seed and budget
+    assert uhps.maxsat(hard, [], num_steps=1_000_000_000, seed=seed, variables=n)[0] == cost   # a function of seed and budget
 print("random 3-SAT, hard clauses alone: models found and checked")
 
 # hard clauses alone with no model (random 3-SAT at 4.6 clauses a variable): refuted, the refutation reported in
 # stats[3], and the flip move of the first stage, its least count of false hard clauses no longer halving, stalled so
 # the search holds most of the run (the flip side's work, stats[6], against the run's, stats[5])
 hard = three_sat(300, 4.6, np.random.default_rng(7))
-off, lits, w, n = pfa.anneal._clauses(hard, [0] * len(hard))
+off, lits, w, n = uhps.anneal._clauses(hard, [0] * len(hard))
 best, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
-pfa.anneal._lib.pfa_loop_yield(pfa.anneal.LOOP_YIELD)
-cost = pfa.anneal._lib.pfa_maxsat_solve(n, len(w), len(w), off, lits, None, 20_000_000_000, 0.0, 0, 1, 0, best, None, 0, st)
+uhps.anneal._lib.uhps_loop_yield(uhps.anneal.LOOP_YIELD)
+cost = uhps.anneal._lib.uhps_maxsat_solve(n, len(w), len(w), off, lits, None, 20_000_000_000, 0.0, 0, 1, 0, best, None, 0, st)
 assert cost == -1 and st[3] == 1, (cost, st[3])
 assert st[6] < 0.35 * st[5], (st[6], st[5])
 print("random 3-SAT with no model, hard clauses alone: refuted, the flip move stalled")
@@ -104,7 +104,7 @@ for t in range(60):
             for _ in range(int(rng.integers(5, 25)))]
     w = rng.integers(1, 9, len(soft)).tolist() if t % 2 else [1] * len(soft)
     want = brute(n, hard, soft, w)
-    cost, x = pfa.maxsat(hard, soft, weights=w if t % 2 else None, num_steps=50_000_000, seed=t, variables=n)
+    cost, x = uhps.maxsat(hard, soft, weights=w if t % 2 else None, num_steps=50_000_000, seed=t, variables=n)
     assert cost == want, (t, cost, want)
     if cost >= 0:
         assert all(holds(c, x) for c in hard), t
@@ -118,14 +118,14 @@ for n, hard, soft, wt, want in ((7, [[3, -2], [2, -4], [4, 1], [-1, 5], [-5, -3]
                                      [-3, -6, 4], [-6, 7, -1], [-3, -1, -5]], [[-7, 5], [-1], [-5]], 7, 7),
                                 (5, [[2, -3], [3, -2], [-5, -1], [1, 2], [-2, 3], [-3, 5], [2, 1], [-4, -3, 2]], [[2]], 8, 0)):
     assert brute(n, hard, soft, [wt] * len(soft)) == want
-    off, lits, w, _ = pfa.anneal._clauses(hard + soft, [0] * len(hard) + [wt] * len(soft))
+    off, lits, w, _ = uhps.anneal._clauses(hard + soft, [0] * len(hard) + [wt] * len(soft))
     sw = np.ascontiguousarray(w[len(hard):], dtype=np.int64)
     for flags in (0, 1, 2):
         x, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
-        cost = pfa.anneal._lib.pfa_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p),
+        cost = uhps.anneal._lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p),
                                                 300_000_000, 0.0, 0, 1, flags, x, None, 0, st)
         assert cost == want and all(holds(c, x) for c in hard), (n, flags, cost, want)
         assert sum(wt for c in soft if not holds(c, x)) == cost, (n, flags)
-    assert pfa.maxsat(hard, soft, weights=[wt] * len(soft), num_steps=50_000_000, seed=1, variables=n)[0] == want
+    assert uhps.maxsat(hard, soft, weights=[wt] * len(soft), num_steps=50_000_000, seed=1, variables=n)[0] == want
 print("one weight above 1 on every soft clause: the optimum, times the weight")
 print("ok")

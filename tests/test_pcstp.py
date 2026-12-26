@@ -7,10 +7,10 @@ import time
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def exact(n, E, W, P):
@@ -60,7 +60,7 @@ for t in range(60):
     opt = exact(n, E, W, P)
     for probe in (0, 64):
         anneal.STEINER_PROBE, anneal.STEINER_ROUNDS = probe, 4 if probe else 1
-        cost, chosen, vs = pfa.pcstp(n, E, W, P, num_steps=300_000, seed=t)
+        cost, chosen, vs = uhps.pcstp(n, E, W, P, num_steps=300_000, seed=t)
         check(n, E, W, P, cost, chosen, vs)
         wrong += cost != opt
 anneal.STEINER_PROBE, anneal.STEINER_ROUNDS = 64, 4
@@ -81,26 +81,26 @@ for t in range(60):
     u0, v0, kept = anneal._simple_edges(E, W)   # a simple graph, as the search's
     eu, ev, w = np.ascontiguousarray(u0[kept], i32), np.ascontiguousarray(v0[kept], i32), np.ascontiguousarray(W[kept])
     fx = np.zeros(n, np.uint8)
-    nf = anneal._lib.pfa_steiner_fix_pc(n, len(w), eu, ev, w, P, 16, fx)
+    nf = anneal._lib.uhps_steiner_fix_pc(n, len(w), eu, ev, w, P, 16, fx)
     for fixed in ([np.zeros(n, np.uint8), fx] if nf else [fx]):
         x, res = np.zeros(n, np.uint8), np.zeros(3, np.int64)
-        b = anneal._lib.pfa_steiner_bb_pc(n, len(w), eu, ev, w, P, fixed, 2**40, x, None, 0, 10**9, 0.0, t, res)
+        b = anneal._lib.uhps_steiner_bb_pc(n, len(w), eu, ev, w, P, fixed, 2**40, x, None, 0, 10**9, 0.0, t, res)
         assert res[0] == 1 and b == opt, (t, b, opt, list(res))
-        h = anneal._lib.pfa_steiner_new_pc(n, len(w), eu, ev, w.astype(np.float64), P.astype(np.float64), 1, 0.0)
-        anneal._lib.pfa_steiner_tree(h, x, np.zeros(n, i32))
-        assert round(anneal._lib.pfa_steiner_state(h, np.zeros(n, np.uint8))) == opt
-        anneal._lib.pfa_steiner_free(h)
+        h = anneal._lib.uhps_steiner_new_pc(n, len(w), eu, ev, w.astype(np.float64), P.astype(np.float64), 1, 0.0)
+        anneal._lib.uhps_steiner_tree(h, x, np.zeros(n, i32))
+        assert round(anneal._lib.uhps_steiner_state(h, np.zeros(n, np.uint8))) == opt
+        anneal._lib.uhps_steiner_free(h)
 print("branch and bound: closed at the optimum on 60 graphs")
 
 # one prized vertex far from the others: the optimum is it alone
 E = np.array([[0, 1], [1, 2]]); W = np.array([100, 100]); P = np.array([5, 0, 7])
-c, ch, vs = pfa.pcstp(3, E, W, P, num_steps=10_000, seed=1)
+c, ch, vs = uhps.pcstp(3, E, W, P, num_steps=10_000, seed=1)
 assert c == 5 and len(ch) == 0 and list(vs) == [2]
 # no prizes: nothing to collect
-assert pfa.pcstp(3, E, W, np.zeros(3, dtype=np.int64), num_steps=10_000)[0] == 0
+assert uhps.pcstp(3, E, W, np.zeros(3, dtype=np.int64), num_steps=10_000)[0] == 0
 # loops and parallel edges: the lightest of a parallel pair is the one taken
 E = np.array([[0, 1], [1, 0], [1, 1], [1, 2]]); W = np.array([9, 3, 1, 4]); P = np.array([10, 0, 10])
-c, ch, vs = pfa.pcstp(3, E, W, P, num_steps=10_000)
+c, ch, vs = uhps.pcstp(3, E, W, P, num_steps=10_000)
 assert c == 7 and list(ch) == [1, 3] and list(vs) == [0, 1, 2]
 
 # a larger graph: determinism, budget, cpu_limit, target, books
@@ -108,22 +108,22 @@ n = 2000
 E, W = graph(np.random.default_rng(9), n, 0.003, 50)
 r = np.random.default_rng(10)
 P = np.where(r.random(n) < 0.3, r.integers(1, 80, n), 0).astype(np.int64)
-a = pfa.pcstp(n, E, W, P, num_steps=3_000_000, seed=4)
-b = pfa.pcstp(n, E, W, P, num_steps=3_000_000, seed=4)
+a = uhps.pcstp(n, E, W, P, num_steps=3_000_000, seed=4)
+b = uhps.pcstp(n, E, W, P, num_steps=3_000_000, seed=4)
 assert a[0] == b[0] and np.array_equal(a[1], b[1]) and np.array_equal(a[2], b[2])
 check(n, E, W, P, *a)
 bk = {}
-c2 = pfa.pcstp(n, E, W, P, num_steps=30_000_000, seed=4, books=bk)[0]
+c2 = uhps.pcstp(n, E, W, P, num_steps=30_000_000, seed=4, books=bk)[0]
 assert c2 <= a[0] and bk["spent"] <= 30_000_000 * 1.05 and bk["presolve"][0] < n
-t0 = time.process_time(); pfa.pcstp(n, E, W, P, cpu_limit=0.5, seed=2); dt = time.process_time() - t0
+t0 = time.process_time(); uhps.pcstp(n, E, W, P, cpu_limit=0.5, seed=2); dt = time.process_time() - t0
 assert dt < 2.0, dt
-c3 = pfa.pcstp(n, E, W, P, num_steps=10_000_000_000, seed=4, target=a[0])[0]
+c3 = uhps.pcstp(n, E, W, P, num_steps=10_000_000_000, seed=4, target=a[0])[0]
 assert c3 <= a[0]
 print("large graph:", a[0], c2, "cpu_limit 0.5 s took", round(dt, 2))
 
-for bad in (lambda: pfa.pcstp(3, E[:1], W[:1], np.array([1, 2]), num_steps=10000000000),
-            lambda: pfa.pcstp(3, np.array([[0, 1]]), np.array([1]), np.array([1, -1, 0]), num_steps=10000000000),
-            lambda: pfa.pcstp(3, np.array([[0, 3]]), np.array([1]), np.array([1, 1, 0]), num_steps=10000000000)):
+for bad in (lambda: uhps.pcstp(3, E[:1], W[:1], np.array([1, 2]), num_steps=10000000000),
+            lambda: uhps.pcstp(3, np.array([[0, 1]]), np.array([1]), np.array([1, -1, 0]), num_steps=10000000000),
+            lambda: uhps.pcstp(3, np.array([[0, 3]]), np.array([1]), np.array([1, 1, 0]), num_steps=10000000000)):
     try:
         bad()
         raise AssertionError("no error")

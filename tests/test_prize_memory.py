@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import pfa
+import uhps
 
 
 probe = r"""
@@ -16,10 +16,10 @@ static size_t count_bytes(const char *file, size_t n) {
     if (strstr(file, "route_prize.c") && n > largest) largest = n;
     return n;
 }
-#define PFA_NO_HUGE
+#define UHPS_NO_HUGE
 #define malloc(n) malloc(count_bytes(__FILE__, n))
 #define calloc(k,n) calloc(1, count_bytes(__FILE__, (size_t)(k) * (n)))
-#include "pfa.c"
+#include "uhps.c"
 
 int main(void) {
     enum { nc = 129, m = 151, n = nc + m + 2 };
@@ -31,17 +31,17 @@ int main(void) {
         tw[3*i + 4] = tw[3*i + 5] = prize[i] = 1;   // one service fills a route
         nn[i] = (i + 1) % nc;
     }
-    pfa_top_loop(nc,m,x,x,1,nn,nn,1,1,0,1,pool,&cost,cnt,D,NULL,tw,prize,par,st,prize,child);
+    uhps_top_loop(nc,m,x,x,1,nn,nn,1,1,0,1,pool,&cost,cnt,D,NULL,tw,prize,par,st,prize,child);
     size_t split = largest; largest = 0;
-    pfa_top_ils(nc,m,x,x,1,nn,5,1,1,cur,1,pool,&cost,cnt,D,tw,prize,par,st,ist);
+    uhps_top_ils(nc,m,x,x,1,nn,5,1,1,cur,1,pool,&cost,cnt,D,tw,prize,par,st,ist);
     size_t ils = largest; largest = 0;
-    double c = pfa_top_cross(nc,m,x,x,1,nn,D,tw,prize,par,st,cur,pool,1,1,pool,&cost,cnt,child);
+    double c = uhps_top_cross(nc,m,x,x,1,nn,D,tw,prize,par,st,cur,pool,1,1,pool,&cost,cnt,child);
     printf("Largest prize allocations in bytes: split %zu, ILS %zu, crossover %zu\n", split, ils, largest);
     return cost != 0 || ist[3] != 0 || c != 0 || split > 64*n || ils > 64*n || largest > 64*n;
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(pfa.__file__).parent / "native",
+    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
                     "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
     subprocess.run([exe], check=True)

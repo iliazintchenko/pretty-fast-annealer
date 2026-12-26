@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def decode(p, mc, order):   # the list schedule's makespan: arrival order a stage, the machine free first
@@ -44,7 +44,7 @@ def test_brute_force():
         n, s = int(r.integers(2, 7)), int(r.integers(1, 4))
         p = r.integers(0, 20, (n, s))
         mc = r.integers(1, 3, s)
-        mk, st, ma = pfa.hfs(p, mc, num_steps=300_000, seed=t)
+        mk, st, ma = uhps.hfs(p, mc, num_steps=300_000, seed=t)
         assert mk == int((st + p).max())
         lists = min(min(decode(p, mc, o), decode(p[:, ::-1], mc[::-1], o)) for o in itertools.permutations(range(n)))
         assert mk <= lists, t
@@ -58,15 +58,15 @@ def test_brute_force():
         opt = stage_orders(p, mc)
         if opt < min(min(decode(p, mc, o), decode(p[:, ::-1], mc[::-1], o)) for o in itertools.permutations(range(4))):
             below += 1
-            assert pfa.hfs(p, mc, num_steps=3_000_000, seed=t)[0] == opt, t
+            assert uhps.hfs(p, mc, num_steps=3_000_000, seed=t)[0] == opt, t
     assert below > 0
 
 
 def test_flow_shop_case():
     r = np.random.default_rng(8)
     p = r.integers(1, 50, (7, 4))
-    mk, st, ma = pfa.hfs(p, np.ones(4, dtype=np.int64), num_steps=500_000, seed=1)
-    assert mk == pfa.flowshop(p, num_steps=10**6, seed=1)[0]
+    mk, st, ma = uhps.hfs(p, np.ones(4, dtype=np.int64), num_steps=500_000, seed=1)
+    assert mk == uhps.flowshop(p, num_steps=10**6, seed=1)[0]
     assert (ma == 0).all()
 
 
@@ -75,7 +75,7 @@ def test_larger_and_bound():
     p = r.integers(1, 100, (40, 5))
     mc = np.array([3, 3, 2, 3, 3])
     b = {}
-    mk, st, ma = pfa.hfs(p, mc, num_steps=3_000_000, seed=1, books=b)
+    mk, st, ma = uhps.hfs(p, mc, num_steps=3_000_000, seed=1, books=b)
     assert mk == int((st + p).max()) and b["log"][-1][1] == mk
     assert (st[:, 1:] >= st[:, :-1] + p[:, :-1]).all() and (st >= 0).all()
     for g in range(5):   # no machine holds two jobs at once
@@ -84,13 +84,13 @@ def test_larger_and_bound():
             o = np.lexsort((st[j, g] + p[j, g], st[j, g]))
             assert (st[j[o[1:]], g] >= st[j[o[:-1]], g] + p[j[o[:-1]], g]).all()
     one = np.array([[5, 1], [1, 5], [2, 2]])   # the bound is reached: the run stops there
-    assert pfa.hfs(one, np.array([3, 3]), num_steps=10**12)[0] == 6
+    assert uhps.hfs(one, np.array([3, 3]), num_steps=10**12)[0] == 6
 
 
 def test_bad_input():
     for p, mc in ((np.ones((3, 2)), [1, 1]), (np.ones((3, 2), dtype=int), [1, 0]), (np.ones((3, 2), dtype=int), [1])):
         try:
-            pfa.hfs(p, np.asarray(mc), num_steps=10**12)
+            uhps.hfs(p, np.asarray(mc), num_steps=10**12)
         except ValueError:
             continue
         raise AssertionError("bad input accepted")

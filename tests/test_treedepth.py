@@ -6,7 +6,7 @@ from functools import lru_cache
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def depth(n, edges, par):
@@ -56,7 +56,7 @@ def exact(n, edges):
 
 
 def run(n, E, **k):
-    d, par = pfa.treedepth(n, E, **k)
+    d, par = uhps.treedepth(n, E, **k)
     assert d == depth(n, E, par), "the reported depth is the forest's"
     return d, par
 
@@ -95,14 +95,14 @@ def larger():
     d, par = run(n, E, num_steps=2 * 10**8, seed=3, books=b)
     assert b["lower"] <= d and b["walks"] and b["log"], b.keys()
     assert d < n // 4, d
-    d2, par2 = pfa.treedepth(n, E, num_steps=2 * 10**8, seed=3)
+    d2, par2 = uhps.treedepth(n, E, num_steps=2 * 10**8, seed=3)
     assert d2 == d and np.array_equal(par, par2), "the same seed and budget give the same forest"
     dc, _ = run(n, E, cpu_limit=0.5, seed=3)
     assert dc >= b["lower"]
 
 
 def validation():
-    for bad in (lambda: pfa.treedepth(0, [], num_steps=10**12), lambda: pfa.treedepth(3, [(0, 3)], num_steps=10**12), lambda: pfa.treedepth(3, [(-1, 2)], num_steps=10**12)):
+    for bad in (lambda: uhps.treedepth(0, [], num_steps=10**12), lambda: uhps.treedepth(3, [(0, 3)], num_steps=10**12), lambda: uhps.treedepth(3, [(-1, 2)], num_steps=10**12)):
         try:
             bad()
         except ValueError:

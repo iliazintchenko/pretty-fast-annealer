@@ -3,16 +3,16 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def check(points, limit, groups=None):
     books = {}
     t = time.process_time()
     if groups is None:
-        result = pfa.tour(points, cpu_limit=limit, seed=1, books=books)
+        result = uhps.tour(points, cpu_limit=limit, seed=1, books=books)
     else:
-        result = pfa.gtsp(points, groups, cpu_limit=limit, seed=1, books=books)
+        result = uhps.gtsp(points, groups, cpu_limit=limit, seed=1, books=books)
     elapsed = time.process_time() - t
     order = result if groups is None else groups[result]
     print("cities", len(points), "visits", len(order), "limit", limit, "cpu", elapsed, books["record"], flush=True)

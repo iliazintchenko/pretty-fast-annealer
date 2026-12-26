@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def penalty(d, per, room):   # None when a hard constraint fails, else the ITC2007 soft penalty
@@ -69,7 +69,7 @@ for D, H, R, C, L in ((2, 2, 2, 3, 4), (2, 3, 1, 3, 4), (1, 3, 2, 3, 4), (3, 2, 
         best = optimum(d)
         if best is None:
             continue
-        pen, per, room = pfa.timetable(**d, num_steps=3 * 10**7, seed=s)
+        pen, per, room = uhps.timetable(**d, num_steps=3 * 10**7, seed=s)
         assert penalty(d, per, room) == pen, "the penalty returned is not the timetable's"
         assert pen == best, f"penalty {pen}, optimum {best}"
         done += 1
@@ -78,8 +78,8 @@ assert done >= 10, done
 # a larger instance: hard constraints hold, the penalty recomputes, a seed and a budget fix the result
 d = draw(rng, 5, 4, 3, 12, 30)
 d["curricula"] = [np.array(sorted(rng.choice(12, 4, replace=False))) for _ in range(4)]
-a = pfa.timetable(**d, num_steps=2 * 10**8, seed=7)
-b = pfa.timetable(**d, num_steps=2 * 10**8, seed=7)
+a = uhps.timetable(**d, num_steps=2 * 10**8, seed=7)
+b = uhps.timetable(**d, num_steps=2 * 10**8, seed=7)
 assert penalty(d, a[1], a[2]) == a[0]
 assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all(), "not deterministic for a seed and a budget"
 
@@ -89,13 +89,13 @@ for n, days, slots, rooms in ((8, 2, 4, 2), (64, 4, 5, 7), (1, 1, 1, 1)):
              lectures=np.full(n, min(days, 2)), min_days=np.full(n, min(days, 2)), students=np.arange(n) + 22,
              curricula=[np.array([i, (i + 1) % n]) for i in range(n)] if n > 1 else [],
              unavailable=np.empty((0, 2), dtype=int))
-    pen, per, room = pfa.timetable(**t, cpu_limit=0.05, seed=7)
+    pen, per, room = uhps.timetable(**t, cpu_limit=0.05, seed=7)
     assert penalty(t, per, room) == pen
 
 # no complete timetable: three lectures of one course, two periods
 bad = dict(days=1, periods_per_day=2, capacities=[10], teachers=[0], lectures=[3], min_days=[1], students=[5], curricula=[])
 try:
-    pfa.timetable(**bad, num_steps=10**6)
+    uhps.timetable(**bad, num_steps=10**6)
     raise AssertionError("an instance with no complete timetable returned one")
 except RuntimeError:
     pass
@@ -105,7 +105,7 @@ for kw in (dict(lectures=[1, -1]), dict(curricula=[np.array([0, 5])]), dict(unav
               curricula=[np.array([0, 1])])
     d2.update(kw)
     try:
-        pfa.timetable(**d2, num_steps=10**6)
+        uhps.timetable(**d2, num_steps=10**6)
         raise AssertionError(f"accepted {kw}")
     except ValueError:
         pass

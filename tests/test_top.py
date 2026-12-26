@@ -7,9 +7,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(points, scores, m, limit, end):
@@ -41,27 +41,27 @@ def optimum(points, scores, m, limit, end):
 
 
 def check(points, scores, m, limit, end, seed, budget):
-    score, routes = pfa.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end)
+    score, routes = uhps.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end)
     d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
     seen = [c for r in routes for c in r]
     assert len(routes) == m and len(seen) == len(set(seen)) and 0 not in seen and (end == 0 or end not in seen)
     for r in routes:
         if r: assert sum(d[a, b] for a, b in zip([0] + r, r + [end])) <= limit + 1e-9
     assert abs(score - sum(scores[c] for c in seen)) < 1e-9
-    assert (score, routes) == pfa.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end), "a seed gives the same routes"
+    assert (score, routes) == uhps.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end), "a seed gives the same routes"
     return score
 
 
 # A split visits one customer. Descent inserts both and repair never removes either.
-score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999, num_steps=1000)
+score, routes = uhps.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999, num_steps=1000)
 assert score == 1 and routes in ([[1]], [[2]]), (score, routes)
-score, routes = pfa.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999,
+score, routes = uhps.top([[0, 0], [10_000_000, 0], [-10_000_000, 0]], [0, 1, 1], 1, 39_999_999,
                         service=[0, 0.125, 0.125], num_steps=1000)
 assert score == 1 and routes in ([[1]], [[2]]), (score, routes)
 
 # With windows the split and the pool must use the same exact comparison. The extra unit
 # disappears in the reported float. At the same exact prize the shorter route wins.
-from pfa._anneal.routing import _Top
+from uhps._anneal.routing import _Top
 
 problem = _Top(np.array([[0., 0], [1., 0], [5., 0], [2., 0]]), np.array([0., 2**53, 1., 1.]),
                1, 20., 0, 10, np.tile([0., 19., 0.], (4, 1)))
@@ -90,5 +90,5 @@ for trial in range(120):
 print(f"top(): {runs} instances at the enumerated optimum")
 # degenerate: no customer fits alone
 pts = np.array([[0.0, 0.0], [50.0, 0.0], [0.0, 60.0]])
-assert pfa.top(pts, np.array([0, 5, 7]), 2, 10.0, num_steps=1000) == (0.0, [[], []])
+assert uhps.top(pts, np.array([0, 5, 7]), 2, 10.0, num_steps=1000) == (0.0, [[], []])
 print("ok")

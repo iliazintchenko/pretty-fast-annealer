@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 L = anneal._lib
 
@@ -19,7 +19,7 @@ for n, m in [(3, 11), (11, 3)]:
     state = np.concatenate((ops.T.ravel(), ops.ravel()))
     start = np.empty(n * m, dtype=np.int32)
     p = np.ones_like(start)
-    assert L.pfa_openshop_schedule(n, m, p, state, start) == n + m - 1
+    assert L.uhps_openshop_schedule(n, m, p, state, start) == n + m - 1
     assert np.array_equal(start.reshape(n, m), np.add.outer(np.arange(n), np.arange(m)))
 
 
@@ -30,11 +30,11 @@ if sys.platform == "linux":
     pool = np.empty(4 * n * m, dtype=np.int32)
     costs = np.full(2, np.iinfo(np.int32).max, dtype=np.int32)
     before = address_kib()
-    lane = L.pfa_openshop_relink_new(n, m, p, 10, 2, pool, costs)
+    lane = L.uhps_openshop_relink_new(n, m, p, 10, 2, pool, costs)
     try:
         opened = address_kib() - before
     finally:
-        L.pfa_openshop_relink_free(lane)
+        L.uhps_openshop_relink_free(lane)
 
     # A single job can use only the first and last machines. Stop after constructing its first
     # schedule so the tabu search's move buffer is live. The caller owns the durations.
@@ -43,14 +43,14 @@ if sys.platform == "linux":
     pd[:, [0, -1]] = 1
     first = np.array([0, N], dtype=np.int32)
     before = address_kib()
-    lane = L.pfa_fjsp_relink_new(1, m, first, pd.ravel(), 10, 2, pool, costs)
+    lane = L.uhps_fjsp_relink_new(1, m, first, pd.ravel(), 10, 2, pool, costs)
     try:
-        L.pfa_shop_relink_seed(lane, 42)
-        assert L.pfa_shop_relink_run(lane, 1, 1) == 0
+        L.uhps_shop_relink_seed(lane, 42)
+        assert L.uhps_shop_relink_run(lane, 1, 1) == 0
         flexible = address_kib() - before
-        L.pfa_shop_relink_flush(lane)
-        assert costs[0] == L.pfa_fjsp_makespan(1, m, first, pd.ravel(), pool) == N
+        L.uhps_shop_relink_flush(lane)
+        assert costs[0] == L.uhps_fjsp_makespan(1, m, first, pd.ravel(), pool) == N
     finally:
-        L.pfa_shop_relink_free(lane)
+        L.uhps_shop_relink_free(lane)
     print(f"address space growth in KiB, open {opened}, flexible {flexible}")
     assert opened < 32 * 1024 and flexible < 12 * 1024

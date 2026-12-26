@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def schedule(p, order):   # each job's start on machine 0, the earliest at which no machine overlaps the previous job
@@ -41,7 +41,7 @@ def test_optimum():
     for n, m in ((4, 3), (6, 4), (7, 5), (7, 2), (8, 4)):
         for k in range(2):
             p = r.integers(1, 100, size=(n, m))
-            mk, order = pfa.nwfsp(p, num_steps=300, seed=k)
+            mk, order = uhps.nwfsp(p, num_steps=300, seed=k)
             check(p, mk, order)
             assert mk == min(span(p, o) for o in itertools.permutations(range(n))), (n, m, k)
 
@@ -50,18 +50,18 @@ def test_larger():
     r = np.random.default_rng(4)
     p = r.integers(1, 100, size=(60, 8))
     p[3] = 0   # a job of zeros anywhere costs nothing
-    mk, order = pfa.nwfsp(p, num_steps=2000, seed=1)
+    mk, order = uhps.nwfsp(p, num_steps=2000, seed=1)
     check(p, mk, order)
-    assert mk >= pfa.flowshop(p, num_steps=3_000_000, seed=1)[0]
-    assert pfa.nwfsp(p, num_steps=2000, seed=1)[0] == mk   # the same seed and budget, the same run
+    assert mk >= uhps.flowshop(p, num_steps=3_000_000, seed=1)[0]
+    assert uhps.nwfsp(p, num_steps=2000, seed=1)[0] == mk   # the same seed and budget, the same run
     one = r.integers(1, 9, size=(6, 1))   # one machine: the sum
-    assert pfa.nwfsp(one, num_steps=100)[0] == int(one.sum())
+    assert uhps.nwfsp(one, num_steps=100)[0] == int(one.sum())
 
 
 def test_bad_input():
     for bad in (np.ones((2, 3), dtype=int), np.ones(5, dtype=int), np.full((5, 2), 1.5), -np.ones((5, 2), dtype=int)):
         try:
-            pfa.nwfsp(bad, num_steps=10)
+            uhps.nwfsp(bad, num_steps=10)
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")

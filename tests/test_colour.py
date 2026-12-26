@@ -7,16 +7,16 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 with np.testing.assert_raises_regex(ValueError, "num_steps"):
-    pfa.colour([[0, 1]], 1, num_steps=0)
+    uhps.colour([[0, 1]], 1, num_steps=0)
 
 # With one colour each generation takes two thousand iterations and every fresh start another thousand.
 books = {}
-assert pfa.colour([[0, 1]], 1, num_steps=12000, books=books)[0] == 1
+assert uhps.colour([[0, 1]], 1, num_steps=12000, books=books)[0] == 1
 assert books["record"]["spent"] == 12000, books["record"]
 print("four generations and kicks charged once")
 
@@ -31,7 +31,7 @@ def least(e, n, k):   # the fewest conflicts over all colourings, vertex 0 at co
 
 
 def check(e, n, k, seed, budget):
-    c, x = pfa.colour(e, k, num_steps=budget, seed=seed, vertices=n)
+    c, x = uhps.colour(e, k, num_steps=budget, seed=seed, vertices=n)
     x = np.asarray(x)
     assert len(x) == n and x.min() >= 0 and x.max() < k, "a colour outside 0 .. k - 1"
     assert c == conflicts(e, x), "the conflicts returned are not the colouring's"
@@ -69,8 +69,8 @@ e = np.argwhere(A)
 assert check(e, n, k, 3, 5_000_000) == 0
 print(f"a planted {k}-colourable graph ({n} vertices, {len(e)} edges): legal")
 
-a = pfa.colour(e, 3, num_steps=300_000, seed=9, vertices=n)
-b = pfa.colour(e, 3, num_steps=300_000, seed=9, vertices=n)
+a = uhps.colour(e, 3, num_steps=300_000, seed=9, vertices=n)
+b = uhps.colour(e, 3, num_steps=300_000, seed=9, vertices=n)
 assert a[0] == b[0] and np.array_equal(a[1], b[1]), "a seed gives different colourings"
 print("a run is a function of the seed and the budget")
 
@@ -78,7 +78,7 @@ for label, args, kw in (("k 0", (e, 0), {}), ("negative index", (np.array([[0, -
                         ("vertices too few", (e, 3), {"vertices": n - 1}), ("one column", (e[:, :1], 3), {}),
                         ("no edges", (np.zeros((0, 2), dtype=int), 3), {})):
     try:
-        pfa.colour(*args, num_steps=1000, **kw)
+        uhps.colour(*args, num_steps=1000, **kw)
         raise AssertionError(("not refused", label))
     except ValueError:
         pass

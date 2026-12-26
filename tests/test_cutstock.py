@@ -7,10 +7,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def check(k, P, c, s, q, C):
@@ -26,7 +26,7 @@ for t in range(6):   # the pieces themselves
     C = int(rng.integers(50, 200))
     s = np.sort(rng.choice(np.arange(5, C), int(rng.integers(3, 15)), replace=False))
     q = rng.integers(1, 8, s.size)
-    k, P, c = pfa.cutstock(s, q, C, num_steps=3_000_000, seed=t)
+    k, P, c = uhps.cutstock(s, q, C, num_steps=3_000_000, seed=t)
     check(k, P, c, s, q, C)
 print("small: ok")
 
@@ -44,20 +44,20 @@ for t in range(3):   # exact fills: demands from five patterns that fill the rol
     s, q = s[keep], q[keep]
     assert q.sum() > anneal.CUT_ITEMS
     b = {}
-    k, P, c = pfa.cutstock(s, q, C, seed=t, cpu_limit=20, books=b)
+    k, P, c = uhps.cutstock(s, q, C, seed=t, cpu_limit=20, books=b)
     check(k, P, c, s, q, C)
     assert k == mult.sum(), (k, mult.sum(), b)
-    k2, P2, c2 = pfa.cutstock(s, q, C, seed=t, cpu_limit=20)
+    k2, P2, c2 = uhps.cutstock(s, q, C, seed=t, cpu_limit=20)
     assert k2 == k and (P2 == P).all() and (c2 == c).all()
     print("exact", t, "pieces", int(q.sum()), "rolls", k, "nodes", b["nodes"])
 # a tree searched whole ends the run: one piece a roll, a target below the 5001 rolls every plan takes
 b = {}
-k, P, c = pfa.cutstock(np.array([1]), np.array([anneal.CUT_ITEMS + 1]), 1, target=anneal.CUT_ITEMS, num_steps=10**6,
+k, P, c = uhps.cutstock(np.array([1]), np.array([anneal.CUT_ITEMS + 1]), 1, target=anneal.CUT_ITEMS, num_steps=10**6,
                        books=b)
 assert k == anneal.CUT_ITEMS + 1 and b["record"]["why"] == "done" and b["record"]["cpu"] < 5, b["record"]
 print("searched whole:", b["record"])
 try:
-    pfa.cutstock(np.array([3, 3]), np.array([1, 1]), 10, num_steps=10**13)
+    uhps.cutstock(np.array([3, 3]), np.array([1, 1]), 10, num_steps=10**13)
     raise AssertionError("duplicate sizes accepted")
 except ValueError:
     pass

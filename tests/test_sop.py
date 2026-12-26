@@ -7,9 +7,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 n = 9
 for seed in range(6):
     rng = np.random.default_rng(seed)
@@ -26,10 +26,10 @@ for seed in range(6):
     def length(o):
         return sum(C[o[k], o[k + 1]] for k in range(n - 1))
     opt = min(length((0,) + p + (n - 1,)) for p in itertools.permutations(range(1, n - 1)) if ok((0,) + p + (n - 1,)))
-    o = pfa.sop(C, num_steps=200, seed=seed)
+    o = uhps.sop(C, num_steps=200, seed=seed)
     assert sorted(o) == list(range(n)) and o[0] == 0 and o[-1] == n - 1, f"seed {seed}: not a path from 0 to {n - 1}: {o}"
     assert ok(list(o)), f"seed {seed}: a precedence is broken: {o}"
     assert length(o) == opt, f"seed {seed}: length {length(o)}, optimum {opt}"
-    assert np.array_equal(o, pfa.sop(C, num_steps=200, seed=seed)), f"seed {seed}: not reproducible"
+    assert np.array_equal(o, uhps.sop(C, num_steps=200, seed=seed)), f"seed {seed}: not reproducible"
     print(f"seed {seed}: {len(before) - 2 * n + 3} precedences in the middle, length {length(o):.0f} = optimum")
 print("ok")

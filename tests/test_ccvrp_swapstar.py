@@ -3,11 +3,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import pfa
+import uhps
 
 
 probe = r"""
-#include "pfa.c"
+#include "uhps.c"
 
 int main(void) {
     const double x[] = {0, -1, 1, 0}, y[4] = {0}, tw[12] = {0};
@@ -29,6 +29,6 @@ int main(void) {
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(pfa.__file__).parent / "native",
+    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
                     "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
     subprocess.run([exe], check=True)

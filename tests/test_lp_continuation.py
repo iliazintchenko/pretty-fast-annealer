@@ -1,10 +1,10 @@
 """An uncut LP probe branches beyond its own budget without solving the root twice."""
 from unittest.mock import patch
 
-import pfa
+import uhps
 
 
-model = pfa.anneal._Binary
+model = uhps.anneal._Binary
 solve = model.lptree
 roots = []
 
@@ -22,7 +22,7 @@ costs = [1] * (3 * n) + [0]
 rows = [([3*t + i, 3*t + j], [2, 2], ">=", 2) for t in range(n) for i, j in ((0, 1), (1, 2), (0, 2))]
 rows[0] = ([0, 1, 3*n], [2, 2, -1], ">=", 2)   # A dominated third term keeps the LP path.
 with patch.object(model, "lptree", track):
-    cost, x, _ = pfa.binary_program(costs, rows, num_steps=50_000_000, seed=1)
+    cost, x, _ = uhps.binary_program(costs, rows, num_steps=50_000_000, seed=1)
 assert len(roots) == 1, roots
 limit, spent, nodes = roots[0]
 assert spent > limit and nodes > 1 and cost == 2*n, (roots, cost)

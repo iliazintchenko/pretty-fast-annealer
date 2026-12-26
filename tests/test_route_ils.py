@@ -8,10 +8,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa import anneal as A
+import uhps
+from uhps import anneal as A
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n=8):
@@ -61,11 +61,11 @@ for seed in range(6):
     cap = int(60 * dem[1:].mean())
     assert A._Routes(pts, dem, cap, 0, tw, restarts=100, ils=True).long
     opt = optimum(D, dem, tw, cap)
-    routes = pfa.route(pts, dem, cap, num_steps=100, seed=seed, windows=tw)
+    routes = uhps.route(pts, dem, cap, num_steps=100, seed=seed, windows=tw)
     assert sorted(c for r in routes for c in r) == list(range(1, len(dem)))
     assert all(dem[r].sum() <= cap and route_ok(D, tw, r) for r in routes)
     got = sum(length(D, r) for r in routes)
     assert abs(got - opt) < 1e-6, (seed, got, opt)
-    assert pfa.route(pts, dem, cap, num_steps=100, seed=seed, windows=tw) == routes
+    assert uhps.route(pts, dem, cap, num_steps=100, seed=seed, windows=tw) == routes
     print(f"seed {seed}: {len(routes)} routes, length {got:.4f} = optimum")
 print("ok")

@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def width(n, edges, seq):   # the largest red degree met along seq; None unless it contracts to one vertex
@@ -72,7 +72,7 @@ def check(n, edges, w, seq):
     assert seq.shape == (n - 1, 2), seq.shape
     r = width(n, edges, seq.tolist())
     assert r == w, ("replayed width", r, w)
-    assert pfa.twinwidth_of(n, np.array(edges).reshape(-1, 2), seq) == w
+    assert uhps.twinwidth_of(n, np.array(edges).reshape(-1, 2), seq) == w
 
 
 rng = np.random.default_rng(5)
@@ -80,7 +80,7 @@ hit = 0
 for t in range(12):
     n = int(rng.integers(5, 8))
     E = sorted({tuple(sorted(map(int, rng.choice(n, 2, replace=False)))) for _ in range(int(rng.integers(n, 2 * n)))})
-    w, seq = pfa.twinwidth(n, np.array(E), num_steps=2_000_000, seed=t)
+    w, seq = uhps.twinwidth(n, np.array(E), num_steps=2_000_000, seed=t)
     check(n, E, w, seq)
     o = optimum(n, E)
     assert w >= o, (w, o)
@@ -90,7 +90,7 @@ print(f"random graphs, n 5-7: the optimum on {hit} of 12")
 
 
 def named(name, n, E, tww):
-    w, seq = pfa.twinwidth(n, np.array(E).reshape(-1, 2), num_steps=5_000_000, seed=1)
+    w, seq = uhps.twinwidth(n, np.array(E).reshape(-1, 2), num_steps=5_000_000, seed=1)
     check(n, E, w, seq)
     assert w == tww, (name, w, tww)
 
@@ -105,7 +105,7 @@ print("named graphs: the known twin-width on 5 of 5")
 # twins: a complete 40-partite graph with parts of 5 contracts at width 0, each part by the twin prefix
 E = [(5 * a + i, 5 * b + j) for a, b in itertools.combinations(range(40), 2) for i in range(5) for j in range(5)]
 b = {}
-w, seq = pfa.twinwidth(200, np.array(E), num_steps=10**6, seed=2, books=b)
+w, seq = uhps.twinwidth(200, np.array(E), num_steps=10**6, seed=2, books=b)
 check(200, E, w, seq)
 assert w == 0 and b["walks"][0]["twins"] >= 160, (w, b["walks"][0])
 print("twins: width 0 from the twin prefix")
@@ -114,18 +114,18 @@ print("twins: width 0 from the twin prefix")
 n = 300
 E = np.unique(np.sort(rng.integers(0, n, size=(900, 2)), axis=1), axis=0)
 E = E[E[:, 0] != E[:, 1]]
-x, y = pfa.twinwidth(n, E, num_steps=3_000_000, seed=3), pfa.twinwidth(n, E, num_steps=3_000_000, seed=3)
+x, y = uhps.twinwidth(n, E, num_steps=3_000_000, seed=3), uhps.twinwidth(n, E, num_steps=3_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 check(n, E.tolist(), *x)
 bad = x[1].copy(); bad[-1] = bad[0]
 try:
-    pfa.twinwidth_of(n, E, bad)
+    uhps.twinwidth_of(n, E, bad)
     raise AssertionError("accepted a sequence with a dead vertex")
 except ValueError:
     pass
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int))):
     try:
-        pfa.twinwidth(bad_n, bad, num_steps=100)
+        uhps.twinwidth(bad_n, bad, num_steps=100)
         raise AssertionError("accepted invalid edges")
     except ValueError:
         pass
@@ -146,14 +146,14 @@ def chain(L):
 """
 exec(CHAIN)
 n, E, S = chain(40)
-assert width(n, E.tolist(), S.tolist()) == 40 and pfa.twinwidth_of(n, E, S) == 40
+assert width(n, E.tolist(), S.tolist()) == 40 and uhps.twinwidth_of(n, E, S) == 40
 
 
 def capped():   # the child's address space at 3 GB
     resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
 
 
-r = subprocess.run([sys.executable, "-c", CHAIN + "import pfa; print(pfa.twinwidth_of(*chain(30000)))"],
+r = subprocess.run([sys.executable, "-c", CHAIN + "import uhps; print(uhps.twinwidth_of(*chain(30000)))"],
                    capture_output=True, text=True, timeout=600, preexec_fn=capped)
 assert r.returncode == 0 and r.stdout.split() == ["30000"], ("wide replay", r.returncode, r.stdout[-200:],
                                                             r.stderr[-500:])
@@ -166,9 +166,9 @@ print("a wide sequence (width 30000, 2.68e9 arena entries churned) replayed in a
 n = 50_000
 E = np.random.default_rng(7).integers(0, n, (2_000_000, 2))
 t = time.process_time()
-w, seq = pfa.twinwidth(n, E, seed=41, cpu_limit=6.0)
+w, seq = uhps.twinwidth(n, E, seed=41, cpu_limit=6.0)
 used = time.process_time() - t
-assert used > 0.8 * 6.0 and pfa.twinwidth_of(n, E, seq) == w, (used, w)
+assert used > 0.8 * 6.0 and uhps.twinwidth_of(n, E, seq) == w, (used, w)
 print(f"an arena growth on a timed first-pass contraction: the run used {used:.2f} s of 6 s (width {w})")
 
 print("ok: every test passed")

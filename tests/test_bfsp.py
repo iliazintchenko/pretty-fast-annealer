@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def schedule(p, order):   # (start, departure) per (job, machine): a machine is held from a job's start to its departure
@@ -43,7 +43,7 @@ def test_optimum():
     for n, m in ((5, 3), (6, 4), (7, 5), (7, 2), (8, 4)):
         for k in range(2):
             p = r.integers(1, 100, size=(n, m))
-            mk, order = pfa.bfsp(p, num_steps=2_000_000, seed=k)
+            mk, order = uhps.bfsp(p, num_steps=2_000_000, seed=k)
             check(p, mk, order)
             assert mk == min(span(p, o) for o in itertools.permutations(range(n))), (n, m, k)
 
@@ -52,28 +52,28 @@ def test_larger():
     r = np.random.default_rng(4)
     p = r.integers(1, 100, size=(40, 8))
     b = {}
-    mk, order = pfa.bfsp(p, num_steps=3_000_000, seed=1, books=b)
+    mk, order = uhps.bfsp(p, num_steps=3_000_000, seed=1, books=b)
     check(p, mk, order)
     assert b["log"][-1][1] == mk and b["walks"]
-    assert mk >= pfa.flowshop(p, num_steps=3_000_000, seed=1)[0]
+    assert mk >= uhps.flowshop(p, num_steps=3_000_000, seed=1)[0]
     big = r.integers(1, 100, size=(240, 5))   # above 200 jobs: the PF_NEH start
-    mk, order = pfa.bfsp(big, num_steps=1, seed=1)
+    mk, order = uhps.bfsp(big, num_steps=1, seed=1)
     check(big, mk, order)
     flat = r.integers(1, 100, size=(30, 60))   # totals' sd below a tenth of their mean: the PF_NEH(n) start
-    mk, order = pfa.bfsp(flat, num_steps=1, seed=1)
+    mk, order = uhps.bfsp(flat, num_steps=1, seed=1)
     check(flat, mk, order)
     one = r.integers(1, 9, size=(6, 1))   # one machine: no blocking, the sum
-    assert pfa.bfsp(one, num_steps=10**5)[0] == int(one.sum())
+    assert uhps.bfsp(one, num_steps=10**5)[0] == int(one.sum())
 
 
 def test_determinism_and_target():
     r = np.random.default_rng(6)
     p = r.integers(1, 100, size=(20, 5))
-    a, b = pfa.bfsp(p, num_steps=500_000, seed=7), pfa.bfsp(p, num_steps=500_000, seed=7)
+    a, b = uhps.bfsp(p, num_steps=500_000, seed=7), uhps.bfsp(p, num_steps=500_000, seed=7)
     assert a[0] == b[0] and (a[1] == b[1]).all()
-    full = pfa.bfsp(p, num_steps=2_000_000, seed=2)[0]
+    full = uhps.bfsp(p, num_steps=2_000_000, seed=2)[0]
     bk = {}
-    mk, order = pfa.bfsp(p, num_steps=10**9, seed=2, target=full + 200, books=bk)
+    mk, order = uhps.bfsp(p, num_steps=10**9, seed=2, target=full + 200, books=bk)
     check(p, mk, order)
     assert mk <= full + 200 and bk["spent"] < 10**9
 
@@ -81,7 +81,7 @@ def test_determinism_and_target():
 def test_bad_input():
     for p in (np.ones((3, 2)), np.ones((1, 2), dtype=int), -np.ones((3, 2), dtype=int)):
         try:
-            pfa.bfsp(p, num_steps=10**12)
+            uhps.bfsp(p, num_steps=10**12)
         except ValueError:
             continue
         raise AssertionError("bad input accepted")

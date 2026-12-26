@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
-from pfa._anneal import levels
+import uhps
+from uhps._anneal import levels
 
 clique = np.arange(128) // 4
 J = np.where(clique[:, None] == clique, 64, 0).astype(np.uint8)
@@ -26,5 +26,5 @@ def check(problem, *args, **kwargs):
 
 
 with patch.object(levels, "_coarse", check):
-    pfa.anneal.run(J, counts=[64, 64], table=[[0, 1], [1, 0]], num_steps=2048)
+    uhps.anneal.run(J, counts=[64, 64], table=[[0, 1], [1, 0]], num_steps=2048)
 assert checked

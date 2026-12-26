@@ -2,7 +2,7 @@
 first move (or-opt, 103 -> 4 in length) makes city 1 late, and the penalty taking it is too small to stop it."""
 import numpy as np
 
-import pfa
+import uhps
 
 C = np.array([[0, 1, 1, 100], [100, 0, 100, 1], [100, 1, 0, 1], [1, 100, 100, 0]], dtype=float)
 W = np.array([[0, 500], [0, 1], [0, 500], [0, 500]], dtype=float)
@@ -18,7 +18,7 @@ def priced(t):   # (length, lateness)
 
 
 for steps in (1, 2, 50):
-    t = pfa.tsptw(C, W, num_steps=steps)
+    t = uhps.tsptw(C, W, num_steps=steps)
     print("tsptw", steps, t, priced(t))
     assert priced(t) == (103.0, 0.0), (steps, t, priced(t))   # the shortest tour without warp (the other: 202)
 
@@ -27,7 +27,7 @@ C = np.array([[0, 1, 1, 100], [1, 0, 100, 10], [100, 1, 0, 1], [10, 7.5e-10, 7.5
 W = np.array([[0, 500], [0, 1.99999999925], [0, 500], [0, 500]])
 for steps in (1, 2, 50):
     books = {}
-    t = pfa.tsptw(C, W, num_steps=steps, books=books)
+    t = uhps.tsptw(C, W, num_steps=steps, books=books)
     length, late = priced(t)
     assert late == 0 and length <= 112 and books["record"]["feasible"], (steps, t, length, late)
 

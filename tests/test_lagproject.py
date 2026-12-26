@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def check(inst, mk, st):
@@ -55,7 +55,7 @@ while done < 10:   # optima on small instances
     if opt is None:
         continue
     try:
-        mk, st = pfa.lagproject(*inst, num_steps=3000, seed=done)
+        mk, st = uhps.lagproject(*inst, num_steps=3000, seed=done)
     except ValueError:   # a positive cycle: then no schedule exists at all
         raise AssertionError("a positive cycle where a schedule exists")
     check(inst, mk, st)
@@ -71,8 +71,8 @@ for a, b, l in lags:
 for k in range(40):
     L = np.maximum(L, L[:, k:k + 1] + L[k:k + 1, :])
 lags += [(b, a, -int(L[a, b] + r.integers(20, 41))) for a, b, _ in lags[::3]]
-r1 = pfa.lagproject(dur, req, cap, lags, num_steps=2000, seed=1)
-r2 = pfa.lagproject(dur, req, cap, lags, num_steps=2000, seed=1)
+r1 = uhps.lagproject(dur, req, cap, lags, num_steps=2000, seed=1)
+r2 = uhps.lagproject(dur, req, cap, lags, num_steps=2000, seed=1)
 check((dur, req, cap, lags), *r1)
 assert r1[0] == r2[0] and (r1[1] == r2[1]).all(), "not deterministic"
 
@@ -86,19 +86,19 @@ for k in range(n):
     L = np.maximum(L, L[:, k:k + 1] + L[k:k + 1, :])
 lags += [(b, a, -int(L[a, b] + r.integers(80, 161))) for a, b, _ in lags[::3]]
 t0 = time.process_time()
-mk, st = pfa.lagproject(dur, req, cap, lags, seed=1, cpu_limit=1.0)
+mk, st = uhps.lagproject(dur, req, cap, lags, seed=1, cpu_limit=1.0)
 assert time.process_time() - t0 <= 1.1, time.process_time() - t0
 check((dur, req, cap, lags), mk, st)
 
-mk, st = pfa.lagproject([2, 3], [[1], [1]], [2], [(0, 1, 1), (1, 0, -1)], num_steps=10**12)   # no resource conflict: the bound returns
+mk, st = uhps.lagproject([2, 3], [[1], [1]], [2], [(0, 1, 1), (1, 0, -1)], num_steps=10**12)   # no resource conflict: the bound returns
 assert mk == 4 and list(st) == [0, 1], (mk, st)
 try:
-    pfa.lagproject([1, 1], [[0], [0]], [1], [(0, 1, 2), (1, 0, -1)], num_steps=10**12)
+    uhps.lagproject([1, 1], [[0], [0]], [1], [(0, 1, 2), (1, 0, -1)], num_steps=10**12)
     raise AssertionError("a positive cycle accepted")
 except ValueError:
     pass
 try:
-    pfa.lagproject([2, 2], [[1], [1]], [1], [(0, 1, 0), (1, 0, 0)], num_steps=500)   # must start together on one unit
+    uhps.lagproject([2, 2], [[1], [1]], [1], [(0, 1, 0), (1, 0, 0)], num_steps=500)   # must start together on one unit
     raise AssertionError("an infeasible project returned")
 except RuntimeError:
     pass

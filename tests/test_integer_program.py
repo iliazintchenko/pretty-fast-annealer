@@ -9,9 +9,9 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def value(c, rows, x):   # the cost, or None where a row is violated
@@ -44,9 +44,9 @@ for t in range(40):
     opt = min((v for p in itertools.product(*[range(int(a), int(b) + 1) for a, b in zip(lo, up)])
                if (v := value(c, rows, np.array(p))) is not None), default=None)
     books = {}
-    cost, x, bound = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t, books=books)
+    cost, x, bound = uhps.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t, books=books)
     assert books["path"] == "lptree" and bound == opt, (t, books, bound, opt)   # the LP tree exhausted: the optimum proven
-    lp = pfa.anneal._Binary(c, rows, (lo, up)).lptree(10**12, 0, 0.0, 0.0, t, cuts=5)   # with cuts at its root: the same optimum
+    lp = uhps.anneal._Binary(c, rows, (lo, up)).lptree(10**12, 0, 0.0, 0.0, t, cuts=5)   # with cuts at its root: the same optimum
     assert lp[2]["exhausted"] and (lp[0] == opt if opt is not None else lp[0] is None), (t, lp[0], lp[2], opt)
     cuts += lp[2]["cuts"] > 0
     if opt is None:
@@ -62,21 +62,21 @@ print(f"the optimum on {hit} of {tried} feasible small integer programs (bounds 
 # 0-1 bounds are the 0-1 program itself, bit for bit
 c, rows, _ = model(np.random.default_rng(9), 8)
 rows = [(cols, a, s, b) for cols, a, s, b in rows]
-r0 = pfa.binary_program(c, rows, num_steps=500_000, seed=4)
-r1 = pfa.binary_program(c, rows, bounds=(np.zeros(8), np.ones(8)), num_steps=500_000, seed=4)
+r0 = uhps.binary_program(c, rows, num_steps=500_000, seed=4)
+r1 = uhps.binary_program(c, rows, bounds=(np.zeros(8), np.ones(8)), num_steps=500_000, seed=4)
 assert r0[0] == r1[0] and (r0[1] is None or np.array_equal(r0[1], r1[1]))
 print("bounds (0, 1) return what no bounds return")
 
 # an infinite upper bound: min x0 + x1 with 2 x0 - x1 >= 3, x0 + 3 x1 >= 7 over the nonnegative integers
 c = np.array([1.0, 1.0]); rows = [(np.array([0, 1]), np.array([2.0, -1.0]), ">=", 3.0), (np.array([0, 1]), np.array([1.0, 3.0]), ">=", 7.0)]
-cost, x, _ = pfa.binary_program(c, rows, bounds=(np.zeros(2), np.full(2, np.inf)), num_steps=1_000_000, seed=1)
+cost, x, _ = uhps.binary_program(c, rows, bounds=(np.zeros(2), np.full(2, np.inf)), num_steps=1_000_000, seed=1)
 opt = min(a + b for a in range(20) for b in range(20) if 2 * a - b >= 3 and a + 3 * b >= 7)
 assert cost == opt, (cost, x, opt)
 print(f"unbounded above: the optimum {opt} at {x.tolist()}")
 
 for bad in [(np.zeros(2), np.full(2, -1.0)), (np.zeros(3), np.ones(3)), (np.full(2, np.inf), np.full(2, np.inf))]:
     try:
-        pfa.binary_program(c, rows, bounds=bad, num_steps=10000000000)
+        uhps.binary_program(c, rows, bounds=bad, num_steps=10000000000)
         raise AssertionError(f"bounds {bad} accepted")
     except ValueError as e:
         print("refused:", e)
@@ -85,21 +85,21 @@ for bad in [(np.zeros(2), np.full(2, -1.0)), (np.zeros(3), np.ones(3)), (np.full
 # macOS MallocScribble), an integer program through the LP tree, the walk and the RINS rounds and a mixed program; the
 # results and the books compared
 run = """
-import numpy as np, pfa
+import numpy as np, uhps
 r = np.random.default_rng(5); n = 60; lo = r.integers(-2, 1, n); up = lo + r.integers(1, 5, n); rows = []
 for _ in range(30):
     cols = np.sort(r.choice(n, int(r.integers(2, 9)), replace=False)); a = r.integers(-3, 6, len(cols)).astype(float); a[a == 0] = 1
     rows.append((cols, a, ["<=", ">="][int(r.integers(2))], float(np.round(a @ (lo[cols] + up[cols]) / 2))))
-b = {}; c, x, _ = pfa.binary_program(r.integers(-5, 10, n).astype(float), rows, bounds=(lo, up), num_steps=300_000, seed=1, books=b)
+b = {}; c, x, _ = uhps.binary_program(r.integers(-5, 10, n).astype(float), rows, bounds=(lo, up), num_steps=300_000, seed=1, books=b)
 assert b["rins"], b
 b.pop("record"); print(c, x.tolist(), b)   # the record holds CPU seconds
 k = 6; A = np.round(r.uniform(0.3, 2.5, (k, 16)), 2); B = np.round(r.uniform(1, 4, k), 2)
 rows = [(np.r_[np.arange(16), 16 + q], np.r_[A[q], -1.0], "<=", float(B[q])) for q in range(k)]
-b = {}; c, x, _ = pfa.binary_program(np.r_[r.integers(-6, 3, 16), np.ones(k)].astype(float), rows, bounds=(np.zeros(16 + k), np.r_[r.integers(1, 4, 16), np.full(k, np.inf)]),
+b = {}; c, x, _ = uhps.binary_program(np.r_[r.integers(-6, 3, 16), np.ones(k)].astype(float), rows, bounds=(np.zeros(16 + k), np.r_[r.integers(1, 4, 16), np.full(k, np.inf)]),
                                      continuous=np.r_[np.zeros(16, bool), np.ones(k, bool)], num_steps=300_000, seed=2, books=b)
 b.pop("record"); print(c, x.tolist(), b)
 """
-root = os.path.dirname(os.path.dirname(os.path.abspath(pfa.__file__)))
+root = os.path.dirname(os.path.dirname(os.path.abspath(uhps.__file__)))
 outs = {subprocess.run([sys.executable, "-c", run], env=dict(os.environ, PYTHONPATH=root, **e), cwd=root, check=True,
                        capture_output=True, text=True).stdout
         for e in [{}] + [{"MALLOC_PERTURB_": str(p), "MallocScribble": "1"} for p in (1, 3, 5, 7)]}
@@ -107,7 +107,7 @@ assert len(outs) == 1, outs
 print("an integer program through the RINS rounds and a mixed program: the same run and books with the heap filled")
 
 t0 = time.process_time()
-pfa.binary_program(*model(np.random.default_rng(5), 5)[:2], bounds=model(np.random.default_rng(5), 5)[2], num_steps=10**18, cpu_limit=0.5, seed=1)
+uhps.binary_program(*model(np.random.default_rng(5), 5)[:2], bounds=model(np.random.default_rng(5), 5)[2], num_steps=10**18, cpu_limit=0.5, seed=1)
 spent = time.process_time() - t0
 assert spent < 1.5, spent
 print(f"cpu_limit 0.5 s: {spent:.2f} s")
@@ -123,7 +123,7 @@ for t in range(20):
     rows = [(np.r_[np.arange(n), n + k], np.r_[A[k], -1.0], "<=", float(b[k])) for k in range(2)]
     opt = min(float(c[:n] @ p + np.maximum(0, A @ p - b).sum()) for p in map(np.array, itertools.product(*[range(int(u) + 1) for u in up[:n]])))
     cont = np.r_[np.zeros(n, bool), True, True]
-    cost, x, _ = pfa.binary_program(c, rows, bounds=(lo, up), continuous=cont, num_steps=2_000_000, seed=t)
+    cost, x, _ = uhps.binary_program(c, rows, bounds=(lo, up), continuous=cont, num_steps=2_000_000, seed=t)
     assert cost is not None and abs(cost - float(c @ x)) < 1e-6 and np.all(x[:n] == np.rint(x[:n])), (t, cost, x)
     for k in range(2):
         assert x[n + k] >= -1e-6 and x[n + k] >= A[k] @ x[:n] - b[k] - 1e-6, (t, k, x)
@@ -159,8 +159,8 @@ for t in range(30):
         if np.all(p >= lo) and np.all(p <= up):
             pts.append(p)
     opt = min((v for p in pts if (v := value(c, rows, p)) is not None), default=None)
-    assert opt is None or pfa.anneal._aggregate(c, rows, lo, up, np.zeros(n, np.uint8)) is not None, t
-    cost, x, _ = pfa.binary_program(c, rows, bounds=(lo, up), num_steps=1_000_000, seed=t)
+    assert opt is None or uhps.anneal._aggregate(c, rows, lo, up, np.zeros(n, np.uint8)) is not None, t
+    cost, x, _ = uhps.binary_program(c, rows, bounds=(lo, up), num_steps=1_000_000, seed=t)
     if opt is None:
         assert cost is None, (t, cost)
         continue

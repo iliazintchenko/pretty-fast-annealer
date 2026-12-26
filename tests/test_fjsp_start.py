@@ -3,7 +3,7 @@ import time
 
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 
 def starts(first, pd, count):
@@ -11,14 +11,14 @@ def starts(first, pd, count):
     cost = np.full(2, np.iinfo(np.int32).max, dtype=np.int32)
     lib = anneal._lib
     # A zero tabu cutoff publishes each start unchanged.
-    lane = lib.pfa_fjsp_relink_new(len(first) - 1, pd.shape[1], first, pd.ravel(), 0, 2, pool, cost)
+    lane = lib.uhps_fjsp_relink_new(len(first) - 1, pd.shape[1], first, pd.ravel(), 0, 2, pool, cost)
     try:
-        lib.pfa_shop_relink_seed(lane, 42)
+        lib.uhps_shop_relink_seed(lane, 42)
         t = time.process_time()
-        assert lib.pfa_shop_relink_run(lane, count, 2**60) == count
+        assert lib.uhps_shop_relink_run(lane, count, 2**60) == count
         cpu = time.process_time() - t
     finally:
-        lib.pfa_shop_relink_free(lane)
+        lib.uhps_shop_relink_free(lane)
     return cpu, cost, pool.reshape(2, 2, -1)[:, 1]
 
 

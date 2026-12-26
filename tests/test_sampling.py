@@ -17,7 +17,7 @@ root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 with tempfile.TemporaryDirectory() as d:
     exe = os.path.join(d, "check")
     arch = "-march=native" if platform.machine() == "x86_64" else "-mcpu=native"   # as the Makefile
-    subprocess.run(["cc", "-O2", "-ffp-contract=off", arch, "-I", os.path.join(root, "pfa", "native"),
+    subprocess.run(["cc", "-O2", "-ffp-contract=off", arch, "-I", os.path.join(root, "uhps", "native"),
                     "-o", exe, os.path.join(root, "tests", "sampling_check.c"), "-lm"], check=True)
     out = subprocess.run([exe], check=True, stdout=subprocess.PIPE, text=True).stdout
 bad = 0

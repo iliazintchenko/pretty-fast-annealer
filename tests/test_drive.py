@@ -5,10 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import numpy as np
-import pfa
-import pfa.anneal as A
+import uhps
+import uhps.anneal as A
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def callback_errors():
@@ -57,7 +57,7 @@ def stop_record():
 def reused_books():
     # The greedy solution is already maximum. No walk reports a work count.
     books = {"spent": 1000}
-    pfa.kplex([(0, 1), (1, 2), (2, 0)], 1, num_steps=100, books=books)
+    uhps.kplex([(0, 1), (1, 2), (2, 0)], 1, num_steps=100, books=books)
     assert "spent" not in books and books["record"]["spent"] is None and books["record"]["why"] == "done", books
 
 
@@ -212,15 +212,15 @@ def thread_limits():
                 assert A._walk_over()
                 expired = other.submit(A._walk_over).result()
         refused = A._refused()
-        other.submit(A._loop, A._lib.pfa_cap_refuse).result()
+        other.submit(A._loop, A._lib.uhps_cap_refuse).result()
         # Another thread sets its yield between this thread's setting and loop entry.
-        set_yield = A._lib.pfa_loop_yield
+        set_yield = A._lib.uhps_loop_yield
 
         def overlap(y):
             set_yield(y)
             other.submit(set_yield, 0).result()
 
-        with patch.object(A._lib, "pfa_loop_yield", overlap):
+        with patch.object(A._lib, "uhps_loop_yield", overlap):
             turns = alternate(1)
         observed = expired, A._refused() - refused, turns
         assert observed == (False, 0, y1), observed

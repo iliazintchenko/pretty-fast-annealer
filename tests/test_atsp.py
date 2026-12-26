@@ -8,9 +8,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def length(C, o):
@@ -33,25 +33,25 @@ for seed in range(8):
         C -= 500
     if seed >= 6:   # symmetric
         C = C + C.T
-    o = pfa.atsp(C, num_steps=2000, seed=seed)
+    o = uhps.atsp(C, num_steps=2000, seed=seed)
     assert sorted(o) == list(range(n)), f"seed {seed}: not a permutation: {o}"
     L, opt = length(C, o), optimum(C)
     assert L == opt, f"seed {seed}: length {L}, optimum {opt}"
-    assert np.array_equal(o, pfa.atsp(C, num_steps=2000, seed=seed)), f"seed {seed}: not reproducible"
+    assert np.array_equal(o, uhps.atsp(C, num_steps=2000, seed=seed)), f"seed {seed}: not reproducible"
     print(f"seed {seed}: length {L:.0f} = optimum")
 # an asymmetric instance where the reversed tour is much longer: the order's direction is read from the transform
 C = np.full((12, 12), 100.0)
 for i in range(12):
     C[i, (i + 1) % 12] = 1.0
-o = pfa.atsp(C, num_steps=2000, seed=1)
+o = uhps.atsp(C, num_steps=2000, seed=1)
 assert length(C, o) == 12, f"the ring 0 -> 1 -> ... read as {o}"
 print("ring: length 12 in the matrix's direction")
 # A single chain can leave entries separated from their exits in the symmetric transform.
 for seed in range(1, 5):
-    order = pfa.atsp(np.triu(np.ones((64, 64))), num_steps=1, seed=seed)
+    order = uhps.atsp(np.triu(np.ones((64, 64))), num_steps=1, seed=seed)
     assert np.array_equal(np.sort(order), np.arange(64))
 # a run is a function of the seed and num_steps: the same order under process clocks of uneven ticks
-real = pfa.anneal.time
+real = uhps.anneal.time
 
 
 class Ticks:   # the time module, its process clock advancing by uneven ticks drawn from a seed
@@ -66,20 +66,20 @@ C = np.floor(np.sqrt(((P[:, None] - P[None]) ** 2).sum(-1)) + rng.uniform(0, 300
 np.fill_diagonal(C, 0)
 orders = []
 for clock in range(3):
-    pfa.anneal.time = Ticks(clock)
-    orders.append(pfa.atsp(C, num_steps=20000, seed=3))
-pfa.anneal.time = real
+    uhps.anneal.time = Ticks(clock)
+    orders.append(uhps.atsp(C, num_steps=20000, seed=3))
+uhps.anneal.time = real
 assert all(np.array_equal(orders[0], o) for o in orders[1:]), [length(C, o) for o in orders]
 print(f"80 cities: the same order (length {length(C, orders[0]):.0f}) under three clocks")
 # the independent runs share num_steps, each run's first descent within its part: 401 cities of a zero matrix (every
 # descent 802 chains, nothing to shorten), num_steps 802 and CPU for four runs: the runs' work at most num_steps
-spent, init = [], pfa.anneal._Cycle.__init__
+spent, init = [], uhps.anneal._Cycle.__init__
 def counted(self, n, d, *a, **k):
     spent.append(d["books"])
     return init(self, n, d, *a, **k)
-pfa.anneal._Cycle.__init__ = counted
-o = pfa.atsp(np.zeros((401, 401)), num_steps=802, seed=1, cpu_limit=30.0)
-pfa.anneal._Cycle.__init__ = init
+uhps.anneal._Cycle.__init__ = counted
+o = uhps.atsp(np.zeros((401, 401)), num_steps=802, seed=1, cpu_limit=30.0)
+uhps.anneal._Cycle.__init__ = init
 work = sum(b["spent"] for b in spent)
 assert sorted(o.tolist()) == list(range(401)) and work <= 802, (len(spent), [b["spent"] for b in spent])
 print(f"401 cities, num_steps 802 with CPU for four runs: {len(spent)} run(s), {work} chains")

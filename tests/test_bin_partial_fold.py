@@ -1,7 +1,7 @@
 """A partial fold can split all the remaining items into two bins."""
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 
 w = np.array([10, 6, 5, 3, 2, 2, 2], dtype=np.int32)
@@ -14,4 +14,4 @@ try:
     assert k == 3 and np.array_equal(np.bincount(x, weights=w), [10, 10, 10]), (k, x)
     print("partial fold packed three full bins", x)
 finally:
-    anneal._lib.pfa_bin_free(h)
+    anneal._lib.uhps_bin_free(h)

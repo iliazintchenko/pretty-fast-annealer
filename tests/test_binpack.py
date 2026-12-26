@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def optimum(w, C):
@@ -37,32 +37,32 @@ def check(w, C, k, x):
 w = np.arange(2049, 4097)
 d = np.ones(len(w), dtype=np.int64)
 tracemalloc.start()
-groups = pfa.anneal._ffd_types(w, d, 4096)
+groups = uhps.anneal._ffd_types(w, d, 4096)
 peak = tracemalloc.get_traced_memory()[1]
 tracemalloc.stop()
 assert len(groups) == len(w) and peak < 8 << 20, peak
 print(f"{len(groups)} singleton patterns, {peak} bytes peak")
 
 for capacity in (2**32 + 1, 2**31, 2**65):
-    k, x = pfa.binpack([1, 1], capacity, num_steps=1)
+    k, x = uhps.binpack([1, 1], capacity, num_steps=1)
     assert k == 1 and x.tolist() == [0, 0], (capacity, k, x)
 print("large capacities hold all items in one bin")
 
 # Both the first fit of distinct sizes and that of repeated copies must avoid scanning full bins.
 for w, C in ((np.arange(36001, 72001), 72000), (np.ones(100000, dtype=int), 1)):
     t = time.process_time()
-    k, x = pfa.binpack(w, C, num_steps=1)
+    k, x = uhps.binpack(w, C, num_steps=1)
     elapsed = time.process_time() - t
     check(w, C, k, x)
     assert k == len(w) and elapsed < 1.0, (k, elapsed)
     print(f"{k} singleton bins in {elapsed:.6f} CPU s")
 
 # First fit meets L2 even though some items share bins. The last case exceeds the relax-and-fix pricing cap.
-with patch.object(pfa.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
+with patch.object(uhps.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
     for w, C, expected in ((np.r_[np.full(100000, 2000), np.arange(1001, 2000), 1], 2000, 100999),
                            (np.r_[np.full(35000, 2200), np.arange(1101, 2200), 1], 2200, 36099),
                            (np.r_[np.full(60000, 10000), np.arange(9001, 10000), np.ones(8000, dtype=int)], 10000, 60999)):
-        k, x = pfa.binpack(w, C, num_steps=1)
+        k, x = uhps.binpack(w, C, num_steps=1)
         check(w, C, k, x)
         assert k == expected
         print(f"{k} bins at the bound without an LP")
@@ -71,10 +71,10 @@ with patch.object(pfa.anneal, "_bin_lp", side_effect=AssertionError("LP after op
 # full bins compressed. In the second case a mixed pattern must fit alongside two first-fit patterns.
 for w, C, cells, expected in ((np.r_[np.full(5000, 20), np.arange(16, 20), np.full(5, 8)], 20, 10000, 5007),
                               (np.repeat([4, 3], [8, 12]), 10, 30, 7)):
-    A = pfa.anneal
+    A = uhps.anneal
     with patch.object(A, "BIN_LP_CELLS", cells), patch.object(A, "BIN_RF_CELLS", cells), \
-            patch.object(A._lib, "pfa_lp_primal", wraps=A._lib.pfa_lp_primal) as primal:
-        k, x = pfa.binpack(w, C, num_steps=1)
+            patch.object(A._lib, "uhps_lp_primal", wraps=A._lib.uhps_lp_primal) as primal:
+        k, x = uhps.binpack(w, C, num_steps=1)
         check(w, C, k, x)
         assert k == expected, (k, expected)
         peak = max(2 * args[0].size for args, _ in primal.call_args_list)
@@ -89,10 +89,10 @@ for n in (6, 8, 10, 12):
         for s in range(5):
             w = rng.integers(lo, hi, size=n)
             best = optimum(w.tolist(), C)
-            k, x = pfa.binpack(w, C, num_steps=20_000_000, seed=s)
+            k, x = uhps.binpack(w, C, num_steps=20_000_000, seed=s)
             check(w, C, k, x)
             assert k >= best, "fewer bins than the optimum"
-            assert pfa.anneal._bin_bound(w, C) <= best, "the bound above the optimum"
+            assert uhps.anneal._bin_bound(w, C) <= best, "the bound above the optimum"
             hits += k == best; runs += 1
 assert hits == runs, f"the optimum on {hits} of {runs}"
 print(f"small instances: the optimum on {hits} of {runs}")
@@ -104,36 +104,36 @@ for s in range(3):
         cuts = np.sort(rng.choice(np.arange(1, C), size=rng.integers(2, 5), replace=False))
         w += np.diff(np.concatenate(([0], cuts, [C]))).tolist()
     w = rng.permutation(np.array(w))
-    k, x = pfa.binpack(w, C, num_steps=10**10, seed=s, cpu_limit=20)
+    k, x = uhps.binpack(w, C, num_steps=10**10, seed=s, cpu_limit=20)
     check(w, C, k, x)
     assert k == 40, f"a perfect packing of 40 bins: {k}"
 print("perfect packings: 40 bins on 3 of 3")
 
 # First fit leaves the twos in a seventh bin. Pair the odd items, then split the remaining even items.
 w = np.array([13, 5, 2, 11, 3, 6, 12, 8] * 2)
-with patch.object(pfa.anneal, "_bin_rf", side_effect=AssertionError("LP after perfect packing")):
-    k, x = pfa.binpack(w, 20, num_steps=1_000_000)
+with patch.object(uhps.anneal, "_bin_rf", side_effect=AssertionError("LP after perfect packing")):
+    k, x = uhps.binpack(w, 20, num_steps=1_000_000)
     check(w, 20, k, x)
     assert k == 6
     s, d = np.unique(w, return_counts=True)
-    k, p, c = pfa.cutstock(s, d, 20, num_steps=1_000_000)
+    k, p, c = uhps.cutstock(s, d, 20, num_steps=1_000_000)
     assert k == c.sum() == 6 and (p @ s == 20).all() and (c @ p == d).all()
-assert pfa.anneal._bin_triples(w, 20, 6, 0, None) is None
+assert uhps.anneal._bin_triples(w, 20, 6, 0, None) is None
 
 # The first packing uses three bins. Dropping one scans the three items and tries both remaining bins.
 for steps, target, spent, why in ((1, 1, 0, "num_steps"), (10, 3, 5, "target")):
     books = {}
-    k, x = pfa.binpack([6, 6, 6], 10, num_steps=steps, target=target, books=books)
+    k, x = uhps.binpack([6, 6, 6], 10, num_steps=steps, target=target, books=books)
     check([6, 6, 6], 10, k, x)
     assert spent == books["spent"] == books["record"]["spent"] == books["walks"][0]["work"], books
     assert books["record"]["why"] == why, books
 
 # A short initial walk can end just before the tree, leaving too little work for one LP pivot.
 w = np.random.default_rng(44).integers(10, 60, 40)
-opening = int(pfa.anneal.BIN_UNIT * pfa.anneal.BIN_WALK_FIRST)
+opening = int(uhps.anneal.BIN_UNIT * uhps.anneal.BIN_WALK_FIRST)
 for steps in (200_003, opening + 500):
     books = {}
-    k, x = pfa.binpack(w, 100, num_steps=steps, seed=1, target=1, books=books)
+    k, x = uhps.binpack(w, 100, num_steps=steps, seed=1, target=1, books=books)
     check(w, 100, k, x)
     assert 0 < books["spent"] == books["record"]["spent"] <= steps, books
     assert books["record"]["why"] == "num_steps", books
@@ -142,23 +142,23 @@ for steps in (200_003, opening + 500):
 # of work here, a full iteration 68)
 for steps in (15, 100, 1000):
     books = {}
-    k, x = pfa.binpack(np.arange(3_500_001, 3_500_009), 10_000_000, num_steps=steps, seed=1, books=books)
+    k, x = uhps.binpack(np.arange(3_500_001, 3_500_009), 10_000_000, num_steps=steps, seed=1, books=books)
     check(np.arange(3_500_001, 3_500_009), 10_000_000, k, x)
     assert books["spent"] <= steps, (steps, books["spent"])
 print("num_steps: none past it: ok")
 
 # the same seed and budget twice; the target
 w = rng.integers(100, 500, size=120)
-a, b = pfa.binpack(w, 1000, num_steps=50_000_000, seed=3), pfa.binpack(w, 1000, num_steps=50_000_000, seed=3)
+a, b = uhps.binpack(w, 1000, num_steps=50_000_000, seed=3), uhps.binpack(w, 1000, num_steps=50_000_000, seed=3)
 assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
 check(w, 1000, *a)
-k, x = pfa.binpack(w, 1000, num_steps=10**12, seed=3, target=10**6)
+k, x = uhps.binpack(w, 1000, num_steps=10**12, seed=3, target=10**6)
 check(w, 1000, k, x)
 print("determinism, target: ok")
 
 # the relax-and-fix under a CPU end: no LP begun with no time left (the first packing back, no work); an LP given the
 # time left and stopped by it ends the search at its best packing so far, near the end
-A = pfa.anneal
+A = uhps.anneal
 w = np.random.default_rng(7).integers(3000, 15000, 1000)
 sz, d = np.unique(w.astype(np.int64), return_counts=True)
 start = A._ffd_types(sz, d, 30000)
@@ -178,7 +178,7 @@ print("relax-and-fix within its end: ok")
 
 for bad in ((np.array([1.5, 2.0]), 10), (np.array([0, 3]), 10), (np.array([11, 3]), 10), (np.array([], dtype=int), 10)):
     try:
-        pfa.binpack(*bad, num_steps=10)
+        uhps.binpack(*bad, num_steps=10)
     except ValueError:
         continue
     raise AssertionError("bad input accepted")

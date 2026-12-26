@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def span(p, morders, jorders):   # the makespan of machine and job orders (operations as (j, k)), None when they deadlock
@@ -61,7 +61,7 @@ for n, m in ((2, 2), (2, 3), (3, 2), (3, 3), (3, 3)):
         p[rng.integers(n), :] += 15   # a heavy job: the lower bound is often not reached
         best = optimum(p)
         books = {}
-        mk, start = pfa.openshop(p, num_steps=40, seed=s, books=books)
+        mk, start = uhps.openshop(p, num_steps=40, seed=s, books=books)
         check(p, mk, start)
         assert mk == best, (p.tolist(), mk, best)
         assert books["proven"] or mk == max(p.sum(0).max(), p.sum(1).max()), "an optimum above the lower bound not proven"
@@ -69,68 +69,68 @@ for n, m in ((2, 2), (2, 3), (3, 2), (3, 3), (3, 3)):
 print("optimum by enumeration on", solved, "of", solved)
 
 p = rng.integers(1, 100, (7, 6))
-a, b = pfa.openshop(p, num_steps=20, seed=3), pfa.openshop(p, num_steps=20, seed=3)
+a, b = uhps.openshop(p, num_steps=20, seed=3), uhps.openshop(p, num_steps=20, seed=3)
 assert a[0] == b[0] and np.array_equal(a[1], b[1]), "not deterministic for a seed and a budget"
 check(p, *a)
 books = {}
-mk, start = pfa.openshop(rng.integers(1, 100, (10, 10)), num_steps=200, seed=1, books=books)
+mk, start = uhps.openshop(rng.integers(1, 100, (10, 10)), num_steps=200, seed=1, books=books)
 print("10 x 10:", mk, books)
 
 for bad in (np.ones((1, 3)), -np.ones((2, 2)), np.full((2, 2), 1.5)):
     try:
-        pfa.openshop(bad, num_steps=100)
+        uhps.openshop(bad, num_steps=100)
         raise AssertionError("accepted invalid input")
     except ValueError:
         pass
 # zero times are valid: all zero, the makespan 0, with the decision form (3 x 3) and without it (60 x 50, above
 # OSP_LCG operations); and one job of zeros beside positive times
 for z in (np.zeros((3, 3), dtype=np.int64), np.zeros((60, 50), dtype=np.int64)):
-    mk, start = pfa.openshop(z, num_steps=20, seed=1)
+    mk, start = uhps.openshop(z, num_steps=20, seed=1)
     check(z, mk, start)
     assert mk == 0, mk
 q = np.array([[0, 0, 0], [3, 1, 2], [2, 2, 1]])
-mk, start = pfa.openshop(q, num_steps=20, seed=1)
+mk, start = uhps.openshop(q, num_steps=20, seed=1)
 check(q, mk, start)
 assert mk == optimum(q), (mk, optimum(q))
 print("zero times: makespan 0 with and without the decision form; a job of zeros at the optimum")
 
 # Two opposite orders of makespan five. Check every cut through the short descents, the
 # intervening path steps and the long search, including the schedule behind the decision bound.
-L = pfa.anneal._lib
+L = uhps.anneal._lib
 p = np.ones(9, dtype=np.int32)
 ops = np.arange(9, dtype=np.int32).reshape(3, 3)
 state = np.concatenate((ops.T.ravel(), ops.ravel()))
 pool = np.concatenate((state, state.reshape(6, 3)[:, ::-1].ravel()))
 costs = np.full(2, 5, dtype=np.int32)
 start = np.empty_like(p)
-r = L.pfa_openshop_relink_new(3, 3, p, 50, 2, pool, costs)
+r = L.uhps_openshop_relink_new(3, 3, p, 50, 2, pool, costs)
 try:
-    L.pfa_openshop_relink_seed(r, 1)
+    L.uhps_openshop_relink_seed(r, 1)
     previous = 5
     for step in range(1000):
-        done = L.pfa_openshop_relink_run(r, 1, L.pfa_openshop_relink_work(r) + 1)
-        c = L.pfa_openshop_relink_best(r, state)
-        assert L.pfa_openshop_schedule(3, 3, p, state, start) == c
+        done = L.uhps_openshop_relink_run(r, 1, L.uhps_openshop_relink_work(r) + 1)
+        c = L.uhps_openshop_relink_best(r, state)
+        assert L.uhps_openshop_schedule(3, 3, p, state, start) == c
         assert c <= previous, (step, previous, c)
         previous = c
         if done:
             break
     assert done and costs.min() == previous == 3
 finally:
-    L.pfa_openshop_relink_free(r)
+    L.uhps_openshop_relink_free(r)
 
 # Cut the first two decisions by work so their bounds can be checked without timing noise.
 seen = []
-decide = L.pfa_openshop_lcg_run
+decide = L.uhps_openshop_lcg_run
 
 def observe(solver, bound, *args):
     seen.append(bound)
     return decide(solver, bound, *args)
 
 p = np.random.default_rng(5).integers(1, 60, (25, 25), dtype=np.int32)
-clock = dict(unit=pfa.anneal.SHOP_UNIT, piece=7_812_500, end=lambda: len(seen) >= 2)
-with patch.object(L, "pfa_openshop_lcg_run", observe), patch.object(pfa.anneal, "_clock", return_value=clock):
-    mk, start = pfa.openshop(p, seed=2, num_steps=100)
+clock = dict(unit=uhps.anneal.SHOP_UNIT, piece=7_812_500, end=lambda: len(seen) >= 2)
+with patch.object(L, "uhps_openshop_lcg_run", observe), patch.object(uhps.anneal, "_clock", return_value=clock):
+    mk, start = uhps.openshop(p, seed=2, num_steps=100)
 check(p, mk, start)
 assert len(seen) == 2 and seen[1] <= seen[0] and mk <= seen[0], (seen, mk)
 
@@ -138,7 +138,7 @@ assert len(seen) == 2 and seen[1] <= seen[0] and mk <= seen[0], (seen, mk)
 p = np.random.default_rng(1).integers(1, 100, (80, 80), dtype=np.int32)
 limit = 0.1
 t = time.process_time()
-mk, start = pfa.openshop(p, seed=1, cpu_limit=limit)
+mk, start = uhps.openshop(p, seed=1, cpu_limit=limit)
 elapsed = time.process_time() - t
 check(p, mk, start)
 print("open shop construction CPU", elapsed)

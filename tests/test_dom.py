@@ -5,8 +5,8 @@ import itertools
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
 
 def dominating(n, E, x):
@@ -29,7 +29,7 @@ def test_brute_force_optima():
     for t in range(30):
         n = int(r.integers(2, 13))
         E = r.integers(0, n, (int(r.integers(0, 2 * n)), 2))
-        s, x = pfa.dom(E, vertices=n, num_steps=2_000_000, seed=t)
+        s, x = uhps.dom(E, vertices=n, num_steps=2_000_000, seed=t)
         assert x.shape == (n,) and s == int(x.sum()) and dominating(n, E, x)
         assert s == brute(n, E), (t, s)
 
@@ -46,7 +46,7 @@ def test_twins():   # hubs and low vertices on 1-2 hubs, so open twins abound: t
         fired += len(ri) < len(pairs)
         rows = [set(cj[ri == i].tolist()) for i in range(m)]
         k = next(k for k in range(n + 1) for S in itertools.combinations(range(n), k) if all(q & set(S) for q in rows))
-        s, x = pfa.dom(E, vertices=n, num_steps=2_000_000, seed=t)
+        s, x = uhps.dom(E, vertices=n, num_steps=2_000_000, seed=t)
         assert k == s == brute(n, E) and dominating(n, E, x), (t, k, s)
     assert fired >= 20
 
@@ -56,7 +56,7 @@ def test_larger():
     for n in (400, 2000):
         E = r.integers(0, n, (3 * n // 2, 2))
         b = {}
-        s, x = pfa.dom(E, vertices=n, num_steps=50_000_000, seed=3, books=b)
+        s, x = uhps.dom(E, vertices=n, num_steps=50_000_000, seed=3, books=b)
         assert dominating(n, E, x) and s == int(x.sum())
         km, kn, nnz = b["kernel"]
         assert km > 0 and kn > 0 and nnz >= km
@@ -66,19 +66,19 @@ def test_larger():
 def test_deterministic():
     r = np.random.default_rng(4)
     E = r.integers(0, 800, (1200, 2))
-    a = pfa.dom(E, vertices=800, num_steps=10_000_000, seed=2)
-    b = pfa.dom(E, vertices=800, num_steps=10_000_000, seed=2)
+    a = uhps.dom(E, vertices=800, num_steps=10_000_000, seed=2)
+    b = uhps.dom(E, vertices=800, num_steps=10_000_000, seed=2)
     assert a[0] == b[0] and np.array_equal(a[1], b[1])
 
 
 def test_trivial():
-    assert pfa.dom(np.zeros((0, 2), dtype=np.int64), vertices=0, num_steps=10**14)[0] == 0
-    s, x = pfa.dom(np.zeros((0, 2), dtype=np.int64), vertices=3, num_steps=10**14)   # isolated vertices each dominate themselves
+    assert uhps.dom(np.zeros((0, 2), dtype=np.int64), vertices=0, num_steps=10**14)[0] == 0
+    s, x = uhps.dom(np.zeros((0, 2), dtype=np.int64), vertices=3, num_steps=10**14)   # isolated vertices each dominate themselves
     assert s == 3 and x.tolist() == [1, 1, 1]
-    s, x = pfa.dom(np.array([[0, 1], [0, 2], [0, 3], [1, 1]]), vertices=4, num_steps=10**14)   # a star with a loop
+    s, x = uhps.dom(np.array([[0, 1], [0, 2], [0, 3], [1, 1]]), vertices=4, num_steps=10**14)   # a star with a loop
     assert s == 1 and x.tolist() == [1, 0, 0, 0]
-    for bad in (lambda: pfa.dom(np.array([[0, -1]]), vertices=2, num_steps=10**14), lambda: pfa.dom(np.array([[0, 5]]), vertices=3, num_steps=10**14),
-                lambda: pfa.dom(np.array([[0, 1]]), vertices=2, num_steps=0)):
+    for bad in (lambda: uhps.dom(np.array([[0, -1]]), vertices=2, num_steps=10**14), lambda: uhps.dom(np.array([[0, 5]]), vertices=3, num_steps=10**14),
+                lambda: uhps.dom(np.array([[0, 1]]), vertices=2, num_steps=0)):
         try:
             bad()
         except ValueError:

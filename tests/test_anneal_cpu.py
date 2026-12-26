@@ -4,13 +4,13 @@ from time import process_time
 import numpy as np
 from scipy import sparse
 
-import pfa
+import uhps
 
 
 def check(name, limit, A, **kw):
     books = {}
     t = process_time()
-    pfa.anneal.run(A, seed=2, cpu_limit=limit, books=books, **kw)
+    uhps.anneal.run(A, seed=2, cpu_limit=limit, books=books, **kw)
     cpu = process_time() - t
     print(name, cpu, books["record"]["why"])
     return .95 * limit <= cpu <= 1.01 * limit

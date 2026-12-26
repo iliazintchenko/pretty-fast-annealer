@@ -1,11 +1,11 @@
 """A shared high day bit cannot disappear from a class or a room closure."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def place(days, meeting, closed):
-    return pfa.courses(days, 1, [1] * 4, [[(1, meeting, 0, 1, 0)]], [[(0, 0)]], [[0]],
+    return uhps.courses(days, 1, [1] * 4, [[(1, meeting, 0, 1, 0)]], [[(0, 0)]], [[0]],
                        [[(1, closed, 0, 1)]], [], [[[[0]]]], [-1], [1], [[0]], num_steps=1)
 
 

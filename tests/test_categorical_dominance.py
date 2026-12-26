@@ -1,11 +1,11 @@
 """Categorical dominance keeps small differences between large energies."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def check(J, h, sizes, expected):
-    x = pfa.anneal.run(J, h, sizes=sizes, num_steps=1000)
+    x = uhps.anneal.run(J, h, sizes=sizes, num_steps=1000)
     assert np.array_equal(x, expected), (x, expected)
 
 

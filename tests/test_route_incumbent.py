@@ -1,8 +1,8 @@
 """A parent with identical undirected neighbours cannot hide a cheaper route set."""
 import numpy as np
 
-import pfa
-from pfa._anneal.routing import _Depots, _Routes
+import uhps
+from uhps._anneal.routing import _Depots, _Routes
 
 
 points = [[0, 0], [10, 0], [5, 9], [3, 5], [6, 0], [8, 4]]
@@ -18,7 +18,7 @@ for seed in (1, 4):
     p.loop(1, np.random.default_rng(seed))
     assert p.best_routes() == want, p.best_routes()
     assert list(p.pool[:6]) == [3, 0, 4, 1, 5, 2] and np.isinf(p.plen[1])
-assert pfa.mdvrp(points, demands, 1, 3, 1, num_steps=4, seed=1) == want
+assert uhps.mdvrp(points, demands, 1, 3, 1, num_steps=4, seed=1) == want
 
 # Reversing the route halves the sum of arrival times, from 3+4+5 to 1+2+3.
 for move in ("loop", "ils"):

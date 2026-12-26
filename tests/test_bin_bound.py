@@ -3,7 +3,7 @@ import time
 
 import numpy as np
 
-from pfa.anneal import _bin_bound
+from uhps.anneal import _bin_bound
 
 
 def bound(items, C):

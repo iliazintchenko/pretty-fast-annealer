@@ -2,8 +2,8 @@
 another move) brings back the smallest region, so the move works again from it."""
 import numpy as np
 
-from pfa._anneal.run import _spin_form
-from pfa._anneal.spins import SPIN_REGION, _Spins, _region_move
+from uhps._anneal.run import _spin_form
+from uhps._anneal.spins import SPIN_REGION, _Spins, _region_move
 
 n = 64   # every coupling -1, every field -2: all spins +1 is the lowest state
 J = -np.ones((n, n))

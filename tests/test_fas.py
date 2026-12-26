@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def acyclic(n, arcs, out):
@@ -40,7 +40,7 @@ def optimum(n, arcs, w):
 
 def solve(n, arcs, w=None, **kw):
     kw.setdefault("num_steps", 300_000)
-    c, out = pfa.fas(n, arcs, weights=w, **kw)
+    c, out = uhps.fas(n, arcs, weights=w, **kw)
     wt = np.ones(len(arcs), dtype=np.int64) if w is None else np.asarray(w)
     assert acyclic(n, arcs, out), "a cycle left"
     assert c == int(wt[out].sum()), "the weight returned is not the set's"
@@ -70,7 +70,7 @@ n = 400   # larger than the window: the region move and the lanes run
 E = r.integers(0, n, (4 * n, 2)); w = r.integers(1, 10, len(E))
 b = {}
 c1, o1 = solve(n, E, w, num_steps=3_000_000, seed=3, books=b)
-assert b["reduced"][0] > pfa.anneal.FAS_W and sum(x["regions"] for x in b["walks"]) > 0
+assert b["reduced"][0] > uhps.anneal.FAS_W and sum(x["regions"] for x in b["walks"]) > 0
 c2, o2 = solve(n, E, w, num_steps=3_000_000, seed=3)
 assert c1 == c2 and np.array_equal(o1, o2), "not deterministic"
 assert [x[1] for x in b["log"]] == sorted((x[1] for x in b["log"]), reverse=True) and b["log"][-1][1] == c1
@@ -81,12 +81,12 @@ assert c3 <= c1 + 50
 n = 100_000   # every stage reads the limit: the reductions and the first descent alone take longer
 E = r.integers(0, n, (4 * n, 2))
 t0 = time.process_time()
-c, out = pfa.fas(n, E, cpu_limit=0.5)
+c, out = uhps.fas(n, E, cpu_limit=0.5)
 cpu = time.process_time() - t0
 assert cpu <= 0.6 and acyclic(n, E, out) and c == len(out), (cpu, c)
 
-for bad in (lambda: pfa.fas(0, [(0, 0)], num_steps=10**12), lambda: pfa.fas(3, [(0, 3)], num_steps=10**12), lambda: pfa.fas(3, [(0, 1)], weights=[0], num_steps=10**12),
-            lambda: pfa.fas(3, [(0, 1)], weights=[1, 1], num_steps=10**12), lambda: pfa.fas(3, [(0.5, 1)], num_steps=10**12)):
+for bad in (lambda: uhps.fas(0, [(0, 0)], num_steps=10**12), lambda: uhps.fas(3, [(0, 3)], num_steps=10**12), lambda: uhps.fas(3, [(0, 1)], weights=[0], num_steps=10**12),
+            lambda: uhps.fas(3, [(0, 1)], weights=[1, 1], num_steps=10**12), lambda: uhps.fas(3, [(0.5, 1)], num_steps=10**12)):
     try:
         bad()
     except ValueError:

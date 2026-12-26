@@ -1,8 +1,8 @@
 """An entire timetable may have no room options."""
-import pfa
+import uhps
 
 
-penalty, times, rooms, sections = pfa.courses(
+penalty, times, rooms, sections = uhps.courses(
     1, 1, [1] * 4, [[(1, 1, 0, 1, 0)]], [[]], [[0]], [[]], [], [[[[0]]]],
     [-1], [1], [[0]], num_steps=1)
 assert penalty == 0 and times.tolist() == [0] and rooms.tolist() == [-1]

@@ -9,9 +9,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n):
@@ -62,17 +62,17 @@ def check(routes, D, dl, pk, cap):
 # Beyond the distance matrix, capacity alone still requires one route per customer.
 pts = np.c_[np.arange(3002), np.zeros(3002)]
 dl = np.array([0] + [51] * 3001)
-routes = pfa.route(pts, dl, 100, pickups=np.zeros_like(dl), num_steps=1, seed=1)
+routes = uhps.route(pts, dl, 100, pickups=np.zeros_like(dl), num_steps=1, seed=1)
 assert sorted(routes) == [[i] for i in range(1, len(pts))]
 
 for seed in range(6):
     pts, dl, pk, D = instance(seed, 7)
     cap = 18
     opt = optimum(D, dl, pk, cap)
-    routes = pfa.route(pts, dl, cap, num_steps=200, seed=seed, pickups=pk)
+    routes = uhps.route(pts, dl, cap, num_steps=200, seed=seed, pickups=pk)
     got = check(routes, D, dl, pk, cap)
     assert abs(got - opt) < 1e-6, (seed, got, opt)
-    assert pfa.route(pts, dl, cap, num_steps=200, seed=seed, pickups=pk) == routes
+    assert uhps.route(pts, dl, cap, num_steps=200, seed=seed, pickups=pk) == routes
     print(f"seed {seed}: {len(routes)} routes, length {got:.4f} = optimum")
 
 pts, dl, pk, D = instance(9, 40)   # with time windows: each route keeps its windows and its peak load
@@ -80,7 +80,7 @@ tw = np.zeros((41, 3)); tw[0] = (0, 1000, 0)
 rng = np.random.default_rng(9)
 for c in range(1, 41):
     t = rng.uniform(D[0, c], 600); w = rng.uniform(100, 250); tw[c] = (max(0, t - w / 2), t + w / 2, 10)
-routes = pfa.route(pts, dl, 30, num_steps=200, seed=1, windows=tw, pickups=pk)
+routes = uhps.route(pts, dl, 30, num_steps=200, seed=1, windows=tw, pickups=pk)
 check(routes, D, dl, pk, 30)
 for r in routes:
     t, prev = 0.0, 0

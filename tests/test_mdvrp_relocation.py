@@ -3,9 +3,9 @@ import subprocess
 import sys
 
 subprocess.run([sys.executable, "-c", """
-import pfa
+import uhps
 
-routes = pfa.mdvrp([[0, 0], [2**26, 0], [0, 2**-28], [0, -2**-28]],
+routes = uhps.mdvrp([[0, 0], [2**26, 0], [0, 2**-28], [0, -2**-28]],
                    [0, 1, 1, 1], 3, depots=1, fleet=1, num_steps=1)
 assert len(routes) == 1 and routes[0][0] == 0 and sorted(routes[0][1]) == [1, 2, 3], routes
 print("mdvrp returned", routes)

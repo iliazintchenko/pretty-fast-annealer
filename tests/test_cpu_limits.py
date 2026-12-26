@@ -1,8 +1,8 @@
 """Children inherit the outer deadline and can shorten it for their own work."""
 import numpy as np
 
-import pfa
-from pfa._anneal.loop import _clocked, _entry_t0
+import uhps
+from uhps._anneal.loop import _clocked, _entry_t0
 
 
 @_clocked
@@ -32,6 +32,6 @@ def stop():
     return len(polls) == 4
 
 
-pfa.irp(points, d, np.zeros(9), d, np.ones(9), 8, 8, 1, 3, num_steps=20000, seed=1, stop=stop, books=books)
+uhps.irp(points, d, np.zeros(9), d, np.ones(9), 8, 8, 1, 3, num_steps=20000, seed=1, stop=stop, books=books)
 print("polls", len(polls), books["record"]["why"])
 assert len(polls) == 4 and books["record"]["why"] == "stop"

@@ -8,10 +8,10 @@ import time
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def exact(n, E, W, T):
@@ -65,7 +65,7 @@ def test_optimum():
         E, W = graph(rng, n, float(rng.uniform(0.05, 0.4)), int(rng.choice([3, 10, 100])))
         T = rng.choice(n, t, replace=False)
         opt = exact(n, E, W, T)
-        cost, chosen = pfa.steiner(n, E, W, T, num_steps=200_000, seed=case)
+        cost, chosen = uhps.steiner(n, E, W, T, num_steps=200_000, seed=case)
         checked(E, W, T, cost, chosen)
         assert cost >= opt
         hits += cost == opt; cases += 1
@@ -83,9 +83,9 @@ def test_presolve_off():
             T = rng.choice(n, t, replace=False)
             opt = exact(n, E, W, T)
             anneal.STEINER_ROUNDS, anneal.STEINER_PROBE = 1, 0
-            c0, x0 = pfa.steiner(n, E, W, T, num_steps=200_000, seed=case)
+            c0, x0 = uhps.steiner(n, E, W, T, num_steps=200_000, seed=case)
             anneal.STEINER_ROUNDS, anneal.STEINER_PROBE = keep
-            c1, x1 = pfa.steiner(n, E, W, T, num_steps=200_000, seed=case)
+            c1, x1 = uhps.steiner(n, E, W, T, num_steps=200_000, seed=case)
             checked(E, W, T, c0, x0); checked(E, W, T, c1, x1)
             assert c0 == opt and c1 == opt, (case, c0, c1, opt)
     finally:
@@ -97,16 +97,16 @@ def test_budgets():
     n = 400
     E, W = graph(rng, n, 0.02, 1000)
     T = rng.choice(n, 40, replace=False)
-    a = pfa.steiner(n, E, W, T, num_steps=2_000_000, seed=5)
-    b = pfa.steiner(n, E, W, T, num_steps=2_000_000, seed=5)
+    a = uhps.steiner(n, E, W, T, num_steps=2_000_000, seed=5)
+    b = uhps.steiner(n, E, W, T, num_steps=2_000_000, seed=5)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), "a run is a function of the seed and the budget"
     books = {}
     t0 = time.process_time()
-    c, x = pfa.steiner(n, E, W, T, cpu_limit=0.5, seed=5, books=books)
+    c, x = uhps.steiner(n, E, W, T, cpu_limit=0.5, seed=5, books=books)
     assert time.process_time() - t0 < 3.0
     checked(E, W, T, c, x)
     assert books["spent"] > 0 and books["walks"]
-    c2, _ = pfa.steiner(n, E, W, T, target=c + 10**9, seed=5, num_steps=10000000000)
+    c2, _ = uhps.steiner(n, E, W, T, target=c + 10**9, seed=5, num_steps=10000000000)
     assert c2 <= c + 10**9
 
 
@@ -118,7 +118,7 @@ def test_tiny_limit():   # the presolve is cut and the first slice still runs: a
     T = rng.choice(n, 40, replace=False)
     for limit in (1e-6, 1e-3, 0.05):
         t0 = time.process_time()
-        c, x = pfa.steiner(n, E, W, T, cpu_limit=limit, seed=1)
+        c, x = uhps.steiner(n, E, W, T, cpu_limit=limit, seed=1)
         assert time.process_time() - t0 < 2.0
         checked(E, W, T, c, x)
 
@@ -126,11 +126,11 @@ def test_tiny_limit():   # the presolve is cut and the first slice still runs: a
 def test_small():
     E = np.array([[0, 1], [1, 1], [0, 1], [1, 2]])
     W = np.array([5, 1, 3, 2])
-    c, x = pfa.steiner(3, E, W, [0, 2], num_steps=1000)
+    c, x = uhps.steiner(3, E, W, [0, 2], num_steps=1000)
     assert c == 5 and list(x) == [2, 3]
-    assert pfa.steiner(3, E, W, [1], num_steps=10000000000)[0] == 0
-    for bad in (lambda: pfa.steiner(3, E, -W, [0, 2], num_steps=10000000000), lambda: pfa.steiner(3, E, W, [0, 3], num_steps=10000000000),
-                lambda: pfa.steiner(4, E, W, [0, 3], num_steps=10000000000), lambda: pfa.steiner(3, E[:, :1], W, [0, 2], num_steps=10000000000)):
+    assert uhps.steiner(3, E, W, [1], num_steps=10000000000)[0] == 0
+    for bad in (lambda: uhps.steiner(3, E, -W, [0, 2], num_steps=10000000000), lambda: uhps.steiner(3, E, W, [0, 3], num_steps=10000000000),
+                lambda: uhps.steiner(4, E, W, [0, 3], num_steps=10000000000), lambda: uhps.steiner(3, E[:, :1], W, [0, 2], num_steps=10000000000)):
         try:
             bad()
         except ValueError:

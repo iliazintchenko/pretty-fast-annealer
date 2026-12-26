@@ -8,7 +8,7 @@ import sys
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def cost(pins, offs, ew, part):
@@ -50,12 +50,12 @@ def optimum(pins, offs, ew, vw, k, eps):
 # Isolated vertices incur no net work. Four of weight two cannot fit in three blocks of capacity three.
 subprocess.run([sys.executable, "-c", """
 import numpy as np
-import pfa
+import uhps
 
-cost, part = pfa.hypart([], [0], 3, epsilon=0, vertex_weights=[1, 1, 1], num_steps=1)
+cost, part = uhps.hypart([], [0], 3, epsilon=0, vertex_weights=[1, 1, 1], num_steps=1)
 assert cost == 0 and sorted(part) == [0, 1, 2]
 with np.testing.assert_raises_regex(RuntimeError, "no partition within the balance bound"):
-    pfa.hypart([], [0], 3, epsilon=0, vertex_weights=[2] * 4, cpu_limit=0.01)
+    uhps.hypart([], [0], 3, epsilon=0, vertex_weights=[2] * 4, cpu_limit=0.01)
 """], check=True, timeout=5)
 print("isolated vertices: balanced and infeasible cases passed")
 
@@ -65,7 +65,7 @@ for k, n in ((2, 12), (3, 9), (4, 8)):
         pins, offs, ew, vw = random_hg(rng, n, 2 * n, weighted=t >= 2)
         eps = 0.1
         best = optimum(pins, offs, ew, vw, k, eps)
-        c, part = pfa.hypart(pins, offs, k, epsilon=eps, vertex_weights=vw, net_weights=ew, num_steps=20_000_000, seed=t)
+        c, part = uhps.hypart(pins, offs, k, epsilon=eps, vertex_weights=vw, net_weights=ew, num_steps=20_000_000, seed=t)
         check(pins, offs, ew, vw, k, eps, c, part)
         assert c == best, f"k {k} n {n} case {t}: {c}, the optimum {best}"
     print(f"k {k}, n {n}: the optimum on 4 of 4")
@@ -79,18 +79,18 @@ for _ in range(1200):
     offs.append(len(pins))
 pins, offs = np.array(pins), np.array(offs)
 ones = np.ones(len(offs) - 1, dtype=np.int64)
-c, part = pfa.hypart(pins, offs, k, epsilon=0.03, num_steps=200_000_000, seed=1)
+c, part = uhps.hypart(pins, offs, k, epsilon=0.03, num_steps=200_000_000, seed=1)
 check(pins, offs, ones, np.ones(k * size, dtype=np.int64), k, 0.03, c, part)
 assert c == 0, f"planted: {c}"
 print("planted k 8: cost 0")
 
 # the same seed and budget twice; validation
-x = pfa.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
-y = pfa.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
+x = uhps.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
+y = uhps.hypart(pins, offs, 4, epsilon=0.03, num_steps=50_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 for bad in ((pins, offs, 1), (pins, offs, 65), (pins, offs[:-1], 2), (pins, offs + 1, 2)):
     try:
-        pfa.hypart(*bad, num_steps=100)
+        uhps.hypart(*bad, num_steps=100)
         raise AssertionError("accepted invalid input")
     except ValueError:
         pass
@@ -104,7 +104,7 @@ pairs = np.column_stack((order, np.roll(order, 1)))
 wide = rng.permutation(n).reshape(-1, 4)
 pins = np.r_[pairs.ravel(), wide.ravel(), order[:256]]
 offs = np.r_[np.arange(0, 2 * n, 2), np.arange(2 * n, 3 * n + 1, 4), len(pins)]
-x, y = [pfa.hypart(pins, offs, 4, num_steps=50_000_000, seed=7) for _ in range(2)]
+x, y = [uhps.hypart(pins, offs, 4, num_steps=50_000_000, seed=7) for _ in range(2)]
 check(pins, offs, np.ones(len(offs) - 1, dtype=int), np.ones(n, dtype=int), 4, 0.03, *x)
 assert x[0] == y[0] and np.array_equal(x[1], y[1])
 print("multilevel splits: cost, balance and determinism ok")
@@ -113,7 +113,7 @@ print("multilevel splits: cost, balance and determinism ok")
 pins = np.r_[pairs.ravel(), wide[:, :3].ravel()]
 offs = np.r_[np.arange(0, 2 * n, 2), np.arange(2 * n, len(pins) + 1, 3)]
 vw = rng.integers(1, 4, n)
-c, part = pfa.hypart(pins, offs, 16, vertex_weights=vw, num_steps=100_000_000, seed=3)
+c, part = uhps.hypart(pins, offs, 16, vertex_weights=vw, num_steps=100_000_000, seed=3)
 check(pins, offs, np.ones(len(offs) - 1, dtype=int), vw, 16, 0.03, c, part)
 print("short nets k 16: cost and balance ok")
 
@@ -125,7 +125,7 @@ offs = np.r_[0, np.cumsum([len(net) for net in nets])]
 ew = np.ones(len(nets), dtype=int)
 ew[-1] = 7
 books = {}
-c, part = pfa.hypart(pins, offs, 16, net_weights=ew, num_steps=100_000_000, seed=1, books=books)
+c, part = uhps.hypart(pins, offs, 16, net_weights=ew, num_steps=100_000_000, seed=1, books=books)
 check(pins, offs, ew, np.ones(1024, dtype=int), 16, 0.03, c, part)
 assert len(books["walks"]) > 1 and books["spent"] == sum(w["work"] for w in books["walks"])
 print("sparse start: full cost, balance and work ok")
@@ -135,7 +135,7 @@ groups = np.arange(33 * 32).reshape(33, 32)
 pins = np.tile(groups.ravel(), 3)
 offs = np.r_[np.arange(0, 2 * groups.size + 1, 32), len(pins)]
 books = {}
-c, part = pfa.hypart(pins, offs, 16, num_steps=16, seed=1, books=books)
+c, part = uhps.hypart(pins, offs, 16, num_steps=16, seed=1, books=books)
 check(pins, offs, np.ones(len(offs) - 1, dtype=int), np.ones(groups.size, dtype=int), 16, 0.03, c, part)
 assert books["spent"] == sum(w["work"] for w in books["walks"])
 print("infeasible sparse start: full partition ok")

@@ -1,10 +1,10 @@
-# Pretty Fast Annealer
+# Universal Hard Problem Solver
 
-<p align="center"><img src="logo.png" alt="PFA"></p>
+<p align="center"><img src="logo.png" alt="UHPS"></p>
 
-PFA is one library for many hard optimisation problems: routing, scheduling, timetabling, graph colouring,
+UHPS is one library for many hard optimisation problems: routing, scheduling, timetabling, graph colouring,
 packing and more. It has one function per problem type (see the [solver guide](#solver-guide)), each taking the
-problem in its natural form. [How PFA compares](#how-pfa-compares) gives its standing against the best program
+problem in its natural form. [How UHPS compares](#how-uhps-compares) gives its standing against the best program
 for each problem; [ideas that travel between problems](#ideas-that-travel-between-problems) shows which techniques
 built for one problem improved another.
 
@@ -18,8 +18,8 @@ python3 -m pip install .
 python3 -m examples.bakery
 ```
 
-Pip installs NumPy and SciPy and runs Make to build `pfa/native/libpfa.so` for this CPU. Both Python
-dependencies need OpenBLAS or Apple Accelerate. PFA checks them at import and limits OpenBLAS to one thread
+Pip installs NumPy and SciPy and runs Make to build `uhps/native/libuhps.so` for this CPU. Both Python
+dependencies need OpenBLAS or Apple Accelerate. UHPS checks them at import and limits OpenBLAS to one thread
 during solves.
 
 [The bakery example](examples/bakery.py) prints driving minutes, van routes with loads, and search status.
@@ -32,17 +32,17 @@ Four workshops form a cycle of clashes. A fifth has no clashes, so pass `vertice
 Each edge joins two workshops that need different time slots.
 
 ```python
-import pfa
+import uhps
 
 edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
 books = {}
-conflicts, slots = pfa.colour(edges, 2, vertices=5, cpu_limit=1, books=books)
+conflicts, slots = uhps.colour(edges, 2, vertices=5, cpu_limit=1, books=books)
 result = books["record"]
 print(len(slots), conflicts, result["status"])
 print(result["spent"], result["unit"])
 ```
 
-This prints `5 0 proven_optimal` and `0 iterations`. PFA solves bipartite components directly with two colours.
+This prints `5 0 proven_optimal` and `0 iterations`. UHPS solves bipartite components directly with two colours.
 For a clash-free timetable require **zero conflicts**. The solver treats each conflict as a cost, so even a
 clashing assignment can be `feasible`. See [workshops](examples/workshops.py) for a larger instance.
 
@@ -62,7 +62,7 @@ Invalid `rounding` modes, row senses and course distribution names raise `ValueE
 - For solvers with `target`, reaching the goal can end the search early. Use only a guaranteed lower bound
   for `binary_program` and the project solvers. A target by itself proves nothing.
 
-Pass a dictionary as `books`. PFA clears it on entry, so save any results you need before reusing it.
+Pass a dictionary as `books`. UHPS clears it on entry, so save any results you need before reusing it.
 After a normal return, read `books["record"]`. An exception leaves no result record.
 
 | `status` | `feasible` | What this call established |
@@ -111,18 +111,18 @@ solvers are rarely comparable. The budget can run out before the next operation 
 
 `ising`, `qubo`, `maxcut`, `partition`, `qap`, `diversity` and `sidechain` build a model of pairwise costs and
 anneal it. They need at least **16 steps per variable** (one scan doubling). `modularity` and `correlation`
-need one step per variable. Give matrices as NumPy arrays or SciPy sparse matrices. PFA can eliminate
+need one step per variable. Give matrices as NumPy arrays or SciPy sparse matrices. UHPS can eliminate
 low-degree spins and dominated choices exactly, and solves some spin components exactly by minimum cut.
 
 ### How the search works
 
-After reductions, PFA can anneal spin flips, value changes or exchanges. Each annealing step chooses
+After reductions, UHPS can anneal spin flips, value changes or exchanges. Each annealing step chooses
 a move, favouring smaller energy increases as it cools. A scan measures which variables still move at
 each temperature to set the restart schedule. `tabu_lambda` and `tabu_tenure` control the penalty for
 revisiting recent choices. Dense spins without `start` normally use a cold tabu walk and searches over
 small groups of spins. These moves use their own tabu rules.
 
-PFA chooses dense or sparse kernels based on the couplings and memory available. A counted step can
+UHPS chooses dense or sparse kernels based on the couplings and memory available. A counted step can
 include setup or refinement work. Different kernels can return different states for the same seed.
 
 ### Conversions
@@ -136,7 +136,7 @@ These helpers need no budget. Use dense arrays.
 
 ## Solver guide
 
-Use these names in the `pfa` namespace. Add a [budget](#budgets-and-results) to every search.
+Use these names in the `uhps` namespace. Add a [budget](#budgets-and-results) to every search.
 Python's `help` shows each solver's full signature, input shapes and limits. Indices start at zero
 unless noted. A mask has a 1 for each selected item and 0 elsewhere.
 
@@ -151,11 +151,11 @@ coefficients, a sense (`"<="`, `">="` or `"="`) and a right-hand side. To choose
 at minimum cost, use one equality.
 
 ```python
-import pfa
+import uhps
 
 rows = [([0, 1, 2], [1, 1, 1], "=", 1)]
 books = {}
-cost, x, bound = pfa.binary_program([6, 2, 5], rows, num_steps=10000, books=books)
+cost, x, bound = uhps.binary_program([6, 2, 5], rows, num_steps=10000, books=books)
 print(books["record"]["status"])
 if x is not None:
     print(cost, x.tolist())
@@ -163,7 +163,7 @@ if x is not None:
         print("Gap at most", cost - bound)
 ```
 
-This prints `proven_optimal` and `2 [0, 1, 0]`. PFA proves the choice optimal here but returns no numeric
+This prints `proven_optimal` and `2 [0, 1, 0]`. UHPS proves the choice optimal here but returns no numeric
 bound. In general, check for `None` before computing a gap. Without a feasible point both cost and point
 are `None`. A bound that fails verification is also `None`.
 
@@ -173,16 +173,16 @@ are `None`. A bound that fails verification is also `None`.
   drop out of the search. Linear binary rows retain small terms if dropping them could relax a constraint.
   Integer inputs must be exactly representable as doubles.
 - Optional dense or sparse `Q` adds xᵀQx and needs all variables binary with bounds [0, 1]. Both triangles
-  count. Depending on structure and budget, PFA can use spins for free variables, exchanges for a fixed
+  count. Depending on structure and budget, UHPS can use spins for free variables, exchanges for a fixed
   total or categorical variables for disjoint one-hot groups covering all columns.
-- For linear models PFA recognises structures including assignments, independent sets, set covers and
+- For linear models UHPS recognises structures including assignments, independent sets, set covers and
   partitions. For these last two, you can also supply the rows directly as nonempty lists of column IDs.
 
 `setcover` and `setpartition` return cost and a column mask. Both accept integer `costs` (default ones)
 and `columns` (default largest ID plus one). Use at least one row.
 
 - `setcover` requires positive costs and covers each row at least once. If every remaining row has two
-  distinct columns after presolve, PFA can use vertex cover with equal costs or weights that fit the flow
+  distinct columns after presolve, UHPS can use vertex cover with equal costs or weights that fit the flow
   solver. Presolve is outside the step count. Exchange work converts back to the set cover budget.
 - `setpartition` allows zero costs and covers each row exactly once. It rejects duplicate IDs in a row,
   which `setcover` merges. If no partition was found, it returns `(-1, None)`.
@@ -221,7 +221,7 @@ set it to include isolated vertices beyond the largest index.
 - `kplex`, `kdc` and `qclique` take edges and a relaxation parameter, returning size and mask.
   A k-plex allows k − 1 missing neighbours per member, a k-defective clique k missing edges in total,
   and a quasi-clique requires edge density at least `gamma`. At k = 1, k = 0 and gamma = 1 respectively,
-  PFA uses the clique solver while retaining the caller's work budget.
+  UHPS uses the clique solver while retaining the caller's work budget.
 - `dom` selects vertices so every vertex is selected or has a selected neighbour. It returns size and mask.
   Exchange work starts after greedy setup. `cds` requires a connected graph and connected selection,
   takes optional positive `weights` and returns weight and mask.
@@ -286,7 +286,7 @@ Tours give city indices in visit order. Include the closing leg when scoring a c
 These choices apply to `tour`, `gtsp`, `lrp` and `irp`. Only `route`, `sdvrp` and `vrpb` also accept `"floor"`.
 
 - [`tour`](examples/tour.py) takes n × 2 points for n ≥ 8. If a minimum 1-tree found during dense Held–Karp
-  ascent has degree two at every city, it is an optimal tour. PFA can then return with zero chains.
+  ascent has degree two at every city, it is an optimal tour. UHPS can then return with zero chains.
 - `gtsp` takes points and cluster IDs covering 0 … m − 1 for m ≥ 3. It visits one city per cluster.
 - `atsp` takes an n × n distance matrix for n ≥ 4. Costs may differ by direction. If setup exhausts
   the clock, both `atsp` and `tour` can return the cities in input order.
@@ -386,14 +386,14 @@ Use integer inputs. These searches minimise makespan and return it with one star
 - `roster` schedules nurses for whole weeks starting Monday. It returns penalty and a nurse × day array
   encoding shift × number of skills + skill, or −1 for a day off. Minimum coverage is mandatory.
 
-## How PFA compares
+## How UHPS compares
 
 Each problem type was run against the strongest program we could find for it, on the same machine with the same
-CPU time per run, over several benchmark sets and fixed seeds. **AHEAD** means PFA is better on more instances than
+CPU time per run, over several benchmark sets and fixed seeds. **AHEAD** means UHPS is better on more instances than
 it is worse on, with a lower mean gap, on every set and budget measured. **SATURATED** means some sets leave nothing
-to win, because both programs reach the proven optimum on every run, and PFA is ahead on the rest. **MIXED** means
+to win, because both programs reach the proven optimum on every run, and UHPS is ahead on the rest. **MIXED** means
 the signals split. Of 89 problem types, 71 are AHEAD, 16 SATURATED and 2 MIXED; none is behind. *Margin* shows one
-main set: instances where PFA is better / level / worse, then the mean gap to the best known or best seen, PFA vs
+main set: instances where UHPS is better / level / worse, then the mean gap to the best known or best seen, UHPS vs
 the reference. A reference marked (rebuild) is a validated re-implementation of a published method with no public
 code; one marked (published) is compared with the paper's own reported results.
 
@@ -500,9 +500,9 @@ code; one marked (published) is compared with the paper's own reported results.
 
 ## Ideas that travel between problems
 
-PFA is one solver, not a bundle of separate ones. A technique built for one problem class is reused by others.
+UHPS is one solver, not a bundle of separate ones. A technique built for one problem class is reused by others.
 Each row is a technique that measurably improved a class it was not built for. Counts read better / level / worse
-for PFA; percentages are gaps to the best value known or seen (lower is better).
+for UHPS; percentages are gaps to the best value known or seen (lower is better).
 
 | Technique | Built for | Reused by | Effect |
 |---|---|---|---|
@@ -554,13 +554,13 @@ for PFA; percentages are gaps to the best value known or seen (lower is better).
 
 ## Working from source
 
-With dependencies installed, Make builds the native library from [pfa.c](pfa/native/pfa.c), which includes
+With dependencies installed, Make builds the native library from [uhps.c](uhps/native/uhps.c), which includes
 the kernels. Rebuild after changing C sources. Force a rebuild with Make's `-B` after changing CPU or flags.
-`pfa.simd_path` reports the compiled vector instruction path. [Throughput](examples/throughput.py) measures
+`uhps.simd_path` reports the compiled vector instruction path. [Throughput](examples/throughput.py) measures
 counted spin steps per process CPU second, including setup.
 
-The [solver modules](pfa/_anneal/) document settings. Set them on `pfa.anneal` before starting concurrent
+The [solver modules](uhps/_anneal/) document settings. Set them on `uhps.anneal` before starting concurrent
 solves, as changes affect all threads. Run the [Python tests](tests/) as standalone scripts with the
-repository root on `PYTHONPATH` to test a built checkout. `test_locate.py` needs `PFA_LOCATE_DATA` set
-to the directory containing UflLib's `gs250a-1` and `gs250a-1.opt`. `test_project.py` needs `PFA_PROJECT_DATA`
+repository root on `PYTHONPATH` to test a built checkout. `test_locate.py` needs `UHPS_LOCATE_DATA` set
+to the directory containing UflLib's `gs250a-1` and `gs250a-1.opt`. `test_project.py` needs `UHPS_PROJECT_DATA`
 set to the parent of PSPLIB's `j120/` with `j1201_2.sm` and `j12036_4.sm`.

@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 n, m = 120_000, 1_000_000
@@ -18,7 +18,7 @@ limit = 0.04
 for name, nh, sw in (("hard", m, None), ("weighted", 0, weights.ctypes.data_as(ctypes.c_void_p)), ("soft", 0, None)):
     x, stats = np.zeros(n, dtype=np.uint8), np.zeros(20)
     t = time.process_time()
-    cost = pfa.anneal._lib.pfa_maxsat_solve(n, m, nh, off, lits.ravel(), sw, 10**10, limit, 0, 1, 0, x, None, 0, stats)
+    cost = uhps.anneal._lib.uhps_maxsat_solve(n, m, nh, off, lits.ravel(), sw, 10**10, limit, 0, 1, 0, x, None, 0, stats)
     elapsed[name] = time.process_time() - t
     print(name, "cpu", elapsed[name], "limit", limit, "cost", cost, flush=True)
     if cost >= 0:
@@ -30,7 +30,7 @@ for name, nh, sw in (("hard", m, None), ("weighted", 0, weights.ctypes.data_as(c
 
 tautologies = [list(range(1, 4001)) + [-1]] * 1024
 t = time.process_time()
-cost, x = pfa.maxsat(tautologies, [], variables=4000, cpu_limit=.01)
+cost, x = uhps.maxsat(tautologies, [], variables=4000, cpu_limit=.01)
 cpu = time.process_time() - t
 print("tautologies cpu", cpu, "limit", .01, flush=True)
 assert cpu <= .0601 and cost == -1 and len(x) == 4000
@@ -38,7 +38,7 @@ assert cpu <= .0601 and cost == -1 and len(x) == 4000
 hard = [[1, 2, -3]] * m
 books = {}
 t = time.process_time()
-cost, x = pfa.maxsat(hard, [], variables=3, cpu_limit=1, books=books)
+cost, x = uhps.maxsat(hard, [], variables=3, cpu_limit=1, books=books)
 cpu = time.process_time() - t
 print("public cpu", cpu, "limit", 1, "cost", cost, flush=True)
 assert cost == -1 and x.shape == (3,) and books["record"]["why"] == "cpu_limit", books
@@ -48,7 +48,7 @@ assert max(elapsed.values()) <= 1.01 * limit + 0.05, elapsed
 # Eliminating 1 gives (2 or 3), so each copy of the last clause loses -3 from the same long list.
 hard = [[1, 2], [-1, 3], [-2, 3, -4]] + [[2, -3, 4]] * 70_000
 t = time.process_time()
-cost, x = pfa.maxsat(hard, [], cpu_limit=.25)
+cost, x = uhps.maxsat(hard, [], cpu_limit=.25)
 cpu = time.process_time() - t
 print("subsumption cpu", cpu, "limit", .25, "cost", cost, flush=True)
 assert cpu <= 1.01 * .25 + .02, cpu
@@ -58,6 +58,6 @@ if cost >= 0:
 # Two interruptions inside the prefix charge, then the whole search.
 for budget, want, spent in ((100_000, -1, 99_998), (1_000_000, -1, 999_998), (10_000_000, 0, 4_144_354)):
     books = {}
-    cost, x = pfa.maxsat(hard[:2003], [], num_steps=budget, books=books)
+    cost, x = uhps.maxsat(hard[:2003], [], num_steps=budget, books=books)
     assert cost == want and books["record"]["spent"] == spent, (cost, books)
 print("ok")

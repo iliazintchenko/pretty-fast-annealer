@@ -8,10 +8,10 @@ from unittest.mock import patch
 import numpy as np
 from scipy.sparse import csgraph
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(nv, ne, nreq, seed):

@@ -4,15 +4,15 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
+import uhps
 
 edges = [(0, 1, 1), (1, 2, 1), (3, 4, 1)]
-lib = pfa.anneal._lib
-with patch.object(lib, "pfa_route_loop", side_effect=AssertionError("unreachable edge entered search")):
+lib = uhps.anneal._lib
+with patch.object(lib, "uhps_route_loop", side_effect=AssertionError("unreachable edge entered search")):
     with np.testing.assert_raises_regex(ValueError, "depot"):
-        pfa.carp(edges, [1, 1, 1], 3, num_steps=1)
+        uhps.carp(edges, [1, 1, 1], 3, num_steps=1)
 
-routes = pfa.carp(edges + [(2, 0, 1)], [1, 1, 0, 1], 3, num_steps=1)
+routes = uhps.carp(edges + [(2, 0, 1)], [1, 1, 0, 1], 3, num_steps=1)
 assert sorted(tuple(sorted(e)) for r in routes for e in r) == [(0, 1), (0, 2), (1, 2)]
 
 # The two orientations of the last edge have no finite path to the other terminals.
@@ -22,7 +22,7 @@ order = np.arange(3, dtype=np.int32)
 demand = np.ones(3, dtype=np.int32)
 tour = np.full(4, -1, dtype=np.int32)
 ptr = lambda a: a.ctypes.data_as(ct.c_void_p)
-used = lib.pfa_route_split(3, 1, None, None, 0, ptr(demand), 3, ct.c_double(1), ptr(order), ptr(tour),
+used = lib.uhps_route_split(3, 1, None, None, 0, ptr(demand), 3, ct.c_double(1), ptr(order), ptr(tour),
                            None, ct.c_double(0), ptr(arcs))
 assert used == -1 and (tour == -1).all()
 print("unreachable service rejected, disconnected transit allowed, no split written")

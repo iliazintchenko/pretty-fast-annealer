@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from pfa.anneal import _lib
+from uhps.anneal import _lib
 
 
 def peak():
@@ -15,9 +15,9 @@ if sys.platform == "linux":
     n = 14
     distances = np.zeros(n * n)
     before = peak()
-    h = _lib.pfa_ttp_beam_new(n, distances, 0.)
+    h = _lib.uhps_ttp_beam_new(n, distances, 0.)
     assert h
-    _lib.pfa_ttp_beam_free(h)
+    _lib.uhps_ttp_beam_free(h)
     growth = peak() - before
     print(f"{n} teams, beam tables grew peak address space by {growth} KiB")
     assert growth < 48 * 1024

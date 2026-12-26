@@ -1,11 +1,11 @@
 """A continuous variable's contribution can disappear between cancelling products."""
-import pfa
+import uhps
 
 
 def check(m, value, sense, feasible):
     v = [m, value, m]
     books = {}
-    cost, x, bound = pfa.binary_program(
+    cost, x, bound = uhps.binary_program(
         [0, 0, 0], [([0, 1, 2], [m, 1, -m], sense, 0)], bounds=(v, v),
         continuous=[False, True, False], num_steps=1, books=books)
     assert books["record"]["feasible"] == feasible, (cost, x, books)

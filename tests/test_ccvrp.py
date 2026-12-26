@@ -2,7 +2,7 @@
 import itertools
 import time
 import numpy as np
-import pfa
+import uhps
 
 
 def cost(points, routes):   # the sum of the arrival times at the customers
@@ -42,7 +42,7 @@ for trial in range(3):
     pts = rng.uniform(0, 100, (n + 1, 2))
     dem = np.concatenate([[0], rng.integers(1, 10, n)])
     Q, m = 20, 3
-    r = pfa.ccvrp(pts, dem, Q, m, num_steps=200, seed=trial)
+    r = uhps.ccvrp(pts, dem, Q, m, num_steps=200, seed=trial)
     check(pts, dem, Q, m, r)
     assert abs(cost(pts, r) - brute(pts, dem, Q, m)) < 1e-6, "optimal on 7 customers"
 
@@ -53,19 +53,19 @@ dem = np.concatenate([[0], rng.integers(1, 20, n)])
 Q = 100
 m = int(np.ceil(dem.sum() / Q)) + 1
 t0 = time.process_time()
-r = pfa.ccvrp(pts, dem, Q, m, num_steps=10**9, seed=1, cpu_limit=3.0)
+r = uhps.ccvrp(pts, dem, Q, m, num_steps=10**9, seed=1, cpu_limit=3.0)
 assert time.process_time() - t0 < 6.0, "cpu_limit"
 check(pts, dem, Q, m, r)
-short = pfa.route(pts, dem, Q, num_steps=200, seed=1)
+short = uhps.route(pts, dem, Q, num_steps=200, seed=1)
 assert cost(pts, r) < cost(pts, short), "below the shortest routes' sum of arrival times"
 # the same seed and budget, the same routes
-assert pfa.ccvrp(pts, dem, Q, m, num_steps=30, seed=2) == pfa.ccvrp(pts, dem, Q, m, num_steps=30, seed=2)
+assert uhps.ccvrp(pts, dem, Q, m, num_steps=30, seed=2) == uhps.ccvrp(pts, dem, Q, m, num_steps=30, seed=2)
 
 for bad in (dict(vehicles=0), dict(demands=np.concatenate([[1], dem[1:]]))):
     a = dict(points=pts, demands=dem, capacity=Q, vehicles=m, num_steps=10)
     a.update(bad)
     try:
-        pfa.ccvrp(**a)
+        uhps.ccvrp(**a)
         raise AssertionError("ValueError expected")
     except ValueError:
         pass

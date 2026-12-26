@@ -1,12 +1,12 @@
 """The depot deadline includes service and the trip home, even at a large clock offset."""
-import pfa
+import uhps
 
 
 B = 2**54
 
 
 def solve(due, **kw):
-    return pfa.route([[0, 0]] + [[4, 0]] * 3, [0, 1, 1, 1], 3,
+    return uhps.route([[0, 0]] + [[4, 0]] * 3, [0, 1, 1, 1], 3,
                      windows=[[B - 4, due, 0]] + [[B, B + 12, 3]] * 3, num_steps=1, **kw)
 
 

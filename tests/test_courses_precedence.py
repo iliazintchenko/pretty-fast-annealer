@@ -1,12 +1,12 @@
 """Precedence compares first meeting days before within-day slots, including long weeks."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def schedule(days, required=True):
     times = [[(1, days[0], 0, 1, 0)], [(1, days[1], 2, 1, 0)]]
-    return pfa.courses(10, 1, [1] * 4, times, [[], []], np.zeros((0, 0)), [],
+    return uhps.courses(10, 1, [1] * 4, times, [[], []], np.zeros((0, 0)), [],
                        [("Precedence", required, 7, [0, 1], ())], [[[[0]]], [[[1]]]],
                        [-1, -1], [1, 1], [], num_steps=1000)[0]
 

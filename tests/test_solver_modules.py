@@ -4,7 +4,7 @@ from importlib import import_module
 from unittest.mock import patch
 
 import numpy as np
-from pfa import anneal as A
+from uhps import anneal as A
 
 
 def cycles():
@@ -39,8 +39,8 @@ books = {}
 outer(num_steps=1, books=books)
 assert books["record"]["spent"] == 1
 
-core = import_module("pfa._anneal.core")
-run = import_module("pfa._anneal.run")
+core = import_module("uhps._anneal.core")
+run = import_module("uhps._anneal.run")
 assert core._solve.__globals__ is vars(core)
 assert A.run.__wrapped__ is run._run
 with patch.object(A, "K", 3):

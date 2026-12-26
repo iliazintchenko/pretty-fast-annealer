@@ -7,7 +7,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def total(p, order):   # the sum of the last machine's completions
@@ -30,42 +30,42 @@ def test_optimum():
     for n, m in ((5, 3), (6, 4), (7, 5), (7, 2), (8, 4)):
         for k in range(2):
             p = r.integers(1, 100, size=(n, m))
-            ft, order = pfa.flowtime(p, num_steps=2_000_000, seed=k)
+            ft, order = uhps.flowtime(p, num_steps=2_000_000, seed=k)
             check(p, ft, order)
             assert ft == min(total(p, o) for o in itertools.permutations(range(n))), (n, m, k)
 
 
 def test_local_optimum():   # without don't-look bits the best admits no lowering insertion (the pricing is exact)
     r = np.random.default_rng(5)
-    reach, pfa.anneal.FT_REACH = pfa.anneal.FT_REACH, 0
+    reach, uhps.anneal.FT_REACH = uhps.anneal.FT_REACH, 0
     for n, m in ((25, 5), (40, 10)):
         p = r.integers(1, 100, size=(n, m))
         b = {}
-        ft, order = pfa.flowtime(p, num_steps=2_000_000, seed=1, books=b)
+        ft, order = uhps.flowtime(p, num_steps=2_000_000, seed=1, books=b)
         check(p, ft, order)
         assert b["log"][-1][1] == ft and b["walks"]
         o = order.tolist()
         for a in range(n):
             rest = o[:a] + o[a + 1:]
             assert min(total(p, rest[:t] + [o[a]] + rest[t:]) for t in range(n)) == ft
-        w = pfa.anneal.FT_SWAP   # nor does an exchange of two jobs within the exchange descent's reach
+        w = uhps.anneal.FT_SWAP   # nor does an exchange of two jobs within the exchange descent's reach
         for i in range(n):
             for j in range(i + 1, min(n, i + w + 1)):
                 x = list(o); x[i], x[j] = x[j], x[i]
                 assert total(p, x) >= ft, (i, j)
-    pfa.anneal.FT_REACH = reach
+    uhps.anneal.FT_REACH = reach
     one = r.integers(1, 9, size=(6, 1))   # one machine: shortest processing time first
-    assert pfa.flowtime(one, num_steps=10**5)[0] == int(np.cumsum(np.sort(one[:, 0])).sum())
+    assert uhps.flowtime(one, num_steps=10**5)[0] == int(np.cumsum(np.sort(one[:, 0])).sum())
 
 
 def test_determinism_and_target():
     r = np.random.default_rng(6)
     p = r.integers(1, 100, size=(20, 5))
-    a, b = pfa.flowtime(p, num_steps=500_000, seed=7), pfa.flowtime(p, num_steps=500_000, seed=7)
+    a, b = uhps.flowtime(p, num_steps=500_000, seed=7), uhps.flowtime(p, num_steps=500_000, seed=7)
     assert a[0] == b[0] and (a[1] == b[1]).all()
-    full = pfa.flowtime(p, num_steps=2_000_000, seed=2)[0]
+    full = uhps.flowtime(p, num_steps=2_000_000, seed=2)[0]
     bk = {}
-    ft, order = pfa.flowtime(p, num_steps=10**9, seed=2, target=full + 500, books=bk)
+    ft, order = uhps.flowtime(p, num_steps=10**9, seed=2, target=full + 500, books=bk)
     check(p, ft, order)
     assert ft <= full + 500 and bk["spent"] < 10**9
 
@@ -73,7 +73,7 @@ def test_determinism_and_target():
 def test_bad_input():
     for p in (np.ones((3, 2)), np.ones((1, 2), dtype=int), -np.ones((3, 2), dtype=int)):
         try:
-            pfa.flowtime(p, num_steps=10**12)
+            uhps.flowtime(p, num_steps=10**12)
         except ValueError:
             continue
         raise AssertionError("bad input accepted")

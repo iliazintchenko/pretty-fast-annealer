@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def able(needs, levels):
@@ -62,7 +62,7 @@ rng = np.random.default_rng(5)
 hit = 0
 for k in range(12):
     I = instance(rng, 6, 2 + k % 2, 3, 1)
-    mk, st, wk = pfa.msproject(*I, num_steps=3000, seed=k)
+    mk, st, wk = uhps.msproject(*I, num_steps=3000, seed=k)
     check(*I, mk, st, wk)
     opt = optimum(*I)
     assert mk >= opt, "below the optimum"
@@ -72,26 +72,26 @@ print(f"small instances: the optimum on {hit} of 12")
 
 # the same seed and budget twice; a run cut by CPU
 I = instance(rng, 60, 8, 5, 2)
-a, b = pfa.msproject(*I, num_steps=5000, seed=3), pfa.msproject(*I, num_steps=5000, seed=3)
+a, b = uhps.msproject(*I, num_steps=5000, seed=3), uhps.msproject(*I, num_steps=5000, seed=3)
 check(*I, *a)
 assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all(), "the same seed twice"
-check(*I, *pfa.msproject(*I, seed=1, cpu_limit=0.3))
+check(*I, *uhps.msproject(*I, seed=1, cpu_limit=0.3))
 print("determinism, cpu_limit: ok")
 
 # 12 independent activities of 5 that any of 4 workers can do: the bound 15 ends the run long before the budget
 dur, needs, levels = np.full(12, 5), np.zeros((12, 2), dtype=int), np.zeros((4, 1), dtype=int)
-mk, st, wk = pfa.msproject(dur, needs, levels, [[] for _ in range(12)], num_steps=10**9, seed=1)
+mk, st, wk = uhps.msproject(dur, needs, levels, [[] for _ in range(12)], num_steps=10**9, seed=1)
 check(dur, needs, levels, [[] for _ in range(12)], mk, st, wk)
 assert mk == 15
 # one able worker: the sum of its activities
 dur, levels = rng.integers(1, 9, 7), np.array([[0, -1], [1, 0]])
 needs = np.array([[0, 1]] * 4 + [[1, 0]] * 3)
-assert pfa.msproject(dur, needs, levels, [[] for _ in range(7)], num_steps=2000)[0] >= int(dur[:4].sum())
+assert uhps.msproject(dur, needs, levels, [[] for _ in range(7)], num_steps=2000)[0] >= int(dur[:4].sum())
 for bad in ((np.ones(2, dtype=int), np.array([[0, 2], [0, 0]]), np.zeros((2, 1), dtype=int)),   # no able worker
             (np.ones(2), np.zeros((2, 2), dtype=int), np.zeros((2, 1), dtype=int)),   # float durations
             (np.ones(2, dtype=int), np.array([[1, 0], [0, 0]]), np.zeros((2, 1), dtype=int))):   # no such skill
     try:
-        pfa.msproject(*bad, [[], []], num_steps=100)
+        uhps.msproject(*bad, [[], []], num_steps=100)
         raise AssertionError("accepted an invalid instance")
     except ValueError:
         pass

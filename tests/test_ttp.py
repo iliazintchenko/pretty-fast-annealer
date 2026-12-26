@@ -9,10 +9,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa.anneal import _lib, _ttp_cost
+import uhps
+from uhps.anneal import _lib, _ttp_cost
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 NL4 = np.array([[0, 745, 665, 929], [745, 0, 80, 337], [665, 80, 0, 380], [929, 337, 380, 0]], dtype=float)
 M = [((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))]
 
@@ -42,27 +42,27 @@ for seed in range(5):
     cases.append((f"random {seed}", np.round(np.hypot(*(P[:, None] - P[None]).transpose(2, 0, 1)))))
 for name, D in cases:
     opt = optimum(D)
-    travel, S = pfa.ttp(D, num_steps=2 * 10**6, seed=1)
+    travel, S = uhps.ttp(D, num_steps=2 * 10**6, seed=1)
     t, v = _ttp_cost(D, S)
     assert v == 0 and t == travel, f"{name}: {v} broken constraints, travel {t} vs {travel}"
     assert travel == opt, f"{name}: travel {travel}, optimum {opt}"
-    assert np.array_equal(S, pfa.ttp(D, num_steps=2 * 10**6, seed=1)[1]), f"{name}: not reproducible"
+    assert np.array_equal(S, uhps.ttp(D, num_steps=2 * 10**6, seed=1)[1]), f"{name}: not reproducible"
     print(f"{name}: travel {travel:.0f} = optimum")
 assert optimum(NL4) == 8276
 
 # Consecutive seeds at the same width must give separate draws, as must the walk without a beam.
 D = abs(np.subtract.outer(np.arange(8.), np.arange(8.))).ravel()
-h = _lib.pfa_ttp_beam_new(8, D, 0.)
+h = _lib.uhps_ttp_beam_new(8, D, 0.)
 try:
     beams = set()
     for seed in (1000018, 1000019):
         x = np.empty(112, np.int32)
-        cost = _lib.pfa_ttp_beam(h, 1024, 0.001, seed, x, ctypes.byref(ctypes.c_long()))
+        cost = _lib.uhps_ttp_beam(h, 1024, 0.001, seed, x, ctypes.byref(ctypes.c_long()))
         assert np.isfinite(cost)
         beams.add(x.tobytes())
 finally:
-    _lib.pfa_ttp_beam_free(h)
+    _lib.uhps_ttp_beam_free(h)
 assert len(beams) == 2
 D = abs(np.subtract.outer(np.arange(20.), np.arange(20.)))
-assert len({pfa.ttp(D, seed=s, num_steps=100_000)[1].tobytes() for s in range(4)}) == 4
+assert len({uhps.ttp(D, seed=s, num_steps=100_000)[1].tobytes() for s in range(4)}) == 4
 print("ok")

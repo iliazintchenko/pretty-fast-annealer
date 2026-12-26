@@ -4,8 +4,8 @@ import time
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from pfa._anneal import levels
-from pfa._anneal.levels import _Swap, _bisected, _weighted_levels
+from uhps._anneal import levels
+from uhps._anneal.levels import _Swap, _bisected, _weighted_levels
 
 
 i = np.arange(4)

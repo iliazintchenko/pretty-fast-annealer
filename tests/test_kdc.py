@@ -3,7 +3,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def missing(A, S):
@@ -28,22 +28,22 @@ for t in range(24):
     e = np.argwhere(np.triu(A, 1))
     if len(e) == 0:
         continue
-    size, x = pfa.kdc(e, k, vertices=n, num_steps=3_000_000, seed=t)
+    size, x = uhps.kdc(e, k, vertices=n, num_steps=3_000_000, seed=t)
     S = np.flatnonzero(x).tolist()
     assert len(S) == size and missing(A, S) <= k, (t, size)
     assert size == brute(A, k), (t, n, k, size, brute(A, k))
     cases += 1
 print(f"{cases} random graphs (n 8-14, k 0-5): the brute-force maximum, checked sets")
 e = np.argwhere(np.triu(np.random.default_rng(2).random((60, 60)) < 0.5, 1))
-assert pfa.kdc(e, 0, num_steps=20_000_000)[0] == pfa.clique(e, num_steps=2_000_000)[0]
+assert uhps.kdc(e, 0, num_steps=20_000_000)[0] == uhps.clique(e, num_steps=2_000_000)[0]
 print("k = 0: the clique() size")
-a = pfa.kdc(e, 3, num_steps=5_000_000, seed=9)
-b = pfa.kdc(e, 3, num_steps=5_000_000, seed=9)
+a = uhps.kdc(e, 3, num_steps=5_000_000, seed=9)
+b = uhps.kdc(e, 3, num_steps=5_000_000, seed=9)
 assert a[0] == b[0] and np.array_equal(a[1], b[1])
 print("a run is a function of the seed and the budget")
 for label, args in (("k -1", (e, -1)), ("negative index", (np.array([[0, -1]]), 2)), ("floats", (e.astype(float), 2))):
     try:
-        pfa.kdc(*args, num_steps=1000)
+        uhps.kdc(*args, num_steps=1000)
         raise AssertionError(("not refused", label))
     except ValueError:
         pass

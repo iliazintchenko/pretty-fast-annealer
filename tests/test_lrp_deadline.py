@@ -4,14 +4,14 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 # The relaxed assignment is already integral. Its descent scans all pairs across the two depots.
 n = 3000
 cost = np.where(np.arange(2)[:, None] == np.arange(n) % 2, 0, 100)
 t = time.process_time()
-v, a = pfa.cflp(np.zeros(2, int), np.full(2, n), np.ones(n, int), cost, num_steps=20000, seed=1, cpu_limit=0.1)
+v, a = uhps.cflp(np.zeros(2, int), np.full(2, n), np.ones(n, int), cost, num_steps=20000, seed=1, cpu_limit=0.1)
 cpu = time.process_time() - t
 print("cflp limit 0.1 cpu", cpu, "cost", v, flush=True)
 assert v == 0 and np.array_equal(a, np.arange(n) % 2)
@@ -24,7 +24,7 @@ W = np.full(k, int(q.sum() * 0.6))
 O = rng.uniform(20, 80, k)
 t = time.process_time()
 try:
-    routes = pfa.lrp(points, q, 40, k, W, O, vehicle_cost=10., seed=1, cpu_limit=0.25)
+    routes = uhps.lrp(points, q, 40, k, W, O, vehicle_cost=10., seed=1, cpu_limit=0.25)
 except RuntimeError as error:
     if str(error) != "no routes within the capacities were found in num_steps restarts":
         raise
@@ -44,24 +44,24 @@ else:
 
 # A cancelled transportation must leave the output untouched. Assigning everyone to the cheaper
 # depot overloads it, so at least one augmenting path is needed.
-lib = pfa.anneal._lib
+lib = uhps.anneal._lib
 f, s = np.zeros(2, np.int64), np.ones(2, np.int64)
 d, c = np.ones(2, np.int64), np.array([0, 0, 1, 1], np.int64)
 order = np.array([0, 1, 0, 1], np.int32)
 flows = np.full(4, -1, np.int64)
-h = lib.pfa_cflms_new(2, 2, f, s, d, c, order, 1, 5, 15, 4)
+h = lib.uhps_cflms_new(2, 2, f, s, d, c, order, 1, 5, 15, 4)
 try:
-    lib.pfa_cflms_deadline(h, time.process_time(), 1)
-    value = lib.pfa_cflms_flows(h, np.ones(2, np.uint8), flows)
+    lib.uhps_cflms_deadline(h, time.process_time(), 1)
+    value = lib.uhps_cflms_flows(h, np.ones(2, np.uint8), flows)
 finally:
-    lib.pfa_cflms_free(h)
+    lib.uhps_cflms_free(h)
 print("expired transportation", value, "flows", flows)
 assert cpu <= 0.151 and elapsed <= 0.3025, (cpu, elapsed)
 assert np.isnan(value) and (flows == -1).all()
 
 # With time for several trials, check both the initial location and the reassignment of whole routes.
-with patch.object(pfa.anneal, "cflp", wraps=pfa.cflp) as locate:
-    pfa.lrp(points[:k + 20], q[:k + 20], 40, k, W, O, vehicle_cost=10., num_steps=100, seed=1, cpu_limit=5)
+with patch.object(uhps.anneal, "cflp", wraps=uhps.cflp) as locate:
+    uhps.lrp(points[:k + 20], q[:k + 20], 40, k, W, O, vehicle_cost=10., num_steps=100, seed=1, cpu_limit=5)
 limits = [call.kwargs["cpu_limit"] for call in locate.call_args_list]
 assert len(limits) > 1 and 5 > limits[0] > limits[-1] > 0, limits
 print("ok")

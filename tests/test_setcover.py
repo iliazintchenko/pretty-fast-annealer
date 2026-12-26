@@ -8,10 +8,10 @@ import time
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 BIG = 1 << 62   # a budget no floor refuses
 
 
@@ -182,7 +182,7 @@ def arrays_same(a, b):
 
 
 def first_half(rows, n, c, N, seed, target=0, proof=None):
-    """the loop alone at N units (presolve, _setcover_clauses, pfa_maxsat_solve, the lift): (cost, x as bool, unfolded, the kernel,
+    """the loop alone at N units (presolve, _setcover_clauses, uhps_maxsat_solve, the lift): (cost, x as bool, unfolded, the kernel,
     the kernel cover or None, the seed's draw); proof, a list when given, gets the loop's "proven optimal" flag (its stats[3])"""
     K = kernel(rows, n, c)
     km, kn, kri, kcj, cols = K[:5]
@@ -196,10 +196,10 @@ def first_half(rows, n, c, N, seed, target=0, proof=None):
     kt = max(int(target) - offset(K, c), 0)
     unit = int(kc[0])
     if np.all(kc == unit):
-        cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, None, int(N), 0.0, kt // unit, r, 0, best, None, 0, st)
+        cost = anneal._lib.uhps_maxsat_solve(nv, len(w), km, off, lits, None, int(N), 0.0, kt // unit, r, 0, best, None, 0, st)
     else:
         sw = np.ascontiguousarray(kc, dtype=np.int64)
-        cost = anneal._lib.pfa_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, anneal._LP_F_ASIS, best,
+        cost = anneal._lib.uhps_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, anneal._LP_F_ASIS, best,
                                             None, 0, st)
     if proof is not None:
         proof.append(bool(st[3]))
@@ -211,17 +211,17 @@ def first_half(rows, n, c, N, seed, target=0, proof=None):
 
 
 def swap(K, start, r, budget, target=0):
-    """pfa_setcover_swap on the kernel K from start (bool over the kernel's columns, or None): (size, kernel cover, its 13 stats)"""
+    """uhps_setcover_swap on the kernel K from start (bool over the kernel's columns, or None): (size, kernel cover, its 13 stats)"""
     km, kn, kri, kcj = K[:4]
     kb, st = np.zeros(kn, dtype=np.int32), np.zeros(13)
     s = None if start is None else np.ascontiguousarray(start, dtype=np.int32)
-    size = anneal._lib.pfa_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
+    size = anneal._lib.uhps_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
                                          r, int(budget), int(target), None if s is None else s.ctypes.data_as(ctypes.c_void_p), kb, st)
     return int(size), kb.astype(bool), st
 
 
 def noloop(rows, n, c, N, seed):
-    """the band's composition: pfa_setcover_swap on the kernel with no start, at N x RATE, target 0: (cost, x as bool, 13 stats)"""
+    """the band's composition: uhps_setcover_swap on the kernel with no start, at N x RATE, target 0: (cost, x as bool, 13 stats)"""
     K = kernel(rows, n, c)
     r = int(np.random.default_rng(seed).integers(1, 2**63))
     size, kb, st = swap(K, None, r, int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1])
@@ -233,7 +233,7 @@ def noloop(rows, n, c, N, seed):
 def parted(rows, n, c):
     """the band's choice: the kernel's largest connected part at most SETCOVER_PART of its columns (dom()'s walk)"""
     km, kn, kri, kcj = kernel(rows, n, c)[:4]
-    big = anneal._lib.pfa_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
+    big = anneal._lib.uhps_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
     return big <= anneal.SETCOVER_PART * kn
 
 
@@ -257,13 +257,13 @@ def walked(rows, n, c, N, seed):
 
 
 def small_parts(km, kn, kri, kcj, k=None, nodes=None):
-    """pfa_setcover_small_parts on a kernel: per column 0 open, 1 in its closed part's optimum, 2 closed and out"""
+    """uhps_setcover_small_parts on a kernel: per column 0 open, 1 in its closed part's optimum, 2 closed and out"""
     k = anneal.SETCOVER_EXACT if k is None else k
     nodes = anneal.SETCOVER_EXACT_NODES if nodes is None else nodes
     done = np.zeros(kn, dtype=np.int32)
     if k:
-        anneal._lib.pfa_setcover_deadline(0.0)   # the search reads the thread's deadline: none here
-        anneal._lib.pfa_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
+        anneal._lib.uhps_setcover_deadline(0.0)   # the search reads the thread's deadline: none here
+        anneal._lib.uhps_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
                                              np.ascontiguousarray(kcj, dtype=np.int32), int(k), int(nodes[0]), int(nodes[1]), done)
     return done
 
@@ -280,9 +280,9 @@ class Spy:
             def __getattr__(self, name):
                 return getattr(real, name)
 
-            def pfa_maxsat_solve(self, *a):
+            def uhps_maxsat_solve(self, *a):
                 spy.loops += 1
-                cost = real.pfa_maxsat_solve(*a)
+                cost = real.uhps_maxsat_solve(*a)
                 spy.work += int(a[-1][5])
                 return cost
 
@@ -355,7 +355,7 @@ def basics():
         m, n = int(g.integers(1, 13)), int(g.integers(1, 13))
         rows, A, c = dense(g, m, n, 0.3, 1 if t % 2 else 7)
         anneal.SETCOVER_SWAP_LAST[0] = None
-        cost, x = pfa.setcover(rows, costs=c, num_steps=20_000_000, seed=t, columns=n)
+        cost, x = uhps.setcover(rows, costs=c, num_steps=20_000_000, seed=t, columns=n)
         c_swap += anneal.SETCOVER_SWAP_LAST[0] is not None
         x = np.asarray(x).astype(bool)
         assert A[:, x].any(axis=1).all(), f"optimum case {t}: not a cover"
@@ -365,8 +365,8 @@ def basics():
 
     # the same seed and budget give the same cover
     rows, A, c = dense(g, 300, 600, 0.01, 9)
-    r1 = pfa.setcover(rows, costs=c, num_steps=50_000_000, seed=5, columns=600)
-    r2 = pfa.setcover(rows, costs=c, num_steps=50_000_000, seed=5, columns=600)
+    r1 = uhps.setcover(rows, costs=c, num_steps=50_000_000, seed=5, columns=600)
+    r2 = uhps.setcover(rows, costs=c, num_steps=50_000_000, seed=5, columns=600)
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "the same seed and budget gave different covers"
 
     # setcover() equals the loop alone where the gate refuses
@@ -378,7 +378,7 @@ def basics():
         if km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2):
             continue
         with pinned(SETCOVER_WSWAP=0):
-            got = pfa.setcover(rows, costs=c, num_steps=30_000_000, seed=11 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=30_000_000, seed=11 + t, columns=n)
         assert same(got, *want), f"composition case {t}: refused by the gate and not the loop alone"
         refused += 1
     assert refused >= 3, f"composition: only {refused} cases refused by the gate"
@@ -388,14 +388,14 @@ def basics():
         off, lits, w, _ = anneal._clauses(hard + soft, [0] * len(hard) + weights)
         best, st, sw = np.zeros(n, dtype=np.uint8), np.zeros(20), np.ascontiguousarray(w[len(hard):], dtype=np.int64)
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
-        anneal._lib.pfa_loop_yield(anneal.LOOP_YIELD)
-        cost = anneal._lib.pfa_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p), num_steps, 0.0, 0, rng,
+        anneal._lib.uhps_loop_yield(anneal.LOOP_YIELD)
+        cost = anneal._lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p), num_steps, 0.0, 0, rng,
                                             anneal._LP_F_ASIS, best, None, 0, st)
         return int(cost), best
     for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
         rows, A, c = dense(g, m, n, d, wmax)
         with pinned(SETCOVER_WSWAP=0):
-            got = pfa.setcover(rows, costs=c, num_steps=20_000_000, seed=3 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=20_000_000, seed=3 + t, columns=n)
         K = kernel(rows, n, c)
         km, kn, kri, kcj, cols = K[:5]
         assert km > 0, f"kernel clauses case {t}: an empty kernel"
@@ -412,49 +412,49 @@ def basics():
         anneal.SETCOVER_SWAP_LAST[0] = None
         books = {}
         with Spy() as spy:
-            got = pfa.setcover(rows, costs=c, num_steps=40_000_000, seed=21 + t, columns=n, books=books)
+            got = uhps.setcover(rows, costs=c, num_steps=40_000_000, seed=21 + t, columns=n, books=books)
         swap = anneal.SETCOVER_SWAP_LAST[0]
         expected = spy.work + ((int(swap[8]) * 10 + 15) // 16 if swap is not None else 0)
         assert books["record"]["spent"] == expected, (books, expected)
         ran += anneal.SETCOVER_SWAP_LAST[0] is not None
         assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum())
         with pinned(SETCOVER_WSWAP=0):
-            share = pfa.setcover(rows, costs=c, num_steps=40_000_000 * anneal.SETCOVER_SPLIT[0] // anneal.SETCOVER_SPLIT[1], seed=21 + t, columns=n)
+            share = uhps.setcover(rows, costs=c, num_steps=40_000_000 * anneal.SETCOVER_SPLIT[0] // anneal.SETCOVER_SPLIT[1], seed=21 + t, columns=n)
         assert got[0] <= share[0], f"weighted exchange case {t}: {got[0]} above the loop's share alone {share[0]}"
     assert ran > 0, "the weighted exchange never ran"
     rows, A, c = dense(g, 3000, 6000, 0.003, 30)
     t0 = time.process_time()
-    got = pfa.setcover(rows, costs=c, seed=1, columns=6000, cpu_limit=1.0)
+    got = uhps.setcover(rows, costs=c, seed=1, columns=6000, cpu_limit=1.0)
     assert covers(A, got[1]) and time.process_time() - t0 < 1.3, "cpu_limit"
     for wmax in (1, 30):   # a loop with no time or budget for a cover: the lifted answer still covers every row
         rows, A, c = dense(g, 3000, 6000, 0.003, wmax)
         for kw in ({"cpu_limit": 1e-3}, {"num_steps": 1}):
             b = {}
-            got = pfa.setcover(rows, costs=c, seed=1, columns=6000, books=b, **kw)
+            got = uhps.setcover(rows, costs=c, seed=1, columns=6000, books=b, **kw)
             assert 0 <= b["record"]["spent"] <= b["record"]["num_steps"], b
             assert got[0] > 0 and covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"no cover at {kw}, costs to {wmax}"
 
     # degenerate inputs right, bad ones refused
-    assert pfa.setcover([[0]], books=books, num_steps=10000000000)[0] == 1
+    assert uhps.setcover([[0]], books=books, num_steps=10000000000)[0] == 1
     assert books["record"]["spent"] == 0, books
-    cost, x = pfa.setcover([[0, 1], [1]], costs=[5, 2], num_steps=10000000000)
+    cost, x = uhps.setcover([[0, 1], [1]], costs=[5, 2], num_steps=10000000000)
     assert cost == 2 and list(x) == [0, 1]
-    cost, x = pfa.setcover([[0], [0]], costs=[3, 1], columns=2, num_steps=10000000000)        # column 1 covers nothing
+    cost, x = uhps.setcover([[0], [0]], costs=[3, 1], columns=2, num_steps=10000000000)        # column 1 covers nothing
     assert cost == 3 and list(x) == [1, 0]
-    cost, x = pfa.setcover([[2, 0], [1, 2], [0, 1]], num_steps=10000000000)
+    cost, x = uhps.setcover([[2, 0], [1, 2], [0, 1]], num_steps=10000000000)
     assert cost == 2 and int(np.asarray(x).sum()) == 2
     for bad, kw in (([[0], []], {}), ([[-1]], {}), ([[3]], {"columns": 2}), ([[0, 1]], {"costs": [1, 0]}), ([[0, 1]], {"costs": [1]}),
                     ([], {})):
         try:
-            pfa.setcover(bad, num_steps=1000, **kw)
+            uhps.setcover(bad, num_steps=1000, **kw)
         except ValueError:
             continue
         raise AssertionError(f"no error on {bad} {kw}")
 
     # target: a cover within it
     rows, A, c = dense(g, 300, 600, 0.01, 1)
-    full = pfa.setcover(rows, costs=c, num_steps=50_000_000, seed=1, columns=600)[0]
-    cost, x = pfa.setcover(rows, costs=c, num_steps=50_000_000, seed=1, columns=600, target=full + 20)
+    full = uhps.setcover(rows, costs=c, num_steps=50_000_000, seed=1, columns=600)[0]
+    cost, x = uhps.setcover(rows, costs=c, num_steps=50_000_000, seed=1, columns=600, target=full + 20)
     assert cost <= full + 20 and covers(A, x), "target"
     print("determinism, the loop-alone composition, presolve off = maxsat(), degenerate inputs, target: ok")
 
@@ -493,7 +493,7 @@ def folding():
             lifts += 1
         # setcover(): a cover at its own cost, the optimum
         if t % 5 == 0:
-            cost, x = pfa.setcover(rows, costs=c, num_steps=200_000, seed=t, columns=n)
+            cost, x = uhps.setcover(rows, costs=c, num_steps=200_000, seed=t, columns=n)
             xb = x.astype(bool)
             assert covers(A, xb) and cost == int(c[xb].sum()) and cost == opt, (t, cost, opt)
             f5 += 1
@@ -505,8 +505,8 @@ def folding():
         rows, A, c = near_graph(np.random.default_rng(8360 + t), nn, m2, m3, w)
         f6folds += len(kernel(rows, nn, c)[6])
         for N in (300_000, 2_000_000):
-            cost, x = pfa.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
-            again = pfa.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
+            cost, x = uhps.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
+            again = uhps.setcover(rows, costs=c, num_steps=N, seed=t, columns=nn)
             xb = x.astype(bool)
             assert covers(A, xb) and cost == int(c[xb].sum()), (t, N)
             assert again[0] == cost and np.array_equal(again[1], x), (t, N)
@@ -520,7 +520,7 @@ def folding():
 def split():
     g = np.random.default_rng(8101)
 
-    # gated on: the loop at N // 4, then pfa_setcover_swap from its cover with hx, cover for cover, stats setcover()'s, work within hx
+    # gated on: the loop at N // 4, then uhps_setcover_swap from its cover with hx, cover for cover, stats setcover()'s, work within hx
     ond = [near_graph(g, 600, 900, 100), near_graph(g, 400, 500, 150), near_graph(g, 2000, 2600, 300), near_graph(g, 800, 1300, 60)]
     ond = [(r, A, c) for r, A, c in ond if gated(r, A.shape[1], c)]
     assert len(ond) >= 3, f"split: only {len(ond)} gated-on cases"
@@ -533,7 +533,7 @@ def split():
         anneal.SETCOVER_SWAP_LAST[0] = None
         books = {}
         with Spy() as spy:
-            got = pfa.setcover(rows, costs=c, num_steps=N, seed=60 + t, columns=n, books=books)
+            got = uhps.setcover(rows, costs=c, num_steps=N, seed=60 + t, columns=n, books=books)
         assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"split case {t}: not a cover at its cost"
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"split case {t}: floored"
         proof = []
@@ -559,11 +559,11 @@ def split():
         N3 = 2 * F - 2
         assert N3 - N3 // 2 < F <= N3 - nl_of(N3), f"window case {t}: not a window case (F {F}, N {N3})"
         f0 = anneal.SETCOVER_SWAP_FLOORED[0]
-        pfa.setcover(rows, costs=c, num_steps=N3, seed=100 + t, columns=n)
+        uhps.setcover(rows, costs=c, num_steps=N3, seed=100 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"window case {t}: refused at the defaults (share {N3 - nl_of(N3)}, floor {F})"
         f0 = anneal.SETCOVER_SWAP_FLOORED[0]
         with pinned(SETCOVER_SPLIT=(1, 2)):
-            old = pfa.setcover(rows, costs=c, num_steps=N3, seed=100 + t, columns=n)
+            old = uhps.setcover(rows, costs=c, num_steps=N3, seed=100 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"window case {t}: admitted at (1, 2) (half {N3 - N3 // 2}, floor {F})"
         cost, x = first_half(rows, n, c, N3, 100 + t)[:2]
         assert same(old, cost, x), f"window case {t}: refused at (1, 2) and not the loop alone at the whole budget"
@@ -575,16 +575,16 @@ def split():
     assert len(offc) >= 3, f"split: only {len(offc)} gated-off cases"
     for t, (rows, A, c) in enumerate(offc):
         n = A.shape[1]
-        got = pfa.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
+        got = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
         with pinned(SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10)):
-            old = pfa.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
+            old = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
         cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
         assert same(got, cost, x) and same(old, cost, x), f"gated-off case {t}: not the same loop-only run"
 
     # the same seed and budget give the same cover
     rows, A, c = ond[0]
-    r1 = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
-    r2 = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    r1 = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    r2 = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "split: the same seed and budget gave different covers"
     print(f"split: the composition at N // 4 and hx on {len(ond)} gated-on instances (swap ran on {swapped}, {proven} proven); the floor "
           f"window; {len(offc)} gated-off instances the loop alone; determinism")
@@ -610,7 +610,7 @@ def presearch():
             n = A.shape[1]
             assert all(all(r[i] < r[i + 1] for i in range(len(r) - 1)) for r in rows), f"pairs case {t}: a row not strictly ascending"
             u0 = anneal.SETCOVER_PAIRS_UNIQUE[0]
-            a = pfa.setcover(rows, costs=c, num_steps=3_000_000, seed=60 + t, columns=n)
+            a = uhps.setcover(rows, costs=c, num_steps=3_000_000, seed=60 + t, columns=n)
             pa = (seen["ri"], seen["cj"])
             assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0, f"pairs case {t}: ascending rows were sorted"
             assert pa[0].dtype == np.int64 and pa[1].dtype == np.int64, f"pairs case {t}: the pairs' dtype {pa[0].dtype}"
@@ -620,7 +620,7 @@ def presearch():
             dup[0] = dup[0] + [dup[0][0]]
             for form, rr in (("descending", desc), ("an id repeated", dup)):
                 u0 = anneal.SETCOVER_PAIRS_UNIQUE[0]
-                b = pfa.setcover(rr, costs=c, num_steps=3_000_000, seed=60 + t, columns=n)
+                b = uhps.setcover(rr, costs=c, num_steps=3_000_000, seed=60 + t, columns=n)
                 assert anneal.SETCOVER_PAIRS_UNIQUE[0] == u0 + 1, f"pairs case {t}, {form}: the sort not taken"
                 assert arrays_same(pa, (seen["ri"], seen["cj"])), f"pairs case {t}, {form}: other pairs"
                 assert same(a, *b), f"pairs case {t}, {form}: another (cost, cover)"
@@ -638,17 +638,17 @@ def presearch():
     assert bandc, "no-clauses: no band instance"
     for t, (rows, n, c, F) in enumerate(bandc):
         with Spy() as k:
-            pfa.setcover(rows, costs=c, num_steps=max(9_000_001, F), seed=80 + t, columns=n)
+            uhps.setcover(rows, costs=c, num_steps=max(9_000_001, F), seed=80 + t, columns=n)
         assert k.clauses == 0 and k.loops == 0, f"no-clauses case {t}: on the band {k.clauses} clause builds and {k.loops} loops"
         with Spy() as k:
-            pfa.setcover(rows, costs=c, num_steps=F - 1, seed=80 + t, columns=n)
+            uhps.setcover(rows, costs=c, num_steps=F - 1, seed=80 + t, columns=n)
         assert k.clauses == 1 and k.loops == 1, f"no-clauses case {t}: under the floor {k.clauses} clause builds and {k.loops} loops"
     rows, A, c = near_graph(g, 600, 1000, 0)
     n = A.shape[1]
     K = kernel(rows, n, c)
     assert K[0] > 0 and anneal._setcover_gate(K[0], K[1], len(K[2]), c[K[4]], BIG), "no-clauses: the gate refuses the near-graph kernel"
     with Spy() as k:
-        pfa.setcover(rows, costs=c, num_steps=9_000_001, seed=90, columns=n)
+        uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=90, columns=n)
     assert k.clauses == k.loops == 0, f"graph kernel: {k.clauses} clause builds and {k.loops} loops"
     print(f"pre-search: ascending pairs skip np.unique; the band ({len(bandc)} instances) builds no clauses")
 
@@ -685,7 +685,7 @@ def loopless():
     low = [(r, A, c) for r, A, c in low if not band(r, A.shape[1], c) and rho_of(r, A.shape[1], c) <= anneal.SETCOVER_SWAP_RHO]
     assert len(low) >= 2, f"band: only {len(low)} instances at or under SETCOVER_SWAP_RHO"
 
-    # on the band: one part, pfa_setcover_swap alone from its own greedy at N x RATE, cover for cover, its stats, no loop called
+    # on the band: one part, uhps_setcover_swap alone from its own greedy at N x RATE, cover for cover, its stats, no loop called
     N = 9_000_001
     assert not any(parted(r, A.shape[1], c) for r, A, c in inb), "band: a planted band kernel of many parts"
     for t, (rows, A, c) in enumerate(inb):
@@ -694,7 +694,7 @@ def loopless():
         anneal.SETCOVER_SWAP_LAST[0] = None
         f0 = anneal.SETCOVER_SWAP_FLOORED[0]
         with Spy() as k:
-            got = pfa.setcover(rows, costs=c, num_steps=N, seed=70 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=N, seed=70 + t, columns=n)
         assert k.loops == 0, f"band case {t}: the native loop was called {k.loops} times on the band"
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"band case {t}: floored"
         assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"band case {t}: not a cover at its cost"
@@ -714,7 +714,7 @@ def loopless():
         assert parted(rows4, 4 * n, c4), f"band parts case {t}: four copies read as one part"
         with Spy() as k:
             books = {}
-            got = pfa.setcover(rows4, costs=c4, num_steps=4 * N, seed=90 + t, columns=4 * n, books=books)
+            got = uhps.setcover(rows4, costs=c4, num_steps=4 * N, seed=90 + t, columns=4 * n, books=books)
         cost, x, log = walked(rows4, 4 * n, c4, 4 * N, 90 + t)
         assert books["record"]["spent"] == (log["spent"] + 12) // 13, books
         assert k.loops == 0 and covers(A4, got[1]) and same(got, cost, x), f"band parts case {t}: not dom()'s walk (4N x 130 // 10)"
@@ -727,7 +727,7 @@ def loopless():
         n = A.shape[1]
         anneal.SETCOVER_SWAP_LAST[0], s0 = None, anneal.SETCOVER_SWAP_SKIPPED[0]
         with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO), Spy() as k:
-            got = pfa.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
         ran = anneal.SETCOVER_SWAP_LAST[0] is not None or anneal.SETCOVER_SWAP_SKIPPED[0] > s0
         assert k.loops == 1 and ran and covers(A, got[1]), f"band off case {t}: emptied, a band kernel did not run the loop and the exchange"
 
@@ -739,14 +739,14 @@ def loopless():
         n = A.shape[1]
         anneal.SETCOVER_SWAP_LAST[0], s0 = None, anneal.SETCOVER_SWAP_SKIPPED[0]
         with Spy() as k:
-            got = pfa.setcover(rows, costs=c, num_steps=9_000_001, seed=30 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=30 + t, columns=n)
         ran = anneal.SETCOVER_SWAP_LAST[0] is not None or anneal.SETCOVER_SWAP_SKIPPED[0] > s0
         assert k.loops == 1 and ran and covers(A, got[1]), f"above case {t}: not the loop and the exchange"
     for t, (rows, A, c) in enumerate(low):
         n = A.shape[1]
-        a = pfa.setcover(rows, costs=c, num_steps=9_000_001, seed=50 + t, columns=n)
+        a = uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=50 + t, columns=n)
         with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
-            b = pfa.setcover(rows, costs=c, num_steps=9_000_001, seed=50 + t, columns=n)
+            b = uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=50 + t, columns=n)
         assert same(a, *b), f"band off case {t}: a kernel at or under SETCOVER_SWAP_RHO changed with the band"
 
     # the floor on the band: one unit under it refused (FLOORED + 1) and the loop alone; at it, admitted with no loop
@@ -755,24 +755,24 @@ def loopless():
     F = anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
     with Spy() as k:
-        got = pfa.setcover(rows, costs=c, num_steps=F - 1, seed=9, columns=n)
+        got = uhps.setcover(rows, costs=c, num_steps=F - 1, seed=9, columns=n)
     cost, x = first_half(rows, n, c, F - 1, 9)[:2]
     assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1 and k.loops == 1 and same(got, cost, x), \
         f"band floor: under it ({F - 1} < {F}): FLOORED {anneal.SETCOVER_SWAP_FLOORED[0] - f0}, loops {k.loops}, or not the loop alone"
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
     with Spy() as k:
-        pfa.setcover(rows, costs=c, num_steps=F, seed=9, columns=n)
+        uhps.setcover(rows, costs=c, num_steps=F, seed=9, columns=n)
     assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 and k.loops == 0, f"band floor: at it ({F}): refused, or the loop called"
 
     # the same seed and budget give the same cover on the band
-    r1 = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=n)
-    r2 = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=n)
+    r1 = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=n)
+    r2 = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=n)
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "band: the same seed and budget gave different covers"
     print(f"no-loop band: its edges; the swap alone on {len(inb)} band instances, dom()'s walk on {many} of four parts; emptied the loop and the exchange, {len(above)} kernels "
           f"above it the same; {len(low)} kernels at or under SETCOVER_SWAP_RHO unchanged; its floor; determinism")
 
 
-# the exchange's gate, composition, floor and pfa_setcover_swap alone, with an even split at rate (16, 10), no band
+# the exchange's gate, composition, floor and uhps_setcover_swap alone, with an even split at rate (16, 10), no band
 @section(SETCOVER_SPLIT=(1, 2), SETCOVER_RATE=(16, 10), SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO, SETCOVER_WSWAP=0)
 def exchange():
     g = np.random.default_rng(7601)
@@ -802,7 +802,7 @@ def exchange():
     assert len(offc) >= 3, f"gated off: only {len(offc)} cases"
     for t, (rows, A, c) in enumerate(offc):
         n = A.shape[1]
-        got = pfa.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
+        got = uhps.setcover(rows, costs=c, num_steps=6_000_000, seed=40 + t, columns=n)
         cost, x = first_half(rows, n, c, 6_000_000, 40 + t)[:2]
         assert same(got, cost, x), f"gated off case {t}: not the loop alone"
 
@@ -819,7 +819,7 @@ def exchange():
             admitted = N - N // 2 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c))
             s0, f0 = anneal.SETCOVER_SWAP_SKIPPED[0], anneal.SETCOVER_SWAP_FLOORED[0]
             anneal.SETCOVER_SWAP_LAST[0] = None
-            got = pfa.setcover(rows, costs=c, num_steps=N, seed=60 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=N, seed=60 + t, columns=n)
             assert covers(A, got[1]) and got[0] == int(c[np.asarray(got[1]).astype(bool)].sum()), f"gated on case {t}: not a cover at its cost"
             assert anneal.SETCOVER_SWAP_FLOORED[0] - f0 == int(not admitted), f"gated on case {t}: FLOORED is not the floor's answer"
             if not admitted:
@@ -850,24 +850,24 @@ def exchange():
         if not gated(rows, n, c):
             continue
         seen += 1
-        cost, x = pfa.setcover(rows, costs=c, num_steps=400_000, seed=t, columns=n)
+        cost, x = uhps.setcover(rows, costs=c, num_steps=400_000, seed=t, columns=n)
         assert covers(A, x) and cost == int(c[np.asarray(x).astype(bool)].sum()), f"small case {t}: not a cover at its cost"
         assert cost >= optimum(A, c), f"small case {t}: {cost} below the optimum {optimum(A, c)}"
     assert seen >= 30, f"small: only {seen} instances gated on"
 
     # the same seed and budget give the same cover
     rows, A, c = ond[0]
-    r1 = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
-    r2 = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    r1 = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
+    r2 = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=5, columns=A.shape[1])
     assert r1[0] == r2[0] and np.array_equal(r1[1], r2[1]), "exchange: the same seed and budget gave different covers"
 
     # target: a cover; the first half's cover when it meets the target, else never above it
     rows, A, c = ond[-1]
     n = A.shape[1]
     assert 4_000_000 - 2_000_000 >= anneal.SETCOVER_SWAP_FLOOR * bound_of(kernel(rows, n, c)), "target: the instance is floored at 4,000,000"
-    full = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=1, columns=n)[0]
+    full = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=1, columns=n)[0]
     for tg in (full + 40, full, max(full - 3, 1)):
-        cost, x = pfa.setcover(rows, costs=c, num_steps=4_000_000, seed=1, columns=n, target=tg)
+        cost, x = uhps.setcover(rows, costs=c, num_steps=4_000_000, seed=1, columns=n, target=tg)
         assert covers(A, x), f"target {tg}: not a cover"
         h = first_half(rows, n, c, 2_000_000, 1, target=tg)
         if 0 <= h[0] <= tg:
@@ -915,14 +915,14 @@ def exchange():
         F = anneal.SETCOVER_SWAP_FLOOR * bnd
         N = 2 * (F - 1)
         f0 = anneal.SETCOVER_SWAP_FLOORED[0]
-        got = pfa.setcover(rows, costs=c, num_steps=N, seed=80 + t, columns=n)
+        got = uhps.setcover(rows, costs=c, num_steps=N, seed=80 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, f"floor case {t}: half {N - N // 2} under the floor {F} and not refused"
         cost, x = first_half(rows, n, c, N, 80 + t)[:2]
         assert same(got, cost, x), f"floor case {t}: refused and not the loop alone at the whole budget"
         N = 3 * F
         f0, s0 = anneal.SETCOVER_SWAP_FLOORED[0], anneal.SETCOVER_SWAP_SKIPPED[0]
         anneal.SETCOVER_SWAP_LAST[0] = None
-        pfa.setcover(rows, costs=c, num_steps=N, seed=80 + t, columns=n)
+        uhps.setcover(rows, costs=c, num_steps=N, seed=80 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0, f"floor case {t}: refused at a half of {N - N // 2} (floor {F})"
         if anneal.SETCOVER_SWAP_SKIPPED[0] == s0:
             assert anneal.SETCOVER_SWAP_LAST[0] is not None and anneal.SETCOVER_SWAP_LAST[0][0] >= 1, f"floor case {t}: a stepless second half"
@@ -930,7 +930,7 @@ def exchange():
         h = (3 * bnd) // 2   # a half between one and two bounds: under a floor of 2, over a floor of 1
         want = first_half(rows, n, c, 2 * h, 90 + t)[:2]
         with pinned(SETCOVER_SWAP_FLOOR=1):
-            got = pfa.setcover(rows, costs=c, num_steps=2 * h, seed=90 + t, columns=n)
+            got = uhps.setcover(rows, costs=c, num_steps=2 * h, seed=90 + t, columns=n)
         ctl += not same(got, *want)
     assert len(ond) >= 3 and ran >= 1, f"floor: refused {len(ond)}, ran {ran}"
     assert ctl >= 1, "floor control: with the floor at 1 no run differed from the loop alone, the floor's test is blind"
@@ -944,7 +944,7 @@ def exchange():
         assert N - N // 2 < F <= hx_of(N), f"hx band case {t}: not a band case (half {N - N // 2}, hx {hx_of(N)}, floor {F})"
         f0 = anneal.SETCOVER_SWAP_FLOORED[0]
         anneal.SETCOVER_SWAP_LAST[0] = None
-        got = pfa.setcover(rows, costs=c, num_steps=N, seed=100 + t, columns=n)
+        got = uhps.setcover(rows, costs=c, num_steps=N, seed=100 + t, columns=n)
         assert anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1 and anneal.SETCOVER_SWAP_LAST[0] is None, \
             f"hx band case {t}: half {N - N // 2} under the floor {F} (hx {hx_of(N)}) and not refused"
         cost, x = first_half(rows, n, c, N, 100 + t)[:2]
@@ -953,7 +953,7 @@ def exchange():
           f"(bump in {bumped}); {seen} small never below the optimum; target; the swap alone; the floor (control differs on {ctl})")
 
 
-# the band's exact parts (pfa_setcover_small_parts): each part of at most k columns closed at its optimum (brute force per part),
+# the band's exact parts (uhps_setcover_small_parts): each part of at most k columns closed at its optimum (brute force per part),
 # parts past the node cap left open (setcover()'s use of it: the band parts case, through walked())
 @section()
 def exact_parts():
@@ -992,7 +992,7 @@ def parts_deadline():
     g = np.random.default_rng(31)
     rows = [(p * 60 + g.choice(60, 3, replace=False)).tolist() for p in range(2000) for _ in range(60)]
     t = time.process_time()
-    c, x = pfa.setcover(rows, seed=1, cpu_limit=0.05)
+    c, x = uhps.setcover(rows, seed=1, cpu_limit=0.05)
     spent = time.process_time() - t
     assert all(x[r].any() for r in rows) and c == x.sum(), "exact parts at cpu_limit: not a cover"
     assert spent <= 1.01 * 0.05 + 0.02, spent
@@ -1002,11 +1002,11 @@ def parts_deadline():
         done = np.zeros(n, dtype=np.int32)
         m = int(ri[-1]) + 1
         t = time.process_time()
-        anneal._lib.pfa_setcover_deadline(t + 0.05)
+        anneal._lib.uhps_setcover_deadline(t + 0.05)
         try:
-            anneal._lib.pfa_setcover_small_parts(m, n, len(cj), ri, cj, 64, 1 << 20, 1 << 24, done)
+            anneal._lib.uhps_setcover_small_parts(m, n, len(cj), ri, cj, 64, 1 << 20, 1 << 24, done)
         finally:
-            anneal._lib.pfa_setcover_deadline(0.0)
+            anneal._lib.uhps_setcover_deadline(0.0)
         elapsed = time.process_time() - t
         assert elapsed <= 1.01 * 0.05 + 0.02, elapsed
         print(f"one exact part, {m} rows, {n} columns: {elapsed:.6f} s")
@@ -1029,52 +1029,52 @@ def parts_deadline():
     done[:2] = 1, 2
     r = np.r_[0, 0, ri + 1].astype(np.int32)
     c = np.r_[0, 1, cj + 2].astype(np.int32)
-    assert not anneal._lib.pfa_setcover_complete(401, 66, len(c), r, c, done)
+    assert not anneal._lib.uhps_setcover_complete(401, 66, len(c), r, c, done)
     assert np.array_equal(done == 1, np.r_[1, 0, want])
 
 
 @section()
 def walk_reset():
-    # pfa_dom_reset puts the walk back on its best: the best stays, the walk goes on from it and its best never rises
+    # uhps_dom_reset puts the walk back on its best: the best stays, the walk goes on from it and its best never rises
     g = np.random.default_rng(4401)
     rows = [(p * 100 + np.sort(g.choice(100, 3, replace=False))).tolist() for p in range(12) for _ in range(150)]
     ri = np.repeat(np.arange(len(rows)), 3).astype(np.int32)
     cj = np.concatenate(rows).astype(np.int32)
     A = np.zeros((len(rows), 1200), dtype=bool); A[ri, cj] = True
-    h = anneal._lib.pfa_dom_new(len(rows), 1200, len(ri), ri, cj, 7, 0.0)
+    h = anneal._lib.uhps_dom_new(len(rows), 1200, len(ri), ri, cj, 7, 0.0)
     bx = np.zeros(1200, dtype=np.int32)
     try:
-        b0 = anneal._lib.pfa_dom_best(h, None)
+        b0 = anneal._lib.uhps_dom_best(h, None)
         for _ in range(20):
-            anneal._lib.pfa_dom_slice(h, 200_000)
-            b = anneal._lib.pfa_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p))
+            anneal._lib.uhps_dom_slice(h, 200_000)
+            b = anneal._lib.uhps_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p))
             assert b <= b0 and b == bx.sum() and covers(A, bx), "reset walk: the best rose or is not a cover"
-            w = anneal._lib.pfa_dom_work(h)
-            anneal._lib.pfa_dom_reset(h)
-            assert anneal._lib.pfa_dom_work(h) > w, "reset: no work counted"
+            w = anneal._lib.uhps_dom_work(h)
+            anneal._lib.uhps_dom_reset(h)
+            assert anneal._lib.uhps_dom_work(h) > w, "reset: no work counted"
             after = np.zeros(1200, dtype=np.int32)
-            assert anneal._lib.pfa_dom_best(h, after.ctypes.data_as(ctypes.c_void_p)) == b and np.array_equal(after, bx), \
+            assert anneal._lib.uhps_dom_best(h, after.ctypes.data_as(ctypes.c_void_p)) == b and np.array_equal(after, bx), \
                 "reset: the best changed"
             b0 = b
     finally:
-        anneal._lib.pfa_dom_free(h)
+        anneal._lib.uhps_dom_free(h)
     # setcover()'s walk is renewed by the reset on a long run (dom() never: reset 0), deterministic for a seed and budget
-    calls, real = [0], anneal._lib.pfa_dom_reset
+    calls, real = [0], anneal._lib.uhps_dom_reset
 
     def counted(p):
         calls[0] += 1
         real(p)
-    anneal._lib.pfa_dom_reset = counted
+    anneal._lib.uhps_dom_reset = counted
     try:
-        a = pfa.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
+        a = uhps.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
         n_set = calls[0]
-        b = pfa.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
+        b = uhps.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
         calls[0] = 0
         E = np.array([[i, (i + 1) % 300] for i in range(300)] + [[i, (i + 7) % 300] for i in range(0, 300, 3)])
-        pfa.dom(E, num_steps=50_000_000, seed=3)
+        uhps.dom(E, num_steps=50_000_000, seed=3)
         n_dom = calls[0]
     finally:
-        anneal._lib.pfa_dom_reset = real
+        anneal._lib.uhps_dom_reset = real
     assert parted(rows, 1200, np.ones(1200, dtype=np.int64)), "reset case: not dom()'s walk"
     assert n_set > 0 and n_dom == 0, f"reset: setcover() {n_set} resets, dom() {n_dom}"
     assert a[0] == b[0] and np.array_equal(a[1], b[1]) and covers(A, a[1]), "reset: not deterministic or not a cover"

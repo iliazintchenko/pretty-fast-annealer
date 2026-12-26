@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
-from pfa._anneal import certificates, programs
+import uhps
+from uhps._anneal import certificates, programs
 
 
 def withdraw(c, rows, point, cost, bound, **kw):
@@ -18,7 +18,7 @@ def withdraw(c, rows, point, cost, bound, **kw):
         return cost, x, bound
 
     with patch.object(programs, "_solve_program", offer):
-        got, y, b = pfa.binary_program(c, iter(rows), num_steps=10**10, books=books, **kw)
+        got, y, b = uhps.binary_program(c, iter(rows), num_steps=10**10, books=books, **kw)
     assert got == cost and y is x and b is None, (got, y, b)
     assert books["tree"] == (False, 7) and not books["lptree"]["exhausted"]
     assert not books["proven"] and books["bound_raw"] == -np.inf
@@ -53,34 +53,34 @@ withdraw([1], [], [1], 1, 0)
 withdraw([0, 0], [], [0, 0], 0, 0, Q=[[-1, 0], [0, 0]])
 assert certificates.certify([0]*2000, [], 0, [0]*2000, 0)
 assert certificates.certify([1, 1], [([0, 1], [1, 1], ">=", 1)]*3001, 1, [1, 0], 1)
-with patch("pfa._anneal.loop._cpu_end", return_value=1e-10):
+with patch("uhps._anneal.loop._cpu_end", return_value=1e-10):
     assert not certificates.certify([0], [], 0, [0], 0)
 
 books = {}
 row = [([0, 1], [1, 1], ">=", 1)]
-_, _, b = pfa.binary_program([1.0000005, 1.0], row, num_steps=1000, books=books)
+_, _, b = uhps.binary_program([1.0000005, 1.0], row, num_steps=1000, books=books)
 assert books["tree"][0] and b is not None and b <= 1
-cost, _, _ = pfa.binary_program([1., .5], [([0, 1], [1, 1], "=", 1)], books=books, num_steps=10000000000)
+cost, _, _ = uhps.binary_program([1., .5], [([0, 1], [1, 1], "=", 1)], books=books, num_steps=10000000000)
 assert cost == .5 and books["lp"][0] is None, books
 
 # The LP alone cannot close this gap. Fold identical columns, then check
 # both complementary branches of the partition search.
 triangle = [[6*q+j for q in range(301) for j in r] for r in [[0,2,3], [0,1,4], [1,2,5]]]
-with patch.object(pfa.anneal, "SETPART_CUT_ROUNDS", 0):
+with patch.object(uhps.anneal, "SETPART_CUT_ROUNDS", 0):
     info = {}
-    cost, x = pfa.setpartition(triangle, costs=[1,1,1,5,5,5]*301, num_steps=2_000_000, books=info)
+    cost, x = uhps.setpartition(triangle, costs=[1,1,1,5,5,5]*301, num_steps=2_000_000, books=info)
     assert cost == 6 and info["lp"][0] < 2 and info["proven"]
     # The proof lifts through an exact decimal scale, but the scaled LP value does not.
     rows = [(r, [1]*len(r), "=", 1) for r in triangle]
-    cost, _, _ = pfa.binary_program([.5,.5,.5,2.5,2.5,2.5]*301, rows, num_steps=2_000_000, books=books)
+    cost, _, _ = uhps.binary_program([.5,.5,.5,2.5,2.5,2.5]*301, rows, num_steps=2_000_000, books=books)
     assert cost == 3 and books["proven"] and books["lp"][0] is None, books
 
 # A solver status or an arbitrary vector of prices is never a proof on its own.
 books = {}
-with patch.object(pfa.anneal._lib, "pfa_splp_root", return_value=np.inf):
-    assert pfa.setpartition([[0, 1]], costs=[3, 1], books=books, num_steps=10**14) == (-1, None)
+with patch.object(uhps.anneal._lib, "uhps_splp_root", return_value=np.inf):
+    assert uhps.setpartition([[0, 1]], costs=[3, 1], books=books, num_steps=10**14) == (-1, None)
 assert not books["proven"] and books["lp"][0] is None
-pfa.binary_program([1, 1], [([0, 1], [1, 1], ">=", 1)], books=books, num_steps=10000000000)
+uhps.binary_program([1, 1], [([0, 1], [1, 1], ">=", 1)], books=books, num_steps=10000000000)
 assert "proven" not in books and "lp" not in books
 assert certificates.certify([1, 1], [], 1, [0, 1], 0)
 assert certificates.certify([Fraction(1, 3)], [], 0, [0], 0)

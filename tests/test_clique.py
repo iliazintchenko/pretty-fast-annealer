@@ -4,10 +4,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(V, e, w):
@@ -51,7 +51,7 @@ for trial in range(240):
     for dense in (DENSE, -1):   # the walk beside the complement's covers; alone (on every kernel past -1)
         anneal.CLIQUE_DENSE = dense
         bk = {}
-        wt, x = pfa.clique(e, weights=w if weighted else None, num_steps=2000, seed=trial, vertices=V, books=bk)
+        wt, x = uhps.clique(e, weights=w if weighted else None, num_steps=2000, seed=trial, vertices=V, books=bk)
         assert wt == int(w[np.asarray(x) != 0].sum()), (trial, wt)
         assert is_clique(x, e, V), trial
         assert wt == opt, (trial, dense, V, p, weighted, wt, opt)
@@ -63,7 +63,7 @@ for trial in range(240):
     off = np.zeros(V + 1, dtype=np.int64)
     np.cumsum(np.bincount(a, minlength=V), out=off[1:])
     keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
-    L = anneal._lib.pfa_clique_reduce(V, off, adj, np.ascontiguousarray(w, dtype=np.int64), trial + 1, 1 + trial % 3 * 50,
+    L = anneal._lib.uhps_clique_reduce(V, off, adj, np.ascontiguousarray(w, dtype=np.int64), trial + 1, 1 + trial % 3 * 50,
                                       keep, best, size)
     g = np.zeros(V, dtype=np.int32)
     g[best[:size[0]]] = 1

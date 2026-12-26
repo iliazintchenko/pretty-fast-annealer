@@ -9,10 +9,10 @@ import sys
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(n, seed, slack):
@@ -41,7 +41,7 @@ def run(pts, dem, cap, steps, seed, rounding="nint", **switches):
 # Twenty routes suffice to pack the loads. Minimum distance needs twenty eastbound trips and five westbound.
 pts = np.c_[[0] + [1] * 20 + [-1] * 20, np.zeros(41)]
 dem = np.array([0] + [51] * 20 + [25] * 20)
-routes = pfa.route(pts, dem, 100, num_steps=80, seed=1)
+routes = uhps.route(pts, dem, 100, num_steps=80, seed=1)
 assert valid(routes, dem, 100)
 assert sum(np.abs(np.diff(pts[[0] + r + [0], 0])).sum() for r in routes) == 50
 
@@ -167,9 +167,9 @@ print("C6 ok: route(), ccvrp() and top() spend at most num_steps")
 # copies of them): 12,000 unit-demand customers at capacity 1 (15,603 routes) at num_steps 20 in a child process held
 # to 3 GB of address space (it peaks at 1.91 GB; with a table it peaks at 6.27 GB, with arrays for every customer at
 # 5.40 GB), its routes one customer each
-code = ("import resource, numpy as np, pfa; resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30)); n = 12000\n"
+code = ("import resource, numpy as np, uhps; resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30)); n = 12000\n"
         "g = np.random.default_rng(1); pts = g.uniform(0, 1000, (n + 1, 2)); dem = np.ones(n + 1, dtype=np.int64); dem[0] = 0\n"
-        "r = pfa.route(pts, dem, 1, num_steps=20, seed=1)\n"
+        "r = uhps.route(pts, dem, 1, num_steps=20, seed=1)\n"
         "assert len(r) == n and sorted(c for x in r for c in x) == list(range(1, n + 1)), len(r)\n")
 subprocess.run([sys.executable, "-c", code], check=True, timeout=600)
 print("route storage by what is used: 12,000 singleton routes within 3 GB of address space")
@@ -180,30 +180,30 @@ g = np.random.default_rng(1)
 ang = g.uniform(0, 2 * np.pi, 50)
 P = np.concatenate([[[0.0, 0.0]], np.c_[np.cos(ang), np.sin(ang)] * g.uniform(5, 50, 50)[:, None]])
 d = np.r_[0, np.full(50, 51)]
-assert len(pfa.route(P, d, 100, num_steps=200, seed=1)) == 50
+assert len(uhps.route(P, d, 100, num_steps=200, seed=1)) == 50
 E = np.array([[0, i, 1 + i % 7] for i in range(1, 51)], dtype=float)
-assert len(pfa.carp(E, np.full(50, 51), 100, depot=0, num_steps=200, seed=1)) == 50
-assert len(pfa.hfvrp(P, d, np.array([[100, 0, 0]]), num_steps=200, seed=1)) == 50
-assert len(pfa.lrp(P, d, 100, 1, np.array([2550]), np.array([0.0]), num_steps=200, seed=1)) == 50
+assert len(uhps.carp(E, np.full(50, 51), 100, depot=0, num_steps=200, seed=1)) == 50
+assert len(uhps.hfvrp(P, d, np.array([[100, 0, 0]]), num_steps=200, seed=1)) == 50
+assert len(uhps.lrp(P, d, 100, 1, np.array([2550]), np.array([0.0]), num_steps=200, seed=1)) == 50
 P4 = np.array([[0.0, 0.0]] + [[1.0, 0.0]] * 10 + [[2.0, 0.0]] * 10)
 W = np.zeros((21, 3)); W[:, 1] = 1000.0; W[1:11, :2] = 1.0; W[1:11, 2] = 1.0
 pairs = np.c_[np.arange(1, 11), np.arange(11, 21)]
-assert len(pfa.pdptw(P4, np.r_[0, np.ones(10), -np.ones(10)].astype(int), 100, pairs, windows=W, num_steps=200, seed=1)) == 10
+assert len(uhps.pdptw(P4, np.r_[0, np.ones(10), -np.ones(10)].astype(int), 100, pairs, windows=W, num_steps=200, seed=1)) == 10
 bk = np.r_[False, np.zeros(10, bool), np.ones(10, bool)]
-assert len(pfa.vrpb(P[:21], np.r_[0, np.ones(10), np.full(10, 100)].astype(int), 100, bk, num_steps=200, seed=1)) == 10
+assert len(uhps.vrpb(P[:21], np.r_[0, np.ones(10), np.full(10, 100)].astype(int), 100, bk, num_steps=200, seed=1)) == 10
 print("a free fleet with a route a customer: route, carp, hfvrp, lrp (50 routes), pdptw, vrpb (10)")
 
 # A 2-opt* that moves no customer (u last in its route, before the start of another) is never applied: under a large
 # penalty its gain, a sum of penalties that cancel, rounds to about -1.5e-9 and the descent would repeat it forever.
 # Two overloaded routes on a line (50 customers of 51 at 100: 48 of them ending at customer 3, then [2, 1]), penalty
 # 10706.4 a unit, in a child process held to 60 s
-code = ("import ctypes, numpy as np\nfrom pfa import anneal as A\nnc, m, K = 50, 2, 20\n"
+code = ("import ctypes, numpy as np\nfrom uhps import anneal as A\nnc, m, K = 50, 2, 20\n"
         "x = np.r_[np.arange(1, 51, dtype=float), [0.0, 0.0]]; y = np.zeros(nc + m); dem = np.full(nc + m, 51, dtype=np.int32); dem[nc:] = 0\n"
         "nn = np.array([[w for w in np.argsort(np.abs(x[:nc] - x[c]), kind='stable') if w != c][:K] for c in range(nc)], dtype=np.int32)\n"
         "r0 = list(range(21, 38)) + [48, 50, 49] + list(range(47, 37, -1)) + list(range(20, 2, -1))\n"
         "t = np.array([nc] + [c - 1 for c in r0] + [nc + 1, 1, 0], dtype=np.int32)\n"
         "L, X, W, M = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_long(); p = lambda a: a.ctypes.data_as(ctypes.c_void_p)\n"
-        "A._lib.pfa_route_ls(nc, m, p(x), p(y), 0, p(dem), 100, ctypes.c_double(10706.397823531915), K, p(nn), p(t), ctypes.byref(L),\n"
+        "A._lib.uhps_route_ls(nc, m, p(x), p(y), 0, p(dem), 100, ctypes.c_double(10706.397823531915), K, p(nn), p(t), ctypes.byref(L),\n"
         "    ctypes.byref(X), ctypes.byref(M), None, None, None, None, ctypes.c_double(1.0), ctypes.byref(W), None, 0)\n"
         "assert X.value == 2350 and sorted(t[t < nc]) == list(range(nc)), (L.value, X.value)\n")
 subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

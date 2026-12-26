@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
-from pfa._anneal.bindings import _lib
+import uhps
+from uhps._anneal.bindings import _lib
 
 WT = (30, 30, 30, 15, 10, 30, 20, 30)
 
@@ -108,7 +108,7 @@ for N, S, K, end_min in ((1, 2, 1, False), (1, 2, 1, True), (2, 1, 1, False), (1
         best = optimum(d, end_min)
         if best is None:
             continue
-        pen, x = pfa.roster(**d, end_min=end_min, num_steps=3 * 10**7, seed=s)
+        pen, x = uhps.roster(**d, end_min=end_min, num_steps=3 * 10**7, seed=s)
         assert penalty(d, x, end_min) == pen, "the penalty returned is not the roster's"
         assert pen == best, f"penalty {pen}, optimum {best}"
         done += 1
@@ -119,8 +119,8 @@ d = draw(rng, 8, 3, 2, D=14)
 d["cover_min"] = (rng.random((14, 3, 2)) < 0.3).astype(int)
 d["forbidden"][:] = False
 d["forbidden"][2, 0] = True
-a = pfa.roster(**d, num_steps=2 * 10**8, seed=5)
-b = pfa.roster(**d, num_steps=2 * 10**8, seed=5)
+a = uhps.roster(**d, num_steps=2 * 10**8, seed=5)
+b = uhps.roster(**d, num_steps=2 * 10**8, seed=5)
 assert penalty(d, a[1]) == a[0]
 assert a[0] == b[0] and (a[1] == b[1]).all(), "not deterministic for a seed and a budget"
 
@@ -130,17 +130,17 @@ d = draw(rng, 12, 2, 2, D=14)
 d["nurse_skills"] = np.arange(12)[:, None] % 2 == np.arange(2)
 d["cover_min"] = (rng.random((14, 2, 2)) < 0.3).astype(int)
 d["forbidden"][:] = False
-pen, x = pfa.roster(**d, num_steps=10**6, seed=3)
+pen, x = uhps.roster(**d, num_steps=10**6, seed=3)
 assert penalty(d, x) == pen
 # The whole roster supplies untouched parts if their share expires during setup.
 for lim in (1e-6, 1e-4, 1e-3):
-    pen, x = pfa.roster(**d, num_steps=10**13, seed=3, cpu_limit=lim)
+    pen, x = uhps.roster(**d, num_steps=10**13, seed=3, cpu_limit=lim)
     assert penalty(d, x) == pen, lim
 
 # a part's first run under a clock (the rest / work tree from its dual simplex root): its open nodes' bound proves the
 # roster optimal where the root bound alone does not (the roster's penalty above the root bound's grain), and no long
 # run finds a better one
-from pfa._anneal.timetabling import _roster
+from uhps._anneal.timetabling import _roster
 KEYS = ("shift_min_consec", "shift_max_consec", "forbidden", "nurse_skills", "min_total", "max_total", "min_consec_work",
         "max_consec_work", "min_consec_off", "max_consec_off", "max_weekends", "complete_weekends", "cover_min", "cover_opt",
         "requests", "hist_last_shift", "hist_consec_shift", "hist_consec_work", "hist_consec_off", "hist_total", "hist_weekends")
@@ -156,14 +156,14 @@ for s in (1015, 1026, 1034):
     pen, x = _roster(*[d[k] for k in KEYS], weights=WT, end_min=False, num_steps=10**13, seed=1, cpu_limit=1.0, target=None,
                      books=b, plan=(14, 1.0, -1))
     assert penalty(d, x) == pen
-    assert min(pfa.roster(**d, num_steps=10**9, seed=q)[0] for q in range(2)) >= pen, s
+    assert min(uhps.roster(**d, num_steps=10**9, seed=q)[0] for q in range(2)) >= pen, s
     proven += b["proven"]
 assert proven >= 2, f"the rest / work tree proved {proven} of 3"
 
 # An expired parent cannot start a new walk or a master for each independent part.
-with patch.object(_lib, "pfa_ro_new", wraps=_lib.pfa_ro_new) as lanes, \
-     patch.object(_lib, "pfa_ro_cg", wraps=_lib.pfa_ro_cg) as masters:
-    pen, x = pfa.roster(**d, num_steps=10**13, seed=3, cpu_limit=1e-9)
+with patch.object(_lib, "uhps_ro_new", wraps=_lib.uhps_ro_new) as lanes, \
+     patch.object(_lib, "uhps_ro_cg", wraps=_lib.uhps_ro_cg) as masters:
+    pen, x = uhps.roster(**d, num_steps=10**13, seed=3, cpu_limit=1e-9)
     assert penalty(d, x) == pen
     assert lanes.call_count == 1 and not masters.called, (lanes.call_count, masters.call_count)
     print("expired roster, one initial state and no child masters")
@@ -172,14 +172,14 @@ with patch.object(_lib, "pfa_ro_new", wraps=_lib.pfa_ro_new) as lanes, \
 signed = draw(np.random.default_rng(91), 8, 3, 1, D=14)
 signed["cover_min"][:] = 0
 signed["cover_opt"][:] = 1
-pen, x = pfa.roster(**signed, weights=tuple(-w for w in WT), num_steps=1)
+pen, x = uhps.roster(**signed, weights=tuple(-w for w in WT), num_steps=1)
 assert pen == -penalty(signed, x) < 0, pen
 
 # no roster meets the cover: two nurses needed, one nurse
 bad = draw(rng, 1, 1, 1)
 bad["cover_min"] = np.full((7, 1, 1), 2)
 try:
-    pfa.roster(**bad, num_steps=10**6)
+    uhps.roster(**bad, num_steps=10**6)
     raise AssertionError("an instance with no roster meeting the cover returned one")
 except RuntimeError:
     pass
@@ -187,7 +187,7 @@ except RuntimeError:
 for kw in (dict(forbidden=np.zeros((3, 3), bool)), dict(requests=np.array([[0, 9, 0]])), dict(min_total=[1, 2, 3])):
     d2 = draw(rng, 1, 1, 1); d2.update(kw)
     try:
-        pfa.roster(**d2, num_steps=10**6)
+        uhps.roster(**d2, num_steps=10**6)
         raise AssertionError(f"accepted {kw}")
     except ValueError:
         pass

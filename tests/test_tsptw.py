@@ -7,9 +7,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 n = 8
 
 
@@ -31,12 +31,12 @@ for seed in range(5):
         t += C[a, b]; w = rng.integers(5, 40 + 20 * seed)
         W[b] = (max(0.0, t - rng.integers(0, w)), t + w)
     feas = [L for L, late in (walk(C, W, (0,) + p) for p in itertools.permutations(range(1, n))) if late == 0]
-    o = pfa.tsptw(C, W, num_steps=100, seed=seed)
+    o = uhps.tsptw(C, W, num_steps=100, seed=seed)
     assert sorted(o) == list(range(n)) and o[0] == 0, f"seed {seed}: not a tour from city 0: {o}"
     L, late = walk(C, W, list(o))
     assert late == 0, f"seed {seed}: a window is broken: {o}"
     assert L == min(feas), f"seed {seed}: length {L}, optimum {min(feas)}"
-    assert np.array_equal(o, pfa.tsptw(C, W, num_steps=100, seed=seed)), f"seed {seed}: not reproducible"
+    assert np.array_equal(o, uhps.tsptw(C, W, num_steps=100, seed=seed)), f"seed {seed}: not reproducible"
     print(f"seed {seed}: {len(feas)} feasible tours, length {L:.0f} = optimum")
 # a fraction of time warp on a short tour against a long tour without: the cycle 0-1-2-3 of unit lengths misses city
 # 1's deadline 7/8 by 1/8; 0-2-1-3 (lengths 1/4, 1/4, 10, 1) keeps every window; the feasible tour is returned
@@ -46,7 +46,7 @@ C[0, 1] = C[1, 2] = C[2, 3] = C[3, 0] = 1.0
 C[0, 2] = C[2, 1] = 0.25
 W = np.array([[0, 100], [0, 0.875], [0, 100], [0, 100]], dtype=float)
 for seed in range(1, 6):
-    o = pfa.tsptw(C, W, num_steps=100, seed=seed)
+    o = uhps.tsptw(C, W, num_steps=100, seed=seed)
     assert list(o) == [0, 2, 1, 3], (seed, o)
 print("a fraction of time warp: the tour without it kept on seeds 1-5")
 print("ok")

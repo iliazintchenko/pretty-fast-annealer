@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 
 def address_kib():
@@ -23,7 +23,7 @@ def check(w, C, lane, expected):
         bins, x = problem.best(h)
         assert bins == expected and np.bincount(x, weights=w).max() <= C
     finally:
-        anneal._lib.pfa_bin_free(h)
+        anneal._lib.uhps_bin_free(h)
     if sys.platform == "linux":
         return growth
 

@@ -1,7 +1,7 @@
 """Satisfy every hard clause while minimising the number of false soft clauses."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def holds(clause, assignment):
@@ -16,7 +16,7 @@ soft = [[int(v)] for v in rng.choice([-1, 1], n) * np.arange(1, n + 1)]
 
 # The budget counts kernel work. A cost of -1 means the assignment cannot be used.
 books = {}
-cost, x = pfa.maxsat(hard, soft, num_steps=1_000_000_000, seed=1, books=books)
+cost, x = uhps.maxsat(hard, soft, num_steps=1_000_000_000, seed=1, books=books)
 status = books["record"]["status"]
 if cost == -1:
     print("Hard clauses are inconsistent" if status == "proven_infeasible" else "No assignment found within budget")

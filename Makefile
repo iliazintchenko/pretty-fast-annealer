@@ -1,4 +1,4 @@
-# Builds the native PFA engine (pfa/_anneal/bindings.py loads it).
+# Builds the native UHPS engine (uhps/_anneal/bindings.py loads it).
 # The SIMD path (SVE, NEON, AVX-512, AVX2 or scalar) follows from ARCH_FLAGS; the default targets this machine.
 # -ffp-contract=off is required: the kernel rescores the winning chunk of spins and looks for the exact maximum
 # the main loop found, so the compiler may not fuse multiply-adds in one place and not the other.
@@ -10,12 +10,12 @@ else
 ARCH_FLAGS ?= -mcpu=native
 endif
 
-SRC := pfa/native/pfa.c
-LIB := pfa/native/libpfa.so
+SRC := uhps/native/uhps.c
+LIB := uhps/native/libuhps.so
 
-# pfa.c includes the kernels (spin.c, categorical.c, sparse_spin.c, sparse_categorical.c), sums.c, eliminate.c and
+# uhps.c includes the kernels (spin.c, categorical.c, sparse_spin.c, sparse_categorical.c), sums.c, eliminate.c and
 # fold.c, and the first two kernels the <name>_<path>.c that match the target; some include headers (route_sp.h)
-$(LIB): $(SRC) $(wildcard pfa/native/*.c pfa/native/*.h)
+$(LIB): $(SRC) $(wildcard uhps/native/*.c uhps/native/*.h)
 	$(CC) -O3 -ffp-contract=off -fPIC -shared $(ARCH_FLAGS) -o $@ $(SRC) -lm
 
 .PHONY: clean

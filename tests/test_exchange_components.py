@@ -2,7 +2,7 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from pfa.anneal import _Swap
+from uhps.anneal import _Swap
 
 
 for sizes, want in [([2]*4, "11001100"), ([2]*4 + [4], "111100110000")]:

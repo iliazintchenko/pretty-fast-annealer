@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import scipy.sparse as sp
 
-from pfa import anneal
+from uhps import anneal
 
 
 sizes = np.tile([2, 3, 4, 3], 1024)

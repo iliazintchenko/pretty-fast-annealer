@@ -1,7 +1,7 @@
 """Assign one facility to each location. Each pair of facilities costs its flow times the distance."""
 import numpy as np
 
-import pfa
+import uhps
 
 rng = np.random.default_rng(0)
 n = 60
@@ -13,6 +13,6 @@ hidden = rng.permutation(n)
 flow = -distance[np.ix_(hidden, hidden)]
 optimum = -(distance**2).sum()
 
-cost, p = pfa.qap(flow, distance, num_steps=200 * n * n, seed=42)
+cost, p = uhps.qap(flow, distance, num_steps=200 * n * n, seed=42)
 assert sorted(p) == list(range(n))
 print(f"{n} facilities, cost found {cost:.4f}, planted optimum {optimum:.4f}")

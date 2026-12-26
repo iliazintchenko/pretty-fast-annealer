@@ -1,10 +1,10 @@
 """Unweighted cover settles bipartite components before the search, including mixed kernels."""
-import pfa
+import uhps
 
 
 def solve(edges, want, presolve):
     books = {}
-    size, x = pfa.cover(edges, num_steps=1, books=books)
+    size, x = uhps.cover(edges, num_steps=1, books=books)
     assert size == int(x.sum()) == want, (size, want)
     assert all(x[u] or x[v] for u, v in edges)
     assert books["presolve"] == presolve, books["presolve"]
@@ -28,7 +28,7 @@ petersen = [(i, (i + 1) % 5) for i in range(5)] + [(i, 5 + i) for i in range(5)]
 petersen += [(5 + i, 5 + (i + 2) % 5) for i in range(5)]
 mixed = petersen + [(10 + i, 10 + j) for i, j in crown] + [(78 + i, 78 + j) for i, j in bridge]
 books = {}
-size, x = pfa.cover(mixed, num_steps=1, books=books)
+size, x = uhps.cover(mixed, num_steps=1, books=books)
 assert all(x[u] or x[v] for u, v in mixed)
 assert size == int(x.sum()) and int(x[10:].sum()) == 40
 assert books["presolve"] == (10, 15, 40)

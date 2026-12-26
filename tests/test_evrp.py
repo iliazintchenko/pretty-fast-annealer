@@ -10,9 +10,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n, ns):
@@ -99,20 +99,20 @@ for seed in range(4):
     pts, q, st = instance(seed, 6, 3)
     reach = 130.0
     B, h = 1.5 * reach, 1.5
-    r = pfa.evrp(pts, q, Q, st, B, consumption=h, num_steps=200, seed=seed)
+    r = uhps.evrp(pts, q, Q, st, B, consumption=h, num_steps=200, seed=seed)
     L = check(r, pts, q, Q, st, reach)
     opt = optimum(pts, q, Q, st, reach)
     assert abs(L - opt) < 1e-6, (seed, L, opt)
     free = optimum(pts, q, Q, st[:0].reshape(0, 2), 1e9)
-    r2 = pfa.evrp(pts, q, Q, st, 1e9, num_steps=200, seed=seed)
+    r2 = uhps.evrp(pts, q, Q, st, 1e9, num_steps=200, seed=seed)
     assert abs(check(r2, pts, q, Q, st, 1e9) - free) < 1e-6, (seed, free)
     changed += opt > free + 1e-6
-    assert pfa.evrp(pts, q, Q, st, B, consumption=h, num_steps=200, seed=seed) == r
+    assert uhps.evrp(pts, q, Q, st, B, consumption=h, num_steps=200, seed=seed) == r
     print(f"seed {seed}: {L:.3f} = optimum {opt:.3f} (without stations {free:.3f})")
 assert changed >= 2, "the battery must bind"
 
 pts, q, st = instance(7, 60, 6)
-r = pfa.evrp(pts, q, 30, st, 120.0, num_steps=100, seed=1)
+r = uhps.evrp(pts, q, 30, st, 120.0, num_steps=100, seed=1)
 print(f"60 customers: {len(r)} routes, length {check(r, pts, q, 30, st, 120.0):.1f}, "
       f"{sum(c > 60 for x in r for c in x)} charges")
 
@@ -120,7 +120,7 @@ for bad in (dict(capacity=5), dict(battery=10.0), dict(stations=np.zeros((0, 2))
     a = dict(points=pts[:10], demands=q[:10], capacity=30, stations=st, battery=120.0)
     a.update(bad)
     try:
-        pfa.evrp(**a, num_steps=5); raise AssertionError(bad)
+        uhps.evrp(**a, num_steps=5); raise AssertionError(bad)
     except ValueError:
         pass
 print("ok: every test passed")

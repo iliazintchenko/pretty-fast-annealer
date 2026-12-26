@@ -5,8 +5,8 @@ from fractions import Fraction
 
 import numpy as np
 
-import pfa
-from pfa._anneal.spins import _presolve
+import uhps
+from uhps._anneal.spins import _presolve
 
 J = np.zeros((3, 3))
 J[0, 1] = J[1, 0] = 2.0**53
@@ -22,7 +22,7 @@ def energy(s):
 
 
 start = np.array([1, -1, -1], dtype=np.int8)
-s = pfa.anneal.run(J, h, start=start, num_steps=1000)
+s = uhps.anneal.run(J, h, start=start, num_steps=1000)
 print("leaf", s, energy(s), energy(start))
 assert energy(s) <= energy(start) and list(s) == [1, -1, -1], s
 
@@ -31,7 +31,7 @@ assert energy(s) <= energy(start) and list(s) == [1, -1, -1], s
 J = np.array([[0, 0, -1], [0, 0, -1], [-1, -1, 0]])
 for side in (-1, 1):
     start = [side] * 3
-    s = pfa.anneal.run(J, fields=[0, 0, -side * 2**54], start=start, num_steps=1000)
+    s = uhps.anneal.run(J, fields=[0, 0, -side * 2**54], start=start, num_steps=1000)
     assert list(s) == start, s
 
 print("ok: every test passed")

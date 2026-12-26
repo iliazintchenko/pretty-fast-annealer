@@ -13,7 +13,7 @@ class BuildNative(build_ext):
         subprocess.run(["make", "-B"], check=True)
         dest = self.get_ext_fullpath(ext.name)
         self.mkpath(str(Path(dest).parent))
-        self.copy_file("pfa/native/libpfa.so", dest)
+        self.copy_file("uhps/native/libuhps.so", dest)
 
 
-setup(ext_modules=[Extension("pfa.native.libpfa", [])], cmdclass={"build_ext": BuildNative})
+setup(ext_modules=[Extension("uhps.native.libuhps", [])], cmdclass={"build_ext": BuildNative})

@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 
 class Table(np.ndarray):

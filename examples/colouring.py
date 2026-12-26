@@ -1,7 +1,7 @@
 """Find an upper bound on the chromatic number by trying successively fewer colours."""
 import numpy as np
 
-import pfa
+import uhps
 
 rng = np.random.default_rng(0)
 V = 100
@@ -16,7 +16,7 @@ for v in range(V):
 k = int(colours.max()) + 1
 print(f"Greedy colouring uses {k} colours for {V} vertices and {len(edges)} edges")
 while k > 1:
-    conflicts, colouring = pfa.colour(edges, k - 1, vertices=V, num_steps=100_000, seed=42)
+    conflicts, colouring = uhps.colour(edges, k - 1, vertices=V, num_steps=100_000, seed=42)
     assert conflicts == np.sum(colouring[edges[:, 0]] == colouring[edges[:, 1]])
     if conflicts > 0:
         # This attempt failed. A different search might still find a legal colouring.

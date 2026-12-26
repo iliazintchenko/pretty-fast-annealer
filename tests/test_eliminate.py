@@ -3,7 +3,7 @@ import time
 
 import numpy as np
 
-from pfa.anneal import _lib
+from uhps.anneal import _lib
 
 
 def isolated():
@@ -13,7 +13,7 @@ def isolated():
     alive = np.empty(n + 1, np.int8)
     zero = np.zeros(1, np.int64)
     start = time.process_time()
-    removed = _lib.pfa_eliminate(np.array([0, n], np.int32), 1, np.zeros(2, np.int32), np.empty(0, np.int32),
+    removed = _lib.uhps_eliminate(np.array([0, n], np.int32), 1, np.zeros(2, np.int32), np.empty(0, np.int32),
                                  zero, zero, zero, np.empty(0), fields, alive)
     elapsed = time.process_time() - start
     assert removed == n and alive.sum() == 1 and alive[n - 1]
@@ -28,7 +28,7 @@ def interacting():
     alive = np.empty(2 * n + 2, np.int8)
     zero = np.zeros(2, np.int64)
     start = time.process_time()
-    removed = _lib.pfa_eliminate(np.arange(3, dtype=np.int32) * n, 2, np.arange(3, dtype=np.int32),
+    removed = _lib.uhps_eliminate(np.arange(3, dtype=np.int32) * n, 2, np.arange(3, dtype=np.int32),
                                  np.array([1, 0], np.int32), zero, zero, np.full(2, n, np.int64),
                                  values, np.ones(2 * n), alive)
     elapsed = time.process_time() - start

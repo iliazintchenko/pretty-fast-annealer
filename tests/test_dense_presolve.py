@@ -5,8 +5,8 @@ import tracemalloc
 
 import numpy as np
 
-from pfa._anneal.run import _entries
-from pfa._anneal.spins import _presolve
+from uhps._anneal.run import _entries
+from uhps._anneal.spins import _presolve
 
 rng = np.random.default_rng(3)
 for trial in range(300):

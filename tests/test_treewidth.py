@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def width(n, edges, order):
@@ -56,7 +56,7 @@ def exact(n, edges):
 
 
 def run(n, edges, **kw):
-    w, order = pfa.treewidth(n, edges, num_steps=kw.pop("num_steps", 2_000_000), seed=kw.pop("seed", 1), **kw)
+    w, order = uhps.treewidth(n, edges, num_steps=kw.pop("num_steps", 2_000_000), seed=kw.pop("seed", 1), **kw)
     assert sorted(order.tolist()) == list(range(n)), "not an order of the vertices"
     assert width(n, edges, order) == w, "the width returned is not the order's"
     return w
@@ -98,10 +98,10 @@ def main():
         hits += w == x
     assert hits == 40, f"{hits} of 40 random graphs at the treewidth"
     e = np.array(grid(6, 6) + [(0, 35), (5, 30)])
-    a = pfa.treewidth(36, e, num_steps=300_000, seed=3)
-    b = pfa.treewidth(36, e, num_steps=300_000, seed=3)
+    a = uhps.treewidth(36, e, num_steps=300_000, seed=3)
+    b = uhps.treewidth(36, e, num_steps=300_000, seed=3)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), "not deterministic for a seed and a budget"
-    for bad in (lambda: pfa.treewidth(0, [], num_steps=10**12), lambda: pfa.treewidth(3, [(0, 3)], num_steps=10**12), lambda: pfa.treewidth(3, [(0, 1)], num_steps=0)):
+    for bad in (lambda: uhps.treewidth(0, [], num_steps=10**12), lambda: uhps.treewidth(3, [(0, 3)], num_steps=10**12), lambda: uhps.treewidth(3, [(0, 1)], num_steps=0)):
         try:
             bad()
         except ValueError:

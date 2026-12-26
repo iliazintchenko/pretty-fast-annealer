@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def forest(n, edges, out):
@@ -47,7 +47,7 @@ for n in (5, 7, 9, 11, 13):
         if k == 3:
             E.append((int(rng.integers(n)),) * 2)   # a self-loop
         E = np.array(E, dtype=np.int64).reshape(-1, 2)
-        s, out = pfa.fvs(n, E, num_steps=3_000_000, seed=k)
+        s, out = uhps.fvs(n, E, num_steps=3_000_000, seed=k)
         check(n, E.tolist(), s, out)
         best = optimum(n, E.tolist())
         assert s == best, f"n {n}, p {p}: {s}, the optimum {best}"
@@ -57,7 +57,7 @@ for n in (5, 7, 9, 11, 13):
 def named(name, n, E, want=None):
     want = optimum(n, E) if want is None else want
     E = np.array(E, dtype=np.int64).reshape(-1, 2)
-    s, out = pfa.fvs(n, E, num_steps=5_000_000, seed=1)
+    s, out = uhps.fvs(n, E, num_steps=5_000_000, seed=1)
     check(n, E.tolist(), s, out)
     assert s == want, f"{name}: {s}, the optimum {want}"
 
@@ -77,7 +77,7 @@ E = [(c * 6 + i, c * 6 + (i + 1) % 5) for c in range(20) for i in range(5)]
 E += [(c * 6 + 2, c * 6 + 5) for c in range(20)]
 E += [(200 + 2 * j, 201 + 2 * j) for j in range(10)] * 2
 b = {}
-s, out = pfa.fvs(220, np.array(E), num_steps=10**6, seed=1, books=b)
+s, out = uhps.fvs(220, np.array(E), num_steps=10**6, seed=1, books=b)
 check(220, E, s, out)
 assert s == 30 and b["reduced"][0] == 0 and b["forced"] == 30, (s, b["reduced"], b["forced"])
 print("cycles and double edges: solved by the reductions")
@@ -85,20 +85,20 @@ print("cycles and double edges: solved by the reductions")
 # a random sparse graph: the same seed and budget twice; the target; validation
 n = 400
 E = rng.integers(0, n, size=(1200, 2))
-x, y = pfa.fvs(n, E, num_steps=5_000_000, seed=3), pfa.fvs(n, E, num_steps=5_000_000, seed=3)
+x, y = uhps.fvs(n, E, num_steps=5_000_000, seed=3), uhps.fvs(n, E, num_steps=5_000_000, seed=3)
 assert x[0] == y[0] and (x[1] == y[1]).all(), "the same seed twice"
 check(n, E.tolist(), *x)
-s, out = pfa.fvs(n, E, num_steps=10**12, seed=3, target=n)
+s, out = uhps.fvs(n, E, num_steps=10**12, seed=3, target=n)
 check(n, E.tolist(), s, out)
 b = {}   # lanes open: the odd ones decimate, the even ones do not
-s, out = pfa.fvs(n, E, num_steps=400_000_000, seed=3, books=b)
+s, out = uhps.fvs(n, E, num_steps=400_000_000, seed=3, books=b)
 check(n, E.tolist(), s, out)
 assert s <= x[0] and len(b["walks"]) > 1, (s, x[0], b["walks"])
 assert all((w["decimations"] > 0) == (k % 2 == 1) for k, w in enumerate(b["walks"])), b["walks"]
 for bad_n, bad in ((3, np.array([[0, 3]])), (3, np.array([[-1, 0]])), (0, np.zeros((0, 2), dtype=int)),
                    (3, np.ones((2, 3), dtype=int)), (3, np.ones((2, 2)))):
     try:
-        pfa.fvs(bad_n, bad, num_steps=100)
+        uhps.fvs(bad_n, bad, num_steps=100)
         raise AssertionError("accepted invalid edges")
     except ValueError:
         pass

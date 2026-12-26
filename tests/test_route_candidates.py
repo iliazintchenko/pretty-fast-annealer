@@ -3,7 +3,7 @@ import tracemalloc
 
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 
 def measured(f, *args, **kw):

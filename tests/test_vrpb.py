@@ -9,9 +9,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n=8):
@@ -69,10 +69,10 @@ for seed in range(6):
     fleet = 3 if exact else len(dem) - 1
     opt = optimum(D, dem, back, cap, fleet, exact)
     veh = fleet if exact else None
-    routes = pfa.vrpb(pts, dem, cap, back, vehicles=veh, num_steps=200, seed=seed)
+    routes = uhps.vrpb(pts, dem, cap, back, vehicles=veh, num_steps=200, seed=seed)
     got = check(routes, D, dem, back, cap, fleet, exact)
     assert abs(got - opt) < 1e-6, (seed, got, opt)
-    assert pfa.vrpb(pts, dem, cap, back, vehicles=veh, num_steps=200, seed=seed) == routes
+    assert uhps.vrpb(pts, dem, cap, back, vehicles=veh, num_steps=200, seed=seed) == routes
     print(f"seed {seed}: {len(routes)} routes, length {got:.4f} = optimum")
 
 # The pickup path runs from the depot in reverse. It must join the positive delivery
@@ -82,7 +82,7 @@ try:
 except ImportError:
     pass
 else:
-    from pfa._anneal.routing import _path_cover
+    from uhps._anneal.routing import _path_cover
 
     x = np.array([0., 1., 4., 2., -1., -2., 3.])
     d = np.abs(x[:, None] - x)

@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def penalty(d, per, room):   # None when a hard constraint fails, else the ITC2007 exam track's soft penalty
@@ -89,7 +89,7 @@ for E, P, R in ((4, 3, 2), (5, 3, 1), (4, 4, 1), (5, 2, 2), (3, 4, 2)):
         best = optimum(d)
         if best is None:
             continue
-        pen, per, room = pfa.exams(**d, num_steps=3 * 10**7, seed=s)
+        pen, per, room = uhps.exams(**d, num_steps=3 * 10**7, seed=s)
         assert penalty(d, per, room) == pen, "the penalty returned is not the timetable's"
         assert pen == best, f"penalty {pen}, optimum {best}"
         done += 1
@@ -100,15 +100,15 @@ d = draw(rng, 30, 12, 3)
 d["students"] = [rng.choice(60, int(rng.integers(2, 8)), replace=False) for _ in range(30)]
 d["room_capacities"] = np.array([20, 30, 40])
 d["period_durations"] = np.full(12, 180)
-a = pfa.exams(**d, num_steps=2 * 10**8, seed=3)
-b = pfa.exams(**d, num_steps=2 * 10**8, seed=3)
+a = uhps.exams(**d, num_steps=2 * 10**8, seed=3)
+b = uhps.exams(**d, num_steps=2 * 10**8, seed=3)
 assert penalty(d, a[1], a[2]) == a[0]
 assert a[0] == b[0] and (a[1] == b[1]).all() and (a[2] == b[2]).all(), "not deterministic for a seed and a budget"
 
 # no complete timetable: three exams sharing a student, two periods
 bad = dict(students=[[0], [0], [0]], durations=[60] * 3, period_days=[0, 0], period_durations=[60, 60], room_capacities=[5])
 try:
-    pfa.exams(**bad, num_steps=10**6)
+    uhps.exams(**bad, num_steps=10**6)
     raise AssertionError("an instance with no complete timetable returned one")
 except RuntimeError:
     pass
@@ -117,7 +117,7 @@ base = dict(students=[[0], [1]], durations=[60, 60], period_days=[0, 0], period_
 for kw in (dict(durations=[60]), dict(period_days=[1, 0]), dict(after=np.array([[0, 0]])), dict(exclusion=np.array([[0, 5]]))):
     d2 = dict(base); d2.update(kw)
     try:
-        pfa.exams(**d2, num_steps=10**6)
+        uhps.exams(**d2, num_steps=10**6)
         raise AssertionError(f"accepted {kw}")
     except ValueError:
         pass

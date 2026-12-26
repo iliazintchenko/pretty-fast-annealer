@@ -3,11 +3,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import pfa
+import uhps
 
 
 probe = r"""
-#include "pfa.c"
+#include "uhps.c"
 
 static void check(RouteModel m, const int *a, const int *b, double price, int groups, int taken, const int *want) {
     int child[14], n, k;
@@ -57,6 +57,6 @@ int main(void) {
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(pfa.__file__).parent / "native",
+    subprocess.run(["cc", "-O0", "-DTEST_SCALAR", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
                     "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
     subprocess.run([exe], check=True)

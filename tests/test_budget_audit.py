@@ -4,8 +4,8 @@ import time
 from contextlib import ExitStack
 from unittest.mock import patch
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 from test_budget import CASES
 
 
@@ -75,7 +75,7 @@ def boundaries():
 
 def audit():
     boundaries()
-    public = {name for name, f in inspect.getmembers(pfa, inspect.isfunction)
+    public = {name for name, f in inspect.getmembers(uhps, inspect.isfunction)
               if not name.startswith("_") and "num_steps" in inspect.signature(f).parameters}
     covered, overruns, work, completed = set(), [], [], []
     for name, (solve, budgets) in CASES.items():

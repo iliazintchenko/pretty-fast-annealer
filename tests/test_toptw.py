@@ -9,9 +9,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(points, scores, m, limit, end, win, svc):
@@ -47,7 +47,7 @@ def optimum(points, scores, m, limit, end, win, svc):
 
 
 def check(points, scores, m, limit, end, win, svc, seed, budget):
-    score, routes = pfa.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end, windows=win, service=svc)
+    score, routes = uhps.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end, windows=win, service=svc)
     d = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
     seen = [c for r in routes for c in r]
     assert len(routes) == m and len(seen) == len(set(seen)) and 0 not in seen and (end == 0 or end not in seen)
@@ -58,7 +58,7 @@ def check(points, scores, m, limit, end, win, svc, seed, budget):
             assert t <= win[c, 1] + 1e-9, "a window missed"
         assert t + svc[prev] + d[prev, end] <= limit + 1e-9, "the limit missed"
     assert abs(score - sum(scores[c] for c in seen)) < 1e-9
-    again = pfa.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end, windows=win, service=svc)
+    again = uhps.top(points, scores, m, limit, num_steps=budget, seed=seed, end=end, windows=win, service=svc)
     assert (score, routes) == again, "a seed gives the same routes"
     return score
 
@@ -89,17 +89,17 @@ print(f"top(windows=): {runs} instances at the enumerated optimum")
 pts = rng.uniform(0, 100, (40, 2))
 sc = rng.integers(1, 20, 40).astype(float); sc[0] = 0
 assert check(pts, sc, 3, 150.0, 0, np.tile([0.0, 150.0], (40, 1)), np.zeros(40), seed=3, budget=50) > 0
-assert pfa.top(pts, sc, 3, 150.0, num_steps=50, seed=3, windows=np.tile([0.0, 150.0], (40, 1)), service=np.zeros(40)) == \
-    pfa.top(pts, sc, 3, 150.0, num_steps=50, seed=3)
+assert uhps.top(pts, sc, 3, 150.0, num_steps=50, seed=3, windows=np.tile([0.0, 150.0], (40, 1)), service=np.zeros(40)) == \
+    uhps.top(pts, sc, 3, 150.0, num_steps=50, seed=3)
 
 # a window no route can reach: that customer is never visited
 win = np.tile([0.0, 150.0], (40, 1)); win[5] = (0.0, 0.5 * np.hypot(*(pts[5] - pts[0])))
-s, r = pfa.top(pts, sc, 3, 150.0, num_steps=50, seed=3, windows=win)
+s, r = uhps.top(pts, sc, 3, 150.0, num_steps=50, seed=3, windows=win)
 assert 5 not in [c for x in r for c in x]
 
 for bad in (dict(windows=np.tile([10.0, 5.0], (40, 1))), dict(service=-np.ones(40))):
     try:
-        pfa.top(pts, sc, 3, 150.0, num_steps=5, **bad); raise AssertionError(bad)
+        uhps.top(pts, sc, 3, 150.0, num_steps=5, **bad); raise AssertionError(bad)
     except ValueError:
         pass
 # sums of scores closer than any score or difference of two: the far customer alone (21, length 10) against the two
@@ -107,7 +107,7 @@ for bad in (dict(windows=np.tile([10.0, 5.0], (40, 1))), dict(service=-np.ones(4
 pts = np.array([[0.0, 0.0], [-5.0, 0.0], [1.0, 0.0], [2.0, 0.0]])
 win = np.array([[0, 10], [0, 5], [0, 10], [0, 10]], dtype=float)
 for s in range(1, 6):
-    got = pfa.top(pts, np.array([0.0, 21.0, 10.0, 10.0]), 1, 10.0, num_steps=50, seed=s, windows=win,
+    got = uhps.top(pts, np.array([0.0, 21.0, 10.0, 10.0]), 1, 10.0, num_steps=50, seed=s, windows=win,
                   service=np.zeros(4))
     assert got == (21.0, [[1]]), (s, got)
 print("a prize sum one below another's: the higher kept on seeds 1-5")

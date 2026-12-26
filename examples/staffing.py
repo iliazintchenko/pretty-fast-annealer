@@ -1,7 +1,7 @@
 """Buy agency shifts to cover a service desk. Run with python3 -m examples.staffing."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def data():
@@ -38,7 +38,7 @@ if __name__ == "__main__":
     inputs = data()
     cost, rows, bounds = model(*inputs)
     books = {}
-    result = pfa.binary_program(cost, rows, bounds=bounds, num_steps=2_000_000, seed=42, books=books)
+    result = uhps.binary_program(cost, rows, bounds=bounds, num_steps=2_000_000, seed=42, books=books)
     total, x, lower = result
     status = books["record"]["status"]
     print(status)

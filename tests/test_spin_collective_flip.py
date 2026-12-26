@@ -1,7 +1,7 @@
 """A region with zero single-flip costs can still improve by flipping a set."""
 import numpy as np
 
-from pfa._anneal.spins import _Spins, _region_move
+from uhps._anneal.spins import _Spins, _region_move
 
 
 def check(J, h, change):

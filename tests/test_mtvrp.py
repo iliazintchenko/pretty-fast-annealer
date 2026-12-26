@@ -10,9 +10,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n):
@@ -81,7 +81,7 @@ def best_packed(D, q, Q, m, T):
 # One vehicle's full shift goes to the distant customer. The other needs thirteen trips.
 pts = np.c_[[0, 13] + [1] * 13, np.zeros(15)]
 q = np.r_[0, np.ones(14, dtype=int)]
-veh = pfa.mtvrp(pts, q, 1, 2, 26., num_steps=80, seed=1)
+veh = uhps.mtvrp(pts, q, 1, 2, 26., num_steps=80, seed=1)
 assert check(veh, np.abs(pts[:, None, 0] - pts[None, :, 0]), q, 1, 2, 26., np.zeros(15)) == 52
 assert sorted(map(len, veh)) == [1, 13]
 
@@ -89,11 +89,11 @@ assert sorted(map(len, veh)) == [1, 13]
 pts = np.zeros((7, 2))
 q = np.r_[0, np.ones(6, int)]
 s = np.array([0, 6, 5, 3, 2, 2, 2])
-veh = pfa.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=s)
+veh = uhps.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=s)
 check(veh, np.zeros((7, 7)), q, 1, 2, 10, s)
 assert sorted(map(len, veh)) == [3, 3]
 try:
-    pfa.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=[0, 6, 6, 6, 0, 0, 0])
+    uhps.mtvrp(pts, q, 1, 2, 10, num_steps=80, service=[0, 6, 6, 6, 0, 0, 0])
     raise AssertionError("three long trips need three vehicles")
 except RuntimeError:
     pass
@@ -109,27 +109,27 @@ for seed in range(5):
             break
     if not np.isfinite(opt):
         continue
-    veh = pfa.mtvrp(pts, q, Q, m, T, num_steps=200, seed=seed)
+    veh = uhps.mtvrp(pts, q, Q, m, T, num_steps=200, seed=seed)
     got = check(veh, D, q, Q, m, T, np.zeros(n + 1))
     assert abs(got - opt) < 1e-6, (seed, got, opt, free)
-    assert pfa.mtvrp(pts, q, Q, m, T, num_steps=200, seed=seed) == veh
+    assert uhps.mtvrp(pts, q, Q, m, T, num_steps=200, seed=seed) == veh
     print(f"seed {seed}: {got:.3f} = optimum (unconstrained {free:.3f}, T {T:.1f}), {sum(len(v) for v in veh)} trips")
 
 pts, q, D = instance(9, 40)   # with service times: trips within the capacity, vehicles within the duration
 s = np.full(41, 5.0); s[0] = 0
-veh = pfa.mtvrp(pts, q, 30, 3, 1400.0, num_steps=300, seed=1, service=s)
+veh = uhps.mtvrp(pts, q, 30, 3, 1400.0, num_steps=300, seed=1, service=s)
 got = check(veh, D, q, 30, 3, 1400.0, s)
 print(f"service: {got:.1f}, trips per vehicle {[len(v) for v in veh]}")
 
 for bad in (dict(vehicles=0), dict(duration=0.0), dict(demands=np.r_[0, q[1:-1], 31])):   # input checks
     a = dict(points=pts, demands=q, capacity=30, vehicles=3, duration=1400.0) | bad
     try:
-        pfa.mtvrp(**a, num_steps=5)
+        uhps.mtvrp(**a, num_steps=5)
         raise AssertionError(bad)
     except ValueError:
         pass
 try:   # no vehicle can do the work in time
-    pfa.mtvrp(pts, q, 30, 1, 50.0, num_steps=5)
+    uhps.mtvrp(pts, q, 30, 1, 50.0, num_steps=5)
     raise AssertionError("infeasible accepted")
 except RuntimeError:
     pass
@@ -138,7 +138,7 @@ except RuntimeError:
 # the slots (1.3 x 25.5); the slots follow first fit decreasing's trips
 P = np.c_[np.arange(51, dtype=float), np.zeros(51)]
 d = np.r_[0, np.full(50, 51)]
-veh = pfa.mtvrp(P, d, 100, 1, 3000.0, num_steps=200, seed=1, cpu_limit=20.0)
+veh = uhps.mtvrp(P, d, 100, 1, 3000.0, num_steps=200, seed=1, cpu_limit=20.0)
 got = check(veh, np.abs(P[:, None, 0] - P[None, :, 0]), d, 100, 1, 3000.0, np.zeros(51))
 assert sum(len(v) for v in veh) == 50 and abs(got - 2550.0) < 1e-6, (got, [len(v) for v in veh])
 print(f"a trip per customer: {sum(len(v) for v in veh)} trips, {got:.1f}")

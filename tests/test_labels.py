@@ -7,8 +7,8 @@ import ctypes
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
 KARATE = [(0, 1), (0, 2), (0, 3), (0, 4), (0, 5), (0, 6), (0, 7), (0, 8), (0, 10), (0, 11), (0, 12), (0, 13), (0, 17),
           (0, 19), (0, 21), (0, 31), (1, 2), (1, 3), (1, 7), (1, 13), (1, 17), (1, 19), (1, 21), (1, 30), (2, 3), (2, 7),
@@ -46,7 +46,7 @@ for sweeps in (5, 0):
     cnt = np.bincount(x, minlength=34).astype(np.int32)
     e0 = level.energy(x)
     energy, low, best = ctypes.c_double(e0), ctypes.c_double(np.inf), x.copy()
-    anneal._lib.pfa_labels(34, level.ptr, level.idx, level.w, 1, U.reshape(-1), 34, x, sig, cnt, sweeps, 0.5, 0.5, 7, 0,
+    anneal._lib.uhps_labels(34, level.ptr, level.idx, level.w, 1, U.reshape(-1), 34, x, sig, cnt, sweeps, 0.5, 0.5, 7, 0,
                            None, 10**6, ctypes.byref(energy), best, ctypes.byref(low), 0.0)
     assert abs(energy.value - level.energy(x)) < 1e-9, (sweeps, energy.value, level.energy(x))
     assert np.allclose(sig, np.bincount(x, weights=U[:, 0], minlength=34)) and np.array_equal(cnt, np.bincount(x, minlength=34))
@@ -55,20 +55,20 @@ for sweeps in (5, 0):
 print("kernel energy: ok")
 
 for seed in range(4):
-    x = pfa.anneal.run(-A, labels=34, factors=U, num_steps=20_000, seed=seed)
+    x = uhps.anneal.run(-A, labels=34, factors=U, num_steps=20_000, seed=seed)
     assert abs(modularity(A, x) - 0.4197896) < 1e-6, modularity(A, x)
-assert np.array_equal(pfa.anneal.run(-A, labels=34, factors=U, num_steps=20_000, seed=5),
-                      pfa.anneal.run(-A, labels=34, factors=U, num_steps=20_000, seed=5))
+assert np.array_equal(uhps.anneal.run(-A, labels=34, factors=U, num_steps=20_000, seed=5),
+                      uhps.anneal.run(-A, labels=34, factors=U, num_steps=20_000, seed=5))
 print("karate: 0.4198 on 4 of 4 seeds; deterministic")
 
 C = graph([(i, (i + 1) % 9) for i in range(9)], 9)
-x = pfa.anneal.run(C, labels=3, num_steps=10_000, seed=1)
+x = uhps.anneal.run(C, labels=3, num_steps=10_000, seed=1)
 assert all(x[i] != x[(i + 1) % 9] for i in range(9)), x
 print("odd cycle: proper 3-colouring")
 
 for bad in (dict(labels=0), dict(labels=3, fields=np.zeros(34)), dict(labels=3, sizes=np.full(34, 2))):
     try:
-        pfa.anneal.run(-A, num_steps=20_000, **bad)
+        uhps.anneal.run(-A, num_steps=20_000, **bad)
         raise AssertionError(bad)
     except ValueError:
         pass
@@ -77,14 +77,14 @@ for bad in (np.inf, np.nan):   # non-finite couplings or factors
     B.data[:2] = bad   # one coupling, both its entries
     for kw in (dict(couplings=-B), dict(couplings=-A, factors=np.where(np.arange(34) == 3, bad, 1.0)[:, None])):
         try:
-            pfa.anneal.run(kw.pop("couplings"), labels=34, num_steps=20_000, **kw)
+            uhps.anneal.run(kw.pop("couplings"), labels=34, num_steps=20_000, **kw)
             raise AssertionError(bad)
         except ValueError:
             pass
 print("refusals: ok")
 
 # a finite factor whose energy overflows: the run ends (every state's energy is infinite) with a state
-x = pfa.anneal.run(-A, labels=34, factors=1e200 * U, num_steps=20_000, seed=1)
+x = uhps.anneal.run(-A, labels=34, factors=1e200 * U, num_steps=20_000, seed=1)
 assert len(x) == 34 and x.min() >= 0
 print("overflowing energy: ends")
 
@@ -99,7 +99,7 @@ for n in (1, 5, 40, 300, 3000):
         x = rng.integers(0, q, n).astype(np.int32)
         r = np.repeat(np.arange(n), np.diff(level.ptr))
         want = float(level.w[x[r] == x[level.idx]].sum())
-        assert anneal._lib.pfa_labels_same_sum(n, level.ptr, level.idx, level.w, x) == want, (n, q)
+        assert anneal._lib.uhps_labels_same_sum(n, level.ptr, level.idx, level.w, x) == want, (n, q)
 print("energy's coupling sum: numpy's, bit for bit")
 
 # at num_steps alone the tail's moves are chosen by counted work: the same run under any process clock
@@ -129,8 +129,8 @@ runs, slice0 = [], anneal.LABEL_TAIL_STEPS
 anneal.LABEL_TAIL_STEPS = 200   # several slices a tail
 for seed in (1, 2):
     anneal.time = Clock(seed)
-    runs.append((pfa.anneal.run(-G, labels=n, factors=(d / np.sqrt(d.sum()))[:, None], num_steps=200 * n, seed=3),
-                 pfa.cluster_edit(e, n, num_steps=200 * n, seed=3)[1]))
+    runs.append((uhps.anneal.run(-G, labels=n, factors=(d / np.sqrt(d.sum()))[:, None], num_steps=200 * n, seed=3),
+                 uhps.cluster_edit(e, n, num_steps=200 * n, seed=3)[1]))
 anneal.time, anneal.LABEL_TAIL_STEPS = real, slice0
 assert all(np.array_equal(a, b) for a, b in zip(*runs))
 print("num_steps alone: the same run under two process clocks")
@@ -141,7 +141,7 @@ spent, f0 = [], anneal._label_cycle
 anneal._label_cycle = lambda *a, **kw: (lambda r: (spent.append(r[1]), r)[1])(f0(*a, **kw))
 for f, steps in ((2, 201), (2, 1000), (2, 5000), (1, 201), (1, 1000), (0, 201)):
     del spent[:]
-    x = pfa.anneal.run(np.zeros((100, 100)), labels=2, factors=np.zeros((100, f)) if f else None, num_steps=steps,
+    x = uhps.anneal.run(np.zeros((100, 100)), labels=2, factors=np.zeros((100, f)) if f else None, num_steps=steps,
                 seed=1)
     assert len(x) == 100 and sum(spent) <= max(steps, spent[0]), (f, steps, spent)
 anneal._label_cycle = f0
@@ -154,8 +154,8 @@ import ctypes
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
 
 def partitions(n):
@@ -189,7 +189,7 @@ for t in range(20):
     e0 = energy(J, x)
     cnt = np.bincount(x, minlength=40).astype(np.int32)
     e = ctypes.c_double(e0)
-    anneal._lib.pfa_labels_pairs(40, level.ptr, level.idx, level.w, None, 40, x, cnt, None, 4, 64, ctypes.byref(e), 0,
+    anneal._lib.uhps_labels_pairs(40, level.ptr, level.idx, level.w, None, 40, x, cnt, None, 4, 64, ctypes.byref(e), 0,
                                  0.0)
     assert abs(e.value - energy(J, x)) < 1e-9 and e.value <= e0 + 1e-12, (e.value, energy(J, x), e0)
     assert np.array_equal(cnt, np.bincount(x, minlength=40))
@@ -220,7 +220,7 @@ for t in range(40):
     x = (np.arange(40) if t % 2 else rng.integers(0, 12, 40)).astype(np.int32)
     e0 = energy(J, x)
     e = ctypes.c_double(e0)
-    anneal._lib.pfa_labels_joins(40, level.ptr, level.idx, level.w, None, 40, x, 0.3 * (t % 3), t + 1, ctypes.byref(e))
+    anneal._lib.uhps_labels_joins(40, level.ptr, level.idx, level.w, None, 40, x, 0.3 * (t % 3), t + 1, ctypes.byref(e))
     v, xi = np.unique(x, return_inverse=True)
     C = J.tocoo()
     M = np.zeros((len(v), len(v)))
@@ -237,7 +237,7 @@ for t in range(12):
     same = P[:, C.row] == P[:, C.col]
     best = 0.5 * (same * C.data).sum(axis=1).min()
     for seed in range(4):
-        x = pfa.anneal.run(J, labels=10**9, num_steps=20_000, seed=seed)
+        x = uhps.anneal.run(J, labels=10**9, num_steps=20_000, seed=seed)
         assert abs(energy(J, x) - best) < 1e-9, (t, seed, energy(J, x), best)
 print("exact optima: 12 graphs x 4 seeds on n = 9")
 
@@ -250,7 +250,7 @@ for t in range(60):
     x = rng.integers(0, int(rng.integers(1, n + 1)), n).astype(np.int32)
     y = anneal._Labels(J, U, n).split(x, rng)
     assert all(len(np.unique(x[y == c])) == 1 for c in np.unique(y)), (t, x, y)
-    x = pfa.anneal.run(J, labels=10 * n, factors=U, num_steps=50 * n, seed=t)
+    x = uhps.anneal.run(J, labels=10 * n, factors=U, num_steps=50 * n, seed=t)
     assert len(x) == n and x.min() >= 0
 print("split inside values on small levels: ok")
 
@@ -274,8 +274,8 @@ f0 = anneal._label_cycle
 anneal._label_cycle = lambda top, *a, **kw: (tops.append(top.wide), f0(top, *a, **kw))[1]
 for steps, wide in ((20 * 34, True), (400 * 34, False)):
     del tops[:]
-    x1 = pfa.anneal.run(-A, labels=34, factors=U, num_steps=steps, seed=5)
-    x2 = pfa.anneal.run(-A, labels=34, factors=U, num_steps=steps, seed=5)
+    x1 = uhps.anneal.run(-A, labels=34, factors=U, num_steps=steps, seed=5)
+    x2 = uhps.anneal.run(-A, labels=34, factors=U, num_steps=steps, seed=5)
     assert tops and set(tops) == {wide} and np.array_equal(x1, x2) and modularity(A, x1) > 0.3, (steps, tops)
 anneal._label_cycle = f0
 print("budget gate: wide where the first cycle reaches the budget, coarse levels on the same budget: ok")
@@ -286,7 +286,7 @@ print("budget gate: wide where the first cycle reaches the budget, coarse levels
 U2 = np.zeros((17, 2))
 U2[:4] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
 for s in (1, 2, 3):
-    x = pfa.anneal.run(np.zeros((17, 17)), labels=17, factors=U2, num_steps=200_000, seed=s)
+    x = uhps.anneal.run(np.zeros((17, 17)), labels=17, factors=U2, num_steps=200_000, seed=s)
     sig = np.stack([np.bincount(x, weights=U2[:, j], minlength=17) for j in range(2)], axis=1)
     assert 0.5 * float((sig * sig).sum()) == 0.0, (s, x)
 print("factors of both signs, no couplings: the optimum 0 on seeds 1-3: ok")

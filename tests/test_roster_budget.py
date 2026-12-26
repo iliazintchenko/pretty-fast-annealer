@@ -3,21 +3,21 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
-from pfa._anneal.bindings import _lib
+import uhps
+from uhps._anneal.bindings import _lib
 from test_budget import ro_draw
 
 
 def check(d, steps):
     work, books = [], {}
-    release = _lib.pfa_ro_free
+    release = _lib.uhps_ro_free
 
     def finish(h):
-        work.append(_lib.pfa_ro_work(h))
+        work.append(_lib.uhps_ro_work(h))
         release(h)
 
-    with patch.object(_lib, "pfa_ro_free", finish):
-        pfa.roster(**d, seed=1, num_steps=steps, books=books)
+    with patch.object(_lib, "uhps_ro_free", finish):
+        uhps.roster(**d, seed=1, num_steps=steps, books=books)
     spent = books["record"]["spent"]
     assert spent == books["spent"] == sum(work) <= steps, (steps, spent, work)
 

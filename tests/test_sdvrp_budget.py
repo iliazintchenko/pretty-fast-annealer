@@ -3,7 +3,7 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def check(routes, demands, capacity):
@@ -22,14 +22,14 @@ points = rng.random((1500, 2)) * 1000
 q = rng.integers(1, 11, 1500)
 q[0] = 0
 books = {}
-check(pfa.sdvrp(points[:80], q[:80], 20, num_steps=5, seed=1, books=books), q[:80], 20)
+check(uhps.sdvrp(points[:80], q[:80], 20, num_steps=5, seed=1, books=books), q[:80], 20)
 record = books["record"]
 print("sdvrp steps", record["spent"], "of", record["num_steps"])
 
 times = []
 for limit, capacity in ((0.1, 20), (1e-6, 5)):
     t = time.process_time()
-    routes = pfa.sdvrp(points, q, capacity, seed=1, cpu_limit=limit, books=books)
+    routes = uhps.sdvrp(points, q, capacity, seed=1, cpu_limit=limit, books=books)
     elapsed = time.process_time() - t
     times.append((limit, elapsed))
     print("sdvrp limit", limit, "cpu", elapsed, "routes", len(routes), flush=True)
@@ -43,7 +43,7 @@ q = np.ones(n + 1, dtype=np.int64)
 q[0] = 0
 start = [dict.fromkeys(range(1, n + 1), 1)]
 t = time.process_time()
-out = pfa.anneal._sd_visits(d, q, n, start, 1, t + 0.25, 10**8)
+out = uhps.anneal._sd_visits(d, q, n, start, 1, t + 0.25, 10**8)
 times.append((0.25, time.process_time() - t))
 print("sdvrp long route limit 0.25 cpu", times[-1][1])
 check([list(a.items()) for a in out], q, n)

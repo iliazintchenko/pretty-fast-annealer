@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
-import pfa._anneal.scheduling as sch
+import uhps
+import uhps._anneal.scheduling as sch
 
 
 def cost(p, w, d, s, f, order):
@@ -49,7 +49,7 @@ for n in (4, 6, 8):
         s = rng.integers(0, 15, (n, n)) if k >= 2 else None
         f = rng.integers(0, 15, n) if k == 3 else (np.zeros(n, dtype=np.int64) if s is not None else None)
         opt = brute(p, w, d, s, f) if s is not None else optimum(p, w, d)
-        c, order = pfa.wtardiness(p, w, d, setups=s, first=f if k == 3 else None, num_steps=2_000_000, seed=k)
+        c, order = uhps.wtardiness(p, w, d, setups=s, first=f if k == 3 else None, num_steps=2_000_000, seed=k)
         assert sorted(order.tolist()) == list(range(n))
         assert c == cost(p, w, d, s, f, order), "the cost returned is not the order's"
         assert c == opt, (n, k, c, opt)
@@ -61,12 +61,12 @@ p = rng.integers(1, 100, 40); w = rng.integers(1, 10, 40); d = rng.integers(0, i
 s = rng.integers(0, 30, (40, 40))
 for st in (None, s):
     b = {}
-    c1, o1 = pfa.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5, books=b)
-    c2, o2 = pfa.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5)
+    c1, o1 = uhps.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5, books=b)
+    c2, o2 = uhps.wtardiness(p, w, d, setups=st, num_steps=3_000_000, seed=5)
     assert c1 == c2 and (o1 == o2).all(), "not deterministic"
     assert c1 == cost(p, w, d, st, np.zeros(40, dtype=np.int64), o1)
     assert st is not None or b["walks"][0]["dynas"] > 0, "the dynasearch never lowered the cost"   # setups: the RVND
-    c3, _ = pfa.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6)
+    c3, _ = uhps.wtardiness(p, w, d, setups=st, num_steps=10**12, seed=5, target=c1 + 10**6)
     assert c3 <= c1 + 10**6
 print("determinism, books and the target")
 
@@ -81,7 +81,7 @@ d = np.where(r.random(n) < 0.3, r.integers(3858, 5146, n), r.integers(5145, 5697
 S = r.integers(0, 151, (n + 1, n))
 with patch.object(sch, "WT_QUANT", 0.0):
     for seed in (2, 3):
-        c, o = pfa.wtardiness(p, w, d, setups=S[:n], first=S[n], num_steps=300_000_000, seed=seed)
+        c, o = uhps.wtardiness(p, w, d, setups=S[:n], first=S[n], num_steps=300_000_000, seed=seed)
         assert c == cost(p, w, d, S[:n], S[n], o)
         assert c < 400, f"seed {seed}: {c} under the strictest filter"
 print("with setups, the strictest filter does not trap the run")
@@ -89,12 +89,12 @@ print("with setups, the strictest filter does not trap the run")
 for bad in (dict(p=[1], w=[1], d=[1]), dict(p=[1, -1], w=[1, 1], d=[1, 1]), dict(p=[1, 2], w=[1], d=[1, 1]),
             dict(p=[1.5, 2], w=[1, 1], d=[1, 1])):
     try:
-        pfa.wtardiness(bad["p"], np.array(bad["w"]), np.array(bad["d"]), num_steps=10)
+        uhps.wtardiness(bad["p"], np.array(bad["w"]), np.array(bad["d"]), num_steps=10)
     except ValueError:
         continue
     raise AssertionError(f"accepted {bad}")
 try:
-    pfa.wtardiness([1, 2], [1, 1], [1, 1], first=[0, 0], num_steps=10)
+    uhps.wtardiness([1, 2], [1, 1], [1, 1], first=[0, 0], num_steps=10)
     raise AssertionError("accepted first without setups")
 except ValueError:
     pass
@@ -103,8 +103,8 @@ print("validation")
 # A problem without setups needs only per-job data at the kernel boundary.
 n = 256
 p = np.ones(n, dtype=np.int32)
-with patch.object(pfa.anneal, "_run", wraps=pfa.anneal._run) as run:
-    c, order = pfa.wtardiness(p, p, np.full(n, n), num_steps=10**6, target=0)
+with patch.object(uhps.anneal, "_run", wraps=uhps.anneal._run) as run:
+    c, order = uhps.wtardiness(p, p, np.full(n, n), num_steps=10**6, target=0)
     sizes = [a.size for a in run.call_args.kwargs["cost"].arrays]
     assert max(sizes) <= n, sizes
 assert c == 0 and np.array_equal(np.sort(order), np.arange(n))
@@ -113,6 +113,6 @@ print("linear storage for jobs without setups")
 # costs past float64's exact integers: two jobs of processing time and weight 100000001, due at 0; every order costs
 # 3 x 100000001^2, an odd integer above 2^53, returned exactly
 p = np.array([100000001, 100000001])
-cost, order = pfa.wtardiness(p, p, np.zeros(2, dtype=np.int64), num_steps=10**5, seed=1)
+cost, order = uhps.wtardiness(p, p, np.zeros(2, dtype=np.int64), num_steps=10**5, seed=1)
 assert cost == 3 * 100000001**2 and sorted(order.tolist()) == [0, 1], (cost, order)
 print("a cost above 2^53: exact")

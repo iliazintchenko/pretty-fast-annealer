@@ -5,8 +5,8 @@ import tempfile
 
 import numpy as np
 
-import pfa
-from pfa._anneal.loop import _Elite
+import uhps
+from uhps._anneal.loop import _Elite
 
 
 # A duplicate stays out even with vacancies or a better reported cost. In a full
@@ -92,7 +92,7 @@ int main(void) {
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "population"
-    subprocess.run(["cc", "-O2", "-ffp-contract=off", "-I", Path(pfa.__file__).parent / "native",
+    subprocess.run(["cc", "-O2", "-ffp-contract=off", "-I", Path(uhps.__file__).parent / "native",
                     "-x", "c", "-", "-lm", "-o", exe], input=probe, text=True, check=True)
     subprocess.run([exe], check=True)
 print("population ties, identity, parent eligibility and renewal passed")

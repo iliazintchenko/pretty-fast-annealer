@@ -9,9 +9,9 @@ import os
 import numpy as np
 from scipy.optimize import linprog
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def single(f, s, d, c):
@@ -54,11 +54,11 @@ for t in range(40):
         s = s + 3
     f = rng.integers(0, 60, n)
     c = rng.integers(0, 40, (n, m))
-    cost, a = pfa.cflp(f, s, d, c, num_steps=200_000, seed=t)
+    cost, a = uhps.cflp(f, s, d, c, num_steps=200_000, seed=t)
     assert cost == single(f, s, d, c), (t, cost, single(f, s, d, c))
     assert (np.bincount(a, weights=d, minlength=n) <= s).all()
-    assert pfa.cflp(f, s, d, c, num_steps=200_000, seed=t)[0] == cost
-    mc, op, X = pfa.cflp(f, s, d, c, single_source=False, num_steps=200_000, seed=t)
+    assert uhps.cflp(f, s, d, c, num_steps=200_000, seed=t)[0] == cost
+    mc, op, X = uhps.cflp(f, s, d, c, single_source=False, num_steps=200_000, seed=t)
     opt = multi(f, s, d, c)
     assert abs(mc - opt) <= 1e-6 * max(1.0, opt), (t, mc, opt)
     assert (X.sum(axis=0) == d).all() and (X.sum(axis=1) <= s).all()
@@ -75,12 +75,12 @@ for t in range(30):   # tight capacities: the dives' repair and the second kick 
         load[np.arange(len(A)), A[:, j]] += d[j]
     if not (load <= s).all(axis=1).any():   # no single-source assignment fits
         continue
-    cost, a = pfa.cflp(f, s, d, c, num_steps=200_000, seed=t)
+    cost, a = uhps.cflp(f, s, d, c, num_steps=200_000, seed=t)
     assert cost == single(f, s, d, c), (t, cost, single(f, s, d, c))
     assert (np.bincount(a, weights=d, minlength=n) <= s).all()
-    assert pfa.cflp(f, s, d, c, num_steps=200_000, seed=t)[0] == cost
+    assert uhps.cflp(f, s, d, c, num_steps=200_000, seed=t)[0] == cost
     hit = [False]
-    pfa.anneal._cflp_lp(*(np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d, c)), True, t, None, hit)
+    uhps.anneal._cflp_lp(*(np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d, c)), True, t, None, hit)
     tight += hit[0]
 assert tight > 0, "no tight instance entered the dives' repair"
 
@@ -90,17 +90,17 @@ for s, d, c in [([6, 4], [4, 3, 3], [[100, 100, 100], [108, 103, 103]]),
                 ([1, 1], [1], [[10], [100]])]:
     f, s, d, c = (np.array(x, np.int64) for x in ([10, 20], s, d, c))
     n, m = c.shape
-    lib = pfa.anneal._lib
-    byf = pfa.anneal._cflp_arrays(f, s, d, c, False)[-1]
-    h = lib.pfa_cflms_new(n, m, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
+    lib = uhps.anneal._lib
+    byf = uhps.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    h = lib.uhps_cflms_new(n, m, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
     try:
         fl, a = np.empty(n * m, np.int64), np.full(m, -1, np.int32)
-        lib.pfa_cflms_flows(h, np.ones(n, np.uint8), fl)
-        cost = lib.pfa_cflms_pack(h, 1000, 200_000, a)
+        lib.uhps_cflms_flows(h, np.ones(n, np.uint8), fl)
+        cost = lib.uhps_cflms_pack(h, 1000, 200_000, a)
         assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=n) <= s).all()
         assert cost == single(f, s, d, c) == f[np.unique(a)].sum() + c[a, np.arange(m)].sum()
     finally:
-        lib.pfa_cflms_free(h)
+        lib.uhps_cflms_free(h)
 
 # The cheapest cover must move the largest customer with no slack.
 # One extra unit lets it move a cheaper, smaller customer instead.
@@ -108,19 +108,19 @@ f, s, d, c = (np.array(v, np.int64) for v in
               ([300, 200, 550], [6, 4, 10], [4, 3, 3], [[0, 0, 0], [2, 1, 1], [0, 0, 0]]))
 for spare in (0, 1):
     s[0] = 6 + spare
-    byf = pfa.anneal._cflp_arrays(f, s, d, c, False)[-1]
-    h = lib.pfa_cflms_new(3, 3, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
+    byf = uhps.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    h = lib.uhps_cflms_new(3, 3, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
     try:
         fl, a = np.empty(9, np.int64), np.full(3, -1, np.int32)
-        covers = pfa.anneal._cflp_cover(h, f, s, d, c, d * 50., fl, 20, 0.)
+        covers = uhps.anneal._cflp_cover(h, f, s, d, c, d * 50., fl, 20, 0.)
         op = np.array([1, 1, 0], np.uint8)
         assert len(covers) == 5 and min(covers, key=covers.get) == op.tobytes()
-        lib.pfa_cflms_flows(h, op, fl)
-        cost = lib.pfa_cflms_fill(h, 550, 10_000_000, a)
+        lib.uhps_cflms_flows(h, op, fl)
+        cost = lib.uhps_cflms_fill(h, 550, 10_000_000, a)
         assert cost == single(f, s, d, c) == f[np.unique(a)].sum() + c[a, np.arange(3)].sum()
         assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=3) <= s).all()
     finally:
-        lib.pfa_cflms_free(h)
+        lib.uhps_cflms_free(h)
 # Many service ties, both sites essential. Price all possible loads at the
 # first site independently, including the case of a single spare unit.
 d = np.tile(np.array([2, 3, 5, 7], np.int64), 5)
@@ -134,14 +134,14 @@ for w, (u, v) in zip(d, c.T):
     dp = nxt
 for spare in (0, 1):
     s = np.array([42, 43 + spare], np.int64)
-    byf = pfa.anneal._cflp_arrays(f, s, d, c, False)[-1]
-    h = lib.pfa_cflms_new(2, len(d), f, s, d, c.ravel(), byf, 1, 5, 15, 4)
+    byf = uhps.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    h = lib.uhps_cflms_new(2, len(d), f, s, d, c.ravel(), byf, 1, 5, 15, 4)
     try:
-        lib.pfa_cflms_flows(h, np.ones(2, np.uint8), np.empty(c.size, np.int64))
+        lib.uhps_cflms_flows(h, np.ones(2, np.uint8), np.empty(c.size, np.int64))
         a = np.full(len(d), -1, np.int32)
-        cost = lib.pfa_cflms_fill(h, 1000, 1 << 35, a)
+        cost = lib.uhps_cflms_fill(h, 1000, 1 << 35, a)
         assert (a >= 0).all() and (np.bincount(a, weights=d, minlength=2) <= s).all()
         assert cost == f.sum() + min(dp[r] for r in range(42-spare, 43)) == f.sum() + c[a, np.arange(len(d))].sum()
     finally:
-        lib.pfa_cflms_free(h)
+        lib.uhps_cflms_free(h)
 print("ok", tight, "tight")

@@ -1,7 +1,7 @@
 """Minimise a binary quadratic objective with qubo and check the returned state's energy."""
 import numpy as np
 
-import pfa
+import uhps
 
 # E(x) = 0.5 * x @ Q @ x + q @ x + c over x in {0, 1}^4
 Q = np.array(
@@ -16,7 +16,7 @@ q = np.array([0.1, -0.2, 0.3, -0.1])
 c = 2.5
 
 # qubo minimises x @ Q @ x with the linear term on the diagonal (x_i^2 = x_i for 0/1 values).
-value, x = pfa.qubo(0.5 * Q + np.diag(q), num_steps=10_000, seed=42)
-energy = pfa.energy(x, Q, fields=q, offset=c)
+value, x = uhps.qubo(0.5 * Q + np.diag(q), num_steps=10_000, seed=42)
+energy = uhps.energy(x, Q, fields=q, offset=c)
 np.testing.assert_allclose(energy, value + c)
 print("Binary state found", x, f"with energy {energy:.5f}")

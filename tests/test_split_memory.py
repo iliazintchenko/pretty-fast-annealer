@@ -4,7 +4,7 @@ import sys
 
 import numpy as np
 
-from pfa import anneal
+from uhps import anneal
 
 
 def split(n, m, windows):
@@ -13,7 +13,7 @@ def split(n, m, windows):
     order, tour = np.arange(n, dtype=np.int32), np.empty(n + m, np.int32)
     tw = np.tile([0., 100., 0.], (n + 1, 1))
     ptr = lambda a: a.ctypes.data_as(ct.c_void_p)
-    used = anneal._lib.pfa_route_split(n, m, ptr(x), ptr(y), 1, ptr(demand), 1, ct.c_double(3),
+    used = anneal._lib.uhps_route_split(n, m, ptr(x), ptr(y), 1, ptr(demand), 1, ct.c_double(3),
                                        ptr(order), ptr(tour), ptr(tw) if windows else None, ct.c_double(1), None)
     assert used == m
     assert np.array_equal(tour[tour < n], order)

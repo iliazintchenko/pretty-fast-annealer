@@ -4,7 +4,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def crossings(E, order):
@@ -30,7 +30,7 @@ def test_brute_force_optima():
     for t in range(24):
         n_fixed, n_free = int(r.integers(3, 9)), int(r.integers(2, 8))
         E = graph(r, n_fixed, n_free, float(r.uniform(0.2, 0.6)))
-        c, order = pfa.ocm(n_fixed, n_free, E, num_steps=200_000, seed=t)
+        c, order = uhps.ocm(n_fixed, n_free, E, num_steps=200_000, seed=t)
         assert sorted(order.tolist()) == list(range(n_free))
         assert c == crossings(E, order)
         assert c == brute(E, n_free), (t, c)
@@ -41,18 +41,18 @@ def test_recount_larger():
     n_fixed, n_free = 60, 80
     E = graph(r, n_fixed, n_free, 0.06)
     b = {}
-    c, order = pfa.ocm(n_fixed, n_free, E, num_steps=3_000_000, seed=1, books=b)
+    c, order = uhps.ocm(n_fixed, n_free, E, num_steps=3_000_000, seed=1, books=b)
     assert c == crossings(E, order)
     assert b["log"][-1][1] == c
 
 
 def test_trivial():
-    c, order = pfa.ocm(2**32 + 2, 2, [(2**32, 0), (0, 1)], num_steps=1)
+    c, order = uhps.ocm(2**32 + 2, 2, [(2**32, 0), (0, 1)], num_steps=1)
     assert c == 0 and order.tolist() == [1, 0]
-    assert pfa.ocm(3, 0, np.zeros((0, 2), dtype=np.int64), num_steps=10**12)[0] == 0
-    c, order = pfa.ocm(3, 2, np.array([[0, 0]]), num_steps=1000)
+    assert uhps.ocm(3, 0, np.zeros((0, 2), dtype=np.int64), num_steps=10**12)[0] == 0
+    c, order = uhps.ocm(3, 2, np.array([[0, 0]]), num_steps=1000)
     assert c == 0 and sorted(order.tolist()) == [0, 1]
-    c, order = pfa.ocm(2, 2, np.array([[0, 1], [1, 0]]), num_steps=1000)
+    c, order = uhps.ocm(2, 2, np.array([[0, 1], [1, 0]]), num_steps=1000)
     assert c == 0 and order.tolist() == [1, 0]
 
 

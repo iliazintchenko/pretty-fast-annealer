@@ -1,7 +1,7 @@
 """Find a short job shop schedule with a budget of 50 restarts. See machining.py for start times."""
 import numpy as np
 
-import pfa
+import uhps
 
 rng = np.random.default_rng(0)
 n, m = 10, 10
@@ -9,7 +9,7 @@ n, m = 10, 10
 machines = np.array([rng.permutation(m) for _ in range(n)])
 durations = rng.integers(1, 100, size=(n, m))
 
-makespan, orders = pfa.shop(machines, durations, num_steps=50, seed=1)
+makespan, orders = uhps.shop(machines, durations, num_steps=50, seed=1)
 assert len(orders) == m
 print(f"{n} jobs on {m} machines, makespan {makespan}")
 for k, order in enumerate(orders):

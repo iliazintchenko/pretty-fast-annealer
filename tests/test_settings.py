@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from pfa import anneal as A
+from uhps import anneal as A
 
 rng = np.random.default_rng(18)
 J = np.ones((6, 6)) - np.eye(6)

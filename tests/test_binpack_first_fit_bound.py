@@ -3,16 +3,16 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 # The second case exceeds the relax-and-fix pricing limit. The last needs L2 beyond the volume bound.
-with patch.object(pfa.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
+with patch.object(uhps.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
     for sizes, capacity, expected in (([5_000_000] * 8, 10_000_000, 4),
                                       ([9_999_999, 10_000_001] * 4, 20_000_000, 4),
                                       ([6, 6, 6, 1, 1], 10, 3)):
         books = {}
-        k, x = pfa.binpack(sizes, capacity, books=books, num_steps=10**13)
+        k, x = uhps.binpack(sizes, capacity, books=books, num_steps=10**13)
         assert k == expected == books["bound"] and books["record"]["why"] == "target", books
         loads = np.bincount(x, weights=sizes)
         assert len(loads) == k and 0 < loads.min() <= loads.max() <= capacity, loads

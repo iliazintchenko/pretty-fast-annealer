@@ -1,12 +1,12 @@
 """A required gap must survive both conversion and addition to each end time."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def place(gap):
     times = [[(1, 1, start, 1, 0)] for start in (0, 1)]
-    return pfa.courses(1, 1, [1] * 4, times, [[], []], np.empty((0, 0), int), [],
+    return uhps.courses(1, 1, [1] * 4, times, [[], []], np.empty((0, 0), int), [],
                        [("MinGap", True, 0, [0, 1], (gap,))], [[[[0], [1]]]], [-1, -1], [1, 1], [], num_steps=1)
 
 

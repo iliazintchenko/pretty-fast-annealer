@@ -4,9 +4,9 @@ import time
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import pfa
-from pfa._anneal.bindings import _lib
-from pfa._anneal.levels import _mesh
+import uhps
+from uhps._anneal.bindings import _lib
+from uhps._anneal.levels import _mesh
 
 
 # A chain of cliques with varying sizes. Adjacent cliques are joined by all their edges,
@@ -19,7 +19,7 @@ n = len(clique)
 for k in (4, 8, 16):
     x = np.empty(n, dtype=np.int32)
     count = np.bincount(np.arange(n) % k)
-    cut = _lib.pfa_partition(n, k, A.indptr, A.indices, np.ones(A.nnz, dtype=np.int32),
+    cut = _lib.uhps_partition(n, k, A.indptr, A.indices, np.ones(A.nnz, dtype=np.int32),
                              x, 42, time.process_time() + 5, 4)
     assert cut >= 0
     assert np.array_equal(np.sort(np.bincount(x)), np.sort(count))
@@ -27,6 +27,6 @@ for k in (4, 8, 16):
     assert np.count_nonzero(x[u] != x[v]) == 2 * cut
 
     count = np.roll(count, k // 2)
-    y = pfa.anneal.run(A, counts=count, table=1. - np.eye(k), cpu_limit=.2, seed=5)
+    y = uhps.anneal.run(A, counts=count, table=1. - np.eye(k), cpu_limit=.2, seed=5)
     assert np.array_equal(np.bincount(y), count)
     print(k, cut, count)

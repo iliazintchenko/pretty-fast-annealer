@@ -3,7 +3,7 @@ from itertools import combinations
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def data():
@@ -29,7 +29,7 @@ if __name__ == "__main__":
     # One person wants five workshops, so fewer than five slots cannot work.
     for k in range(5, n + 1):
         books = {}
-        result = pfa.colour(edges, k, vertices=n, num_steps=100_000, seed=42, books=books)
+        result = uhps.colour(edges, k, vertices=n, num_steps=100_000, seed=42, books=books)
         check(edges, n, k, result)
         conflicts, x = result
         # A feasible assignment can have conflicts. Only a zero count gives a timetable.

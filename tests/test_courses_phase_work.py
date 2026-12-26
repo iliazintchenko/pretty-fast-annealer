@@ -1,10 +1,10 @@
 """Course work includes every phase, including starts that reach the target immediately."""
-import pfa
+import uhps
 
 
 def solve(cost, steps):
     books = {}
-    penalty, *_ = pfa.courses(
+    penalty, *_ = uhps.courses(
         1, 1, [1] * 4, [[(1, 1, 0, 1, cost)]], [[]], [[0]], [[]], [], [[[[0]]]],
         [-1], [1], [[0]], num_steps=steps, books=books)
     assert penalty == cost

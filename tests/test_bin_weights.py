@@ -2,7 +2,7 @@
 from unittest.mock import patch
 
 import numpy as np
-from pfa import anneal
+from uhps import anneal
 
 
 def trace(rise):
@@ -14,11 +14,11 @@ def trace(rise):
             anneal.binpack([2, 3], 5, num_steps=1)
         stats = np.empty((10, 7), dtype=np.int64)
         for row in stats:
-            anneal._lib.pfa_bin_slice(h, 10000)
-            anneal._lib.pfa_bin_books(h, row)
+            anneal._lib.uhps_bin_slice(h, 10000)
+            anneal._lib.uhps_bin_books(h, row)
         return stats
     finally:
-        anneal._lib.pfa_bin_free(h)
+        anneal._lib.uhps_bin_free(h)
 
 
 normal, nested = trace(anneal.BIN_RISE), trace(0)

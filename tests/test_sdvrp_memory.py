@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from pfa.anneal import _sd_visits
+from uhps.anneal import _sd_visits
 
 
 def peak():

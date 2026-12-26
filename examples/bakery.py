@@ -1,7 +1,7 @@
 """Minimise driving time with as many vans as needed. Run with python3 -m examples.bakery."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def data():
@@ -41,7 +41,7 @@ def replay(points, crates, capacity, windows, routes):
 if __name__ == "__main__":
     points, crates, capacity, windows = data()
     books = {}
-    routes = pfa.route(points, crates, capacity, windows=windows, rounding="ceil",
+    routes = uhps.route(points, crates, capacity, windows=windows, rounding="ceil",
                        num_steps=100, seed=42, books=books)
     print(replay(points, crates, capacity, windows, routes), "driving minutes")
     for route in routes:

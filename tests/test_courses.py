@@ -10,9 +10,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 PAIRWISE = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDays", "SameWeeks", "DifferentWeeks",
             "Overlap", "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap")
@@ -141,7 +141,7 @@ def recount(inst, cost, ti, ri, secs):
 
 
 def solve(inst, steps=300_000, seed=1):
-    return pfa.courses(*inst, num_steps=steps, seed=seed)
+    return uhps.courses(*inst, num_steps=steps, seed=seed)
 
 
 def test_recount():

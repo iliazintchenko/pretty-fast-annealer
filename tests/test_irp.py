@@ -10,9 +10,9 @@ import os
 import numpy as np
 from scipy.optimize import linprog
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n, H):
@@ -83,16 +83,16 @@ def optimum(pts, r, I0, U, h, prod, Q, K, H):   # K = 1: each day one route over
 for seed, n, H, K in ((1, 6, 3, 1), (2, 12, 3, 2), (3, 20, 6, 2), (4, 30, 3, 3)):
     pts, r, I0, U, h, prod = instance(seed, n, H)
     Q = int(1.2 * r.sum() / K)
-    plan = pfa.irp(pts, r, I0, U, h, prod, Q, K, H, rounding="nint", num_steps=40_000, seed=seed)
+    plan = uhps.irp(pts, r, I0, U, h, prod, Q, K, H, rounding="nint", num_steps=40_000, seed=seed)
     c = cost(plan, pts, r, I0, U, h, prod, Q, K, H)
     print(f"n {n} H {H} K {K}: cost {c:.2f}")
     if seed == 2:
-        assert plan == pfa.irp(pts, r, I0, U, h, prod, Q, K, H, rounding="nint", num_steps=40_000, seed=seed)
+        assert plan == uhps.irp(pts, r, I0, U, h, prod, Q, K, H, rounding="nint", num_steps=40_000, seed=seed)
 
 for seed in (5, 6, 7):
     pts, r, I0, U, h, prod = instance(seed, 3, 3)
     Q = int(0.8 * r.sum())
-    plan = pfa.irp(pts, r, I0, U, h, prod, Q, 1, 3, rounding="nint", num_steps=20_000, seed=seed)
+    plan = uhps.irp(pts, r, I0, U, h, prod, Q, 1, 3, rounding="nint", num_steps=20_000, seed=seed)
     c, o = cost(plan, pts, r, I0, U, h, prod, Q, 1, 3), optimum(pts, r, I0, U, h, prod, Q, 1, 3)
     print(f"3 customers, seed {seed}: cost {c:.2f}, optimum {o:.2f}")
     assert c <= o + 1e-6, (c, o)
@@ -102,7 +102,7 @@ for bad in (dict(days=0), dict(vehicles=0), dict(capacity=-1)):
     a = dict(points=pts, demands=r, start=I0, maximum=U, holding=h, production=prod, capacity=100, vehicles=1, days=3)
     a.update(bad)
     try:
-        pfa.irp(**a, num_steps=100)
+        uhps.irp(**a, num_steps=100)
     except ValueError:
         pass
     else:
@@ -113,7 +113,7 @@ import time
 pts, r, I0, U, h, prod = instance(9, 12, 12)
 t = time.process_time()
 try:
-    pfa.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=0.2)
+    uhps.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=0.2)
 except RuntimeError:
     pass
 else:

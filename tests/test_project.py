@@ -1,7 +1,7 @@
 """project()'s tests: a permuted instance and one without dummy source and sink; determinism in one process and across
 two threads; the target; the lanes' populations; the drop's reference; the smallest projects;
 validation. Every schedule is rechecked in the caller's labels.
-Usage: PFA_PROJECT_DATA=<folder holding PSPLIB's j120/> PYTHONPATH=. python tests/test_project.py"""
+Usage: UHPS_PROJECT_DATA=<folder holding PSPLIB's j120/> PYTHONPATH=. python tests/test_project.py"""
 import ctypes
 import os
 import subprocess
@@ -11,16 +11,16 @@ import threading
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import psplib   # noqa: E402
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
-D = os.environ.get("PFA_PROJECT_DATA")
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
+D = os.environ.get("UHPS_PROJECT_DATA")
 if not D:
-    raise SystemExit("PFA_PROJECT_DATA is not set: it names the folder holding PSPLIB's j120/")
+    raise SystemExit("UHPS_PROJECT_DATA is not set: it names the folder holding PSPLIB's j120/")
 dur, req, cap, succ = psplib.read_sm(os.path.join(D, "j120", "j1201_2.sm"))
 n = len(dur)
 
@@ -31,17 +31,17 @@ def ok(label, d, r, c, s, mk, st):
 
 
 # project() equals _Project.run at the default budget with the critical-path bound as target
-mk, st = pfa.project(dur, req, cap, succ, seed=11, num_steps=50000)
+mk, st = uhps.project(dur, req, cap, succ, seed=11, num_steps=50000)
 ok("j1201_2, project(), seed 11", dur, req, cap, succ, mk, st)
 P = anneal._Project(dur, req, cap, succ)
 assert (mk, list(st)) == (lambda m, s, i: (m, list(P.starts(s))))(*P.run(50_000, 11, P.cp)), "project() is _Project.run with the bound"
 
 # determinism: the same seed twice; two threads, each equal to its sequential run
-a, b = pfa.project(dur, req, cap, succ, num_steps=5000, seed=3), pfa.project(dur, req, cap, succ, num_steps=5000, seed=3)
+a, b = uhps.project(dur, req, cap, succ, num_steps=5000, seed=3), uhps.project(dur, req, cap, succ, num_steps=5000, seed=3)
 assert a[0] == b[0] and (a[1] == b[1]).all(), "the same seed twice"
-seq = {s: pfa.project(dur, req, cap, succ, num_steps=20_000, seed=s) for s in (4, 5)}
+seq = {s: uhps.project(dur, req, cap, succ, num_steps=20_000, seed=s) for s in (4, 5)}
 par = {}
-th = [threading.Thread(target=lambda s=s: par.__setitem__(s, pfa.project(dur, req, cap, succ, num_steps=20_000, seed=s))) for s in (4, 5)]
+th = [threading.Thread(target=lambda s=s: par.__setitem__(s, uhps.project(dur, req, cap, succ, num_steps=20_000, seed=s))) for s in (4, 5)]
 [t.start() for t in th]; [t.join() for t in th]
 assert all(par[s][0] == seq[s][0] and (par[s][1] == seq[s][1]).all() for s in (4, 5)), "two threads"
 print("determinism: the same seed twice equal; two threads equal to their sequential runs (makespans",
@@ -49,10 +49,10 @@ print("determinism: the same seed twice equal; two threads equal to their sequen
 
 # the target: one above the critical path stops there; one below it acts as the critical path
 cp = P.cp
-m_hi, s_hi = pfa.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=mk + 5)
+m_hi, s_hi = uhps.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=mk + 5)
 ok(f"target {mk + 5} (above the best at 50,000)", dur, req, cap, succ, m_hi, s_hi)
 assert m_hi <= mk + 5
-m_lo, _ = pfa.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=cp - 10)
+m_lo, _ = uhps.project(dur, req, cap, succ, num_steps=50_000, seed=11, target=cp - 10)
 assert m_lo == mk, "a caller's bound under the critical path is the critical path's"
 print(f"target: {mk + 5} gives {m_hi}; {cp - 10} (under the critical path {cp}) gives the default's {m_lo}")
 
@@ -77,7 +77,7 @@ for problem, budget, f, grows in ((P4, fit, fit, False), (P4, 800_000, fit, True
 
 # Inspect the live GA without exporting its internals from the library.
 probe = """
-#include "pfa.c"
+#include "uhps.c"
 int worst_is_max(PjGA *g, int opening) {
     int m = 0;
     for (int i = 0; i < g->np; ++i) if (g->mk[i] > m) m = g->mk[i];
@@ -86,25 +86,25 @@ int worst_is_max(PjGA *g, int opening) {
 """
 with tempfile.TemporaryDirectory() as tmp:
     so = os.path.join(tmp, "probe.so")
-    subprocess.run(["cc", "-shared", "-fPIC", "-DTEST_SCALAR", "-I", os.path.join(os.path.dirname(pfa.__file__), "native"),
+    subprocess.run(["cc", "-shared", "-fPIC", "-DTEST_SCALAR", "-I", os.path.join(os.path.dirname(uhps.__file__), "native"),
                     "-x", "c", "-", "-lm", "-o", so], input=probe, text=True, check=True)
     worst_is_max = ctypes.CDLL(so).worst_is_max
     worst_is_max.argtypes = [ctypes.c_void_p, ctypes.c_int]
 L = anneal._lib
-h = L.pfa_project_new(P.n, P.K, P.dur, P.req, P.cap, P.ps, P.pl, P.ss, P.sl, 7, 40, anneal.PROJECT_PMUT, anneal.PROJECT_PEAK,
+h = L.uhps_project_new(P.n, P.K, P.dur, P.req, P.cap, P.ps, P.pl, P.ss, P.sl, 7, 40, anneal.PROJECT_PMUT, anneal.PROJECT_PEAK,
                       anneal.PROJECT_SLACK, anneal.PROJECT_BIAS, anneal.PROJECT_DROP, None, None, None, None, None, 0, None,
                       None, None, None)
 try:
     bl = np.zeros(P.n, dtype=np.int32)
-    L.pfa_project_slice(h, 1, 3 * 40, bl)   # the initial population only: 40 lists, each decoded and justified
+    L.uhps_project_slice(h, 1, 3 * 40, bl)   # the initial population only: 40 lists, each decoded and justified
     assert worst_is_max(h, True), "unranked initial population"
     for s in range(5):
-        L.pfa_project_slice(h, 10**6, L.pfa_project_count(h) + 2000, bl)
+        L.uhps_project_slice(h, 10**6, L.uhps_project_count(h) + 2000, bl)
         assert worst_is_max(h, False), f"after slice {s}"
-        assert L.pfa_project_take(h, bl), "the best list in place of the worst"
+        assert L.uhps_project_take(h, bl), "the best list in place of the worst"
         assert worst_is_max(h, False), f"after hand-over {s}"
 finally:
-    L.pfa_project_free(h)
+    L.uhps_project_free(h)
 print("the drop's reference: the population's largest makespan after the initial population, slices and hand-overs")
 
 # The two parallel activities use the whole resource. The critical path is unreachable,
@@ -122,16 +122,16 @@ req8 = np.zeros((6, 8), dtype=int)
 req8[1, 7], req8[2, 7] = 127, 1
 branches = ([1, 3, 1, 6, 0, 2], req8, [127] * 8, [[1, 2], [4], [3], [4], [5], []])
 B = anneal._Project(*branches)
-h = L.pfa_project_new(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, B.ss, B.sl, 7, 2, 0., 0, 0., 0., 0.,
+h = L.uhps_project_new(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, B.ss, B.sl, 7, 2, 0., 0, 0., 0., 0.,
                       None, None, None, None, None, 0, None, None, None, None)
 try:
     order, start = np.arange(B.n, dtype=np.int32), np.empty(B.n, dtype=np.int32)
-    assert L.pfa_project_blocks(h, 100, 7, B.cp, order) == B.cp == 10
-    assert 2 < L.pfa_project_count(h) <= 100
-    assert L.pfa_project_decode(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, None, None, None, order, start, None) == B.cp
+    assert L.uhps_project_blocks(h, 100, 7, B.cp, order) == B.cp == 10
+    assert 2 < L.uhps_project_count(h) <= 100
+    assert L.uhps_project_decode(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, None, None, None, order, start, None) == B.cp
     assert psplib.check(*branches, start) == B.cp
 finally:
-    L.pfa_project_free(h)
+    L.uhps_project_free(h)
 
 # Several jobs must share each resource. Exercise backtracking with nonempty
 # compulsory parts and zero-duration joins, including a cut during a repair
@@ -146,16 +146,16 @@ work = (Pj.dur @ Pj.req.reshape(Pj.n, Pj.K) / Pj.cap).mean()
 bound = int(work / 1.25)
 assert Pj.cp <= bound < work / 1.25 < bound + 1 < work
 for count, target in [(3, Pj.cp), (17, Pj.cp), (501, Pj.cp), (wide - 1, bound), (wide, bound), (wide, bound + 1)]:
-    h = L.pfa_project_new(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, Pj.ss, Pj.sl, 9, 2, 0., 0, 0., 0., 0.,
+    h = L.uhps_project_new(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, Pj.ss, Pj.sl, 9, 2, 0., 0, 0., 0., 0.,
                           None, None, None, None, None, 0, None, None, None, None)
     try:
         order, start = np.arange(Pj.n, dtype=np.int32), np.empty(Pj.n, dtype=np.int32)
-        v = L.pfa_project_blocks(h, count, 9, target, order)
-        assert L.pfa_project_count(h) == count
-        assert L.pfa_project_decode(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, None, None, None, order, start, None) == v
+        v = L.uhps_project_blocks(h, count, 9, target, order)
+        assert L.uhps_project_count(h) == count
+        assert L.uhps_project_decode(Pj.n, Pj.K, Pj.dur, Pj.req, Pj.cap, Pj.ps, Pj.pl, None, None, None, order, start, None) == v
         assert psplib.check(*parallel, start) == v
     finally:
-        L.pfa_project_free(h)
+        L.uhps_project_free(h)
 
 # activities permuted: the schedule comes back in the caller's labels
 rng = np.random.default_rng(7)
@@ -165,7 +165,7 @@ dp, rp = dur[inv], req[inv]
 sp = [[int(pi[b]) for b in succ[inv[x]]] for x in range(n)]
 P2 = anneal._Project(dp, rp, cap, sp)
 assert not P2.src and not P2.sink and P2.cp == P.cp
-mk2, st2 = pfa.project(dp, rp, cap, sp, seed=11, num_steps=50000)
+mk2, st2 = uhps.project(dp, rp, cap, sp, seed=11, num_steps=50000)
 ok(f"permuted (the original's {mk}; not canonicalised, so only valid)", dp, rp, cap, sp, mk2, st2)
 
 # no dummy source or sink: the library adds both
@@ -173,7 +173,7 @@ dn, rn = dur[1:-1], req[1:-1]
 sn = [[b - 1 for b in succ[a] if b != n - 1] for a in range(1, n - 1)]
 P3 = anneal._Project(dn, rn, cap, sn)
 assert P3.src and P3.sink and P3.n == n and P3.cp == P.cp
-mk3, st3 = pfa.project(dn, rn, cap, sn, seed=11, num_steps=50000)
+mk3, st3 = uhps.project(dn, rn, cap, sn, seed=11, num_steps=50000)
 assert len(st3) == n - 2
 ok(f"no dummies ({P3.n - 2} activities, source and sink added; the original's {mk})", dn, rn, cap, sn, mk3, st3)
 
@@ -182,10 +182,10 @@ for label, d, r, c, s in (("one activity", [3], [[1]], [1], [[]]),
                           ("two in a chain", [2, 4], [[1], [1]], [1], [[1], []]),
                           ("two apart, one unit", [2, 4], [[1], [1]], [1], [[], []]),
                           ("all zero durations", [0, 0, 0], [[1], [1], [1]], [1], [[1], [2], []])):
-    m, st_ = pfa.project(d, r, c, s, num_steps=200, seed=1)
+    m, st_ = uhps.project(d, r, c, s, num_steps=200, seed=1)
     ok(label, np.array(d), np.array(r), np.array(c), s, m, st_)
-assert pfa.project([2, 4], [[1], [1]], [1], [[], []], num_steps=200)[0] == 6
-assert pfa.project([5], [[1]], [1], [[]], num_steps=1)[0] == 5
+assert uhps.project([2, 4], [[1], [1]], [1], [[], []], num_steps=200)[0] == 6
+assert uhps.project([5], [[1]], [1], [[]], num_steps=1)[0] == 5
 
 # validation
 bad = (("a cycle", ([1, 1], [[1], [1]], [1], [[1], [0]])),
@@ -199,13 +199,13 @@ bad = (("a cycle", ([1, 1], [[1], [1]], [1], [[1], [0]])),
        ("a zero capacity", ([1], [[0]], [0], [[]])))
 for label, args in bad:
     try:
-        pfa.project(*args, num_steps=10)
+        uhps.project(*args, num_steps=10)
     except ValueError as e:
         print(f"ValueError on {label}: {e}")
     else:
         raise AssertionError(f"no ValueError on {label}")
 try:
-    pfa.project([1], [[1]], [1], [[]], num_steps=0)
+    uhps.project([1], [[1]], [1], [[]], num_steps=0)
 except ValueError as e:
     print(f"ValueError on num_steps 0: {e}")
 else:

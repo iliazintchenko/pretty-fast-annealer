@@ -2,7 +2,7 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import pfa
+import uhps
 
 
 A = 2**53
@@ -15,6 +15,6 @@ for bond, fields, expected in (
 ):
     J = np.array([[0, bond], [bond, 0]], dtype=np.int64)
     for matrix in (J, csr_matrix(J)):
-        s = pfa.anneal.run(matrix, fields=fields, start=[-1, -1], num_steps=1000)
+        s = uhps.anneal.run(matrix, fields=fields, start=[-1, -1], num_steps=1000)
         assert s.tolist() == expected, (bond, fields, s)
 print("spin starts kept on exact losses, with ties and improvements accepted")

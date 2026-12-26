@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-import pfa
+import uhps
 
 
 probe = r"""
@@ -20,12 +20,12 @@ int main(void) {
     for (int i = 0; i < n; i++) {
         off[i+1] = 2*i+2; adj[2*i] = (i+n-1)%n; adj[2*i+1] = (i+1)%n; col[i] = i%2;
     }
-    long cost = pfa_colour_tabu(n, 2, off, adj, col, 500, 42, best, stats);
+    long cost = uhps_colour_tabu(n, 2, off, adj, col, 500, 42, best, stats);
     return cost != 1 || stats[2] != 500 || memcmp(best, col, sizeof(col)) || copied > sizeof(col);
 }
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "probe"
-    subprocess.run(["cc", "-O2", "-I", Path(pfa.__file__).parent / "native", "-x", "c", "-", "-lm", "-o", exe],
+    subprocess.run(["cc", "-O2", "-I", Path(uhps.__file__).parent / "native", "-x", "c", "-", "-lm", "-o", exe],
                    input=probe, text=True, check=True)
     subprocess.run([exe], check=True)

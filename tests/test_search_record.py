@@ -4,8 +4,8 @@ from unittest.mock import patch
 import numpy as np
 import scipy.sparse as sp
 
-import pfa
-from pfa import anneal as A
+import uhps
+from uhps import anneal as A
 
 
 # Six neighbours per spin, with an odd cycle to require a walk. Stop partway through a native batch.
@@ -14,7 +14,7 @@ u = np.arange(n)
 v = (u[:, None] + [1, 7, 30]) % n
 J = sp.csr_matrix((np.ones(v.size), (u.repeat(3), v.ravel())), shape=(n, n))
 books, flips = {}, []
-advance = A._lib.pfa_breakout
+advance = A._lib.uhps_breakout
 
 
 def counted(*args):
@@ -22,8 +22,8 @@ def counted(*args):
     return flips[-1]
 
 
-with patch.object(A._lib, "pfa_breakout", counted):
-    pfa.anneal.run(J + J.T, num_steps=12345, seed=1, books=books)
+with patch.object(A._lib, "uhps_breakout", counted):
+    uhps.anneal.run(J + J.T, num_steps=12345, seed=1, books=books)
 r = books["record"]
 print("Native flips", sum(flips), "recorded", r["spent"], r["why"])
 

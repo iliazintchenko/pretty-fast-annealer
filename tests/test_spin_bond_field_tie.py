@@ -2,7 +2,7 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import pfa
+import uhps
 
 
 L = 2**54
@@ -14,7 +14,7 @@ for n in (3, 256):
             J[2, v] = J[v, 2] = b
             fields = [0] * n
             fields[u], fields[v], fields[2] = a * h // L, 2 * b * h // L, h
-            s = pfa.anneal.run(J, fields=fields, num_steps=1000) if n == 3 else pfa.anneal.run(csr_matrix(J), fields=fields, num_steps=16*n)
+            s = uhps.anneal.run(J, fields=fields, num_steps=1000) if n == 3 else uhps.anneal.run(csr_matrix(J), fields=fields, num_steps=16*n)
             x, y, z = map(int, s[[u, v, 2]])
             energy = (h + a*x + b*y)*z + fields[u]*x + fields[v]*y
             assert energy == -L - 3, (a, b, h, s[:3], energy)
@@ -23,5 +23,5 @@ print("field and bond tie retained the optimum", energy)
 # Two equal bonds induce -L + 2. Adding it to the third bond leaves a coupling of 2.
 L = 2**55
 J = L * (np.ones((3, 3)) - np.eye(3))
-x, y, z = map(int, pfa.anneal.run(J, fields=[3, 3, 4], num_steps=1000))
+x, y, z = map(int, uhps.anneal.run(J, fields=[3, 3, 4], num_steps=1000))
 assert x == -y and z == -1, (x, y, z)

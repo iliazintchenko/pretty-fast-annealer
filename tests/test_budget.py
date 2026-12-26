@@ -4,7 +4,7 @@ lane start past the budget fails. Then each with cpu_limit alone at a few small 
 times its limit in process CPU, its setup included, and at least FLOOR of it (an omitted num_steps is
 unbounded) unless it ends at a bound or a proof its books report; no thread but the caller's spends CPU in it (BLAS
 workers: where /proc lists threads) and the BLAS thread counts are the caller's after it. Every OpenBLAS the process
-maps at the end was mapped by pfa's import and is held while a call runs (_BLAS). Then each one's books["record"]
+maps at the end was mapped by uhps's import and is held while a call runs (_BLAS). Then each one's books["record"]
 at its smallest budget (its fields, unit, num_steps and why the run ended), and a routing entry point's stop() at a
 budget it would not spend: the run ends by it within STOP seconds and one more. With --cpu and no names, the cold move
 for exchanges at 4000 variables, whose steps read 4 million pairs each, within SLACK of a 1 s limit. First, every
@@ -19,10 +19,10 @@ import time
 import numpy as np
 from scipy import sparse
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def blas_libs():
@@ -33,7 +33,7 @@ def blas_libs():
         return {line.split()[-1] for line in fh if "openblas" in line.rsplit("/", 1)[-1]}
 
 
-MAPPED = blas_libs()   # after pfa's import: each one held while a call runs
+MAPPED = blas_libs()   # after uhps's import: each one held while a call runs
 assert MAPPED is None or len(MAPPED) == len(anneal._BLAS), (MAPPED, anneal._BLAS)
 
 R = lambda s: np.random.default_rng(s)
@@ -609,10 +609,10 @@ if __name__ == "__main__":
     parts = {a for a in args if a.startswith("--")} or {"--steps", "--cpu", "--record"}
     bad = []
     # every exported entry point with num_steps refuses num_steps 0 before it reads its problem (the arguments None)
-    zero = [name for name in dir(pfa) if not name.startswith("_") and inspect.isfunction(getattr(pfa, name))
-            and "num_steps" in inspect.signature(getattr(pfa, name)).parameters]
+    zero = [name for name in dir(uhps) if not name.startswith("_") and inspect.isfunction(getattr(uhps, name))
+            and "num_steps" in inspect.signature(getattr(uhps, name)).parameters]
     for name in zero:
-        f = getattr(pfa, name)
+        f = getattr(uhps, name)
         need = [p for p in inspect.signature(f).parameters.values() if p.default is inspect.Parameter.empty
                 and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
         try:

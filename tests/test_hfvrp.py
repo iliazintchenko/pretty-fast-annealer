@@ -9,9 +9,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, n=8):
@@ -71,7 +71,7 @@ def check(routes, D, dem, fleet):
 pts = np.c_[[0] + [10] * 31, np.zeros(32)]
 dem = np.array([0] + [6] * 30 + [11])
 fleet = [(10, 0, 0), (11, 100, 0)]
-routes = pfa.hfvrp(pts, dem, fleet, num_steps=80, seed=1)
+routes = uhps.hfvrp(pts, dem, fleet, num_steps=80, seed=1)
 assert check(routes, np.abs(pts[:, None, 0] - pts[None, :, 0]), dem, fleet) == 31 * 20 + 100
 
 # Each cluster needs two small vehicles or the one large vehicle. Its higher mileage rate
@@ -80,7 +80,7 @@ pts = np.array([[0, 0]] + [[10, 10]] * 3 + [[-5, -5]] * 3)
 dem = np.array([0, 5, 5, 1, 5, 5, 1])
 fleet = [(10, 0, 2, 1.0), (11, 0, 1, 1.5)]
 D = np.linalg.norm(pts[:, None] - pts[None, :], axis=2)
-routes = pfa.hfvrp(pts, dem, fleet, num_steps=1000)
+routes = uhps.hfvrp(pts, dem, fleet, num_steps=1000)
 assert abs(check(routes, D, dem, fleet) - optimum(D, dem, fleet)) < 1e-6
 
 FLEETS = [[(10, 20.0, 0), (20, 60.0, 0), (35, 140.0, 0)], [(12, 10.0, 2), (18, 50.0, 1), (40, 200.0, 1)],
@@ -90,9 +90,9 @@ mixed = [(12, 20.0, 0, 1.0), (25, 25.0, 1, 1.1), (40, 100.0, 0, 1.6)]
 for seed, fleet in enumerate(FLEETS * 2 + [mixed]):
     pts, dem, D = instance(seed)
     opt = optimum(D, dem, fleet)
-    routes = pfa.hfvrp(pts, dem, fleet, num_steps=200, seed=seed)
+    routes = uhps.hfvrp(pts, dem, fleet, num_steps=200, seed=seed)
     got = check(routes, D, dem, fleet)
     assert abs(got - opt) < 1e-6, (seed, got, opt)
-    assert pfa.hfvrp(pts, dem, fleet, num_steps=200, seed=seed) == routes
+    assert uhps.hfvrp(pts, dem, fleet, num_steps=200, seed=seed) == routes
     print(f"seed {seed}: {len(routes)} routes, cost {got:.4f} = optimum")
 print("ok")

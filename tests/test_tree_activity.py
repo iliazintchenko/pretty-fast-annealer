@@ -1,10 +1,10 @@
 """A dominant coefficient must not erase the cheaper branch of the binary tree."""
-import pfa
+import uhps
 
 
 def optimum(costs, rows, value, point):
     books = {}
-    cost, x, bound = pfa.binary_program(costs, rows, books=books, num_steps=10000000000)
+    cost, x, bound = uhps.binary_program(costs, rows, books=books, num_steps=10000000000)
     assert books["path"] == "tree" and books["tree"][0], books
     assert cost == bound == value and x.tolist() == point, (cost, x, bound)
 

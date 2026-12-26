@@ -5,7 +5,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse import csgraph
 
-from pfa import anneal
+from uhps import anneal
 
 
 n = 512

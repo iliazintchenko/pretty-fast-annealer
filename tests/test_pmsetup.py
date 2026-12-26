@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def load(p, s, f, i, seq):
@@ -52,20 +52,20 @@ def optimum(p, s, f):
 
 
 def expired_fold():
-    lib = pfa.anneal._lib
+    lib = uhps.anneal._lib
     p = np.ones(40, dtype=np.int32)
     s = np.zeros(800, dtype=np.int32)
     seq = np.empty(21, dtype=np.int32)
-    h = lib.pfa_pms_new(20, 2, p, s, p, 1, 2, 1., 0)
+    h = lib.uhps_pms_new(20, 2, p, s, p, 1, 2, 1., 0)
     try:
-        lib.pfa_pms_best(h, seq)
-        start = lib.pfa_pms_work(h)
-        lib.pfa_perm_deadline(time.process_time())
-        assert lib.pfa_pms_fold(h, seq) == 0
-        assert lib.pfa_pms_work(h) == start, (lib.pfa_pms_work(h), start)
+        lib.uhps_pms_best(h, seq)
+        start = lib.uhps_pms_work(h)
+        lib.uhps_perm_deadline(time.process_time())
+        assert lib.uhps_pms_fold(h, seq) == 0
+        assert lib.uhps_pms_work(h) == start, (lib.uhps_pms_work(h), start)
     finally:
-        lib.pfa_perm_deadline(0.)
-        lib.pfa_pms_free(h)
+        lib.uhps_perm_deadline(0.)
+        lib.uhps_pms_free(h)
 
 
 expired_fold()
@@ -76,30 +76,30 @@ for n, m in ((4, 2), (6, 2), (7, 2), (6, 3), (7, 3), (5, 4)):
         s = rng.integers(1, 50, size=(m, n, n))
         f = rng.integers(0, 30, size=(m, n)) if k == 2 else np.zeros((m, n), dtype=np.int64)
         opt = optimum(p, s, f)
-        mk, machines = pfa.pmsetup(p, s, first=f if k == 2 else None, num_steps=3_000_000, seed=k)
+        mk, machines = uhps.pmsetup(p, s, first=f if k == 2 else None, num_steps=3_000_000, seed=k)
         check(p, s, f, mk, machines)
         assert mk == opt, f"n {n} m {m}: {mk}, the optimum {opt}"
     print(f"n {n} m {m}: the optimum on 3 of 3")
 
 # one machine: the shortest path over the jobs; zero setups: the makespan is the assignment's
 p = rng.integers(1, 100, size=(7, 1)); s = rng.integers(1, 50, size=(1, 7, 7)); f = np.zeros((1, 7), dtype=np.int64)
-mk, machines = pfa.pmsetup(p, s, num_steps=3_000_000, seed=1)
+mk, machines = uhps.pmsetup(p, s, num_steps=3_000_000, seed=1)
 check(p, s, f, mk, machines)
 assert mk == optimum(p, s, f), "one machine"
 print("one machine: the optimum")
 
 # the same seed and budget twice; the target
 p = rng.integers(1, 100, size=(60, 8)); s = rng.integers(1, 50, size=(8, 60, 60)); f = np.zeros((8, 60), dtype=np.int64)
-x, y = pfa.pmsetup(p, s, num_steps=20_000_000, seed=3), pfa.pmsetup(p, s, num_steps=20_000_000, seed=3)
+x, y = uhps.pmsetup(p, s, num_steps=20_000_000, seed=3), uhps.pmsetup(p, s, num_steps=20_000_000, seed=3)
 assert x[0] == y[0] and all((a == b).all() for a, b in zip(x[1], y[1])), "the same seed twice"
 check(p, s, f, *x)
-z = pfa.pmsetup(p, s, num_steps=10**12, seed=3, target=x[0] + 50)
+z = uhps.pmsetup(p, s, num_steps=10**12, seed=3, target=x[0] + 50)
 check(p, s, f, *z)
 assert z[0] <= x[0] + 50
 for bad in ((np.zeros((3, 2), dtype=int), np.zeros((2, 3, 4), dtype=int)), (np.ones((3, 2)), np.zeros((2, 3, 3), dtype=int)),
             (-np.ones((3, 2), dtype=int), np.zeros((2, 3, 3), dtype=int))):
     try:
-        pfa.pmsetup(*bad, num_steps=100)
+        uhps.pmsetup(*bad, num_steps=100)
         raise AssertionError("accepted an invalid instance")
     except ValueError:
         pass

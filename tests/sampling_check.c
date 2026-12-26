@@ -1,7 +1,7 @@
 // The sparse kernels' draws against exact enumeration (tests/test_sampling.py compiles this with the library's
 // source). Each case prints one line: name, draws, cells, chi-square, its degrees of freedom, and the computations
 // in full (the trees' builds) the case made.
-#include "pfa.c"
+#include "uhps.c"
 #include <stdio.h>
 
 static uint64_t rs = 88172645463325252ULL;
@@ -102,8 +102,8 @@ static void swap_case(const char *name, int n, int q, double dens, double beta, 
     }
     int64_t *ten = calloc(q, sizeof(int64_t));
     int64_t *mirror = malloc(sizeof(int64_t) * (nnz + 1));
-    pfa_sparse_swap_mirror(ptr, idx, n, mirror);
-    Ws *ws = pfa_ws_new();
+    uhps_sparse_swap_mirror(ptr, idx, n, mirror);
+    Ws *ws = uhps_ws_new();
     ws_reset(ws);
     SS S;
     ss_open(&S, ptr, idx, val, mirror, pid, np, pr, ps, B, n, q, val_pos, pos, F, beta, ws);
@@ -133,7 +133,7 @@ static void swap_case(const char *name, int n, int q, double dens, double beta, 
         cnt[cell[r * n + s]]++;
     }
     chi(name, N, cnt, p, npairs, S.rebuilds);
-    pfa_ws_free(ws); free(mirror);
+    uhps_ws_free(ws); free(mirror);
     free(ptr); free(idx); free(val); free(A); free(pid); free(pr); free(ps); free(pidm); free(B); free(val_pos); free(pos);
     free(x); free(F); free(ten); free(P); free(xp); free(p); free(cnt); free(cell);
 }
@@ -146,7 +146,7 @@ static void coupled_bound(void) {
     int idx[] = {4, 3}, pid[] = {0, 0}, val[] = {0, 0, 0, 1, 2}, pos[] = {0, 1, 2, 3, 4};
     double edge[] = {1e9, 1e9}, B[] = {0, 1, 1, 1, 0, 1, 1, 1, 0}, F[15] = {0};
     F[9] = F[10] = F[12] = F[14] = 1e9;
-    Ws *ws = pfa_ws_new();
+    Ws *ws = uhps_ws_new();
     SS S;
     ss_open(&S, ptr, idx, edge, mirror, pid, 1, idx + 1, idx, B, 5, 3, val, pos, F, 0.1, ws);
     Tabu tb;
@@ -160,7 +160,7 @@ static void coupled_bound(void) {
         fprintf(stderr, "coupled bound: %ld builds, %ld rejections, energy %g\n", S.rebuilds, S.rejected, e);
         exit(1);
     }
-    pfa_ws_free(ws);
+    uhps_ws_free(ws);
 }
 
 int main(void) {

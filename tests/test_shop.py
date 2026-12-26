@@ -9,9 +9,9 @@ import sys
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def span(mach, dur, orders):   # the semi-active makespan of machine orders, None when they deadlock
@@ -37,7 +37,7 @@ def optimum(mach, dur):
 
 
 def check(mach, dur, seed, budget):
-    ms, orders = pfa.shop(mach, dur, num_steps=budget, seed=seed)
+    ms, orders = uhps.shop(mach, dur, num_steps=budget, seed=seed)
     n, m = mach.shape
     assert len(orders) == m and all(sorted(o) == list(range(n)) for o in orders), "not every job once per machine"
     assert span(mach, dur, orders) == ms, "the makespan returned is not the schedule's"
@@ -50,7 +50,7 @@ def test_waiting_keys():
     mach = np.tile(np.array([0, 1], dtype=np.int32), (64, 1))
     dur = np.tile(np.array([1, 10**6], dtype=np.int32), (64, 1))
     seq = np.empty(128, dtype=np.int32)
-    start = pfa.anneal._lib.pfa_shop_start
+    start = uhps.anneal._lib.uhps_shop_start
     start(64, 2, mach.ravel(), dur.ravel(), 1, 1, seq)
     first = seq[:16].copy()
     dur[seq[16:64], 0] = 10000
@@ -62,67 +62,67 @@ def test_waiting_keys():
 def test_singleton_pool():
     # A single schedule can seed another restart but cannot supply two distinct parents.
     subprocess.run([sys.executable, "-c", """
-import pfa
-pfa.anneal.SHOP_POOL = 1
+import uhps
+uhps.anneal.SHOP_POOL = 1
 books = {}
-ms, _ = pfa.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=2, books=books)
+ms, _ = uhps.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=2, books=books)
 assert ms == 2 and books["record"]["spent"] == 2
 """], check=True, timeout=10)
 
 
 def test_shop_budget():
     with np.testing.assert_raises_regex(ValueError, "num_steps"):
-        pfa.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=0)
+        uhps.shop([[0, 1], [1, 0]], [[1, 1], [1, 1]], num_steps=0)
 
 
 def test_cyclic_parent():
     # Both machines put a job's second operation before the other job's first.
     # End the slice immediately after path setup. An invalid parent must surface at once.
-    lib = pfa.anneal._lib
+    lib = uhps.anneal._lib
     mach = np.array([0, 1, 1, 0], dtype=np.int32)
     dur = np.ones(4, dtype=np.int32)
     pool = np.tile(np.array([1, 0, 0, 1], dtype=np.int32), 2)
     costs = np.array([2, 2], dtype=np.int32)
-    h = lib.pfa_shop_relink_new(2, 2, mach, dur, 10, 2, pool, costs)
+    h = lib.uhps_shop_relink_new(2, 2, mach, dur, 10, 2, pool, costs)
     try:
-        lib.pfa_shop_relink_seed(h, 1)
+        lib.uhps_shop_relink_seed(h, 1)
         with np.testing.assert_raises_regex(RuntimeError, "cyclic schedule"):
-            lib.pfa_shop_relink_run(h, 1, 1)
+            lib.uhps_shop_relink_run(h, 1, 1)
     finally:
-        lib.pfa_shop_relink_free(h)
+        lib.uhps_shop_relink_free(h)
     print("cyclic restart parent rejected at path setup")
 
 
 def test_durations():
     with np.testing.assert_raises_regex(ValueError, "durations"):
-        pfa.shop([[0, 1], [1, 0]], [[1.5, 1], [1, 1]], num_steps=1)
+        uhps.shop([[0, 1], [1, 0]], [[1.5, 1], [1, 1]], num_steps=1)
 
 
 def test_pool_renewal():
     # Three distinct optimal orders cannot admit a strict improvement.
-    lib = pfa.anneal._lib
+    lib = uhps.anneal._lib
     mach = np.tile(np.arange(3, dtype=np.int32), 6)
     dur = np.ones_like(mach)
     pool = np.array([np.tile(np.roll(np.arange(6), k), 3) for k in range(3)], dtype=np.int32)
     costs = np.full(3, 8, dtype=np.int32)
-    h = lib.pfa_shop_relink_new(6, 3, mach, dur, 20, 3, pool.ravel(), costs)
+    h = lib.uhps_shop_relink_new(6, 3, mach, dur, 20, 3, pool.ravel(), costs)
     try:
-        lib.pfa_shop_relink_seed(h, 9)
-        assert lib.pfa_shop_relink_run(h, 3, 2**62) == 3
+        lib.uhps_shop_relink_seed(h, 9)
+        assert lib.uhps_shop_relink_run(h, 3, 2**62) == 3
         # Cut just as the pool starts refilling. No stale price can survive.
-        assert lib.pfa_shop_relink_run(h, 1, lib.pfa_shop_relink_work(h) + 1) == 0
+        assert lib.uhps_shop_relink_run(h, 1, lib.uhps_shop_relink_work(h) + 1) == 0
         assert costs.tolist() == [8, 2**31 - 1, 2**31 - 1]
-        lib.pfa_shop_relink_flush(h)
+        lib.uhps_shop_relink_flush(h)
         for c, order in zip(costs, pool):
             if c < 2**31 - 1:
                 assert c == span(mach.reshape(6, 3), dur.reshape(6, 3), order.reshape(3, 6))
     finally:
-        lib.pfa_shop_relink_free(h)
+        lib.uhps_shop_relink_free(h)
 
 
 def test_path_cuts():
     # Stop copies of the same path at successive work limits. A later cut cannot lose an earlier best.
-    lib = pfa.anneal._lib
+    lib = uhps.anneal._lib
     rng = np.random.default_rng(11)
     n, m = 8, 5
     mach = np.array([rng.permutation(m) for _ in range(n)], dtype=np.int32)
@@ -132,18 +132,18 @@ def test_path_cuts():
     def cut(limit, piece):
         pool = parents.copy()
         costs = np.array([span(mach, dur, order) for order in pool], dtype=np.int32)
-        h = lib.pfa_shop_relink_new(n, m, mach.ravel(), dur.ravel(), 100, 2, pool.ravel(), costs)
+        h = lib.uhps_shop_relink_new(n, m, mach.ravel(), dur.ravel(), 100, 2, pool.ravel(), costs)
         try:
-            lib.pfa_shop_relink_seed(h, 17)
-            while lib.pfa_shop_relink_work(h) < limit:
-                until = min(limit, lib.pfa_shop_relink_work(h) + piece)
-                if lib.pfa_shop_relink_run(h, 1, until):
+            lib.uhps_shop_relink_seed(h, 17)
+            while lib.uhps_shop_relink_work(h) < limit:
+                until = min(limit, lib.uhps_shop_relink_work(h) + piece)
+                if lib.uhps_shop_relink_run(h, 1, until):
                     break
-            lib.pfa_shop_relink_flush(h)
+            lib.uhps_shop_relink_flush(h)
             assert costs.tolist() == [span(mach, dur, order) for order in pool]
-            return min(costs), pool.tolist(), lib.pfa_shop_relink_work(h)
+            return min(costs), pool.tolist(), lib.uhps_shop_relink_work(h)
         finally:
-            lib.pfa_shop_relink_free(h)
+            lib.uhps_shop_relink_free(h)
 
     full = cut(2**62, 2**62)
     assert full == cut(2**62, 1)
@@ -153,7 +153,7 @@ def test_path_cuts():
 
 def test_fjsp_budget():
     with np.testing.assert_raises_regex(ValueError, "num_steps"):
-        pfa.fjsp([[[(0, 1)]]], num_steps=0)
+        uhps.fjsp([[[(0, 1)]]], num_steps=0)
 
 
 def test_window_queue():
@@ -166,7 +166,7 @@ def test_window_queue():
     def search(unit):
         seq = np.tile(np.arange(n, dtype=np.int32), m)
         best, st = np.empty_like(seq), np.zeros(17, dtype=np.int64)
-        ms = pfa.anneal._lib.pfa_shop_tabu_win(n, m, mach.ravel(), (dur * unit).ravel(), seq, 0., 500, 17,
+        ms = uhps.anneal._lib.uhps_shop_tabu_win(n, m, mach.ravel(), (dur * unit).ravel(), seq, 0., 500, 17,
                                                 best, 64 * unit, 25, 10, np.zeros(1), st)
         assert st[0] > 0 and st[3] == 0 and st[15] > 0
         assert ms == unit * span(mach, dur, best.reshape(m, n))
@@ -204,7 +204,7 @@ assert check(mach, dur, 1, 100) == 55
 print("ft06: 55, its optimum")
 
 mach = np.array([rng.permutation(5) for _ in range(8)]); dur = rng.integers(1, 50, (8, 5))
-a, b = pfa.shop(mach, dur, num_steps=20, seed=4), pfa.shop(mach, dur, num_steps=20, seed=4)
+a, b = uhps.shop(mach, dur, num_steps=20, seed=4), uhps.shop(mach, dur, num_steps=20, seed=4)
 assert a == b, "a seed gives different schedules"
 check(mach, dur, 4, 20)
 print("a run is a function of the seed and the budget")
@@ -213,7 +213,7 @@ for label, m_, d_ in (("one job", mach[:1], dur[:1]), ("shapes differ", mach, du
                       ("a machine twice", np.where(mach == 1, 0, mach), dur), ("a zero duration", mach, dur * 0),
                       ("one dimension", mach[0], dur[0])):
     try:
-        pfa.shop(m_, d_, num_steps=5)
+        uhps.shop(m_, d_, num_steps=5)
         raise AssertionError(("not refused", label))
     except ValueError:
         pass
@@ -226,7 +226,7 @@ import time
 mach = np.array([[(2 * j + i) % 100 for i in range(100)] for j in range(50)]); dur = np.ones((50, 100), dtype=int)
 t = time.process_time()
 books = {}
-assert pfa.shop(mach, dur, num_steps=10**6, seed=1, cpu_limit=30.0, books=books)[0] == 100
+assert uhps.shop(mach, dur, num_steps=10**6, seed=1, cpu_limit=30.0, books=books)[0] == 100
 assert books["record"]["spent"] == 0, books["record"]
 assert time.process_time() - t < 10, "the time-window search ran on at the lower bound"
 assert check(mach, dur, 1, 10**6) == 100   # a budget no search could spend in this test's time

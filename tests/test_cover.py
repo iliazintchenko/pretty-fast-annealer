@@ -6,10 +6,10 @@ import random
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 L = anneal._lib
 
 
@@ -178,7 +178,7 @@ def cov(s, n):
 
 def greedy_of(V, eu, ev):
     out = np.full(V, 7, dtype=np.int32)
-    L.pfa_cover_greedy(V, len(eu), eu, ev, out)
+    L.uhps_cover_greedy(V, len(eu), eu, ev, out)
     return out
 
 
@@ -211,30 +211,30 @@ def greedy_scan(V, e, w):
 def region_alone(V, eu, ev, start, seed, kmin, kmax, steps, stop=None):
     """the region move by itself from the cover `start`, one step per slice, until `steps` or a cover of size `stop`:
     (its best cover, the steps made)"""
-    R = L.pfa_region_open(V, len(eu), eu, ev, np.ascontiguousarray(start, dtype=np.int32), seed, kmin, kmax)
+    R = L.uhps_region_open(V, len(eu), eu, ev, np.ascontiguousarray(start, dtype=np.int32), seed, kmin, kmax)
     out = np.empty(V, dtype=np.int32)
     try:
         for made in range(1, steps + 1):
-            b = L.pfa_region_slice(R, 1)
+            b = L.uhps_region_slice(R, 1)
             if stop is not None and b <= stop:
                 break
-        L.pfa_region_best(R, out)
+        L.uhps_region_best(R, out)
         assert int(out.sum()) == b, "the region move's best: its size"
     finally:
-        L.pfa_region_close(R)
+        L.uhps_region_close(R)
     return out, made
 
 
 def reduced(n, e):
-    """pfa_mis_reduce, the kernel's maximum set by brute force, the lift: (the edges as cover() makes them, counts, cover)"""
+    """uhps_mis_reduce, the kernel's maximum set by brute force, the lift: (the edges as cover() makes them, counts, cover)"""
     e = np.unique(np.sort(np.asarray(e, dtype=np.int64).reshape(-1, 2), axis=1), axis=0)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     counts = np.zeros(11, dtype=np.int64)
-    run = L.pfa_mis_reduce(n, len(e), eu, ev, counts)
+    run = L.uhps_mis_reduce(n, len(e), eu, ev, counts)
     try:
         k, ke = int(counts[0]), int(counts[1])
         ku, kv = np.empty(ke, dtype=np.int32), np.empty(ke, dtype=np.int32)
-        L.pfa_mis_kernel(run, ku, kv)
+        L.uhps_mis_kernel(run, ku, kv)
         pairs = list(zip(ku.tolist(), kv.tolist()))
         assert all(0 <= a < b < k for a, b in pairs) and pairs == sorted(set(pairs)), "the kernel's edges: u < v, once, in order"
         kadj = adj_of(k, pairs)
@@ -242,9 +242,9 @@ def reduced(n, e):
         S = mis_set(kadj)
         kx = np.array([0 if i in S else 1 for i in range(k)], dtype=np.int32)
         x = np.full(n, 7, dtype=np.int32)
-        L.pfa_mis_lift(run, kx, x)
+        L.uhps_mis_lift(run, kx, x)
     finally:
-        L.pfa_mis_close(run)
+        L.uhps_mis_close(run)
     assert set(np.unique(x).tolist()) <= {0, 1} and is_cover(e, x), "the lifted set is no cover"
     assert n - int(x.sum()) == len(S) + int(counts[2]) + int(counts[3]), "MIS(G) = MIS(kernel) + taken + folds"
     return e, counts, x
@@ -284,7 +284,7 @@ for label, V, e, want in DEGENERATE:
             size, x = whole(e, num_steps=5000, seed=seed, vertices=V, target=target)
             assert checked(ee, V, size, x) == want, f"{label}, target {target}, seed {seed}: {size}, the minimum {want}"
 try:
-    pfa.cover(np.zeros((0, 2), dtype=np.int64), num_steps=10, seed=1, vertices=3)
+    uhps.cover(np.zeros((0, 2), dtype=np.int64), num_steps=10, seed=1, vertices=3)
 except ValueError:
     pass
 else:
@@ -299,11 +299,11 @@ for label, V, e, want in (("a star of 6 leaves", 7, [[4, i] for i in range(7) if
     eu, ev = np.ascontiguousarray(e[:, 0]), np.ascontiguousarray(e[:, 1])
     inc, w = np.zeros(V, dtype=np.int32), np.ones(len(e), dtype=np.uint64)
     best, low, st = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(10)
-    run = L.pfa_cover_open(V, len(e), eu, ev, inc, w, 0, 7, best, low)
+    run = L.uhps_cover_open(V, len(e), eu, ev, inc, w, 0, 7, best, low)
     try:
-        b = L.pfa_cover_slice(run, 2000, 1 << 62, st)
+        b = L.uhps_cover_slice(run, 2000, 1 << 62, st)
     finally:
-        L.pfa_cover_close(run)
+        L.uhps_cover_close(run)
     assert b == want and checked(e, V, int(best.sum()), best) == want, f"opened on the empty set, {label}: {b}, the minimum {want}"
 print("2. the exchange opened on the empty set: the minimum on 4 tiny graphs")
 
@@ -316,7 +316,7 @@ for seed in range(600):
     if len(e) == 0:
         continue
     want = n - mis_size(G)
-    for search in (whole, pfa.cover):
+    for search in (whole, uhps.cover):
         size, x = search(e, num_steps=2000, seed=seed, vertices=n)
         assert checked(e, n, size, x) >= want, f"seed {seed}, {search.__name__}: {size} below the minimum {want}"
         at_min += size == want
@@ -326,14 +326,14 @@ print(f"3. 600 small graphs, searched whole and by cover(): every cover valid, a
 for label, args, kw in (("edges 1-D", (np.array([0, 1]),), {}), ("a negative index", (np.array([[0, -1]]),), {}),
                         ("vertices too few", (np.array([[0, 3]]),), dict(vertices=3))):
     try:
-        pfa.cover(*args, num_steps=1000, **kw)
+        uhps.cover(*args, num_steps=1000, **kw)
     except ValueError:
         pass
     else:
         raise AssertionError(f"no ValueError on {label}")
 print("4. validation: ValueError on bad input")
 
-# 5. pfa_cover_greedy equals the greedy scan set for set (ties to the lowest index)
+# 5. uhps_cover_greedy equals the greedy scan set for set (ties to the lowest index)
 GREEDY = [("a torus 12 x 12", 144, torus_edges(12)), ("a torus 5 x 5", 25, torus_edges(5)),
           ("K7", 7, [(a, b) for a in range(7) for b in range(a + 1, 7)]),
           ("K(4, 6)", 10, [(a, b) for a in range(4) for b in range(4, 10)]),
@@ -366,7 +366,7 @@ for label, V, e in GREEDY:
     assert is_cover(np.array(e, dtype=np.int64).reshape(-1, 2), got)
 print(f"5. the greedy start equal to the scan on {len(GREEDY)} graphs")
 
-# 5b. pfa_cover_open on the empty set opens on the weighted greedy scan's set, pfa_cover_greedy's at unit weights
+# 5b. uhps_cover_open on the empty set opens on the weighted greedy scan's set, uhps_cover_greedy's at unit weights
 n_open = 0
 for j, (label, V, e) in enumerate(GREEDY):
     r = random.Random(20_000 + j)
@@ -374,16 +374,16 @@ for j, (label, V, e) in enumerate(GREEDY):
         ea = np.array(e, dtype=np.int32).reshape(-1, 2)
         eu, ev = np.ascontiguousarray(ea[:, 0]), np.ascontiguousarray(ea[:, 1])
         inc, got, low = np.zeros(V, dtype=np.int32), np.full(V, 7, dtype=np.int32), np.empty(V, dtype=np.int32)
-        L.pfa_cover_close(L.pfa_cover_open(V, len(ea), eu, ev, inc, np.array(w, dtype=np.uint64), 0, 7, got, low))
+        L.uhps_cover_close(L.uhps_cover_open(V, len(ea), eu, ev, inc, np.array(w, dtype=np.uint64), 0, 7, got, low))
         assert np.array_equal(got, inc), "the set opened on is the run's state"
         assert got.tolist() == greedy_scan(V, e, w), f"opened on the empty set, {label}, weights {kind}: not the scan's set"
         assert is_cover(np.array(e, dtype=np.int64).reshape(-1, 2), got)
         if kind == "unit":
-            assert got.tolist() == greedy_lib(V, e).tolist(), f"opened on the empty set, {label}: not pfa_cover_greedy's set"
+            assert got.tolist() == greedy_lib(V, e).tolist(), f"opened on the empty set, {label}: not uhps_cover_greedy's set"
         n_open += 1
 print(f"5b. the exchange's weighted greedy start equal to the scan on {n_open} graphs and weights")
 
-# 6. the presolve (pfa_mis_reduce): the lifted kernel optimum is a minimum cover; forests and cycles settled whole
+# 6. the presolve (uhps_mis_reduce): the lifted kernel optimum is a minimum cover; forests and cycles settled whole
 kinds, settled_whole = {}, 0
 for seed in range(600):
     G = small(seed)
@@ -406,7 +406,7 @@ for label, n, e in (("a path of 50", 50, [(i, i + 1) for i in range(49)]), ("a c
     want = (n + 1) // 2 if label.startswith("a cycle") else forest_cover(n, e)
     e, counts, x = reduced(n, e)
     assert int(counts[0]) == 0 and int(x.sum()) == want, f"presolve, {label}: kernel {int(counts[0])}, cover {int(x.sum())}, the minimum {want}"
-    size, x = pfa.cover(e, num_steps=2000, seed=1, vertices=n)
+    size, x = uhps.cover(e, num_steps=2000, seed=1, vertices=n)
     assert checked(e, n, size, x) == want, f"cover(), {label}: {size}, the minimum {want}"
 for seed in range(300):
     G = small(seed)
@@ -416,12 +416,12 @@ for seed in range(300):
         continue
     want = n - mis_size(G)
     for target in (0, want):
-        size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
+        size, x = uhps.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
         assert checked(e, n, size, x) >= want, f"cover() with the presolve, seed {seed}: {size} below {want}"
 for label, n, e in (("the Petersen graph", 10, PETERSEN), ("a torus 9 x 9", 81, torus_edges(9))):
     e = np.array(e, dtype=np.int64)
     a = whole(e, num_steps=3000, seed=3, vertices=n)
-    b = pfa.cover(e, num_steps=3000, seed=3, vertices=n)
+    b = uhps.cover(e, num_steps=3000, seed=3, vertices=n)
     assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"{label}: nothing reduces, yet the search differs from the whole graph's"
 for side in (8, 44, 50):
     e, counts, x = reduced(side * side, torus_edges(side))
@@ -476,7 +476,7 @@ e = np.array(tree + [(40 + a, 40 + b) for a, b in PETERSEN], dtype=np.int64)
 want = forest_cover(40, tree) + 6
 for seed in (1, 2, 3):
     books = {}
-    size, x = pfa.cover(e, num_steps=3000, seed=seed, vertices=50, books=books)
+    size, x = uhps.cover(e, num_steps=3000, seed=seed, vertices=50, books=books)
     assert checked(e, 50, size, x) == want and books["presolve"][:2] == (10, 15) and books["region"][0] > 0, \
         f"cover() with the region move, the reduced path, seed {seed}: {size} (the minimum {want}), books {books.get('presolve')}"
 for n, p, gs in ((300, 0.02, 21), (500, 0.05, 22)):
@@ -488,7 +488,7 @@ for n, p, gs in ((300, 0.02, 21), (500, 0.05, 22)):
 print("7d. cover() with the region move: the minimum on the reduced path; _cover valid")
 
 
-# 8. the unconfined rule (in pfa_mis_reduce): the lifted kernel optimum a minimum cover where it fires; cover() valid there
+# 8. the unconfined rule (in uhps_mis_reduce): the lifted kernel optimum a minimum cover where it fires; cover() valid there
 def three_partners(seed):
     r = random.Random(80_000 + seed)
     n = r.randint(10, 18)
@@ -519,7 +519,7 @@ for seed in range(900):
 assert fires >= 20, f"the unconfined rule fired on {fires} graphs only: not exercised"
 for seed, n, e, want in fired[:60]:
     for target in (0, want):
-        size, x = pfa.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
+        size, x = uhps.cover(e, num_steps=2000, seed=seed, vertices=n, target=target)
         assert checked(e, n, size, x) >= want, f"cover() where the unconfined rule fires, graph {seed}: {size} below {want}"
 print(f"8. the unconfined rule: exact on {n_graphs} graphs, fired on {fires}; cover() valid where it fires")
 
@@ -530,15 +530,15 @@ s1 = par == 1
 for a, b in DEFECTS:
     s1[b] = False
 for start, before_want, label in ((1 - s1, 792, "the other phase"), (par, 800, "the maximum")):
-    R = L.pfa_region_open(VT, len(eu), eu, ev, np.ascontiguousarray(start, dtype=np.int32), 3, 6, 11)
+    R = L.uhps_region_open(VT, len(eu), eu, ev, np.ascontiguousarray(start, dtype=np.int32), 3, 6, 11)
     try:
         out = np.empty(VT, dtype=np.int32)
-        L.pfa_region_best(R, out)
+        L.uhps_region_best(R, out)
         before = VT - int(out.sum())
-        after = VT - L.pfa_region_phase_step(R)
-        L.pfa_region_best(R, out)
+        after = VT - L.uhps_region_phase_step(R)
+        L.uhps_region_best(R, out)
     finally:
-        L.pfa_region_close(R)
+        L.uhps_region_close(R)
     assert before == before_want and after == 800 and is_cover(e, out) and int(out.sum()) == VT - 800, \
         f"the planted torus, {label}: {before} -> {after}, not {before_want} -> 800"
     if before_want == 800:
@@ -552,16 +552,16 @@ for seed in range(300):
     e, eu, ev = as_searched(edges_of(G))
     if len(e) == 0:
         continue
-    R = L.pfa_region_open(n, len(eu), eu, ev, greedy_of(n, eu, ev), seed + 1, 6, 6)
+    R = L.uhps_region_open(n, len(eu), eu, ev, greedy_of(n, eu, ev), seed + 1, 6, 6)
     try:
         out = np.empty(n, dtype=np.int32)
-        L.pfa_region_best(R, out)
+        L.uhps_region_best(R, out)
         b0 = int(out.sum())
-        b1 = L.pfa_region_phase_step(R)
-        b2 = L.pfa_region_phase_step(R)
-        L.pfa_region_best(R, out)
+        b1 = L.uhps_region_phase_step(R)
+        b2 = L.uhps_region_phase_step(R)
+        L.uhps_region_best(R, out)
     finally:
-        L.pfa_region_close(R)
+        L.uhps_region_close(R)
     want = n - mis_size(G)
     assert want <= b2 <= b1 <= b0 and int(out.sum()) == b2 and is_cover(e, out), f"the phase step, small graph {seed}: {b0}, {b1}, {b2} (minimum {want})"
 print("9b. the phase step alone on 300 small graphs: valid, between the minimum and its start")
@@ -582,21 +582,21 @@ for label, n, el, share, want_x, live in (("the planted torus", VT, PLANTED, XMA
                                           ("a torus 12 x 12", 144, torus_edges(12), XMAX, 0, True),
                                           ("G(500, 0.05)", 500, dense, XMAX, None, False)):
     e, eu, ev = as_searched(el)
-    R = L.pfa_region_open(n, len(eu), eu, ev, greedy_of(n, eu, ev), 3, 6, 11)
+    R = L.uhps_region_open(n, len(eu), eu, ev, greedy_of(n, eu, ev), 3, 6, 11)
     try:
-        assert L.pfa_region_phase_x(R) == -1, f"{label}: X built before the gate"
-        nx = L.pfa_region_phase_init(R, share)
-        assert (nx == want_x if want_x is not None else nx > XMAX * n) and L.pfa_region_phase_dead(R) == (0 if live else 1), \
-            f"{label}: |X| {nx}, dead {L.pfa_region_phase_dead(R)} (live expected {live})"
+        assert L.uhps_region_phase_x(R) == -1, f"{label}: X built before the gate"
+        nx = L.uhps_region_phase_init(R, share)
+        assert (nx == want_x if want_x is not None else nx > XMAX * n) and L.uhps_region_phase_dead(R) == (0 if live else 1), \
+            f"{label}: |X| {nx}, dead {L.uhps_region_phase_dead(R)} (live expected {live})"
         out = np.empty(n, dtype=np.int32)
-        L.pfa_region_best(R, out)
+        L.uhps_region_best(R, out)
         b0 = int(out.sum())
-        b1 = L.pfa_region_phase_step(R)
+        b1 = L.uhps_region_phase_step(R)
         stats = np.zeros(128)
-        L.pfa_region_stats(R, stats)
+        L.uhps_region_stats(R, stats)
         assert stats[16 + 23] == (1 if live else 0) and (live or b1 == b0) and b1 <= b0, f"{label}: steps {stats[16 + 23]}, {b0} -> {b1}"
     finally:
-        L.pfa_region_close(R)
+        L.uhps_region_close(R)
 print("9d. the structure gate on the step alone: live and dead as the share of X says")
 
 # 9e. the structure gate in cover(): live and drawn on the planted torus, dead and never drawn on G(500, 0.05)
@@ -664,19 +664,19 @@ print(f"10. anneal._edges equal to the reference on {n_rows} edge lists")
 for V, E, seed in ((60, 200, 1), (300, 1500, 2), (2000, 6000, 3)):
     e = rng.integers(0, V, size=(E, 2))
     forms = (e, np.concatenate([e[:, ::-1], e])[::-1].copy(), ref_rows(e).astype(np.int32))
-    outs = [pfa.cover(f, num_steps=3000, seed=seed, vertices=V) for f in forms]
+    outs = [uhps.cover(f, num_steps=3000, seed=seed, vertices=V) for f in forms]
     for size, x in outs[1:]:
         assert size == outs[0][0] and np.array_equal(np.asarray(x), np.asarray(outs[0][1])), f"cover() on V {V}: the forms differ"
 for V, E, k, seed in ((60, 200, 4, 1), (300, 1500, 6, 2), (2000, 6000, 5, 3)):
     e = rng.integers(0, V, size=(E, 2))
     forms = (e, np.concatenate([e[:, ::-1], e])[::-1].copy(), ref_rows(e))
-    outs = [pfa.colour(f, k, num_steps=20000, seed=seed, vertices=V) for f in forms]
+    outs = [uhps.colour(f, k, num_steps=20000, seed=seed, vertices=V) for f in forms]
     for c, x in outs[1:]:
         assert c == outs[0][0] and np.array_equal(np.asarray(x), np.asarray(outs[0][1])), f"colour() on V {V}: the forms differ"
 print("10b. cover() and colour() on three forms of a graph: the same result bit for bit")
 
 
-# 11. the exact crossover (pfa_combine): the child is A & B plus a maximum independent set of G[A ^ B], by brute force
+# 11. the exact crossover (uhps_combine): the child is A & B plus a maximum independent set of G[A ^ B], by brute force
 def thinned(adj, r, drop=0.0):
     """a random maximal independent set, each vertex then dropped with probability drop"""
     return {v for v in maximal(adj, r) if r.random() >= drop}
@@ -684,7 +684,7 @@ def thinned(adj, r, drop=0.0):
 
 def child_of(h, n, a, b):
     out = np.empty(n, dtype=np.int32)
-    size = int(L.pfa_combine(h, cov(a, n), cov(b, n), out))
+    size = int(L.uhps_combine(h, cov(a, n), cov(b, n), out))
     return size, {v for v in range(n) if out[v] == 0}, out
 
 
@@ -699,9 +699,9 @@ for seed in range(400):
     _, eu, ev = arrays(adj)
     if len(eu) == 0:
         continue
-    h = L.pfa_combine_open(n, len(eu), eu, ev)
+    h = L.uhps_combine_open(n, len(eu), eu, ev)
     try:
-        w = L.pfa_combine_counted(h)
+        w = L.uhps_combine_counted(h)
         for t in range(3):
             a, b = thinned(adj, rc, 0.3 if t == 2 else 0.0), thinned(adj, rc, 0.3 if t == 1 else 0.0)
             size, s, out = child_of(h, n, a, b)
@@ -711,13 +711,13 @@ for seed in range(400):
                 f"small graph {seed}, pair {t}: the child not a cover's complement"
             assert len(s) == want and c <= s and s <= a | b, f"small graph {seed}, pair {t}: {len(s)} not |C| + MIS(G[D]) = {want}"
             assert len(s) >= max(len(a), len(b)), f"small graph {seed}, pair {t}: the child below a parent"
-            w2 = L.pfa_combine_counted(h)
+            w2 = L.uhps_combine_counted(h)
             assert w2 > w, f"small graph {seed}: no work counted"
             w = w2
             pairs += 1
             gains += len(s) > max(len(a), len(b))
     finally:
-        L.pfa_combine_close(h)
+        L.uhps_combine_close(h)
 assert gains >= 10, f"the crossover gained on only {gains} of {pairs} pairs"
 print(f"11. the crossover exact on {pairs} pairs, above both parents on {gains}")
 
@@ -725,7 +725,7 @@ print(f"11. the crossover exact on {pairs} pairs, above both parents on {gains}"
 adj = small(7)
 n = len(adj)
 _, eu, ev = arrays(adj)
-h = L.pfa_combine_open(n, len(eu), eu, ev)
+h = L.uhps_combine_open(n, len(eu), eu, ev)
 try:
     a, b = thinned(adj, rc), thinned(adj, rc)
     assert child_of(h, n, a, a)[1] == a, "A = B: the child not A"
@@ -734,17 +734,17 @@ try:
     size, s, _ = child_of(h, n, a2, b - a)
     assert independent(adj, s) and len(s) == mis_size({v: adj[v] & (a2 | (b - a)) for v in a2 | (b - a)}), "disjoint parents"
 finally:
-    L.pfa_combine_close(h)
+    L.uhps_combine_close(h)
 adj = torus(12)
 n = len(adj)
 _, eu, ev = arrays(adj)
-h = L.pfa_combine_open(n, len(eu), eu, ev)
+h = L.uhps_combine_open(n, len(eu), eu, ev)
 try:
     even = {v for v in range(n) if (v // 12 + v % 12) % 2 == 0}
     size, s, _ = child_of(h, n, even, set(range(n)) - even)
     assert independent(adj, s) and len(s) == n // 2 and size == n // 2, f"the torus's two classes: {len(s)}, not {n // 2}"
 finally:
-    L.pfa_combine_close(h)
+    L.uhps_combine_close(h)
 print("11b. the crossover on degenerate pairs: as it must be")
 
 # 11c. the crossover on the planted torus and a random graph of 2,000 vertices: valid, not below either parent
@@ -758,7 +758,7 @@ for _ in range(6000):
 for label, g in (("the planted torus 40 x 40", adj_of(VT, PLANTED)), ("G(2000, 6000 edges)", radj_c)):
     n = len(g)
     _, eu, ev = arrays(g)
-    h = L.pfa_combine_open(n, len(eu), eu, ev)
+    h = L.uhps_combine_open(n, len(eu), eu, ev)
     try:
         for t in range(5):
             a, b = thinned(g, rc), thinned(g, rc)
@@ -766,7 +766,7 @@ for label, g in (("the planted torus 40 x 40", adj_of(VT, PLANTED)), ("G(2000, 6
             assert independent(g, s) and size == n - len(s) and len(s) >= max(len(a), len(b)) and (a & b) <= s, \
                 f"{label}, pair {t}: the child invalid or below a parent"
     finally:
-        L.pfa_combine_close(h)
+        L.uhps_combine_close(h)
 print("11c. the crossover on larger graphs: every child valid, not below either parent")
 
 # 12a. the warm start: _cover(start=S) starts at |S| and returns a cover no larger; start=None, budget=None the plain call
@@ -801,7 +801,7 @@ with switched(COVER_POOL=4, COVER_POOL_MIN=0, COVER_POOL_SHARE=float("inf")):
         want = n - mis_size(G)
         for target in (0, want):
             bk = {}
-            size, x = pfa.cover(e, num_steps=4000, seed=seed, vertices=n, target=target, books=bk)
+            size, x = uhps.cover(e, num_steps=4000, seed=seed, vertices=n, target=target, books=bk)
             x = np.asarray(x)
             assert is_cover(e, x) and int(x.sum()) == size, f"the pool, graph {seed}: not a cover of its size"
             assert size >= want, f"the pool, graph {seed}: {size} below the minimum {want}"
@@ -872,11 +872,11 @@ B = np.zeros(10, dtype=np.int32)
 A[[1, 3, 6, 7, 8]] = 1
 B[[1, 2, 3, 6, 8]] = 1
 assert is_cover(e, A) and is_cover(e, B) and int(A.sum()) == 5 and int(B.sum()) == 5, "the back sweep's planted pair"
-comb = L.pfa_combine_open(10, len(eu), eu, ev)
+comb = L.uhps_combine_open(10, len(eu), eu, ev)
 try:
     size, x, after, work = anneal._cover_back(comb, (5, A), [B.astype(np.uint8)])
 finally:
-    L.pfa_combine_close(comb)
+    L.uhps_combine_close(comb)
 x = np.asarray(x)
 assert size == 4 and int(x.sum()) == 4 and is_cover(e, x), f"the back sweep: planted pair gave {size}, not 4"
 assert after == [4] and work > 0, f"the back sweep: planted pair's sweep {after} (want [4]) or work {work}"
@@ -893,11 +893,11 @@ for seed in range(300):
     r = random.Random(60_000 + seed)
     best_x = cov(maximal(G, r), n)
     members = [cov(maximal(G, r), n).astype(np.uint8) for _ in range(4)]
-    comb = L.pfa_combine_open(n, len(eu), eu, ev)
+    comb = L.uhps_combine_open(n, len(eu), eu, ev)
     try:
         size, x, after, work = anneal._cover_back(comb, (int(best_x.sum()), best_x), members)
     finally:
-        L.pfa_combine_close(comb)
+        L.uhps_combine_close(comb)
     x = np.asarray(x)
     assert is_cover(e, x) and int(x.sum()) == size, f"the back sweep, graph {seed}: not a cover of its size"
     assert want <= size <= int(best_x.sum()), f"the back sweep, graph {seed}: {size} outside [{want}, {int(best_x.sum())}]"
@@ -919,14 +919,14 @@ def single(e, n, num_steps, seed):
     """cover() as COVER_POOL = 0 gives it (the single run): size, cover, books"""
     bk = {}
     with switched(COVER_POOL=0):
-        size, x = pfa.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
+        size, x = uhps.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
     return size, np.asarray(x), bk
 
 
 def default(e, n, num_steps, seed):
     """cover() as the defaults give it: size, cover, books"""
     bk = {}
-    size, x = pfa.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
+    size, x = uhps.cover(e, num_steps=num_steps, seed=seed, vertices=n, books=bk)
     return size, np.asarray(x), bk
 
 
@@ -952,7 +952,7 @@ with switched(COVER_POOL_MIN=0):
 assert "pool" in c[2], "the lower gate's control: COVER_POOL_MIN = 0 does not make the tree on the torus 43 x 43"
 print("12h. the lower gate: the single run below it, the tree with it at 0")
 
-# 12i. the upper gate: its step is pfa_cover_step_work at the all-ones cover; below N* steps the single run, opening no
+# 12i. the upper gate: its step is uhps_cover_step_work at the all-ones cover; below N* steps the single run, opening no
 # more; at N* the tree; with COVER_POOL_SHARE infinite the tree at N* - 1
 G = torus(49)
 n = len(G)
@@ -960,13 +960,13 @@ e, eu, ev = arrays(G)
 steps_at = {}
 for label, start in (("all", np.ones(n, dtype=np.int32)), ("greedy", greedy_of(n, eu, ev))):
     best0, low0, w = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32), np.ones(len(eu), dtype=np.uint64)
-    run = L.pfa_cover_open(n, len(eu), eu, ev, start.copy(), w, 0, 1, best0, low0)
+    run = L.uhps_cover_open(n, len(eu), eu, ev, start.copy(), w, 0, 1, best0, low0)
     try:
-        steps_at[label] = int(L.pfa_cover_step_work(run))
+        steps_at[label] = int(L.uhps_cover_step_work(run))
     finally:
-        L.pfa_cover_close(run)
+        L.uhps_cover_close(run)
 sw = anneal._cover_tree_step(n, len(eu))
-assert sw == steps_at["all"], f"the upper gate's step: _cover_tree_step {sw}, pfa_cover_step_work at the cover of all V {steps_at['all']}"
+assert sw == steps_at["all"], f"the upper gate's step: _cover_tree_step {sw}, uhps_cover_step_work at the cover of all V {steps_at['all']}"
 assert sw > steps_at["greedy"], f"the upper gate's step {sw} not above the greedy cover's {steps_at['greedy']}"
 cost = (2 * anneal.COVER_POOL - 1) * anneal.COVER_POOL_OPEN * n
 
@@ -980,7 +980,7 @@ while not admits(N_star):
     N_star += 1
 while admits(N_star - 1):
     N_star -= 1
-OPENS = ("pfa_cover_greedy", "pfa_cover_open", "pfa_arw_open", "pfa_region_open", "pfa_combine_open")
+OPENS = ("uhps_cover_greedy", "uhps_cover_open", "uhps_arw_open", "uhps_region_open", "uhps_combine_open")
 
 
 def counting_opens(call):
@@ -1010,7 +1010,7 @@ for N in (10, N_star - 1):
 (a, ca) = counting_opens(lambda: default(e, n, N_star, 9))
 assert "pool" in a[2] and a[2]["pool"]["budget"] == N_star * steps_at["greedy"], \
     f"the upper gate, N* = {N_star} steps: the tree not made, or its budget not N* x the greedy cover's step"
-assert ca["pfa_cover_open"] > cb["pfa_cover_open"] and ca["pfa_combine_open"] == 1, \
+assert ca["uhps_cover_open"] > cb["uhps_cover_open"] and ca["uhps_combine_open"] == 1, \
     f"the upper gate's counter: the tree at N* = {N_star} opened {ca}, the single run {cb}"
 with switched(COVER_POOL_SHARE=float("inf")):
     c = default(e, n, N_star - 1, 9)
@@ -1022,7 +1022,7 @@ print(f"12i. the upper gate: N* = {N_star}; the single run below, the tree at N*
 # first leaf ends at its work share, the gate reads N*, the tree opens and its runs end by work: the same cover each
 # call. A deadline far too short for the tree's openings: refused, the run is the single run (its books, no tree).
 far = [{}, {}]
-runs = [pfa.cover(e, num_steps=N_star, seed=9, vertices=n, cpu_limit=1e4, books=far[i]) for i in range(2)]
+runs = [uhps.cover(e, num_steps=N_star, seed=9, vertices=n, cpu_limit=1e4, books=far[i]) for i in range(2)]
 assert all(b["probe"][1] == N_star and b["probe"][2] and "pool" in b for b in far), \
     f"under a far deadline at N* = {N_star} steps: the probe {far[0]['probe']}, the tree {'pool' in far[0]}"
 pool = far[0]["pool"]
@@ -1030,7 +1030,7 @@ assert len(pool["seeded"]) == pool["P"] and len(pool["steps"]) == pool["P"] - 1,
 assert runs[0][0] == runs[1][0] and np.array_equal(runs[0][1], runs[1][1]) and checked(e, n, *runs[0]), \
     "under a far deadline: the tree's cover differs between calls"
 near = {}
-size, x = pfa.cover(e, seed=9, vertices=n, cpu_limit=0.005, books=near)
+size, x = uhps.cover(e, seed=9, vertices=n, cpu_limit=0.005, books=near)
 assert near["probe"] is not None and not near["probe"][2] and "pool" not in near and "moves" in near and checked(e, n, size, x), \
     f"under a 5 ms deadline: the probe {near.get('probe')}, the tree {'pool' in near}"
 print(f"12k. under a deadline: the tree at N* by work, the same each call; refused at 5 ms (num_steps {near['probe'][1]})")
@@ -1038,12 +1038,12 @@ print(f"12k. under a deadline: the tree at N* by work, the same each call; refus
 # 12j. route() and shop() (anneal._pool_step's other callers) run
 r = np.random.default_rng(11)
 pts, dem = r.random((26, 2)), np.r_[0, r.integers(1, 4, 25)]
-routes = pfa.route(pts, dem, 6, num_steps=20, seed=3)
+routes = uhps.route(pts, dem, 6, num_steps=20, seed=3)
 assert sorted(c for rt in routes for c in rt) == list(range(1, 26)) and all(dem[rt].sum() <= 6 for rt in routes), \
     f"route() on 25 customers: {routes}"
 mach = np.array([r.permutation(3) for _ in range(4)])
 dur = r.integers(1, 10, (4, 3))
-span, orders = pfa.shop(mach, dur, num_steps=5, seed=3)
+span, orders = uhps.shop(mach, dur, num_steps=5, seed=3)
 assert span >= int(dur.sum(axis=1).max()) and all(sorted(o) == list(range(4)) for o in orders), f"shop() on 4 x 3: {span}, {orders}"
 print("12j. route() and shop() run")
 print("ok: every test passed")

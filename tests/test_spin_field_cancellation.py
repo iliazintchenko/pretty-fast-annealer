@@ -2,7 +2,7 @@
 import numpy as np
 from scipy.sparse import csr_matrix
 
-import pfa
+import uhps
 
 
 L = 2**54
@@ -13,7 +13,7 @@ for n in (3, 256):   # dense and sparse kernels
         h = [sign * L, sign * L, sign * 2] + [0] * (n - 3)
         start = [sign, -sign, -sign] + [1] * (n - 3)
         for initial in (start, None):
-            s = pfa.anneal.run(A, fields=h, start=initial, num_steps=max(1000, 16 * n))
+            s = uhps.anneal.run(A, fields=h, start=initial, num_steps=max(1000, 16 * n))
             x, y, z = map(int, s[:3])
             energy = L*x*y + x*z + sign * (L*(x + y) + 2*z)
             assert energy == -L - 3, (s[:3], energy)
@@ -24,9 +24,9 @@ J = np.ones((4, 4), dtype=np.int64) - np.eye(4, dtype=np.int64)
 J[0, 1] = J[1, 0] = L
 h = np.array([L, L, L, 2])
 start = [-1, 1, -1, -1]
-s = pfa.anneal.run(J, h, start=start, num_steps=1000)
+s = uhps.anneal.run(J, h, start=start, num_steps=1000)
 assert s @ J @ s // 2 + s @ h <= -2*L - 1, s
 
 # Only the sign of the change matters when its magnitude overflows.
-s = pfa.anneal.run(np.zeros((3, 3)), fields=[1e308]*3, start=[1]*3, num_steps=1000)
+s = uhps.anneal.run(np.zeros((3, 3)), fields=[1e308]*3, start=[1]*3, num_steps=1000)
 assert np.all(s == -1), s

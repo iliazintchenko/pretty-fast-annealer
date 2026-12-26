@@ -7,9 +7,9 @@ import os
 import numpy as np
 from scipy.sparse.csgraph import shortest_path
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(c, p):
@@ -35,9 +35,9 @@ for t in range(8):   # n facilities, m users
 for k, (c, p) in enumerate(cases):
     opt = optimum(c, p)
     books = {}
-    r, x = pfa.pcenter(c, p, num_steps=2_000_000, seed=k, books=books)
+    r, x = uhps.pcenter(c, p, num_steps=2_000_000, seed=k, books=books)
     assert x.sum() == p and r == c[np.flatnonzero(x)].min(axis=0).max(), (k, r)
     assert r == opt, (k, r, opt)
-    r2, x2 = pfa.pcenter(c, p, num_steps=2_000_000, seed=k)
+    r2, x2 = uhps.pcenter(c, p, num_steps=2_000_000, seed=k)
     assert r2 == r and (x2 == x).all(), k
 print(f"{len(cases)} instances at the enumerated optimum")

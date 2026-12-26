@@ -6,7 +6,7 @@ import itertools
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def span(jobs, orders):   # the makespan of machine orders, None when they deadlock
@@ -56,7 +56,7 @@ for sizes, m, wide in (((2, 2, 2), 2, 2), ((2, 2, 2), 3, 3), ((4, 3), 3, 2), ((2
     for s in range(3):
         jobs = draw(rng, sizes, m, wide)
         best = optimum(jobs, m)
-        mk, orders = pfa.fjsp(jobs, num_steps=40, seed=s)
+        mk, orders = uhps.fjsp(jobs, num_steps=40, seed=s)
         check(jobs, mk, orders)
         assert mk == best, f"{sizes} on {m}: {mk}, the optimum {best}"
     print(f"jobs {sizes} on {m} machines: the optimum on 3 of 3")
@@ -65,15 +65,15 @@ for sizes, m, wide in (((2, 2, 2), 2, 2), ((2, 2, 2), 3, 3), ((4, 3), 3, 2), ((2
 for n, m in ((4, 3), (6, 4)):
     mach = np.array([rng.permutation(m) for _ in range(n)]); dur = rng.integers(1, 30, (n, m))
     jobs = [[[(int(mach[j, i]), int(dur[j, i]))] for i in range(m)] for j in range(n)]
-    ms, _ = pfa.shop(mach, dur, num_steps=200, seed=1)
-    mk, orders = pfa.fjsp(jobs, num_steps=200, seed=1)
+    ms, _ = uhps.shop(mach, dur, num_steps=200, seed=1)
+    mk, orders = uhps.fjsp(jobs, num_steps=200, seed=1)
     check(jobs, mk, orders)
     assert mk == ms, f"job shop {n} x {m}: fjsp {mk}, shop {ms}"
 print("job shops: as shop()")
 
 # a seed and a budget give one result
 jobs = draw(rng, (5, 5, 5, 5, 5, 5), 4, 3)
-a, b = pfa.fjsp(jobs, num_steps=30, seed=7), pfa.fjsp(jobs, num_steps=30, seed=7)
+a, b = uhps.fjsp(jobs, num_steps=30, seed=7), uhps.fjsp(jobs, num_steps=30, seed=7)
 assert a == b, "not deterministic"
 check(jobs, *a)
 print("determinism: ok")
@@ -82,14 +82,14 @@ print("determinism: ok")
 jobs = [[[(int(k), int(p)) for k in rng.choice(4, width, replace=False)]
          for width, p in zip((2, 1, 3, 2, 1), rng.integers(1, 20, 5))] for _ in range(6)]
 books = {}
-a = pfa.fjsp(jobs, num_steps=60, seed=3, books=books)
+a = uhps.fjsp(jobs, num_steps=60, seed=3, books=books)
 assert books["restarts"] == 60 and books["steps"] > 0
-assert a == pfa.fjsp(jobs, num_steps=60, seed=3)
+assert a == uhps.fjsp(jobs, num_steps=60, seed=3)
 check(jobs, *a)
 
 for bad in ([], [[]], [[[]]], [[[(0, 0)]]], [[[(0, 2), (0, 3)]]], [[[(-1, 2)]]]):
     try:
-        pfa.fjsp(bad, num_steps=100)
+        uhps.fjsp(bad, num_steps=100)
     except ValueError:
         continue
     raise AssertionError(f"accepted {bad}")

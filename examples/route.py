@@ -1,13 +1,13 @@
 """Find short routes for a free fleet of vehicles. Each route starts and ends at depot 0."""
 import numpy as np
 
-import pfa
+import uhps
 
 rng = np.random.default_rng(0)
 points = rng.random((201, 2)) * 1000          # the depot first
 demands = np.concatenate([[0], rng.integers(1, 10, 200)])
 capacity = 50
-routes = pfa.route(points, demands, capacity, num_steps=200, seed=1)
+routes = uhps.route(points, demands, capacity, num_steps=200, seed=1)
 assert sorted(i for route in routes for i in route) == list(range(1, len(points)))
 length = 0.0
 for route in routes:

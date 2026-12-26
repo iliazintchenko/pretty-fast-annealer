@@ -13,10 +13,10 @@ import time
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(npairs, seed):
@@ -73,7 +73,7 @@ cap, checked = 20, 0
 for seed in range(8):
     npairs = 3
     pts, dem, pairs, tw, D = instance(npairs, seed)
-    routes = pfa.pdptw(pts, dem, cap, pairs, windows=tw, num_steps=300, seed=seed)
+    routes = uhps.pdptw(pts, dem, cap, pairs, windows=tw, num_steps=300, seed=seed)
     assert sorted(c for r in routes for c in r) == list(range(1, len(pts))), routes
     before = {int(d): int(p) for p, d in pairs}
     lengths = [route_ok(r, dem, tw, D, cap, before) for r in routes]
@@ -82,7 +82,7 @@ for seed in range(8):
     got = (len(routes), sum(lengths))
     opt = optimum(dem, pairs, tw, D, cap)
     assert got[0] == opt[0] and abs(got[1] - opt[1]) < 1e-6, (seed, got, opt)
-    assert pfa.pdptw(pts, dem, cap, pairs, windows=tw, num_steps=300, seed=seed) == routes, "not deterministic"
+    assert uhps.pdptw(pts, dem, cap, pairs, windows=tw, num_steps=300, seed=seed) == routes, "not deterministic"
     checked += 1
     print(f"seed {seed}: {npairs} pairs, {got[0]} routes, length {got[1]:.4f} = optimum")
 print(f"ok: {checked} instances at the optimum")
@@ -93,7 +93,7 @@ for npairs, timed, steps in ((25, False, 1), (25, False, 3), (20, True, 1)):
         pts, dem, pairs, tw, D = instance(npairs, seed)
         if not timed:
             tw[:, 0] = 0; tw[:, 1] = 1e15
-        routes = pfa.pdptw(pts, dem, cap, pairs, windows=tw if timed else None, num_steps=steps, seed=seed)
+        routes = uhps.pdptw(pts, dem, cap, pairs, windows=tw if timed else None, num_steps=steps, seed=seed)
         assert sorted(c for r in routes for c in r) == list(range(1, len(pts))), (npairs, seed, routes)
         before = {int(d): int(p) for p, d in pairs}
         assert all(route_ok(r, dem, tw, D, cap, before) is not None for r in routes), ("infeasible", npairs, seed, routes)
@@ -102,7 +102,7 @@ pts, dem, pairs, tw, D = instance(100, 0)
 before = {int(d): int(p) for p, d in pairs}
 for kw in (dict(cpu_limit=1.0), dict(num_steps=10**6, cpu_limit=1.0)):
     t0 = time.process_time()
-    routes = pfa.pdptw(pts, dem, cap, pairs, windows=tw, seed=1, **kw)
+    routes = uhps.pdptw(pts, dem, cap, pairs, windows=tw, seed=1, **kw)
     cpu = time.process_time() - t0
     assert cpu <= 1.1, (kw, cpu)
     assert sorted(c for r in routes for c in r) == list(range(1, len(pts))), kw
@@ -113,7 +113,7 @@ if os.environ.get("PDPTW_LILIM"):
     R = np.array([[float(z) for z in r] for r in rows[1:]])
     pairs = np.array([(int(r[0]), int(r[8])) for r in R if r[8] > 0])
     signal.alarm(120)   # the cycle never returned
-    routes = pfa.pdptw(R[:, 1:3], R[:, 3].astype(int), int(rows[0][1]), pairs, windows=R[:, 4:7], num_steps=30000, seed=2)
+    routes = uhps.pdptw(R[:, 1:3], R[:, 3].astype(int), int(rows[0][1]), pairs, windows=R[:, 4:7], num_steps=30000, seed=2)
     signal.alarm(0)
     D = np.sqrt(((R[:, None, 1:3] - R[None, :, 1:3]) ** 2).sum(-1))
     before = {int(d): int(p) for p, d in pairs}

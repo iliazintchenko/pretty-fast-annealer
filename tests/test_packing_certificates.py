@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from pfa._anneal.packing import _bin_certificates
+from uhps._anneal.packing import _bin_certificates
 
 
 def bounds(price):

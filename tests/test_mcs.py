@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-import pfa
+import uhps
 
 
 def rand_graph(n, p, r):
@@ -44,7 +44,7 @@ def optimum(n1, E1, n2, E2, l1=None, l2=None):
 
 def solve(n1, E1, n2, E2, **kw):
     kw.setdefault("num_steps", 30_000_000)
-    s, f = pfa.mcs(n1, E1, n2, E2, **kw)
+    s, f = uhps.mcs(n1, E1, n2, E2, **kw)
     assert f.shape == (n1,) and int((f >= 0).sum()) == s, (s, f)
     assert valid(n1, E1, n2, E2, f, kw.get("labels1"), kw.get("labels2")), f
     return s, f
@@ -53,9 +53,9 @@ def solve(n1, E1, n2, E2, **kw):
 # Keep the deadline inside a single native slice.
 g = rand_graph(20, .3, np.random.default_rng(42))
 h = rand_graph(25, .3, np.random.default_rng(43))
-with patch.object(pfa.anneal, "MCS_UNIT", 1e12):
+with patch.object(uhps.anneal, "MCS_UNIT", 1e12):
     t = time.process_time()
-    size, f = pfa.mcs(20, g, 25, h, seed=1, cpu_limit=.05)
+    size, f = uhps.mcs(20, g, 25, h, seed=1, cpu_limit=.05)
     elapsed = time.process_time() - t
 print("mcs long slice limit 0.05 cpu", elapsed)
 assert elapsed <= .1005 and size == (f >= 0).sum() and valid(20, g, 25, h, f)
@@ -95,28 +95,28 @@ assert bk["walks"] and bk["spent"] > 0
 # The closing edge rules out keeping both endpoints. No walk fits the budget.
 n = 4096
 path = [(i, i + 1) for i in range(n - 1)]
-s, f = pfa.mcs(n, path, n, path + [(0, n - 1)], labels1=range(n), labels2=range(n), num_steps=1_000_000, books=bk)
+s, f = uhps.mcs(n, path, n, path + [(0, n - 1)], labels1=range(n), labels2=range(n), num_steps=1_000_000, books=bk)
 assert s == n - 1 and (f >= 0).sum() == s and (f[0] == -1 or f[-1] == -1), s
 assert np.all((f == -1) | (f == np.arange(n))) and bk["record"]["status"] == "proven_optimal"
 
 # Without labels the identity is just one injection. Its cover cannot certify the full search.
-s, f = pfa.mcs(n, path, n, path + [(0, n - 1)], num_steps=1_000_000, books=bk)
+s, f = uhps.mcs(n, path, n, path + [(0, n - 1)], num_steps=1_000_000, books=bk)
 assert s == n - 1 and (f >= 0).sum() == s and (f[0] == -1 or f[-1] == -1), s
 assert np.all((f == -1) | (f == np.arange(n))) and bk["record"]["status"] == "feasible"
 
 # Only shared labels need to be unique. Compare edges after aligning the vertices.
-s, f = pfa.mcs(5, [(0, 2), (2, 0), (1, 3)], 4, [(0, 2), (2, 3)],
+s, f = uhps.mcs(5, [(0, 2), (2, 0), (1, 3)], 4, [(0, 2), (2, 3)],
                labels1=[7, 2, 4, 2, 5], labels2=[4, 5, 7, 6], num_steps=1)
 assert s == 3 and f.tolist() == [2, -1, 0, -1, 1], (s, f)
 
 n2 = 1_000_000   # an edge and a vertex into a path of a million: the larger graph by its neighbour lists, no n2 x n2 matrix
 P2 = np.stack([np.arange(n2 - 1), np.arange(1, n2)], axis=1)
-s, f = pfa.mcs(3, [[0, 1]], n2, P2, num_steps=10**9, seed=1)
+s, f = uhps.mcs(3, [[0, 1]], n2, P2, num_steps=10**9, seed=1)
 assert s == 3 and abs(f[0] - f[1]) == 1 and min(abs(f[2] - f[0]), abs(f[2] - f[1])) > 1, (s, f)
 
-for bad in (lambda: pfa.mcs(0, [], 3, [], num_steps=10**14), lambda: pfa.mcs(3, [[0, 0]], 3, [], num_steps=10**14), lambda: pfa.mcs(3, [[0, 3]], 3, [], num_steps=10**14),
-            lambda: pfa.mcs(3, [], 3, [], labels1=[0, 1, 2], num_steps=10**14),
-            lambda: pfa.mcs(3, [], 3, [], labels1=[0], labels2=[0], num_steps=10**14)):
+for bad in (lambda: uhps.mcs(0, [], 3, [], num_steps=10**14), lambda: uhps.mcs(3, [[0, 0]], 3, [], num_steps=10**14), lambda: uhps.mcs(3, [[0, 3]], 3, [], num_steps=10**14),
+            lambda: uhps.mcs(3, [], 3, [], labels1=[0, 1, 2], num_steps=10**14),
+            lambda: uhps.mcs(3, [], 3, [], labels1=[0], labels2=[0], num_steps=10**14)):
     try:
         bad()
     except ValueError:

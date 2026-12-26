@@ -1,8 +1,8 @@
 """Location-routing compares the costs of the depots actually used by each pool member."""
 from unittest.mock import patch
 
-import pfa
-from pfa._anneal import routing
+import uhps
+from uhps._anneal import routing
 
 
 def fill_pool(cost, **kwargs):
@@ -16,7 +16,7 @@ def fill_pool(cost, **kwargs):
 with patch.object(routing, "cflp", return_value=(0, [0, 0, 1])), patch.object(routing, "_run", fill_pool):
     points = [[0, 0], [10, 0], [1, 0], [2, 0], [9, 0]]
     for opening in (100, 0):
-        routes = pfa.lrp(points, [0, 0, 1, 1, 1], 3, 2, [3, 3], [0, opening], num_steps=1)
+        routes = uhps.lrp(points, [0, 0, 1, 1, 1], 3, 2, [3, 3], [0, opening], num_steps=1)
         want = [(0, [2, 3, 4])] if opening else [(0, [2, 3]), (1, [4])]
         assert routes == want, routes
         print("opening cost", opening, "routes", routes)

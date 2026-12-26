@@ -7,9 +7,9 @@ import os
 
 import numpy as np
 
-import pfa
+import uhps
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def optimum(d, m):
@@ -29,23 +29,23 @@ cases.append((cases[0][0], len(cases[0][0])))   # m = n
 for k, (d, m) in enumerate(cases):
     opt = optimum(d, m)
     books = {}
-    r, x = pfa.maxmin(d, m, num_steps=2_000_000, seed=k, books=books)
+    r, x = uhps.maxmin(d, m, num_steps=2_000_000, seed=k, books=books)
     S = np.flatnonzero(x)
     assert len(S) == m and r == d[np.ix_(S, S)][np.triu_indices(m, 1)].min(), (k, r)
     assert r == opt, (k, r, opt)
-    r2, x2 = pfa.maxmin(d, m, num_steps=2_000_000, seed=k)
+    r2, x2 = uhps.maxmin(d, m, num_steps=2_000_000, seed=k)
     assert r2 == r and (x2 == x).all(), k
 print(f"{len(cases)} instances at the enumerated optimum")
 
 xy = rng.random((300, 2)); d = np.sqrt(((xy[:, None] - xy[None]) ** 2).sum(-1))
 b = {}
-r, x = pfa.maxmin(d, 30, num_steps=10**12, seed=3, target=0.05, books=b)
+r, x = uhps.maxmin(d, 30, num_steps=10**12, seed=3, target=0.05, books=b)
 assert r >= 0.05 and x.sum() == 30 and b["spent"] < 10**12, r
 print("target: least distance", round(r, 4), "at", b["spent"], "work")
 
 for bad in ((np.ones((3, 4)), 2), (np.array([[0, 1], [2, 0]]), 2), (np.zeros((4, 4)), 1), (np.zeros((4, 4)), 5)):
     try:
-        pfa.maxmin(*bad, num_steps=1000)
+        uhps.maxmin(*bad, num_steps=1000)
     except ValueError:
         continue
     raise AssertionError(("accepted", bad[1]))

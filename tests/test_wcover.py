@@ -6,10 +6,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 L = anneal._lib
 
 
@@ -82,7 +82,7 @@ def test_greedy():
             live[v] = live[adj[v]] = False
         got = np.empty_like(expected)
         u, v = np.ascontiguousarray(e.T, dtype=np.int32)
-        L.pfa_wcover_greedy(V, len(e), u, v, w, got)
+        L.uhps_wcover_greedy(V, len(e), u, v, w, got)
         np.testing.assert_array_equal(got, expected)
 
 
@@ -123,10 +123,10 @@ def test_presolve():
         w = rng.integers(1, 30, size=V).astype(np.int64)
         eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
         c = np.zeros(9, dtype=np.int64)
-        h = L.pfa_wmis_reduce(V, len(eu), eu, ev, w, c)
+        h = L.uhps_wmis_reduce(V, len(eu), eu, ev, w, c)
         k, ke = int(c[0]), int(c[1])
         ku, kv, kw = np.empty(ke, np.int32), np.empty(ke, np.int32), np.empty(k, np.int64)
-        L.pfa_wmis_kernel(h, ku, kv, kw)
+        L.uhps_wmis_kernel(h, ku, kv, kw)
         kx = np.ones(k, dtype=np.int32)
         if k:
             ke_ = np.stack([ku, kv], 1)
@@ -137,8 +137,8 @@ def test_presolve():
                 if (ke == 0 or (x[ku] | x[kv]).all()) and int(kw[x != 0].sum()) == kopt:
                     kx = x; break
         x = np.empty(V, np.int32)
-        L.pfa_wmis_lift(h, kx, x)
-        L.pfa_wmis_close(h)
+        L.uhps_wmis_lift(h, kx, x)
+        L.uhps_wmis_close(h)
         assert checked(e, V, w, int(w[x != 0].sum()), x) == optimum(V, e, w), t
 
 
@@ -170,10 +170,10 @@ def test_combine():
                     x[v] = 1
             covs.append(x)
         a, b = covs
-        h = L.pfa_wcombine_open(V, len(eu), eu, ev)
+        h = L.uhps_wcombine_open(V, len(eu), eu, ev)
         child = np.empty(V, np.int32)
-        cw = int(L.pfa_wcombine(h, a, b, w, child))
-        L.pfa_wcombine_close(h)
+        cw = int(L.uhps_wcombine(h, a, b, w, child))
+        L.uhps_wcombine_close(h)
         assert (child[eu] | child[ev]).all() and cw == int(w[child != 0].sum())
         free = [v for v in range(V) if a[v] != b[v]]   # the brute-force best over the symmetric difference
         common = (a == 0) & (b == 0)
@@ -221,27 +221,27 @@ def test_hils():
         w = rng.integers(1, 201, size=V).astype(np.int64)
         eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
         g, x, full = np.empty(V, np.int32), np.empty(V, np.int32), np.ones(V, np.int32)
-        L.pfa_wcover_greedy(V, len(eu), eu, ev, w, g)
-        h = L.pfa_hils_open(V, len(eu), eu, ev, w, full, t + 1)
+        L.uhps_wcover_greedy(V, len(eu), eu, ev, w, g)
+        h = L.uhps_hils_open(V, len(eu), eu, ev, w, full, t + 1)
         try:
-            assert L.pfa_hils_take(h, g) == 1 and L.pfa_hils_take(h, full) == 0
+            assert L.uhps_hils_take(h, g) == 1 and L.uhps_hils_take(h, full) == 0
             last = int(w[g != 0].sum())
             for _ in range(400):
-                b = int(L.pfa_hils_slice(h, 2000))
-                L.pfa_hils_best(h, x)
+                b = int(L.uhps_hils_slice(h, 2000))
+                L.uhps_hils_best(h, x)
                 assert checked(e, V, w, b, x) == b <= last, t
                 last = b
             assert last == optimum(V, e, w), t
             for cap in (1, 500, 5000):
-                L.pfa_cap(cap, 0)
-                w0 = L.pfa_hils_counted(h)
-                L.pfa_hils_slice(h, 10**9)
-                assert L.pfa_hils_counted(h) - w0 <= cap, (t, cap)
-                L.pfa_cap(-1, 0)
-            L.pfa_hils_best(h, x)
+                L.uhps_cap(cap, 0)
+                w0 = L.uhps_hils_counted(h)
+                L.uhps_hils_slice(h, 10**9)
+                assert L.uhps_hils_counted(h) - w0 <= cap, (t, cap)
+                L.uhps_cap(-1, 0)
+            L.uhps_hils_best(h, x)
             checked(e, V, w, int(w[x != 0].sum()), x)
         finally:
-            L.pfa_hils_close(h)
+            L.uhps_hils_close(h)
 
 
 if __name__ == "__main__":

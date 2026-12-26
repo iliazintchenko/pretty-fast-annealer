@@ -1,7 +1,7 @@
 """Choose four parcel lockers. Run from the built checkout with python3 -m examples.lockers."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def data():
@@ -28,7 +28,7 @@ def assignments(costs, p, result):
 if __name__ == "__main__":
     costs, p = data()
     books = {}
-    result = pfa.pmedian(costs, p, num_steps=500_000, seed=42, books=books)
+    result = uhps.pmedian(costs, p, num_steps=500_000, seed=42, books=books)
     users = assignments(costs, p, result)
     print(result[0], "one-way walking minutes per week")
     for i in np.flatnonzero(result[1]):

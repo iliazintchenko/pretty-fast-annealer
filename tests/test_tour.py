@@ -6,10 +6,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa import anneal
+import uhps
+from uhps import anneal
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def points(kind, n, seed):
@@ -21,12 +21,12 @@ def points(kind, n, seed):
 
 
 def alpha(P, sparse=False):
-    """pfa_tour_alpha (or its sparse form) as _Tour.__init__ calls it, with TSPLIB's nearest-integer rounding"""
+    """uhps_tour_alpha (or its sparse form) as _Tour.__init__ calls it, with TSPLIB's nearest-integer rounding"""
     n = len(P)
     x, y = np.ascontiguousarray(P[:, 0]), np.ascontiguousarray(P[:, 1])
     nn, pi = np.empty(n * anneal.CANDIDATES, dtype=np.int32), np.empty(n)
-    bound = (anneal._lib.pfa_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0) if sparse else
-             anneal._lib.pfa_tour_alpha(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0))
+    bound = (anneal._lib.uhps_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0) if sparse else
+             anneal._lib.uhps_tour_alpha(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0))
     return nn.reshape(n, anneal.CANDIDATES), pi, bound
 
 

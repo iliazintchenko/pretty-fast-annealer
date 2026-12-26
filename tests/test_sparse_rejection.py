@@ -4,7 +4,7 @@ from time import process_time
 import numpy as np
 from scipy.sparse import csr_matrix
 
-from pfa._anneal.counts import _Swap
+from uhps._anneal.counts import _Swap
 
 n, q = 1200, 200
 r = np.arange(n)

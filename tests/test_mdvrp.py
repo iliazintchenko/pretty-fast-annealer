@@ -9,10 +9,10 @@ import os
 
 import numpy as np
 
-import pfa
-from pfa import anneal as A
+import uhps
+from uhps import anneal as A
 
-print("pfa:", os.path.dirname(os.path.realpath(pfa.__file__)))
+print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(seed, k=3, n=8):
@@ -74,10 +74,10 @@ for seed in range(12):
     duration = None if seed % 2 else 260.0
     if dem[k:].sum() > cap * fleet * k: continue
     opt = optimum(D, dem, srv, cap, k, fleet, duration)
-    routes = pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
+    routes = uhps.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
     got = check(routes, D, dem, srv, cap, k, fleet, duration)
     assert abs(got - opt) < 1e-6, (seed, got, opt)
-    assert routes == pfa.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
+    assert routes == uhps.mdvrp(pts, dem, cap, k, fleet, num_steps=1000, seed=seed, duration=duration, service=srv)
     cases += 1
 print(f"ok: {cases} instances at the enumerated optimum, deterministic")
 
@@ -93,7 +93,7 @@ tw[:, 1] = 80
 tw[2, 2] = 50
 L, X, W, M = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_long()
 ptr = lambda a: a.ctypes.data_as(ctypes.c_void_p)
-A._lib.pfa_route_ls(4, 2, ptr(x), ptr(y), 0, ptr(dem), 6, ctypes.c_double(1000), 1, ptr(nn), ptr(t),
+A._lib.uhps_route_ls(4, 2, ptr(x), ptr(y), 0, ptr(dem), 6, ctypes.c_double(1000), 1, ptr(nn), ptr(t),
                     ctypes.byref(L), ctypes.byref(X), ctypes.byref(M), None, None, None, ptr(tw),
                     ctypes.c_double(1), ctypes.byref(W), None, 1)
 assert L.value == 64 and X.value == W.value == 0 and set(t[1:3]) == {0, 3} and set(t[4:]) == {1, 2}, t

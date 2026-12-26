@@ -1,11 +1,11 @@
 """Check course penalties and weights before the walk and checker can both narrow them."""
 import numpy as np
 
-import pfa
+import uhps
 
 
 def place(time=0, room=0, dist=0, weight=1):
-    return pfa.courses(1, 1, [weight, 1, 1, 1], [[(1, 1, 0, 1, time)]], [[(0, room)]], [[0]], [[]],
+    return uhps.courses(1, 1, [weight, 1, 1, 1], [[(1, 1, 0, 1, time)]], [[(0, room)]], [[0]], [[]],
                        [("MaxDays", False, dist, [0], (0,))] if dist else [], [[[[0]]]], [-1], [1], [], num_steps=1)[0]
 
 

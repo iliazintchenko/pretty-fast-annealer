@@ -2,8 +2,8 @@
 kernel's distances are the graph's shortest paths."""
 import numpy as np
 
-import pfa
-from pfa._anneal.routing import _Arcs
+import uhps
+from uhps._anneal.routing import _Arcs
 
 edges = np.array([(0, 1, 0), (0, 2, 4), (2, 1, 4), (1, 3, 1), (3, 4, 1), (4, 1, 1)])
 demands = np.array([0, 0, 0, 1, 1, 1])
@@ -30,7 +30,7 @@ def cost(routes):
     return total
 
 
-routes = pfa.carp(edges, demands, 3, num_steps=1000)
+routes = uhps.carp(edges, demands, 3, num_steps=1000)
 assert cost(routes) == 3.0, (routes, cost(routes))
 
 print("ok: every test passed")

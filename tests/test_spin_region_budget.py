@@ -1,13 +1,13 @@
 """A partial final region fits the run, and one with no room yields without ending the run."""
 import numpy as np
 
-import pfa
-from pfa._anneal.drive import _opening
-from pfa._anneal.spins import _Spins, _region_move
+import uhps
+from uhps._anneal.drive import _opening
+from uhps._anneal.spins import _Spins, _region_move
 
 J = np.ones((64, 64)) - np.eye(64)
 books = {}
-pfa.anneal.run(J, num_steps=1024, books=books)
+uhps.anneal.run(J, num_steps=1024, books=books)
 record = books["record"]
 assert record["why"] == "num_steps" and record["spent"] == 1024, record
 print("spin work", record["spent"])

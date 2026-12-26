@@ -3,10 +3,10 @@ import inspect
 
 import numpy as np
 
-import pfa
+import uhps
 
 
-for name, solve in inspect.getmembers(pfa, inspect.isfunction):
+for name, solve in inspect.getmembers(uhps, inspect.isfunction):
     params = inspect.signature(solve).parameters
     if "num_steps" not in params:
         continue
@@ -17,7 +17,7 @@ for name, solve in inspect.getmembers(pfa, inspect.isfunction):
         solve(**required, books=books)
     assert not books
 
-for solve, args, unit in [(pfa.colour, ([], 2), "iteration"), (pfa.route, ([], [], 1), "restart"),
-                          (pfa.anneal.run, (), "spin flip"), (pfa.pmedian, ([], 1), "kernel work")]:
+for solve, args, unit in [(uhps.colour, ([], 2), "iteration"), (uhps.route, ([], [], 1), "restart"),
+                          (uhps.anneal.run, (), "spin flip"), (uhps.pmedian, ([], 1), "kernel work")]:
     with np.testing.assert_raises_regex(ValueError, unit):
         solve(*args, cpu_limit=0)

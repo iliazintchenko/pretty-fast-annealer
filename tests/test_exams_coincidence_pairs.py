@@ -1,9 +1,9 @@
 """Only explicit coincidence pairs can share a student in the same period."""
-import pfa
+import uhps
 
 
 def schedule(pairs):
-    return pfa.exams([[7], [8], [7]], [60] * 3, [0], [60], [3], coincidence=pairs, num_steps=1)
+    return uhps.exams([[7], [8], [7]], [60] * 3, [0], [60], [3], coincidence=pairs, num_steps=1)
 
 
 chain = [(0, 1), (1, 2)]
