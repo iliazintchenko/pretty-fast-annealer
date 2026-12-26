@@ -265,7 +265,7 @@ static inline void soft_release(SoftTabu *a, int j, int field, double *F, const 
 // Keep the minimum of each half of an anneal. Delay saving a state during a descent.
 // Sparse edits supply a list of changed positions so a save costs at most one copy per edit.
 typedef struct {
-    double low, *first, *marks;
+    double low, *first;
     long steps, count;
     int n, width, *moved, pending;
     const unsigned char *state;
@@ -273,8 +273,8 @@ typedef struct {
 } Halves;
 
 static inline Halves halves(long steps, int n, int width, const void *state, void *saved, void *late,
-                            double *first, double *marks, int *moved) {
-    return (Halves){.low = *first, .first = first, .marks = marks, .steps = steps, .n = n, .width = width,
+                            double *first, int *moved) {
+    return (Halves){.low = *first, .first = first, .steps = steps, .n = n, .width = width,
                     .moved = moved, .state = state, .saved = saved, .late = late};
 }
 
@@ -288,9 +288,7 @@ static inline void half_save(Halves *h) {
 }
 
 static inline void half_mark(Halves *h, long step, double energy) {
-    if (step == 3 * h->steps / 4) h->marks[1] = h->low;
     if (step != h->steps / 2) return;
-    h->marks[0] = energy;
     if (h->pending) half_save(h);
     *h->first = h->low;
     h->low = energy;

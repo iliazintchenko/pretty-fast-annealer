@@ -715,7 +715,7 @@ for seed in range(6):
                         near.append(ey)
         first, late, pf, pl = ctypes.c_double(ec.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
         _lib.uhps_anneal_swap_sep(J, T, n, q, val, pos, F, 1, np.inf, np.inf, ctypes.byref(ec), ctypes.byref(first), pf,
-                                        ctypes.byref(late), pl, np.empty(2), 7 + step, 0.0, tenure, period, _span(J),
+                                        ctypes.byref(late), pl, 7 + step, 0.0, tenure, period, _span(J),
                                         until, clock, ctypes.byref(low), -1)
         y = np.empty(n, dtype=np.int64); y[pos] = val
         assert np.bincount(y, minlength=q).tolist() == counts.tolist(), (seed, step)
@@ -772,7 +772,7 @@ pos2 = _swap_pos(lay2, np.array([0, 1]))
 until2, clock2, ec2, low2 = np.full(4, -1, dtype=np.int64), np.zeros(1, dtype=np.int64), ctypes.c_double(e2), ctypes.c_double(np.inf)
 for step in range(1):
     _lib.uhps_anneal_swap_sep(J2, T2, 2, 2, lay2.val, pos2, F2, 1, np.inf, np.inf, ctypes.byref(ec2), ctypes.byref(ctypes.c_double(ec2.value)),
-                                    pos2.copy(), ctypes.byref(ctypes.c_double()), np.empty(2, dtype=np.int32), np.empty(2), 7, 0.0,
+                                    pos2.copy(), ctypes.byref(ctypes.c_double()), np.empty(2, dtype=np.int32), 7, 0.0,
                                     np.array([5, 5], dtype=np.int64), 0, _span(J2), until2, clock2, ctypes.byref(low2), -1)
     assert clock2[0] == step + 1 and abs(ec2.value + 1.0) < 1e-12, (step, clock2[0], ec2.value)
 x2 = uhps.anneal.run(J2, f2, counts=np.array([1, 1]), table=T2, num_steps=32, seed=1, start=np.array([0, 1]))
@@ -939,7 +939,7 @@ def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):
     e = ctypes.c_double(float(f[np.arange(n), x].sum() + 0.5 * np.sum(A * T[x][:, x])))
     first, late, pf, pl = ctypes.c_double(e.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
     _lib.uhps_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
-                                    ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64), 0,
+                                    ctypes.byref(late), pl, seed, lam, np.full(q, tenure, dtype=np.int64), 0,
                                     _span(A), np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
                                     ctypes.byref(ctypes.c_double(e.value)), -1)
     y = np.empty(n, dtype=np.int64)

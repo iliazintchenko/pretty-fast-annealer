@@ -13,8 +13,8 @@ class _Halves:
 
     def __init__(self, energy, state):
         self.first, self.late = ctypes.c_double(energy.value), ctypes.c_double()
-        self.x, self.y, self.marks = state.copy(), np.empty_like(state), np.zeros(4)
-        self.args = (ctypes.byref(energy), ctypes.byref(self.first), self.x, ctypes.byref(self.late), self.y, self.marks)
+        self.x, self.y = state.copy(), np.empty_like(state)
+        self.args = (ctypes.byref(energy), ctypes.byref(self.first), self.x, ctypes.byref(self.late), self.y)
 
     def both(self):
         return (self.first.value, self.x), (self.late.value, self.y)

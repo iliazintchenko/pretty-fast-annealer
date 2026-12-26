@@ -128,8 +128,9 @@ class _Spins:
                 if counted:   # no flip, computation or rejection past what is left of the run (common.c's cap)
                     left = _lib.uhps_cap_get()
                     _lib.uhps_sparse_room(max(0.0, left - 1.0) if left >= 0 else -1.0, rebuild, reject)
-                _lib.uhps_anneal_sparse_spin(*self.stored, phi, s, n, flips, b0, b1, *args)
-                charged[0] += lows.marks[2] * rebuild + lows.marks[3] * reject
+                stats = np.zeros(2)   # the weights' computations and the rejected draws
+                _lib.uhps_anneal_sparse_spin(*self.stored, phi, s, n, flips, b0, b1, *args, stats)
+                charged[0] += stats[0] * rebuild + stats[1] * reject
                 if counted and _lib.uhps_sparse_out():   # the flips not made are not charged; a refusal
                     charged[0] -= flips - _lib.uhps_sparse_done()
                     _lib.uhps_cap_refuse()

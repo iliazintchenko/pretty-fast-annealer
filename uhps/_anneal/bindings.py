@@ -51,7 +51,6 @@ _lib.uhps_anneal_spin.argtypes = [
     _f32,  # spins of that state (in: initial)
     ctypes.POINTER(ctypes.c_double),  # lowest energy of the second half (out)
     _f32,  # spins of that state (out)
-    _f64,  # the energy at the half and the second half's lowest at three quarters (out)
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     ctypes.c_int,  # tabu tenure, in flips
@@ -82,7 +81,6 @@ _lib.uhps_anneal_categorical.argtypes = [
     _i32,  # rows of that state (in: initial)
     ctypes.POINTER(ctypes.c_double),  # lowest energy of the second half (out)
     _i32,  # rows of that state (out)
-    _f64,  # the energy at the half and the second half's lowest at three quarters (out)
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     ctypes.c_int,  # tabu tenure, in moves
@@ -95,7 +93,9 @@ _lib.uhps_anneal_sparse_spin.argtypes = [
     _i64,  # where each row of the couplings starts
     _i32,  # column of each stored coupling
     _f64,  # value of each stored coupling
-] + _spin_args[1:3] + _spin_args[4:8] + _spin_args[9:]
+] + _spin_args[1:3] + _spin_args[4:8] + _spin_args[9:] + [
+    _f64,  # the weights the tree computed, in computations of all n, and the draws rejected (out)
+]
 _lib.uhps_anneal_sparse_spin.restype = None
 _lib.uhps_sparse_room.argtypes = [ctypes.c_double] * 3   # the next sparse spin call's room in flips (< 0: none),
 _lib.uhps_sparse_room.restype = None   # and the flips of a computation of the weights and of a rejected draw
@@ -217,7 +217,6 @@ _lib.uhps_anneal_swap.argtypes = [
     _i32,  # positions of that state (in: initial)
     ctypes.POINTER(ctypes.c_double),  # lowest energy of the second half (out)
     _i32,  # positions of that state (out)
-    _f64,  # the energy at the half and the second half's lowest at three quarters (out)
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     _i64,  # tabu tenure of each value, in steps

@@ -278,12 +278,12 @@ void uhps_swap_deadline(double cpu_end) { ss_cpu_end = cpu_end; }
 
 ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noise, long nsteps, double beta_start,
                                   double beta_max, double *E_io, double *best_io, int *best_pos, double *late_io,
-                                  int *late_pos, double *marks, uint64_t seed, double lambda) {
+                                  int *late_pos, uint64_t seed, double lambda) {
     const int n = S->n;
     const uint64_t P = (uint64_t)S->rs[n];
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t x = seed | 1;
-    Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, NULL);
+    Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, NULL);
     long step = 0;
     uint64_t read = 0;   // pairs scored since the deadline was last read
     for (; step < nsteps; step++) {
@@ -312,7 +312,7 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
 void uhps_anneal_swap(const double *A, const double *B, int n, int q, const int *val, const int *e, const int64_t *rs,
                      int *pos, double *F, double *D, const float *noise, long nsteps, double beta_start,
                      double beta_max, double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
-                     double *marks, uint64_t seed, double lambda, const int64_t *tenure, void *ws) {
+                     uint64_t seed, double lambda, const int64_t *tenure, void *ws) {
     Ws *w = ws ? ws : uhps_ws_new();
     ws_reset(w);
     int *start = ws_take(w, sizeof(int) * q, 1);   // first position of each value present
@@ -330,7 +330,7 @@ void uhps_anneal_swap(const double *A, const double *B, int n, int q, const int 
     Tabu tb;
     tabu_new(&tb, n, q, tenure, w);
     long *out = ws_take(w, sizeof(long) * (q + 1), 0);   // the (variable, value) leaving the tabu at a step: one per value
-    swap_loop(&S, &tb, out, noise, nsteps, beta_start, beta_max, E_io, best_io, best_pos, late_io, late_pos, marks,
+    swap_loop(&S, &tb, out, noise, nsteps, beta_start, beta_max, E_io, best_io, best_pos, late_io, late_pos,
               seed, lambda);
     if (!ws) uhps_ws_free(w);
 }
@@ -394,7 +394,7 @@ static TabuPrice sep_price(void *ctx, int x, int y) {
 // are, would pass it is not made, the refusal counted (common.c's cap) and the call returns.
 void uhps_anneal_swap_sep(const double *A, const double *B, int n, int q, const int *val, int *pos, double *F,
                          long nsteps, double beta_start, double beta_max, double *E_io, double *best_io, int *best_pos,
-                         double *late_io, int *late_pos, double *marks, uint64_t seed, double lambda,
+                         double *late_io, int *late_pos, uint64_t seed, double lambda,
                          const int64_t *tenure, long period, const double *arange, int64_t *until, int64_t *clock,
                          double *low_io, long most) {
     static const int ruler[15] = {1, 2, 1, 4, 1, 2, 1, 8, 1, 2, 1, 4, 1, 2, 1};
@@ -442,7 +442,7 @@ void uhps_anneal_swap_sep(const double *A, const double *B, int n, int q, const 
         }
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t rng = seed | 1;
-    Halves lows = halves(nsteps, n, sizeof(*pos), pos, best_pos, late_pos, best_io, marks, NULL);
+    Halves lows = halves(nsteps, n, sizeof(*pos), pos, best_pos, late_pos, best_io, NULL);
     TabuWalk walk = {.stamp = until, .step = *clock};
     long step = 0;
     long read = 0, since = 0;      // zero temperature: the entries read in the call; work of any step since the deadline was read

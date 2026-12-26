@@ -148,12 +148,12 @@ static inline void spin_tabu(SoftTabu *a, long t, int i, double shift, double *p
 PINNED
 ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                                     double beta_start, double beta_max, int bi, double *E_io, double *best_io,
-                                    float *sbest, double *late_io, float *slate, double *marks,
+                                    float *sbest, double *late_io, float *slate,
                                     uint64_t seed, double lambda, SoftTabu tabu, double asp) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t x = seed | 1;   // xorshift64* generator for the offsets
     double *pen = tabu.pen;
-    Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, NULL);
+    Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, NULL);
     double low = E < asp ? E : asp;   // aspiration (drawn tenure only): the lowest energy a tabu flip must go below
     long t = 0;
     for (; t < nflips; t++) {
@@ -187,8 +187,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // J: the n x n couplings, row-major; phi: n local fields / 2 (updated in place); s: n spins as float32 +-1
 // (updated in place); noise: the noise vector stored twice (2n floats). The lowest state of the first half of the
 // flips: sbest (n floats, in: the initial spins) and *best_io (in: the initial energy); of the second half, the
-// state it starts from included: slate and *late_io (out). marks (out): the energy at the half of the flips and the
-// second half's lowest at three quarters of them.
+// state it starts from included: slate and *late_io (out).
 // beta rises linearly from beta_start to beta_max; seed: for the random noise offsets; tabu: penalty lambda in
 // temperatures for the last tenure flips (tenure 0: no tabu; negative: drawn at each flip, see soft_tabu).
 // asp: aspiration for a drawn tenure: after each pass, a tabu spin whose flip
@@ -196,10 +195,10 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
 // energy more than the pass's choice (O(tenure) a flip); +inf: none.
 PINNED void uhps_anneal_spin_asp(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                      double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
-                     double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure,
+                     double *late_io, float *slate, uint64_t seed, double lambda, int tenure,
                      double asp) {
     SoftTabu tabu = soft_tabu(n, tenure, seed);
-    anneal_loop(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate, marks,
+    anneal_loop(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate,
                 seed, lambda, tabu, asp);
     soft_free(&tabu);
 }
@@ -207,7 +206,7 @@ PINNED void uhps_anneal_spin_asp(const double *J, double *phi, float *s, const f
 // uhps_anneal_spin_asp without aspiration.
 PINNED void uhps_anneal_spin(const double *J, double *phi, float *s, const float *noise, int n, long nflips,
                      double beta_start, double beta_max, int bi, double *E_io, double *best_io, float *sbest,
-                     double *late_io, float *slate, double *marks, uint64_t seed, double lambda, int tenure) {
+                     double *late_io, float *slate, uint64_t seed, double lambda, int tenure) {
     uhps_anneal_spin_asp(J, phi, s, noise, n, nflips, beta_start, beta_max, bi, E_io, best_io, sbest, late_io, slate,
-                        marks, seed, lambda, tenure, __builtin_inf());
+                        seed, lambda, tenure, __builtin_inf());
 }

@@ -634,11 +634,11 @@ static int ss_draw(SS *S, double beta, uint64_t *rng, int *r_out, int *s_out) {
 
 static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps, double beta_start, double beta_max,
                              double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
-                             double *marks, uint64_t seed, double lambda) {
+                             uint64_t seed, double lambda) {
     const int n = S->n, q = S->q;
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
     uint64_t rng = seed | 1;
-    Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, moved);
+    Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, moved);
     long step = 0;
     for (; step < nsteps; step++) {
         if ((q >= 128 || !(step & 15)) && ss_late()) break;
@@ -786,7 +786,7 @@ static int ss_open(SS *Sp, const int64_t *ptr, const int *idx, const double *val
 void uhps_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *val, const int64_t *mirror, const int *pid,
                             int np, const int *pr, const int *ps, const double *B, int n, int q, const int *val_pos,
                             int *pos, double *F, long nsteps, double beta_start, double beta_max, double *E_io,
-                            double *best_io, int *best_pos, double *late_io, int *late_pos, double *marks, uint64_t seed,
+                            double *best_io, int *best_pos, double *late_io, int *late_pos, uint64_t seed,
                             double lambda, const int64_t *tenure, void *ws) {
     Ws *w = ws ? ws : uhps_ws_new();
     ws_reset(w);
@@ -801,6 +801,6 @@ void uhps_anneal_sparse_swap(const int64_t *ptr, const int *idx, const double *v
     tabu_new(&tb, n, q, tenure, w);
     long *out = ws_take(w, sizeof(long) * (q + 1), 0); int *moved = ws_take(w, sizeof(int) * (n + 2), 0);
     sparse_swap_loop(&S, &tb, out, moved, nsteps, beta_start, beta_max, E_io, best_io, best_pos, late_io, late_pos,
-                     marks, seed, lambda);
+                     seed, lambda);
     if (!ws) uhps_ws_free(w);
 }

@@ -23,12 +23,12 @@ static inline void spin_refresh(void *ctx, int j, double x) {
 
 PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
-                        double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
+                        double *late_io, float *slate, uint64_t seed, double lambda,
                         SoftTabu tabu, int *moved, Sums *sums) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
     uint64_t rng = seed | 1;
     double *pen = tabu.pen;
-    Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, moved);
+    Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, moved);
     for (int j = 0; j < n; j++) sums->x[j] = 4.0 * (double)s[j] * phi[j];
     long t = 0;
     for (; t < nflips; t++) {
@@ -57,21 +57,21 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
 }
 
 // ptr, idx, val: the couplings by row, row i in idx/val[ptr[i] .. ptr[i + 1]); seed: for the draws. No noise buffer
-// and no first spin; everything else as uhps_anneal_spin. marks[2] gets the weights the tree computed, in computations
-// of all n (sums_computed), and marks[3] the draws rejected, for the caller's clock (the work a flip's count does not hold).
+// and no first spin; everything else as uhps_anneal_spin. stats[0] gets the weights the tree computed, in computations
+// of all n (sums_computed), and stats[1] the draws rejected, for the caller's clock (the work a flip's count does not hold).
 // With a room (uhps_sparse_room) the flips stop where the next draw's most work would pass it.
 PINNED void uhps_anneal_sparse_spin(const int64_t *ptr, const int *idx, const double *val, double *phi, float *s, int n,
                             long nflips, double beta_start, double beta_max, double *E_io, double *best_io,
-                            float *sbest, double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
-                            int tenure) {
+                            float *sbest, double *late_io, float *slate, uint64_t seed, double lambda, int tenure,
+                            double *stats) {
     SoftTabu tabu = soft_tabu(n, tenure, seed);
     int *moved = malloc(sizeof(int) * n);
     Sums sums;
     sums_new(&sums, n, NULL);
     sums.room = sparse_room; sums.cb = sparse_cb; sums.cr = sparse_cr; sparse_room = -1;
-    sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate, marks,
+    sparse_loop(ptr, idx, val, phi, s, n, nflips, beta_start, beta_max, E_io, best_io, sbest, late_io, slate,
                 seed, lambda, tabu, moved, &sums);
-    marks[2] = sums_computed(&sums); marks[3] = (double)sums.rejections;   // for the caller's clock
+    stats[0] = sums_computed(&sums); stats[1] = (double)sums.rejections;   // for the caller's clock
     sparse_out = sums.out;
     sums_free(&sums);
     soft_free(&tabu); free(moved);

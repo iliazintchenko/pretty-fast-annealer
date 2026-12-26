@@ -110,9 +110,9 @@ static void swap_case(const char *name, int n, int q, double dens, double beta, 
     if (steps > 0) {
         Tabu tb; tabu_new(&tb, n, q, ten, ws);
         long *out = malloc(sizeof(long) * (q + 1)); int *moved = malloc(sizeof(int) * (n + 2)), *bp = malloc(sizeof(int) * n), *lp = malloc(sizeof(int) * n);
-        double E = 0, best = 0, late = 0, marks[4] = {0};
+        double E = 0, best = 0, late = 0;
         memcpy(bp, pos, sizeof(int) * n);
-        sparse_swap_loop(&S, &tb, out, moved, steps, beta, beta, &E, &best, bp, &late, lp, marks, 99, 0.0);
+        sparse_swap_loop(&S, &tb, out, moved, steps, beta, beta, &E, &best, bp, &late, lp, 99, 0.0);
         free(out); free(moved); free(bp); free(lp);
     }
     // exact: every pair at different values
@@ -153,9 +153,9 @@ static void coupled_bound(void) {
     tabu_new(&tb, 5, 3, tenure, ws);
     long out[4];
     int moved[7], bp[5], lp[5];
-    double e = 1e9, best = e, late, marks[2];
+    double e = 1e9, best = e, late;
     memcpy(bp, pos, sizeof(pos));
-    sparse_swap_loop(&S, &tb, out, moved, 2, 0.1, 0.2, &e, &best, bp, &late, lp, marks, 1, 0.0);
+    sparse_swap_loop(&S, &tb, out, moved, 2, 0.1, 0.2, &e, &best, bp, &late, lp, 1, 0.0);
     if (S.rebuilds != 1 || S.rejected || e != 0.0) {
         fprintf(stderr, "coupled bound: %ld builds, %ld rejections, energy %g\n", S.rebuilds, S.rejected, e);
         exit(1);

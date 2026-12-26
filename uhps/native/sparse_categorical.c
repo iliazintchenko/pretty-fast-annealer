@@ -26,13 +26,13 @@ static inline void sparse_cat_values(Sums *sums, const double *F, const float *S
 static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, const int64_t *rows,
                             const double *vals, double *F, int m, int V, int *cur, long nmoves, double beta_start,
                             double beta_max, double *E_io, double *best_io, int *best_cur, double *late_io,
-                            int *late_cur, double *marks, uint64_t seed, double lambda, SoftTabu tabu,
+                            int *late_cur, uint64_t seed, double lambda, SoftTabu tabu,
                             int *moved, float *S, const int *grp, const long *len,
                             Sums *sums, const int *col) {
     double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
     uint64_t rng = seed | 1;
     double *pen = tabu.pen;
-    Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, moved);
+    Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, moved);
     for (int k = 0; k < m; k++) {
         const int r = grp[k], c = cur[r];
         sums->x[k] = (first[r + 1] - first[r] == 1 ? 0.0 : c >= 0 ? F[c] : 0.0) + (double)S[k] * F[k];
@@ -85,8 +85,7 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
 void uhps_anneal_sparse_categorical(const int *first, const int *vptr, const int *adj, const int64_t *rows,
                                    const double *vals, const int *col, double *F, int m, int V, int *cur, long nmoves,
                                    double beta_start, double beta_max, double *E_io, double *best_io, int *best_cur,
-                                   double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
-                                   int tenure) {
+                                   double *late_io, int *late_cur, uint64_t seed, double lambda, int tenure) {
     SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
     float *S = malloc(sizeof(float) * m);
     long *len = calloc(V, sizeof(long));
@@ -99,7 +98,7 @@ void uhps_anneal_sparse_categorical(const int *first, const int *vptr, const int
         if (cur[r] >= 0) S[cur[r]] = first[r + 1] - first[r] == 1 ? 1.0f : 0.0f;
     }
     sparse_cat_loop(first, vptr, adj, rows, vals, F, m, V, cur, nmoves, beta_start, beta_max, E_io, best_io, best_cur,
-                    late_io, late_cur, marks, seed, lambda, tabu, moved, S, grp, len, &sums, col);
+                    late_io, late_cur, seed, lambda, tabu, moved, S, grp, len, &sums, col);
     sums_free(&sums);
     soft_free(&tabu); free(S); free(len); free(moved); free(grp);
 }
