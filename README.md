@@ -507,7 +507,6 @@ for PFA; percentages are gaps to the best value known or seen (lower is better).
 | Technique | Built for | Reused by | Effect |
 |---|---|---|---|
 | One search loop: work-counted clock, effort to the moves that improve | Max-SAT | every class | base of all |
-| Merge two solutions by the edges where they differ | tours | vehicle routing | VRPTW gap to PyVRP +3.34 -> +1.74 % |
 | Penalty steered to a target share of feasible runs | routing | CVRP, GAP, knapsacks | GAP 1.49 -> 0.41 % at 10 s |
 | Coarsen, solve small, refine level by level | partitioning | communities, max-cut | ahead of Leiden 12 of 12 |
 | Weights that grow on constraints left unmet | vertex cover | Max-SAT | at parity with noSAT-MaxSAT |
@@ -518,7 +517,6 @@ for PFA; percentages are gaps to the best value known or seen (lower is better).
 | Arrival times summed inside route segments | VRPTW | cumulative VRP | vs AVNS-LNS +0.141 vs +6.528 % |
 | Depot capacity priced as excess load | routing, location | location-routing | vs HGAMP +0.075 vs +0.278 % |
 | Delivery options priced by the routing | location-routing | inventory routing | vs HGS-IRP +0.714 vs +1.817 % |
-| Demands split, covered as in packing | routing, bin packing | split delivery | vs Alkaid +0.557 vs +0.714 % |
 | Critical-block tabu search, solution pool | job shop | flexible job shop | vs CP-SAT +0.72 vs +8.39 % |
 | The schedule solved as an asymmetric tour | asymmetric TSP | no-wait flow shop | vs TMIIG 0.000 vs 0.985 % |
 | Insertion priced from cached machine tables | flow shop | total flowtime | vs EMILI 1.092 vs 1.384 % |
@@ -537,6 +535,22 @@ for PFA; percentages are gaps to the best value known or seen (lower is better).
 | Iterated local search beside the restarts | CVRP | multi-depot VRP | vs PyVRP 0/1/11 -> 10/1/1 |
 | The same search with vehicle types | multi-depot VRP | mixed fleet VRP | vs PyVRP 0.14 vs 0.37 % at 60 s |
 | Re-solve the loosest spins as a small problem | routing, ATSP | QUBO | vs Glover 2010: 50/44/30 -> 54/45/25 |
+| Clause-learning search on the decision form | Max-SAT | open shop | 320 of 320 runs optimal and proven |
+| Decision form on the cover exchange | p-center, cover | max-min diversity | vs Porumbel et al. 0.026 vs 3.414 % |
+| Insertion over jobs and machine separators | flow shop | machines, setups | vs Santos SA RPD -15.64 vs -11.18 |
+| Stage-by-stage decoding of one job order | flow shop, tours | hybrid flow shop | vs CP-SAT +0.747 vs +12.6 % |
+| Add/swap/drop walk with missing-edge counts | max clique | k-plex | vs kPEX/DiseMKP 124/115/0 runs |
+| Search schedule and lanes | directed FVS | undirected FVS | vs Iwata-Imanishi 0.075 vs 1.430 % |
+| Activity-list genetic search, one mode each | projects | multi-mode projects | vs npuScheduler +1.02 vs +8.17 % |
+| The same search with lags as longest paths | projects | projects with time lags | vs CP-SAT 0.069 vs 0.769 % |
+| Insert and eject, weigh what is left out | bin packing | course timetabling | vs UniTime lower on 33 of 37 runs |
+| The course timetabling search | course timetabling | exam timetabling | vs UniTime ahead on 9 of 12 sets |
+| Partial packing, rising weights | bin packing | 2D bin packing | vs packingsolver fewer bins 29 of 240, more 0 |
+| Nearest and second-nearest facility, swap tabu | location | p-median | ahead of PopStar on rw500, rw1000 |
+| Asymmetric tour moves on a path with precedence | asymmetric TSP | sequential ordering | vs LKH-3 +2.06 vs +7.07 % |
+| Path moves priced by time-window segments | sequential ordering, VRPTW | TSP with windows | vs LKH-3 20/114/6 |
+| Time windows carrying linehaul order and backhaul load | VRPTW | VRP with backhauls | vs PyVRP +0.142 vs +0.255 % |
+| Decision versions on the set-cover exchange | set cover | vertex p-center | optimum on 160 of 160 runs, pmed1-40 |
 
 ## Working from source
 
