@@ -652,13 +652,6 @@ long uhps_shop_relink_run(ShopRelink *R, long restarts, uint64_t until) {
 // A cut can fall between samples or partway through a weaker descent.
 void uhps_shop_relink_flush(ShopRelink *R) { R->ops->flush(R); }
 
-void uhps_openshop_relink_seed(ShopRelink *R, uint64_t seed) { uhps_shop_relink_seed(R, seed); }
-uint64_t uhps_openshop_relink_work(const ShopRelink *R) { return uhps_shop_relink_work(R); }
-int uhps_openshop_relink_busy(const ShopRelink *R) { return uhps_shop_relink_busy(R); }
-void uhps_openshop_relink_stats(const ShopRelink *R, long *out) { uhps_shop_relink_stats(R, out); }
-void uhps_openshop_relink_free(ShopRelink *R) { uhps_shop_relink_free(R); }
-long uhps_openshop_relink_run(ShopRelink *R, long n, uint64_t until) { return uhps_shop_relink_run(R, n, until); }
-
 // A short descent's best stays on the path until the long search takes it, then in that search
 // until the pool takes it. The decision bound must never rise between these transfers.
 int uhps_openshop_relink_best(const ShopRelink *R, int *state) {

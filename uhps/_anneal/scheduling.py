@@ -55,7 +55,7 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
         raise ValueError("every job must visit every machine once")
     if not ((durations > 0) & (durations < 2**31 - 1) & (durations == np.floor(durations))).all():
         raise ValueError("durations must be positive integers fitting native times")
-    problem = _Shop(machines, durations, min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL)
+    problem = _Shop(machines, durations, _shop_pool(num_steps))
     rng = np.random.default_rng(seed)
     if problem.windows():   # one trajectory in time windows, in pulls of restarts
         problem.cpu_end = t0 + cpu_limit if cpu_limit > 0 else 0.0
@@ -68,26 +68,28 @@ def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None =
     return problem.best()
 
 
-class _Relink:
-    """Path relinking over a native pool (uhps_<pre>_relink_*) as a cut move of the loop: R the restart
-    object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
-    pre, R, cost, restarts, budget, pull, seeded = "shop", None, None, 0, 0, 10, -1
-    bound = 0
+def _shop_pool(num_steps):
+    """The relink's pool size at a budget of num_steps restarts (SHOP_FIT)."""
+    return min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
 
-    def _f(self, nm):
-        return getattr(_lib, f"uhps_{self.pre}_relink_{nm}")
+
+class _Relink:
+    """Path relinking over a native pool (uhps_shop_relink_*, any of the three shops) as a cut move of the loop: R the
+    restart object, cost the pool's makespans, budget the restarts to make, in pulls of `pull`."""
+    R, cost, restarts, budget, pull, seeded = None, None, 0, 0, 10, -1
+    bound = 0
 
     def advance(self, rng, left):
         """Resume the same restart after a cut. Seed only the start of a fresh pull."""
-        work = self._f("work")
+        work = _lib.uhps_shop_relink_work
         w0 = work(self.R)
         until = w0 + max(1, int(left))
         while self.restarts < self.budget and work(self.R) < until:
-            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not self._f("busy")(self.R):
-                self._f("seed")(self.R, int(rng.integers(1, 2**63)))   # a pull begins
+            if self.restarts % self.pull == 0 and self.seeded != self.restarts and not _lib.uhps_shop_relink_busy(self.R):
+                _lib.uhps_shop_relink_seed(self.R, int(rng.integers(1, 2**63)))   # a pull begins
                 self.seeded = self.restarts
             k = min(self.budget - self.restarts, self.pull - self.restarts % self.pull)   # to the pull's end at most
-            finished = self._f("run")(self.R, k, until)
+            finished = _lib.uhps_shop_relink_run(self.R, k, until)
             if finished < 0:
                 raise RuntimeError("cyclic schedule in path relinking")
             self.restarts += finished
@@ -186,7 +188,7 @@ def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float
     offers its best to the pool. Returns (makespan, orders): orders[k] the (job, operation index) pairs on machine k
     in sequence. books, a dict when given, gets "restarts", "iterations", "steps", "taken".
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     _check_budget(num_steps, seed, cpu_limit)
     alt = [a for ops in jobs for a in ops]
     if not alt or not all(map(len, jobs)) or not all(map(len, alt)):
@@ -200,7 +202,7 @@ def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float
             pd[o * m + int(k)] = int(p)
     if pd.reshape(N, m).max(1).sum(dtype=np.int64) >= 2**30:
         raise ValueError("durations too large")
-    P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
+    P = _shop_pool(num_steps)
     pool, cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
     R = _lib.uhps_fjsp_relink_new(n, m, jfirst, pd, SHOP_CUTOFF, P, pool, cost)
     rl = _Relink()
@@ -295,7 +297,7 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     N = n * m
     pp = np.ascontiguousarray(p.reshape(-1), dtype=np.int32)
     lb = int(max(p.sum(1, dtype=np.int64).max(), p.sum(0, dtype=np.int64).max()))
-    P = min(SHOP_POOL, max(SHOP_FIT_MIN, num_steps // SHOP_FIT)) if SHOP_FIT else SHOP_POOL
+    P = _shop_pool(num_steps)
     rls = []
     initial, lcg = None, None
     if N <= OSP_LCG:
@@ -320,7 +322,7 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     def lane(k):   # lane k: a fresh relink over its own pool
         rl = _Relink()
         rl.pool, rl.cost = np.zeros(P * 2 * N, dtype=np.int32), np.full(P, 0x7fffffff, dtype=np.int32)
-        rl.pre, rl.budget, rl.pull = "openshop", num_steps, min(10, num_steps)
+        rl.budget, rl.pull = num_steps, min(10, num_steps)
         rl.R = _lib.uhps_openshop_relink_new(n, m, pp, OSP_CUTOFF, P, rl.pool, rl.cost)
         rls.append(rl)
 
@@ -375,11 +377,11 @@ def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
         _report(sum(r.restarts for r in rls))
         st = np.zeros(4, dtype=np.int64); tot = np.zeros(4, dtype=np.int64)
         for r in rls:
-            _lib.uhps_openshop_relink_stats(r.R, st); tot += st
+            _lib.uhps_shop_relink_stats(r.R, st); tot += st
         c, state = best()
     finally:
         for r in rls:
-            _lib.uhps_openshop_relink_free(r.R)
+            _lib.uhps_shop_relink_free(r.R)
         if lcg is not None:
             _lib.uhps_openshop_lcg_free(lcg)
     start = np.zeros(N, dtype=np.int32)
@@ -484,7 +486,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     and target, an optional integer lower bound the caller guarantees.
     Returns (makespan, starts), one int per activity, of a schedule checked against every arc and resource.
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()
     problem = _Project(durations, requests, capacities, successors)
     # Every earliest start is on the grid of the durations' common divisor.
     scale = int(np.gcd.reduce(problem.dur)) or 1
@@ -520,8 +522,8 @@ def msproject(durations, needs, levels, successors, *, num_steps: int | None = N
     Returns (makespan, starts, workers): one start and one worker per activity, checked against every arc, every
     skill and every worker's overlaps.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
-    dur, nd, lv = np.asarray(durations), np.asarray(needs), np.asarray(levels)
+    t0 = _entry_t0()   # the setup counts against cpu_limit
+    dur, nd, lv =np.asarray(durations), np.asarray(needs), np.asarray(levels)
     n = len(dur)
     if dur.ndim != 1 or n == 0 or nd.shape != (n, 2) or lv.ndim != 2 or lv.shape[0] == 0:
         raise ValueError("durations must be n values, needs n x 2 and levels W x Q with W > 0")
@@ -594,8 +596,8 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
     Returns (makespan, starts, modes): one start and one mode (an index into the activity's modes) per activity,
     checked against every arc, resource and stock.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
-    cap, stk = np.asarray(capacities), np.asarray(stock).reshape(-1)
+    t0 = _entry_t0()   # the setup counts against cpu_limit
+    cap, stk =np.asarray(capacities), np.asarray(stock).reshape(-1)
     n, K, Kn = len(durations), len(cap), len(stk)
     if n == 0 or len(requests) != n or len(consumption) != n or cap.ndim != 1 or K == 0:
         raise ValueError("durations, requests and consumption must hold n activities, capacities K > 0 values")
@@ -673,9 +675,9 @@ def lagproject(durations, requests, capacities, lags, *, num_steps: int | None =
     Returns (makespan, starts), checked against every lag and resource. Raises ValueError on a positive cycle of lags,
     RuntimeError when no schedule within the lags is found.
     """
-    t0 = time.process_time()
+    t0 = _entry_t0()
     dur, req, cap = np.asarray(durations), np.asarray(requests), np.asarray(capacities)
-    arcs = np.asarray(lags).reshape(-1, 3)
+    arcs =np.asarray(lags).reshape(-1, 3)
     if not arcs.size:   # An empty list has no dtype to infer for the index columns.
         arcs = np.empty((0, 3), dtype=np.int64)
     n = len(dur)
@@ -1149,7 +1151,7 @@ def nwfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float =
     num_steps is atsp()'s budget in chains; cpu_limit > 0 also ends the run after the restart that passes that many
     seconds of process CPU. Returns (makespan, order): order the jobs in sequence, its makespan recomputed.
     """
-    t0 = time.process_time()   # the setup counts against cpu_limit
+    t0 = _entry_t0()   # the setup counts against cpu_limit
     P = np.asarray(p)
     if P.ndim != 2 or P.shape[0] < 3 or P.shape[1] < 1:
         raise ValueError("p must be an n x m array with at least three jobs and one machine")

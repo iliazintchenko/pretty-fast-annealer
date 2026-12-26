@@ -86,8 +86,7 @@ def test_cyclic_parent():
     h = lib.uhps_shop_relink_new(2, 2, mach, dur, 10, 2, pool, costs)
     try:
         lib.uhps_shop_relink_seed(h, 1)
-        with np.testing.assert_raises_regex(RuntimeError, "cyclic schedule"):
-            lib.uhps_shop_relink_run(h, 1, 1)
+        assert lib.uhps_shop_relink_run(h, 1, 1) == -1   # _Relink.advance raises on it
     finally:
         lib.uhps_shop_relink_free(h)
     print("cyclic restart parent rejected at path setup")

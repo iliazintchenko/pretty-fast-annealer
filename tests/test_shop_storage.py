@@ -34,7 +34,7 @@ if sys.platform == "linux":
     try:
         opened = address_kib() - before
     finally:
-        L.uhps_openshop_relink_free(lane)
+        L.uhps_shop_relink_free(lane)
 
     # A single job can use only the first and last machines. Stop after constructing its first
     # schedule so the tabu search's move buffer is live. The caller owns the durations.

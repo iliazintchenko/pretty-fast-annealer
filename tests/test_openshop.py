@@ -105,10 +105,10 @@ costs = np.full(2, 5, dtype=np.int32)
 start = np.empty_like(p)
 r = L.uhps_openshop_relink_new(3, 3, p, 50, 2, pool, costs)
 try:
-    L.uhps_openshop_relink_seed(r, 1)
+    L.uhps_shop_relink_seed(r, 1)
     previous = 5
     for step in range(1000):
-        done = L.uhps_openshop_relink_run(r, 1, L.uhps_openshop_relink_work(r) + 1)
+        done = L.uhps_shop_relink_run(r, 1, L.uhps_shop_relink_work(r) + 1)
         c = L.uhps_openshop_relink_best(r, state)
         assert L.uhps_openshop_schedule(3, 3, p, state, start) == c
         assert c <= previous, (step, previous, c)
@@ -117,7 +117,7 @@ try:
             break
     assert done and costs.min() == previous == 3
 finally:
-    L.uhps_openshop_relink_free(r)
+    L.uhps_shop_relink_free(r)
 
 # Cut the first two decisions by work so their bounds can be checked without timing noise.
 seen = []
