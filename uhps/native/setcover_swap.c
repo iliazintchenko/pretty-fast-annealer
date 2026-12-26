@@ -152,12 +152,16 @@ static void scs_rescore(Scs *S) {
     scs_build(S);
 }
 
-static void scs_bump(Scs *S, int i) {   // i is uncovered
-    long a = S->roff[i], b = S->roff[i + 1];
+// The uncovered row i gains 1 in weight, and so does the score of each of its columns. The callers charge the work after
+// it: a charge that passes the budget ends the walk, whose state is then discarded.
+static void scs_bump_row(Scs *S, int i) {
     S->w[i] += 1; S->bumps++;
+    for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += 1;
+}
+static void scs_bump(Scs *S, int i) {   // i is uncovered
+    scs_bump_row(S, i);
     WORK_ADD(S, 3 * MEM_LINE);                                             // the draw, w, cnt
-    WORK_ADD(S, (uint64_t)(b - a) * (MEM_SEQ + MEM_LINE));
-    for (long q = a; q < b; q++) S->sc[S->rcol[q]] += 1;
+    WORK_ADD(S, (uint64_t)(S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE));
 }
 
 // The greedy completion over every column (lazy heap: a score only falls while it runs). Past cpu_end (read every 1024 pops) each
@@ -415,9 +419,8 @@ static int scs_bump_all(Scs *S, long end) {   // p-center charges the row draw a
         int i = S->ulist[u];
         long cost = (end < 0 ? 2 : 3) * MEM_LINE + (S->roff[i + 1] - S->roff[i]) * (MEM_SEQ + MEM_LINE);
         if (end >= 0 && !cap_fits(S->work, cost, end)) return 0;
-        S->w[i] += 1; S->bumps++;
+        scs_bump_row(S, i);
         WORK_ADD(S, cost);
-        for (long q = S->roff[i]; q < S->roff[i + 1]; q++) S->sc[S->rcol[q]] += 1;
     }
     return 1;
 }
