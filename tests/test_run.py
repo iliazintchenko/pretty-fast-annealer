@@ -653,14 +653,14 @@ for name in ("spin_dense", "spin_sparse", "counts_floor"):
     x, fired, rec, _ = on(name)
     eq = np.array_equal(x, off[name])
     check(f"tail {name}", {"no tail": fired == 0, "equal to RUN_TAIL 0": eq}, f"tails fired {fired} (0); equal to RUN_TAIL 0 {eq}")
-# the c gate at the shipped TAIL_HEAT, both sides: c = b dE / (n ln 2), b 4.0, n = w / W
-for dE, fire in ((0.129, True), (0.131, False)):
+# the c gate at the shipped TAIL_HEAT, both sides: c = b dE / (n ln 2), b 4.0, n 4 (the planted weight's length)
+for dE, fire in ((0.415, True), (0.417, False)):
     anneal.TAIL_HEAT_SEEN[0] = None
     e1 = -1.0 - dE
     ys, ret, walks, steps, fired = run_profile([[A0, B0, A0, B0, A0, B0], [B0, B0]], [[0.0, -1.0, -1.0, e1, e1, e1], [e1 - 0.1, e1 - 0.2]])
     seen = anneal.TAIL_HEAT_SEEN[0]
     b = steps[3][1] if len(steps) >= 4 else None   # the edge after two doublings
-    want_c = b * (-1.0 - e1) / (10 / anneal.W * math.log(2.0)) if b is not None else None
+    want_c = b * (-1.0 - e1) / (4 * math.log(2.0)) if b is not None else None
     side = "below" if fire else "above"
     check(f"tail c {side}", {f"c {side} {SHIPPED}": seen is not None and ((seen <= SHIPPED) if fire else (seen > SHIPPED)),
                              "c as the formula's": seen is not None and want_c is not None and abs(seen - want_c) <= 1e-9,

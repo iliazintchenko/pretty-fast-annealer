@@ -140,7 +140,7 @@ def _profile(walk_from, x0, scale, weight, budget, spent, tail=False, end=None):
     betas, mob, used, still, last, drop = [], [], 0, 0, None, 0.0
     while spent[0] + K * w <= budget and still < STILL:
         if mob and spent[0] + 2 * K * w > budget:   # the last doubling that fits: record c
-            heat = b * drop / (w / W * float(np.log(2.0)))
+            heat = b * drop / (len(weight) * float(np.log(2.0)))
             TAIL_HEAT_SEEN[0] = heat
         if tail and mob and mob[-1] * 10 > 1 and spent[0] + 2 * K * w > budget and heat <= TAIL_HEAT:
             cold = walk_from(x_low)
