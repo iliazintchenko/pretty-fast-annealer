@@ -1,6 +1,6 @@
 // Weighted levels for balanced graph cuts. A vertex that finds no mate stays free, so a level can
-// represent sparse boundaries without pairing unrelated vertices or fixing any block in advance.
-#define GP_K 16
+// represent sparse boundaries without pairing unrelated vertices or fixing any block in advance. GP_K, the most
+// blocks, is transfers.c's, included before.
 
 typedef struct {
     int n, *p, *v, *w, *size, *map, *x;
@@ -62,7 +62,7 @@ static int gp_twins(GPGraph g, int cap) {
     return l;
 }
 
-// Random maximal matching by edge expansion. On unit edges prefer low external degree.
+// Random maximal matching by edge expansion. Between two single vertices prefer low external degree.
 static GPGraph gp_contract(GPGraph g, int cap, int vee, uint64_t *rng) {
     int n = g.n, *order = malloc(n * sizeof(int)), *map = g.map;
     for (int i = 0; i < n; i++) { order[i] = i; map[i] = -1; }
@@ -88,16 +88,18 @@ static GPGraph gp_contract(GPGraph g, int cap, int vee, uint64_t *rng) {
     return gp_merge(g, l);
 }
 
-// Use upper-triangle coordinates (long weights) or symmetric CSR (int weights).
-// Preserve edge order so equal-gain moves visit the same pins. The graph is only partitioned by uhps_hp_initial at a
-// power of two k (each bisection by the flat starts of its pool) or refined by uhps_hp_flows: no annealed tries.
+// Use m upper-triangle coordinates (long weights) or CSR rows (int weights, m unread), each entry above the diagonal
+// a net. Preserve edge order so equal-gain moves visit the same pins. The graph is only partitioned by
+// uhps_hp_initial at a power of two k (each bisection by the flat starts of its pool) or refined by uhps_hp_flows: no
+// annealed tries.
 void *uhps_hp_graph(int n, int m, const int *row, const int *col, const int *size, const long *weight, const int *csr,
                   int k, long limit, uint64_t seed, double end, int need, int idle) {
-    int *ptr = malloc((m + 1) * sizeof(int)), *pins = malloc((2 * m + 1) * sizeof(int));
-    long *vw = malloc(n * sizeof(long)), *ew = malloc((m + 1) * sizeof(long));
+    int entries = csr ? row[n] : m;   // at most this many nets
+    int *ptr = malloc((entries + 1) * sizeof(int)), *pins = malloc((2 * (size_t)entries + 1) * sizeof(int));
+    long *vw = malloc(n * sizeof(long)), *ew = malloc((entries + 1) * sizeof(long));
     for (int i = 0; i < n; i++) vw[i] = size[i];
     int e = 0;
-    for (int i = 0, j = 0; j < (csr ? row[n] : m); j++) {
+    for (int i = 0, j = 0; j < entries; j++) {
         if (csr) { while (row[i + 1] <= j) i++; }
         else i = row[j];
         if (i >= col[j]) continue;
@@ -111,7 +113,7 @@ void *uhps_hp_graph(int n, int m, const int *row, const int *col, const int *siz
 }
 
 static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, double end, int fresh) {
-    Hyp *H = uhps_hp_graph(g.n, g.p[g.n] / 2, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 48);
+    Hyp *H = uhps_hp_graph(g.n, 0, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 48);
     uhps_hp_set(H, H->rate, 0, 16, 3, 8, mean);
     if (fresh) uhps_hp_initial(H, g.x);
     else {
@@ -252,6 +254,8 @@ static void gp_balance(GPState *s, int n, double end) {
     }
 }
 
+// FM passes over the pairs of blocks of g's state; on the last (finest) level also the counts restored. Returns the
+// cut there, LONG_MAX on a coarser level or past end.
 static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double end) {
     GPState s = {.g=g, .k=k};
     s.to = calloc((size_t)g.n * k, sizeof(int));
@@ -278,9 +282,10 @@ static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double e
         int lim = mean + (slack > maxw ? slack : maxw);
         for (int i = 0; i < t && cpu_now() < end; i++) gp_pair(&s, order[i] / k, order[i] % k, lim);
     }
-    long cut = 0;
+    long cut = LONG_MAX;
     if (last && cpu_now() < end) {
         gp_balance(&s, n, end);
+        cut = 0;
         for (int v = 0; v < n; v++) cut -= s.to[v * k + g.x[v]];
         for (int j = 0; j < g.p[n]; j++) cut += g.w[j];
         cut /= 2;
@@ -292,9 +297,9 @@ static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double e
 
 // Vary the coarsest size to sample different boundaries. Every fourth trial coarsens within
 // the best blocks and refines by flows as well as FM. Stop after idle trials without improvement.
-// Only a completed, balanced trial can replace best. Return -1 if no trial finished.
+// Only a completed, balanced trial can replace best. Return -1 if no trial finished. k must be 4, 8 or 16.
 long uhps_partition(int n, int k, int *ptr, int *col, int *weight, int *best, uint64_t seed, double end, int idle) {
-    if (k < 4 || k > GP_K || (k & (k - 1))) return -1;
+    if (k < 4 || k > GP_K || (k & (k - 1))) abort();
     GPGraph lv[48] = {{n, ptr, col, weight, malloc(n * sizeof(int)), malloc(n * sizeof(int)), calloc(n, sizeof(int))}};
     for (int i = 0; i < n; i++) lv[0].size[i] = 1;
     long low = LONG_MAX;

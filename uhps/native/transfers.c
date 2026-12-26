@@ -1,9 +1,10 @@
 // Equal-size transfers around a cycle of blocks, including swaps. Each directed pair has a greedy
 // sequence of moves. Prefixes of the same length keep all counts, even when a group costs less
-// to move together than vertex by vertex.
+// to move together than vertex by vertex. The moves' heap is hypart.c's (HE, heap_push, heap_pop), included before.
+#define GP_K 16             // the most blocks (partition.c's too)
 #define TRANSFER_WIDTH 48   // the longest sequence of moves of a directed pair
 typedef struct {
-    int k, len[256], path[16], best[16], blocks, size, ties;
+    int k, len[GP_K * GP_K], path[GP_K], best[GP_K], blocks, size, ties;
     long *gain, *overlap, saving;
     uint64_t *rng;
 } Transfers;
@@ -38,7 +39,7 @@ static void transfer_cycles(Transfers *t, int depth, unsigned used, int limit, c
     }
 }
 
-// Symmetric CSR with positive integer weights, k in 3 .. 16 blocks. Return the decrease in cut, leaving x at the
+// Symmetric CSR with positive integer weights, k in 3 .. GP_K blocks. Return the decrease in cut, leaving x at the
 // new partition. A few equal-cut steps and shuffled ties let the search cross plateaus.
 static long transfers(int n, int k, const int *ptr, const int *col, const int *weight, int *x,
                       uint64_t *rng, double until) {
@@ -58,7 +59,7 @@ static long transfers(int n, int k, const int *ptr, const int *col, const int *w
         for (int e = ptr[v]; e < ptr[v + 1]; e++) adj[(size_t)v * k + x[col[e]]] += weight[e];
     }
     for (int idle = 0; idle < 4;) {
-        int head[16], count = 0;
+        int head[GP_K], count = 0;
         for (int a = 0; a < k; a++) head[a] = -1;
         for (int v = 0; v < n; v++) {
             for (int b = 0; b < k; b++) if (b != x[v] && adj[(size_t)v * k + b]) { order[count++] = v; break; }
