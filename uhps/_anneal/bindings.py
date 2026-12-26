@@ -834,7 +834,7 @@ _bind("tdp", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _I, _D, _D, _I, _
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I), ("check", [_I, _i32, _i32, _i32], _L))
 _bind("td", ("kernel", [_I, _i32, _i32, _u8, _i32], _L))
 # hypergraph partitioning (hypart.c): a walk of cycles of levels, V-cycles from its best, folds
-_bind("hp", ("graph", [_I, _I, _i32, _i32, _i32, _i64, _V, _I, _L, ctypes.c_uint64, _D, _I, _I, _I, _D, _D, _I, _D], _V),
+_bind("hp", ("graph", [_I, _I, _i32, _i32, _i32, _i64, _V, _I, _L, ctypes.c_uint64, _D, _I, _I], _V),
       ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
       ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _D, _I]), ("deadline", [_V, _D, _I]),

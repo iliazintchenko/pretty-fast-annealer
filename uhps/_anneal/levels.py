@@ -8,7 +8,7 @@ from .bindings import _lib
 from .core import _fold_halves, _folded, _solve
 from .counts import _Swap, _sub
 from .drive import _CALL
-from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_RATE, HP_ROUNDS, HP_TRIES)
+from .partition import HP_ALPHA, HP_IDLE, HP_RATE, HP_ROUNDS
 from .run import _count, _entries, _memory
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
@@ -637,7 +637,7 @@ def _graph_partition(problem, rng, until, *, weighted=True, x=None, share=1.0):
     seed = int(rng.spawn(1)[0].integers(2**63))   # leave the parent's stream in place
     y = np.empty(n, dtype=np.int32) if fresh else np.array(x, dtype=np.int32)
     h = _lib.uhps_hp_graph(n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
-                          _net_weights(w, weighted), None, k, lmax, seed, until, fresh, HP_ISWEEPS, HP_TRIES, HP_B0, HP_B1, HP_IDLE, HP_ISLACK)
+                          _net_weights(w, weighted), None, k, lmax, seed, until, fresh, HP_IDLE)
     try:
         _lib.uhps_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA if fresh else LEVEL_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL) if fresh else 0, mean)
         if fresh:

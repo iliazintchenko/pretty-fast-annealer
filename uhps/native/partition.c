@@ -89,10 +89,10 @@ static GPGraph gp_contract(GPGraph g, int cap, int vee, uint64_t *rng) {
 }
 
 // Use upper-triangle coordinates (long weights) or symmetric CSR (int weights).
-// Preserve edge order so equal-gain moves visit the same pins.
+// Preserve edge order so equal-gain moves visit the same pins. The graph is only partitioned by uhps_hp_initial at a
+// power of two k (each bisection by the flat starts of its pool) or refined by uhps_hp_flows: no annealed tries.
 void *uhps_hp_graph(int n, int m, const int *row, const int *col, const int *size, const long *weight, const int *csr,
-                  int k, long limit, uint64_t seed, double end, int need, int isweeps, int tries,
-                  double b0, double b1, int idle, double islack) {
+                  int k, long limit, uint64_t seed, double end, int need, int idle) {
     int *ptr = malloc((m + 1) * sizeof(int)), *pins = malloc((2 * m + 1) * sizeof(int));
     long *vw = malloc(n * sizeof(long)), *ew = malloc((m + 1) * sizeof(long));
     for (int i = 0; i < n; i++) vw[i] = size[i];
@@ -104,14 +104,14 @@ void *uhps_hp_graph(int n, int m, const int *row, const int *col, const int *siz
         ptr[e] = 2 * e; pins[2 * e] = i; pins[2 * e + 1] = col[j]; ew[e++] = csr ? csr[j] : weight[j];
     }
     ptr[e] = 2 * e;
-    Hyp *H = uhps_hp_new(n, e, ptr, pins, vw, ew, k, limit, limit, seed, 0, isweeps, tries, 0, b0, b1, 0, idle, islack, n);
+    Hyp *H = uhps_hp_new(n, e, ptr, pins, vw, ew, k, limit, limit, seed, 0, 0, 0, 0, 0, 0, 0, idle, 0, n);
     free(ptr); free(pins); free(vw); free(ew);
     uhps_hp_deadline(H, end, need);
     return H;
 }
 
 static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, double end, int fresh) {
-    Hyp *H = uhps_hp_graph(g.n, g.p[g.n] / 2, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 0, 0, 0, 0, 48, 0);
+    Hyp *H = uhps_hp_graph(g.n, g.p[g.n] / 2, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 48);
     H->pool = 3; H->starts = 8;
     if (fresh) uhps_hp_initial(H, g.x);
     else {
