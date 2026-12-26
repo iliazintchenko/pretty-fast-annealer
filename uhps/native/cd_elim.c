@@ -1,6 +1,6 @@
 // Preprocessing of the hard clauses before the conflict-driven kernel is loaded: unit propagation at level 0,
-// equivalent-literal substitution, bounded variable elimination by clause distribution (Davis and Putnam's resolution
-// step as SatELite bounds it: Eén and Biere, SAT 2005), backward subsumption and self-subsuming resolution.
+// equivalent-literal substitution, bounded variable elimination by clause distribution (a variable resolved away
+// when that adds no clauses), backward subsumption and self-subsuming resolution.
 // A literal is 2·variable + (1 if negated), as in cd.c. The clauses live in one arena of 32-bit words: a header (size
 // and flags), a signature (the set of the clause's variables mod 32), the literals; a clause that loses a literal
 // leaves a filler word behind it, so the arena can still be walked. Every literal has the list of the clauses holding

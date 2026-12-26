@@ -1,5 +1,4 @@
-// Parity constraints among the hard clauses, solved as a linear system before the search (Gauss-Jordan elimination as
-// in CryptoMiniSat; Soos, Nohl and Castelluccia, SAT 2009).
+// Parity constraints among the hard clauses, solved as a linear system before the search (Gauss-Jordan elimination).
 // A parity constraint x1 + ... + xk = b (mod 2) arrives in clause form as the 2^(k-1) clauses over those k variables
 // that forbid the assignments of the wrong parity. Every such group of 3 to XR_K variables among the hard clauses is
 // found (those clauses sorted by their variable sets), with the hard units and two-variable parities over the same

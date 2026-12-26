@@ -1,4 +1,4 @@
-// Conflict-driven search over clauses (CDCL) after MiniSat, with Glucose's restarts and clause-database reduction:
+// Conflict-driven search over clauses (CDCL), with restarts and clause-database reduction by the learned clauses' LBD:
 // decide a variable, propagate the unit clauses that follow, and at a conflict learn the clause that excludes it and
 // jump back to where that clause is unit. A literal is 2·variable + (1 if negated), variables from 0. The clauses live
 // in one arena of 32-bit words: a header (size and flags), the literals, and for a learned clause its LBD (the number
@@ -11,15 +11,15 @@
 // mean. At growing conflict intervals, at level 0, the learned clauses are halved (greatest LBD and least activity
 // first; LBD ≤ 2 and binary ones kept) and the clauses satisfied at level 0 and their false literals removed: the
 // arena is copied compact and the watches rebuilt, so no clause reference outlives it.
-// Chronological backtracking (Nadel and Ryvchin, SAT 2018; Möhle and Biere, SAT 2019; when: cd_back): an implied
+// Chronological backtracking (when: cd_back): an implied
 // literal's level is the highest among the other literals of its reason, so the trail is not in level order; going
 // back to a level keeps the lower-level literals above its start, moved down in order, and propagates them again; a
 // conflict's level is the highest among the false clause's literals, and a false clause with one literal at that
 // level is a late implication, not a conflict; the derivation walks the conflict level's literals only; literals of
 // level 0 can lie anywhere on the trail and are counted, not read off its start.
-// Target phases (Biere and Fleury): the values of the longest trail that propagated without conflict are kept and
+// Target phases: the values of the longest trail that propagated without conflict are kept and
 // tried first; the target is forgotten at growing intervals.
-// Lazy clause generation (Ohrimenko, Stuckey and Codish): a theory propagator (uhps_cd_theory) runs at every unit fixed
+// Lazy clause generation: a theory propagator (uhps_cd_theory) runs at every unit fixed
 // point, each literal it implies and each conflict it finds explained by a clause that learning reads like any other.
 // The search's clock is the work it counts (CD_W_*); the wall clock is read for the deadline alone.
 #include <assert.h>
@@ -41,7 +41,7 @@
 #define CD_LQ 50                   // LBDs averaged for the restart
 #define CD_TQ 5000                 // trail sizes averaged for its postponement
 #define CD_CHRONO 100              // levels between the conflict and the jump's target past which the search goes back one level only,
-#define CD_CHRONO_C 4000           // once this many conflicts have been met (Nadel and Ryvchin's C),
+#define CD_CHRONO_C 4000           // once this many conflicts have been met,
 #define CD_CHRONO_BIG 100000       // or before them when the jump would undo more literals than this
 #define CD_DEADW (1u << 20)        // a restart rebuilds the arena once its dead words pass its live ones by this many
 // The work counted (S->work), the search's clock: a literal propagated, a watch visited, a clause read (in
@@ -636,7 +636,7 @@ void uhps_cd_order(CD *S, int on, double *keep) {
     CD_WORK(S, VAR, 2 * S->n);
 }
 
-// The lucky assignments (Biere's lucky phases, as in CaDiCaL): decisions without search. One pass decides every
+// The lucky assignments: decisions without search. One pass decides every
 // unassigned variable in index order, forward or backward, at one value, propagating after each; when that conflicts
 // the variable takes the other value, once, and the pass is given up if that conflicts too. A Horn pass first
 // decides, for every original clause not yet satisfied, its first unassigned literal of one sign, and then the rest

@@ -87,7 +87,7 @@ TT_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_s
 TT_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
 TT_UNIT = 1e8           # counted work (moves and the count updates they make) in the loop's nominal second
 TT_TIMED = (5.394, 0.069)   # under cpu_limit: one walk, one cycle cooling from the first to the second as the process
-                            # CPU goes from the call's start to the limit (cb-ctt's tuned start and least temperatures)
+                            # CPU goes from the call's start to the limit (tuned start and least temperatures)
 
 
 @_clocked
@@ -115,7 +115,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     TT_TIMED[0] -> TT_TIMED[1] as the process CPU goes from the call's start to the limit, and whose move is directed:
     a single conflicting lecture in the drawn period must swap with the moved one. With no blocker, the walk tries
     keeping the room or prices exchanges at up to two sampled adequate rooms. Shared ruin and recreate applies
-    the chosen exchange at cb-ctt's annealing temperatures. Two adjacent lectures can also move together on
+    the chosen exchange at the timed walk's annealing temperatures. Two adjacent lectures can also move together on
     a pair of Kempe chains. Room exchanges keep each course's lectures in a room together.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per lecture, the
