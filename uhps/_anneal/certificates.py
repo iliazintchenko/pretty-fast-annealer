@@ -123,9 +123,9 @@ def _prove(c, rows, cost, x, bound, bounds, continuous, dual):
         if (all(type(a) is int and abs(a) < 4096 for a in lo + hi) and all(type(a) is int for a in c)
                 and all(np.max(abs(v), initial=0) < 2**21 and abs(v).sum() < 2**38 for v in (rv, p.cost, rhs))):
             l, u = np.where(p.sense == 0, -inf, rhs), np.where(p.sense == 1, inf, rhs)
-            trace = getattr(p, "trace", None)
+            trace = dual.get("trace")   # the branches of the LP tree that searched the program through
             st = _lib.uhps_mipt(n, p.m, p.rb, p.rc, rv, l, u, p.cost, p.lo, p.up, 1-p.cont, ceil(bound),
-                               None, 1., 10**13, 0, end, 0., 0, 0, 1, np.empty(n), np.empty(2*n), np.empty(7), 1, None,
+                               None, 1., 10**13, 0, end, 0., 0, 2, 1, np.empty(n), np.empty(2*n), np.empty(7), 1, None,
                                None if trace is None else trace.ctypes.data)
             if st == 2:
                 return True

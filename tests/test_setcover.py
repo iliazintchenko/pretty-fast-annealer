@@ -111,9 +111,14 @@ def incidence(rows, n):
 
 
 def kernel(rows, n, c, mutant=0):
-    """_setcover_presolve's seven returns: (rows, columns, kri, kcj, the columns' ids, the fixed mask, the folds)"""
+    """_setcover_presolve's seven returns: (rows, columns, kri, kcj, the columns' ids, the fixed mask, the folds);
+    mutant 1: a planted fault, the kernel's last row dropped"""
     m, ri, cj = incidence(rows, n)
-    return anneal._setcover_presolve(m, n, c, ri, cj, mutant=mutant)
+    K = anneal._setcover_presolve(m, n, c, ri, cj)
+    if not mutant or not K[0]:
+        return K
+    keep = K[2] != K[0] - 1
+    return (K[0] - 1, K[1], K[2][keep], K[3][keep], *K[4:])
 
 
 def offset(K, c):

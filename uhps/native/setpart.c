@@ -233,7 +233,7 @@ static int spl_common(void *ctx, int sz, double *cd) {
         if (S->cnt[v] == sz) { cd[2 * nc] = mt_d(L, v); cd[2 * nc + 1] = v; nc++; }
         S->cnt[v] = 0;
     }
-    qsort(cd, nc, 2 * sizeof(double), mf_cmp);
+    qsort(cd, nc, 2 * sizeof(double), dbl_asc);
     return nc < 256 ? nc : 256;
 }
 

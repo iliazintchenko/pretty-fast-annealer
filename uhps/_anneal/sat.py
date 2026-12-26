@@ -164,12 +164,12 @@ def _setcover_gate(km, kn, nnz, kc, budget):
     return _setcover_floor(km, kn, nnz, budget)
 
 
-def _setcover_presolve(m, n, c, ri, cj, mutant=0, cap=0, cpu_end=0.0):
+def _setcover_presolve(m, n, c, ri, cj, cap=0, cpu_end=0.0):
     """presolve.c on the incidence (ri, cj: unique pairs, ascending by (row, column)). Returns (kernel rows, kernel
     columns, kernel entries (kri, kcj) in kernel numbering, ascending by (row, column), the kernel columns' ids, the
     fixed-in mask, the folds (rows of (s, a, b), in order) for _setcover_unfold); the fixed mask may hold folded columns.
-    mutant 1 (tests only): row domination removes the dominating row. cap > 0: the tests stop once presolve.c's work
-    reaches it (the reductions made so far); cpu_end > 0: they stop at that process CPU time (time.process_time())."""
+    cap > 0: the tests stop once presolve.c's work reaches it (the reductions made so far); cpu_end > 0: they stop at
+    that process CPU time (time.process_time())."""
     rcol = cj.astype(np.int32)
     o = _order(cj)
     roff = np.zeros(m + 1, dtype=np.int32); roff[1:] = np.cumsum(np.bincount(ri, minlength=m))
@@ -178,7 +178,7 @@ def _setcover_presolve(m, n, c, ri, cj, mutant=0, cap=0, cpu_end=0.0):
     rlive, cst, st = np.zeros(m, dtype=np.uint8), np.zeros(n, dtype=np.uint8), np.zeros(13)
     flog = np.zeros(3 * (n // 2 + 1), dtype=np.int32)
     fr, fc = np.zeros(max(len(ri), 1), dtype=np.int32), np.zeros(max(len(ri), 1), dtype=np.int32)
-    _lib.uhps_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), int(mutant), 1000, 256, float(cpu_end),
+    _lib.uhps_scp_presolve(m, n, roff, rcol, coff, crow, np.ascontiguousarray(c, dtype=np.int64), float(cpu_end),
                           rlive, cst, flog, fr, fc, st, int(cap))
     if st[8]:
         raise RuntimeError("presolve: a row left bare")

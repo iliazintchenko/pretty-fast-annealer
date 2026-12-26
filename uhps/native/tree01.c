@@ -9,7 +9,8 @@
 #include "common.c"
 
 typedef struct {
-    int m, *rb, *rc, *vb, *vr, *nfree, *trail, nt;
+    int m, *vb, *vr, *nfree, *trail, nt;
+    const int *rb, *rc;
     RedQueue queue;
     const double *rv, *lo; double *va, *hi, *mn, *mx;
     signed char *x, *wide;
@@ -100,17 +101,15 @@ int uhps_tree01(int n, int m, const int *rb, const int *rc, const double *rv, co
                const double *cost, double delta, uint64_t budget, double cpu_end, double *best, double *x, uint64_t *work) {
     Tz t = {.budget = budget, .end = cpu_end};
     int R = m + 1;
-    t.m = m; t.rb = (int *)rb; t.rc = (int *)rc; t.rv = rv; t.lo = lo;
-    t.vb = calloc((size_t)n + 1, sizeof(int)); t.vr = malloc(sizeof(int) * (size_t)(rb[R] + 1)); t.va = malloc(sizeof(double) * (size_t)(rb[R] + 1));
+    t.m = m; t.rb = rb; t.rc = rc; t.rv = rv; t.lo = lo;
+    t.vb = malloc(sizeof(int) * ((size_t)n + 1)); t.vr = malloc(sizeof(int) * (size_t)(rb[R] + 1)); t.va = malloc(sizeof(double) * (size_t)(rb[R] + 1));
     t.nfree = malloc(sizeof(int) * (size_t)R); t.queue = red_queue(R, RED_FIFO);
     t.trail = malloc(sizeof(int) * (size_t)n); t.hi = malloc(sizeof(double) * (size_t)R);
     t.mn = calloc((size_t)R, sizeof(double)); t.mx = calloc((size_t)R, sizeof(double)); t.x = malloc((size_t)n);
     t.wide = calloc((size_t)R, 1); t.delta = delta;
-    int *dvar = malloc(sizeof(int) * (size_t)n), *dpos = malloc(sizeof(int) * (size_t)n), *fill = malloc(sizeof(int) * (size_t)n);
+    int *dvar = malloc(sizeof(int) * (size_t)n), *dpos = malloc(sizeof(int) * (size_t)n);
     signed char *dval = malloc((size_t)n), *dalt = malloc((size_t)n);
-    for (int k = 0; k < rb[R]; k++) t.vb[rc[k] + 1]++;
-    for (int j = 0; j < n; j++) t.vb[j + 1] += t.vb[j];
-    memcpy(fill, t.vb, sizeof(int) * (size_t)n);
+    csr_transpose(R, n, rb, rc, rv, t.vb, t.vr, t.va, NULL, NULL);
     for (int r = 0; r < R; r++) {
         t.nfree[r] = rb[r + 1] - rb[r]; t.hi[r] = hi_in[r];
         // In the fast path every activity and every gap is an exactly representable integer.
@@ -118,7 +117,6 @@ int uhps_tree01(int n, int m, const int *rb, const int *rc, const double *rv, co
                     (isfinite(hi_in[r]) && (hi_in[r] != trunc(hi_in[r]) || fabs(hi_in[r]) >= 0x1p52));
         for (int k = rb[r]; k < rb[r + 1]; k++) {
             if (rv[k] != trunc(rv[k]) || fabs(rv[k]) * t.nfree[r] >= 0x1p52) t.wide[r] = 1;
-            t.vr[fill[rc[k]]] = r; t.va[fill[rc[k]]++] = rv[k];
             t.mn[r] += rv[k] < 0 ? rv[k] : 0; t.mx[r] += rv[k] > 0 ? rv[k] : 0;
         }
     }
@@ -158,6 +156,6 @@ int uhps_tree01(int n, int m, const int *rb, const int *rc, const double *rv, co
     }
     *work = t.work;
     free(t.vb); free(t.vr); free(t.va); free(t.nfree); red_free(&t.queue); free(t.trail); free(t.hi); free(t.mn); free(t.mx);
-    free(t.x); free(t.wide); free(dvar); free(dpos); free(fill); free(dval); free(dalt);
+    free(t.x); free(t.wide); free(dvar); free(dpos); free(dval); free(dalt);
     return status;
 }

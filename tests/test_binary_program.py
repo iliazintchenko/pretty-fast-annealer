@@ -414,7 +414,7 @@ print("the dives on 4 small budgets: each run within 1 % of its budget, the cost
 
 # the LP tree's bound flips and merged rows: on 0-1 programs off packing structure (rows of both signs) and on programs
 # of implication rows x_c <= x_p beside at-most-one rows, the LP tree searched through proves the brute-force optimum
-# with and without each; merged() makes one row sum_S x_c - x_p <= 0 per parent and at-most-one row
+# with and without each; merged makes one row sum_S x_c - x_p <= 0 per parent and at-most-one row
 for t in range(12):
     g = np.random.default_rng(400 + t); n = 14
     if t % 2:
@@ -431,7 +431,7 @@ for t in range(12):
         P = anneal._Binary(C, R)
         lp = P.lptree(10**12, 0, 0.0, 0.0, t)
         assert lp[2]["exhausted"] and lp[0] == opt and (opt is None or feasible(C, R, lp[1]) == opt), (t, flips, merge, lp[0], opt)
-        got.append(len(P.merged()[0]) - 1)
+        got.append(len(P.merged[0]) - 1)
     anneal.BINARY_FLIPS, anneal.BINARY_MERGE = 1, 1
     assert got[0] == got[1] == len(R) and got[2] == got[3] and (t % 2 == 0 or got[2] == len(R)), (t, got)
     shrunk = shrunk + (got[2] < len(R)) if t else int(got[2] < len(R))
@@ -468,13 +468,13 @@ print("no unit of work for the LP tree: the pipeline skipped at num_steps 1-12 (
 # An absolute deadline in the past cannot admit presolve, a root solve or a restricted child.
 P = anneal._Binary([-4, -3] + [0] * 255, [([0, 1], [1, 1], "=", 1)])
 for rens in (False, True):
-    cost, x, info, work, root, _ = P.lptree(10**12, 0, 1e-9, 0, 0, rens=rens)
+    cost, x, info, work, root, *_ = P.lptree(10**12, 0, 1e-9, 0, 0, rens=rens)
     assert cost is x is root is None and work == info["nodes"] == info["pivots"] == 0 and not info["exhausted"], info
 print("expired LP and RENS do no work")
 
 # The fixing LP consumes the patience. Its integral coordinates leave one variable that presolve fixes.
 P = anneal._Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 2.4)])
-cost, x, info, _, root, _ = P.lptree(10**9, 0, time.process_time() + 1, 1e-9, 1, rens=True)
+cost, x, info, _, root, *_ = P.lptree(10**9, 0, time.process_time() + 1, 1e-9, 1, rens=True)
 assert np.allclose(root, [1, .2, 0]) and cost == 3 and x.tolist() == [1, 1, 0], (cost, info, root)
 assert not info["exhausted"]
 print("RENS found a point in the first restriction after the fixing LP used its patience")
@@ -482,7 +482,7 @@ print("RENS found a point in the first restriction after the fixing LP used its 
 # Work runs out after the fixing or cut LP. Rounding 1/2 up satisfies the row before any child runs.
 P = anneal._Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 3)])
 for cuts, limit in ((0, 176), (1, 175)):
-    cost, x, info, work, root, _ = P.lptree(limit, 0, 0, 0, 1, rens=True, cuts=cuts)
+    cost, x, info, work, root, *_ = P.lptree(limit, 0, 0, 0, 1, rens=True, cuts=cuts)
     assert info["nodes"] == 0 and not info["exhausted"]
     assert cost == 3 and x.tolist() == [1, 1, 0], (cost, x)
 print("RENS kept the feasible point from the fixing and cut LPs without a child")
@@ -491,8 +491,8 @@ print("RENS kept the feasible point from the fixing and cut LPs without a child"
 c = [-4, -3] + [0] * 255
 rows = [([0, 1], [1, 1], "=", 1)]
 point = np.r_[1, np.zeros(256, dtype=int)]
-probe = (-4, point, dict(exhausted=False, nodes=1), 1, point.astype(float), np.zeros(257))
-stopped = (None, None, dict(exhausted=False, nodes=0), 0, None, None)
+probe = anneal._LpTree(-4, point, dict(exhausted=False, nodes=1), 1, point.astype(float), np.zeros(257))
+stopped = anneal._LpTree(None, None, dict(exhausted=False, nodes=0), 0, None, None)
 with patch.object(anneal._Binary, "lptree", side_effect=[probe, stopped]), \
         patch.object(anneal._Binary, "pbw", return_value=(None, None, {})):
     cost, x, bound = uhps.binary_program(c, rows, num_steps=1000, seed=1)

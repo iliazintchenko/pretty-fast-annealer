@@ -15,4 +15,12 @@ for a, sense in [(1, ">="), (-2, "<=")]:
 model = uhps.anneal._Binary([-1, -1], rows, ([0, 0], [np.inf, np.inf]))
 _, _, info, *_ = model.lptree(1_000_000, 0, 0, 0, 42)
 assert not info["exhausted"], info
-print("LP tree proves both finite optima for either sign and leaves the unbounded tree open")
+
+# A row's upper side bounds an unbounded continuous variable past what the presolve tightens (above 1e9); its lower
+# side must then still read that variable's greatest end as the infinite one the activity range summed.
+bounds = ([0, 0, 0], [np.inf, 3, 3])
+cost, x, bound = uhps.integer_program([0, 1, 1], [([0, 1, 2], [1, 1, 1], "=", 2e9)], bounds, continuous=[True, False, False],
+                                      num_steps=100000, seed=1)
+assert cost == 0 and list(x) == [2e9, 0, 0], (cost, x, bound)
+print("LP tree proves both finite optima for either sign and leaves the unbounded tree open; a bound from one side "
+      "leaves the other side's range as summed")

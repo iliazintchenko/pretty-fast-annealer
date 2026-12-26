@@ -6,8 +6,8 @@
 //      optimum avoids j: removed. Equal columns of equal cost: the larger index is removed.
 // A column left covering no live row is removed. The domination tests read each candidate against a stamped marker array,
 // the candidates drawn from the pivot (the live column of fewest live rows for R2, the live row of fewest live columns for
-// R3), at most cand_cap of them per test: skipping a candidate is always sound (fewer reductions, never a wrong one).
-// mutant = 1 (a planted fault for the tests): R2 removes the dominating row i2 instead of i.
+// R3), at most PRE_CANDIDATES of them per test: skipping a candidate is always sound (fewer reductions, never a wrong one).
+// The passes stop at a fixed point or after PRE_PASSES.
 // The scan is incremental: R2, R3 and R4 test, in index order, only the rows and columns marked since their last test; every
 // row and column starts marked. Every row or column that leaves marks, two hops out, every row and column whose test could
 // read the change (R2 of row i2 reads i2's live columns, their live degrees, and the pivot column's rows; R3 the transposed
@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
+
+#define PRE_PASSES 1000       // the most passes
+#define PRE_CANDIDATES 256    // the most candidates one domination test reads
 
 // In one R3 scan only columns leave. Cache each affected row's two-hop marking charge and last deletion.
 typedef struct { uint64_t work; int last; } PreTouch;
@@ -36,7 +39,7 @@ typedef struct {
     int *rdeg, *cdeg;             // live columns of a live row; live rows of a live column
     int *mk, stamp;               // markers (by column for R2, by row for R3: sized max(m, n))
     long r1, r2, r3, czero; uint64_t work, wcap; int bad;   // wcap: the work at which the tests stop (0: none)
-    int passes, changed, cand_cap, mutant;
+    int passes, changed;
     double cpu_end; int late, tick; uint64_t wseen;   // the process CPU time at which the tests stop (0: none), read by pre_over
     char *rd, *cd;                // rows (R2) and columns (R3) marked since their last test
     char *fd, *fmod;              // columns marked for the fold test; columns whose rows a fold rewrote
@@ -158,7 +161,7 @@ static void pre_r2(Pre *P) {
         // a bit of sig2 missing from rsig[i] means a column of i2 not in i; the count stops once it cannot reach rdeg[i2]
         // or, when s = rdeg[i2], once it has
         const int need = P->rdeg[i2], exact = s == need;
-        for (int t = P->cb[p]; t < P->ce[p] && seen < P->cand_cap; t++) {
+        for (int t = P->cb[p]; t < P->ce[p] && seen < PRE_CANDIDATES; t++) {
             int i = P->crow[t];
             if (i == i2 || !P->rlive[i]) continue;
             if (P->rdeg[i] < P->rdeg[i2] || (P->rdeg[i] == P->rdeg[i2] && i < i2)) continue;
@@ -173,8 +176,7 @@ static void pre_r2(Pre *P) {
             }
             P->work += (uint64_t)(u - u0) * (MEM_SEQ + 2 * MEM_LINE);
             if (cnt == P->rdeg[i2]) {                         // cols(i2) within cols(i): row i implied
-                pre_remove_row(P, P->mutant ? i2 : i); P->r2++; P->changed = 1;
-                if (P->mutant) break;
+                pre_remove_row(P, i); P->r2++; P->changed = 1;
             }
         }
     }
@@ -194,7 +196,7 @@ static void pre_r3(Pre *P) {
         P->work += (uint64_t)(P->ce[j] - P->cb[j]) * (MEM_SEQ + 2 * MEM_LINE);
         int q = pivot.value, seen = 0;
         if (q < 0) continue;
-        for (int t = P->roff[q]; t < P->roff[q + 1] && seen < P->cand_cap; t++) {
+        for (int t = P->roff[q]; t < P->roff[q + 1] && seen < PRE_CANDIDATES; t++) {
             int k = P->rcol[t];
             if (k == j || P->cst[k] != 1) continue;
             if (P->cdeg[k] < P->cdeg[j] || P->c[k] > P->c[j]) continue;
@@ -286,16 +288,15 @@ static int pre_pass(void *state, int round) {
 
 // The presolve. rlive (m) and cst (n) are written: rows 1 live / 0 removed; columns 1 live / 2 fixed in / 0 removed / 3 folded
 // away (R4). stats (13): fixed (R1), rows removed by R2, columns removed by R3, columns removed as covering nothing, passes,
-// work, seconds, stopped (1: the clock, the passes or work_cap ran out before a fixed point), bad (1: a row left bare: a
+// work, seconds, stopped (1: the clock, PRE_PASSES or work_cap ran out before a fixed point), bad (1: a row left bare: a
 // fault), live rows, folds (R4), the folded live columns' entries written to (fr, fc), arena entries. Returns the live
 // columns. work_cap > 0: the tests stop once the work reaches it; cpu_end > 0: once the process CPU time (cpu_now) reaches
 // it (sound either way: the reductions made so far).
 // flog (3 * (n / 2 + 1) ints): the folds' (s, a, b) in order; fr, fc (nnz ints each): the live rows of each live column a
 // fold rewrote (entries the input no longer gives).
 int uhps_scp_presolve(int m, int n, const int *roff, const int *rcol, const int *coff, const int *crow, const int64_t *c,
-                     int mutant, int max_passes, int cand_cap, double cpu_end, char *rlive, char *cst, int *flog, int *fr,
-                     int *fc, double *stats, uint64_t work_cap) {
-    Pre P = {.cand_cap = cand_cap, .mutant = mutant, .changed = 1};
+                     double cpu_end, char *rlive, char *cst, int *flog, int *fr, int *fc, double *stats, uint64_t work_cap) {
+    Pre P = {.changed = 1};
     P.m = m; P.n = n; P.roff = roff; P.c = c; P.rlive = rlive; P.cst = cst; P.wcap = work_cap; P.cpu_end = cpu_end;
     P.rdeg = malloc((size_t)m * sizeof(int)); P.cdeg = malloc((size_t)n * sizeof(int));
     P.mk = calloc((size_t)(m > n ? m : n), sizeof(int));
@@ -317,7 +318,7 @@ int uhps_scp_presolve(int m, int n, const int *roff, const int *rcol, const int 
     P.work += (uint64_t)roff[m] * MEM_SEQ + (uint64_t)m * MEM_SEQ8;
     for (int j = 0; j < n; j++) { P.cdeg[j] = coff[j + 1] - coff[j]; cst[j] = P.cdeg[j] > 0; if (!P.cdeg[j]) P.czero++; }
     double t0 = wall_now();
-    if (max_passes > 0) red_fixpoint(&P, &(RedQueue){0}, NULL, pre_pass, max_passes);
+    red_fixpoint(&P, &(RedQueue){0}, NULL, pre_pass, PRE_PASSES);
     long live_rows = 0, live_cols = 0, nf = 0;
     for (int i = 0; i < m; i++) live_rows += rlive[i];
     for (int j = 0; j < n; j++) live_cols += cst[j] == 1;
