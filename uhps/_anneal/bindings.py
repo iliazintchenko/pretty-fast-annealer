@@ -155,14 +155,14 @@ _lib.uhps_labels.restype = ctypes.c_long
 _lib.uhps_labels_same_sum.argtypes = [ctypes.c_int, _i32, _i32, _f64, _i32]   # the sum of the couplings at one value
 _lib.uhps_labels_same_sum.restype = ctypes.c_double
 _lib.uhps_labels_pairs.argtypes = [
-    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
-    ctypes.c_int, _i32, _i32, ctypes.c_void_p,  # values; value of each variable, counts, factor sums or None (in place)
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
+    ctypes.c_int, _i32, _i32,  # values; value of each variable, counts (in place)
     ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double),  # chains a pair; steps without a new lowest; energy (in place)
     ctypes.c_long, ctypes.c_double,  # steps at most (0: any); the process CPU no pair starts at (0: none)
 ]
 _lib.uhps_labels_pairs.restype = ctypes.c_long
 _lib.uhps_labels_joins.argtypes = [
-    ctypes.c_int, _i32, _i32, _f64, ctypes.c_void_p,  # variables; the couplings as CSR; one factor per variable or None
+    ctypes.c_int, _i32, _i32, _f64,  # variables; the couplings as CSR
     ctypes.c_int, _i32,  # values; value of each variable (in place)
     ctypes.c_double, ctypes.c_ulonglong, ctypes.POINTER(ctypes.c_double),  # price noise; seed; energy (in place)
 ]

@@ -314,18 +314,17 @@ typedef struct { double d; int r, ver; } lab_item;
 
 HEAP_GROW(lab_, lab_item, long, a.d < b.d, 2 * *cap + 16, 0)
 
-// Chains on pairs of values (f = 0, or f = 1 with U and Sig given, else NULL): for every two values with a coupling between them, a best-prefix chain over the
-// variables at the smaller one and those at the larger coupled to them: each step moves the free one with the lowest
-// dE among the two values and one unused value, uphill too, and locks it; after stall steps without a new lowest
+// Chains on pairs of values (no factors): for every two values with a coupling between them, a best-prefix chain over
+// the variables at the smaller one and those at the larger coupled to them: each step moves the free one with the
+// lowest dE among the two values and one unused value, uphill too, and locks it; after stall steps without a new lowest
 // energy (or none free) it is rolled back to its lowest prefix, and repeated while that lowers the energy (at most
-// passes chains a pair). With a factor, dE adds u_r (Sig[b] - Sig[a]) + u_r^2 and every move at the pair's values changes
-// the others' dE: a popped move is priced again and pushed back when it rose. x, cnt (Sig) in place; E_io the energy,
-// updated. With cpu_end > 0 no pair starts once the process CPU reaches it (read every 256 pairs); with most > 0 a
-// chain ends (rolled back to its lowest prefix) once the steps reach most, and no chain follows. Returns the steps.
+// passes chains a pair). x, cnt in place; E_io the energy, updated. With cpu_end > 0 no pair starts once the process
+// CPU reaches it (read every 256 pairs); with most > 0 a chain ends (rolled back to its lowest prefix) once the steps
+// reach most, and no chain follows. Returns the steps.
 static int lab_cmp_long(const void *a, const void *b) { long u = *(const long *)a, v = *(const long *)b; return (u > v) - (u < v); }
 
-long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x, int *cnt,
-                      double *Sig, int passes, int stall, double *E_io, long most, double cpu_end) {
+long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, int q, int *x, int *cnt, int passes,
+                      int stall, double *E_io, long most, double cpu_end) {
     long npairs = 0, *pairs = malloc(sizeof(long) * (ptr[n] + 1));
     for (int r = 0; r < n; r++)
         for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] < x[idx[e]]) pairs[npairs++] = (long)x[r] * q + x[idx[e]];
@@ -372,7 +371,7 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
             double lo_ = INFINITY; int t_ = -1; \
             for (int k_ = 0; k_ < 3; k_++) { if (T[k_] < 0 || T[k_] == a_) continue; \
                 if (T[k_] == fresh && cnt[fresh] == 0 && cnt[a_] == 1) continue; \
-                const double d_ = s_[k_] - wa_ + (U ? U[r] * (Sig[T[k_]] - Sig[a_] + U[r]) : 0.0); \
+                const double d_ = s_[k_] - wa_; \
                 if (d_ < lo_) { lo_ = d_; t_ = T[k_]; } } \
             to[r] = t_; out = lo_; }
         for (int pass = 0; pass < passes && !(most > 0 && steps >= most); pass++) {
@@ -388,15 +387,8 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
                 lab_item it = lab_pop(heap, &hlen);
                 const int r = it.r;
                 if (locked[r] || it.ver != ver[r]) continue;
-                if (U) {
-                    double d; LAB_PAIR(r, d)
-                    ver[r]++;
-                    if (d > it.d + 1e-12 * (1.0 + fabs(it.d))) { if (d < INFINITY) lab_push(&heap, &hlen, &hcap, (lab_item){d, r, ver[r]}); continue; }
-                    it.d = d;
-                }
                 const int a = x[r], b = to[r];
                 x[r] = b; cnt[a]--; cnt[b]++;
-                if (U) { Sig[a] -= U[r]; Sig[b] += U[r]; }
                 E += it.d; locked[r] = 1; logr[len] = r; loga[len] = a; len++; steps++;
                 if (E < low - 1e-9 * (1.0 + fabs(low))) { low = E; keep = len; idle = 0; } else idle++;
                 for (int e = ptr[r]; e < ptr[r + 1]; e++) {
@@ -409,7 +401,6 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
             }
             for (int i = len - 1; i >= keep; i--) {
                 const int r = logr[i];
-                if (U) { Sig[x[r]] -= U[r]; Sig[loga[i]] += U[r]; }
                 cnt[x[r]]--; x[r] = loga[i]; cnt[loga[i]]++;
             }
             for (int i = 0; i < len; i++) locked[logr[i]] = 0;
@@ -425,15 +416,14 @@ long uhps_labels_pairs(int n, const int *ptr, const int *idx, const double *w, c
     return steps;
 }
 
-// Greedy joins of values (f = 0, or f = 1 with U given, else NULL): while two values have a negative coupling sum between them, the pair with the most
-// negative sum (each priced times 1 + noise u, u uniform in [0, 1)) is merged and its sums with the others added; ends
-// when no negative sum is left. Each value keeps its sums in an open-addressing table; the one with fewer neighbours is
-// merged into the other, and only the sums that changed are queued again (an entry is stale once its sum differs).
-// With a factor a join is priced at the sum plus the product of the two values' factor sums, and after a merge every
-// neighbour of the merged value is queued again (an entry is stale once its price differs).
+// Greedy joins of values (no factors): while two values have a negative coupling sum between them, the pair with the
+// most negative sum (each priced times 1 + noise u, u uniform in [0, 1)) is merged and its sums with the others added;
+// ends when no negative sum is left. Each value keeps its sums in an open-addressing table; the one with fewer
+// neighbours is merged into the other, and only the sums that changed are queued again (an entry is stale once its sum
+// differs).
 // x in place (a merged value takes the other's value); E_io the energy, updated. Returns the merges.
 typedef struct { int *key; double *s; int cap, len, used; } lab_tab;   // key -1 empty, -2 removed
-typedef struct { double d, s; int a, b; } lab_join;   // s: the price (the sum, plus the factor product with U)
+typedef struct { double d, s; int a, b; } lab_join;   // s: the sum
 
 static int lab_slot(const lab_tab *t, int c) {   // c's slot, or the empty slot where it would go
     unsigned h = (unsigned)c * 2654435761u;
@@ -465,8 +455,8 @@ static void lab_tadd(lab_tab *t, int c, double s) {   // the sum at c plus s (in
 
 HEAP_GROW(lab_j, lab_join, long, a.d < b.d, 2 * *cap + 16, 0)
 
-long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, const double *U, int q, int *x,
-                      double noise, unsigned long long seed, double *E_io) {
+long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, int q, int *x, double noise,
+                      unsigned long long seed, double *E_io) {
     int *id = malloc(sizeof(int) * q), *val = malloc(sizeof(int) * n), k = 0;   // values renumbered 0..k-1
     for (int v = 0; v < q; v++) id[v] = -1;
     for (int r = 0; r < n; r++) if (id[x[r]] < 0) { val[k] = x[r]; id[x[r]] = k++; }
@@ -479,9 +469,6 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
     }
     for (int r = 0; r < n; r++)
         for (int e = ptr[r]; e < ptr[r + 1]; e++) if (x[r] != x[idx[e]]) lab_tadd(&T[id[x[r]]], id[x[idx[e]]], w[e]);
-    double *Sg = calloc(k, sizeof(double));   // each value's factor sum (U)
-    if (U) for (int r = 0; r < n; r++) Sg[id[x[r]]] += U[r];
-#define LAB_PRICE(u, v, s) ((s) + (U ? Sg[u] * Sg[v] : 0.0))
     unsigned long long rs = seed | 1;
 #define LAB_U() (rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17, (double)(rs >> 11) * 0x1.0p-53)
     long hlen = 0, hcap = 1024, merges = 0;
@@ -489,8 +476,9 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
     for (int a = 0; a < k; a++)
         for (int i = 0; i < T[a].cap; i++) {
             const int c = T[a].key[i];
-            const double t = c > a ? LAB_PRICE(a, c, T[a].s[i]) : 0.0;
-            if (c > a && t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, a, c});
+            if (c <= a) continue;
+            const double t = T[a].s[i];
+            if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, a, c});
         }
     double E = *E_io;
     while (hlen > 0) {
@@ -498,7 +486,7 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
         int a = it.a, b = it.b;
         if (root[a] != a || root[b] != b) continue;
         int i = lab_slot(&T[a], b);
-        if (T[a].key[i] != b || LAB_PRICE(a, b, T[a].s[i]) != it.s) continue;   // stale
+        if (T[a].key[i] != b || T[a].s[i] != it.s) continue;   // stale
         if (T[a].len < T[b].len) { int t = a; a = b; b = t; }   // b into the one with more neighbours
         T[a].key[lab_slot(&T[a], b)] = -2; T[a].len--;
         for (int j = 0; j < T[b].cap; j++) {
@@ -509,28 +497,15 @@ long uhps_labels_joins(int n, const int *ptr, const int *idx, const double *w, c
             T[c].key[l] = -2; T[c].len--;
             lab_tadd(&T[c], a, s);
             lab_tadd(&T[a], c, s);
-            if (U) continue;
             const int u = a < c ? a : c, v = a < c ? c : a;   // the sum as the smaller's table holds it (the stale test's)
             const double t = T[u].s[lab_slot(&T[u], v)];
             if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, u, v});
-        }
-        if (U) {
-            Sg[a] += Sg[b];
-            for (int j = 0; j < T[a].cap; j++) {
-                const int c = T[a].key[j];
-                if (c < 0) continue;
-                const int u = a < c ? a : c, v = a < c ? c : a;
-                const double t = LAB_PRICE(u, v, T[u].s[lab_slot(&T[u], v)]);
-                if (t < 0) lab_jpush(&heap, &hlen, &hcap, (lab_join){t * (1.0 + noise * LAB_U()), t, u, v});
-            }
         }
         free(T[b].key); free(T[b].s); T[b].key = NULL; T[b].s = NULL; T[b].cap = T[b].len = 0;
         root[b] = a; merges++;
         E += it.s;
     }
 #undef LAB_U
-#undef LAB_PRICE
-    free(Sg);
     for (int r = 0; r < n; r++) { int c = id[x[r]]; while (root[c] != c) c = root[c]; x[r] = val[c]; }
     *E_io = E;
     for (int c = 0; c < k; c++) { free(T[c].key); free(T[c].s); }

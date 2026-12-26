@@ -62,7 +62,7 @@ LABEL_COMMIT = 10.0   # seconds of CPU before committing to the elite under ties
 
 class _Labels:
     """A level of a label problem: couplings A (CSR, no diagonal) and factors U (n x f), q values. chained (at most
-    one factor): the pair chains, joins and kicks run on it. ties: one factor, it and the couplings integral, so moves
+    one factor): kicks run on it, and without factors the pair chains and joins. ties: one factor, it and the couplings integral, so moves
     tie and plateaus are walked. end > 0: the process CPU at which the kernel's moves end."""
 
     def __init__(self, A, U, q, end=0.0, budget=(0.0, np.inf)):
@@ -218,8 +218,9 @@ class _Labels:
     def pairs(self, x, room=np.inf):
         """x moved in place by chains on every two coupled values (uhps_labels_pairs; no factors), none begun past the
         end, at most room steps (a chain cut there rolled back to its lowest prefix). Returns the steps."""
-        return _lib.uhps_labels_pairs(*self.chain_args(x), LABEL_PAIRS, LABEL_CHAIN_STALL, ctypes.byref(ctypes.c_double()),
-                                     0 if room == np.inf else int(room), self.end)
+        cnt = np.bincount(x, minlength=self.q).astype(np.int32)
+        return _lib.uhps_labels_pairs(self.n, self.ptr, self.idx, self.w, self.q, x, cnt, LABEL_PAIRS, LABEL_CHAIN_STALL,
+                                     ctypes.byref(ctypes.c_double()), 0 if room == np.inf else int(room), self.end)
 
     def kicks(self, x, rng, stop, room=np.inf):
         """x moved in place by LABEL_KICKS kicks per variable, each repaired at zero temperature and kept unless it
@@ -309,10 +310,8 @@ class _Labels:
 
     def joins(self, x, rng):
         """x's values merged in place by greedy joins (uhps_labels_joins; no factors). Returns the merges."""
-        energy = ctypes.c_double(0.0)
-        return _lib.uhps_labels_joins(self.n, self.ptr, self.idx, self.w, None if self.u is None else self.u.ctypes.data,
-                                     self.q, x, LABEL_JOIN_NOISE,
-                                     int(rng.integers(1, 2**63)), ctypes.byref(energy))
+        return _lib.uhps_labels_joins(self.n, self.ptr, self.idx, self.w, self.q, x, LABEL_JOIN_NOISE,
+                                     int(rng.integers(1, 2**63)), ctypes.byref(ctypes.c_double()))
 
     def split(self, x, rng, lone=False, room=np.inf):
         """Clusters within the values of x: the level's moves from every variable at a value of its own, over the
