@@ -35,6 +35,11 @@ static inline int rng_interval(const double *w, int n, double *r) {
 }
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
+// The d-th of up to cap entries read from a list of n: a consecutive run from the drawn offset o when n <= cap, else an
+// independent draw each time.
+static inline int draw_at(const int *list, int n, int cap, int o, int d, uint64_t *rng) {
+    return list[n <= cap ? (o + d) % n : (int)(split_next(rng) % (uint64_t)n)];
+}
 
 // Binary heaps. The ordering expression compares a with b. Track records the slot
 // of each placed entry x. Charging a test separately from a shift lets a caller

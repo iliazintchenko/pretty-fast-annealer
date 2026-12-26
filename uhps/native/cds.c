@@ -123,11 +123,11 @@ static int cds_pick_out(CDS *R, int any) {
     if (R->nd <= 1 || !cds_fits(R, R->dsum)) return -1;
     cds_cuts(R);
     int64_t st = (int64_t)R->step;
-    int pick = -1, all = R->nd <= CDS_SAMPLE, n = all ? R->nd : CDS_SAMPLE;
+    int pick = -1, n = R->nd <= CDS_SAMPLE ? R->nd : CDS_SAMPLE;
     double bs = 0;
     int o = (int)(split_next(&R->rng) % (uint64_t)R->nd);
     for (int d = 0; d < n; d++) {
-        int v = all ? R->D[(o + d) % R->nd] : R->D[split_next(&R->rng) % (uint64_t)R->nd];
+        int v = draw_at(R->D, R->nd, CDS_SAMPLE, o, d, &R->rng);
         if (R->fix[v] || R->cut[v] || (!any && R->tout[v] > st)) continue;
         double s = (double)R->loss[v] / R->w[v];
         if (pick < 0 || s < bs || (s == bs && R->age[v] < R->age[pick])) { pick = v; bs = s; }

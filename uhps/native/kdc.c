@@ -274,7 +274,7 @@ int64_t uhps_kd_slice(void *p, uint64_t left) {
         TabuMove pick = TABU_EMPTY;
         int draws = R->g.na <= KD_SAMPLE ? R->g.na : KD_SAMPLE, o = R->g.na > 0 ? (int)(split_next(&R->rng) % (uint64_t)R->g.na) : 0;
         for (int d = 0; d < draws; d++) {
-            int v = R->g.na <= KD_SAMPLE ? R->g.addl[(o + d) % R->g.na] : R->g.addl[split_next(&R->rng) % (uint64_t)R->g.na];
+            int v = draw_at(R->g.addl, R->g.na, KD_SAMPLE, o, d, &R->rng);
             tabu_offer(&pick, v, -1, 0, (TabuPrice){-R->g.cnt[v], 0, tabu_active(&walk, v, 0), R->g.nc + 1 > rec}, R, kd_tie);
         }
         if (pick.a >= 0) { if (!kd_fits(R, red_deg(&R->g, pick.a))) break; kd_add(R, pick.a); kd_record(R); continue; }

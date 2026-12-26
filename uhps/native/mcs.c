@@ -206,7 +206,7 @@ int64_t uhps_mcs_slice(void *p, int64_t left) {
             int C = mcs_classes(R);
             int draws = na <= MCS_SAMPLE ? na : MCS_SAMPLE, o = (int)(split_next(&R->rng) % (uint64_t)na);
             for (int d = 0; d < draws; d++) {
-                int q = na <= MCS_SAMPLE ? R->addl[(o + d) % na] : R->addl[split_next(&R->rng) % (uint64_t)na];
+                int q = draw_at(R->addl, na, MCS_SAMPLE, o, d, &R->rng);
                 if (R->tabu[q] > st && R->k + 1 <= R->nbest) continue;
                 if (!mcs_fits(R, (int64_t)(R->n1 + n2 - 2 * R->k) + 2 * C)) break;
                 int b = mcs_bound(R, q / n2, q % n2, C);
@@ -219,7 +219,7 @@ int64_t uhps_mcs_slice(void *p, int64_t left) {
         int sq = -1;
         int draws = ns <= MCS_SAMPLE ? ns : MCS_SAMPLE, o = ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)ns) : 0;
         for (int d = 0; d < draws && sq < 0; d++) {
-            int q = ns <= MCS_SAMPLE ? R->swl[(o + d) % ns] : R->swl[split_next(&R->rng) % (uint64_t)ns];
+            int q = draw_at(R->swl, ns, MCS_SAMPLE, o, d, &R->rng);
             if (R->tabu[q] <= st) sq = q;
         }
         if (sq >= 0) {   // the one mapped pair in conflict leaves, (u, v) enters

@@ -195,7 +195,7 @@ int64_t uhps_cwalk_slice(void *p, uint64_t left) {
             if (!n) continue;
             int o = split_next(&R->rng) % (uint64_t)n;   // ties go to a drawn first
             for (int d = 0; d < n && d < CLQ_SAMPLE; d++) {
-                int v = list[n <= CLQ_SAMPLE ? (o + d) % n : (int)(split_next(&R->rng) % (uint64_t)n)];
+                int v = draw_at(list, n, CLQ_SAMPLE, o, d, &R->rng);
                 int u = swap ? (int)(R->csum - R->sum[v]) : -1;
                 int64_t g = R->w[v] - (swap ? R->w[u] : 0);
                 tabu_offer(&m, v, u, 0, (TabuPrice){-g, 0, tabu_active(&w, v, 0), R->cw + g > R->bw}, NULL, NULL);
