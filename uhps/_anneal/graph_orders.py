@@ -6,7 +6,7 @@ import numpy as np
 
 from .bindings import _lib, _native
 from .certificates import checked as _checked
-from .loop import _check_budget, _clocked, _entry_t0
+from .loop import _check_budget, _clocked, _cpu_until, _entry_t0
 from .reduction import _edges, _simple_graph, _kernel_index, _lift_vertices, _spans, _split_csr
 from .run import _Order, _Subset, _built_walks, _run
 
@@ -65,7 +65,7 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
 
     def build(k, s):
         return _lib.uhps_tw_new(n, off, adj, s, TW_C, TW_BACK, TW_WIN, TW_TP,
-                               TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+                               TW_ND, TW_LEAF, TW_RMIN, _cpu_until(t0, cpu_limit), int(num_steps))
 
     def target(h):
         _lib.uhps_tw_books(h, lb)
@@ -305,7 +305,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         RE = loc[E[out[E[:, 0]] & out[E[:, 1]]]]
         roff, radj = _split_csr(len(rid), *RE.T)
         h = _lib.uhps_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
-                             t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)
+                             _cpu_until(t0, cpu_limit), int(num_steps), None)
         px = np.empty(len(rid), dtype=np.int32); _lib.uhps_tdp_best(h, px); _lib.uhps_tdp_free(h)
         deg = np.diff(off)[rid]   # each piece's root hangs under its deepest kernel neighbour, the first in rid's lists
         u = _spans(off, adj, rid).astype(np.int64)
@@ -472,7 +472,7 @@ class _DfvsSubset(_Subset):
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of seed + k * 2^32
         return _lib.uhps_dfvs_new(self.n, self.off, self.adj, self.ioff, self.iadj, seed, DFVS_T0,
-                                 self.t0 + cpu_limit if cpu_limit > 0 else 0.0, float(cpu_limit), float(num_steps))
+                                 _cpu_until(self.t0, cpu_limit), float(cpu_limit), float(num_steps))
 
     def cost(self, x):
         return int(x.sum())

@@ -88,6 +88,11 @@ def _check_seed(seed):
         raise ValueError("seed must be in 0 .. 2^32 - 1")
 
 
+def _cpu_until(t0, seconds):
+    """The process CPU deadline seconds after t0, or 0.0 (none) when seconds is not positive."""
+    return t0 + seconds if seconds > 0 else 0.0
+
+
 def _cover_weight(w):
     """Exact total of positive int64 weights. Use the vector sum only when its range is safe."""
     return int(w.sum()) if len(w) * int(w.max(initial=0)) < 2**63 else sum(map(int, w))

@@ -8,7 +8,7 @@ import numpy as np
 from .bindings import _lib
 from .certificates import checked as _checked
 from .drive import _CALL, _Move
-from .loop import UNBOUNDED, _check_budget, _clock, _clocked, _cover_weight, _report, _walk_books
+from .loop import UNBOUNDED, _check_budget, _clock, _clocked, _cover_weight, _cpu_until, _report, _walk_books
 from .reduction import _spans
 from .run import _planned
 
@@ -266,7 +266,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
 
         def go(e, x, rng, left):
             w0 = start(h)
-            b = _lib.uhps_steiner_slice(h, max(1, int(left)), int(k > 0), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+            b = _lib.uhps_steiner_slice(h, max(1, int(left)), int(k > 0), _cpu_until(t0, cpu_limit))
             work = int(_lib.uhps_steiner_work(h) - w0)
             cut[0] = cut[0] or bool(_lib.uhps_steiner_late(h))
             if b < owns[i]:
@@ -320,7 +320,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
         if rec is not None:
             e, x = rec(e, x, [s for _, s in elite], info,
                        min(t0 + cpu_limit, time.process_time() + reserve) if cpu_limit > 0 else 0.0)
-        left, stop = int(polish), t0 + cpu_limit if cpu_limit > 0 else 0.0
+        left, stop = int(polish), _cpu_until(t0, cpu_limit)
         late = lambda: stop and time.process_time() >= stop
         for y in [x] + [s for _, s in elite if not np.array_equal(s, x)] if polish else []:
             if late():
@@ -360,7 +360,7 @@ def _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, target, t
     vertices and edges solved by _pcstp without these rounds for STEINER_UNION_SOLVE nominal seconds' work (counted
     whole), its tree carried and kept when lowest. Returns as _steiner_search: the best's cost, its edges, its vertex
     mask, books, walks ([])."""
-    stop = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    stop = _cpu_until(t0, cpu_limit)
     late = lambda: stop > 0 and time.process_time() >= stop
     walk, solve = max(1, int(STEINER_UNION_WALK * STEINER_UNIT)), max(1, int(STEINER_UNION_SOLVE * STEINER_UNIT))
     total, spent, j, log, rounds, carry, best = int(rpz.sum()), 0, 0, [], [], [], None   # a tree: (cost, edges, mask)
@@ -628,7 +628,7 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
         # a walk's best bounds the tree; the dual ascent rooted at a fixed vertex takes out what no tree below it uses
         ub, _, te, bx, _, work = _steiner_once(new, nn, int(seed) + ((r + 1) << 41),
                                                 max(1, int(STEINER_DA_PROBE * min(STEINER_UNIT, num_steps))), 0,
-                                                t0 + cpu_limit if cpu_limit > 0 else 0.0)
+                                                _cpu_until(t0, cpu_limit))
         spent += work   # the tree's decoding counted
         t = tree(kept, vmap, coff, cids, aoff, aids, te, np.flatnonzero(bx))
         probe = t if probe is None or t[0] < probe[0] else probe

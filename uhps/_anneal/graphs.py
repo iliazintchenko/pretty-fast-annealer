@@ -8,8 +8,8 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _fits, _opening
-from .loop import (_check_budget, _check_seed, _clock, _clocked, _cover_weight, _end, _entry_t0, _lane, _piece,
-    _report, _walk_books)
+from .loop import (_check_budget, _check_seed, _clock, _clocked, _cover_weight, _cpu_until, _end, _entry_t0, _lane,
+    _piece, _report, _walk_books)
 from .reduction import (_clique_csr, _edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices,
     _reduce_vertices, _spans, _split_csr, _twins)
 from .run import _Subset, _deadline, _planned, _run
@@ -215,7 +215,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     and (1, 2) swaps, alternating paths, perturbation, undo) and a minimum cut crossover. Returns (weight,
     cover). Raises ValueError if the total exceeds signed 64-bit range or a kernel weight exceeds flow capacity.
     """
-    until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
+    until = _cpu_until(time.process_time(), cpu_limit)
     V, e = _simple_graph(edges, vertices)
     _check_budget(num_steps, seed, cpu_limit)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
@@ -308,10 +308,10 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     gets cover()'s books and "clique": (vertices, kernel vertices, the greedy clique's weight). Returns (weight, clique),
     clique one 0/1 per vertex. The total weight must fit a signed 64-bit integer.
     """
-    until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
+    until = _cpu_until(time.process_time(), cpu_limit)
     V, e = _simple_graph(edges, vertices)
     _check_budget(num_steps, seed, cpu_limit)
-    w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
+    w =np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
     if w.shape != (V,) or (w <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
     if weights is not None and _cover_weight(w) >= 2**63:
@@ -492,7 +492,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
             books[name] = (V, 0, V)
         _report(proven=True)
         return V, np.ones(V, dtype=np.int32)
-    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    end = _cpu_until(t0, cpu_limit)
     if float(limit) == (0 if name == "kdc" else 1):
         size, x = _clique(e, V, np.ones(V, dtype=np.int64), False, num_steps, seed, books, end, name,
                           budget=min(int(num_steps), 2**62))
@@ -581,7 +581,7 @@ def cds(edges: np.ndarray, *, weights: np.ndarray | None = None, vertices: int |
     fix = np.zeros(V, dtype=np.int32)
     if _lib.uhps_cds_cuts(V, off, adj, fix) != V:
         raise ValueError("the graph must be connected")
-    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    end = _cpu_until(t0, cpu_limit)
     c = _NativeSubset("cds", CDS_UNIT, V, np.random.default_rng(seed), (V, off, adj, w, fix), (end,),
                       lambda x: float(w[x != 0].sum()))
     xb = _run(subset=V, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
@@ -1038,7 +1038,7 @@ def _dom_walk(km, kn, kri, kcj, seed, budget, cpu_limit, t0, log, target=None, r
     row weight at its first (uhps_dom_reset; _lane's renewal on the same walk), so the patience grows with the run. log
     gets _drive's books. Returns (the best cover, one int per column; the walk's books)."""
     kri32, kcj32 = np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32)
-    h = _lib.uhps_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    h = _lib.uhps_dom_new(km, kn, len(kri32), kri32, kcj32, int(seed), _cpu_until(t0, cpu_limit))
     log["setup"] = _lib.uhps_dom_work(h)
     seen = {}
 
