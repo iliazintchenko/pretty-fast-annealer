@@ -68,7 +68,7 @@ enum { LAB_EVERY = 1, LAB_LONE = 2, LAB_JOIN = 4, LAB_ORDERED = 8 };
 // A held value other than a that no neighbour of the variable of step t holds (va), the first from a random one on;
 // -1 if none.
 static int lab_apart(const lab_acc *va, const int *cnt, int q, int a, long t, uint64_t *rng) {
-    const int z = (int)(rng_next(rng) % (uint64_t)q);
+    const int z = lab_draw(rng, q);
     for (int k = 0; k < q; k++) {
         const int b = z + k < q ? z + k : z + k - q;
         if (b != a && cnt[b] != 0 && va[b].seen != t) return b;
