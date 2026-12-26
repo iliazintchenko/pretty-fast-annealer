@@ -590,7 +590,7 @@ def _spin_coarse(problem, rng):
 def _spin_rate(problem, seed, until):
     """The sparse kernel's flips per second of process CPU on the problem: a walk from a random state (draws of its own
     from seed) at the scan's first beta, in calls of doubling flips from 1024, until it has made a sweep or taken
-    1 / CLOCK_PIECES of the time left to until."""
+    1 / CLOCK_PIECES of the time left to until. A call makes two flips at least."""
     rng = np.random.default_rng(seed)
     x = problem.start(rng)
     beta, walk = problem.scale(x) / 10.0, problem.walk(x, rng)
@@ -600,7 +600,7 @@ def _spin_rate(problem, seed, until):
         walk.step(beta, beta, flips)
         took += time.process_time() - t
         made += flips
-        flips = min(2 * flips, problem.n - made)
+        flips = max(2, min(2 * flips, problem.n - made))
     return made / max(took, 1e-9)
 
 

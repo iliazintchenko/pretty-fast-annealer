@@ -25,7 +25,7 @@ PINNED static void sparse_loop(const int64_t *ptr, const int *idx, const double 
                         long nflips, double beta_start, double beta_max, double *E_io, double *best_io, float *sbest,
                         double *late_io, float *slate, double *marks, uint64_t seed, double lambda,
                         SoftTabu tabu, int *moved, Sums *sums) {
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nflips);
     uint64_t rng = seed | 1;
     double *pen = tabu.pen;
     Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, moved);

@@ -71,7 +71,7 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
                                  uint64_t seed, double lambda, SoftTabu tabu,
                                  float *o, float *S, const int *multi, const int *mfirst, int nmulti, const int *one,
                                  const int *blk, const double *zero) {
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nmoves);
     uint64_t x = seed | 1;
     double *pen = tabu.pen;
     const double *ra = 0, *rb = zero;   // rows of the last move, applied in the next pass (none yet: add zeros)

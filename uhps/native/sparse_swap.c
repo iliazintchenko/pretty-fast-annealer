@@ -636,7 +636,7 @@ static void sparse_swap_loop(SS *S, Tabu *tb, long *out, int *moved, long nsteps
                              double *E_io, double *best_io, int *best_pos, double *late_io, int *late_pos,
                              double *marks, uint64_t seed, double lambda) {
     const int n = S->n, q = S->q;
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nsteps);
     uint64_t rng = seed | 1;
     Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, moved);
     long step = 0;

@@ -281,7 +281,7 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
                                   int *late_pos, double *marks, uint64_t seed, double lambda) {
     const int n = S->n;
     const uint64_t P = (uint64_t)S->rs[n];
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nsteps);
     uint64_t x = seed | 1;
     Halves lows = halves(nsteps, n, sizeof(*S->pos), S->pos, best_pos, late_pos, best_io, marks, NULL);
     long step = 0;
@@ -440,7 +440,7 @@ void uhps_anneal_swap_sep(const double *A, const double *B, int n, int q, const 
             if (j > i) kix[i * h + j] = kix[j * h + i] = k++;
             if (j != i) { coff[i * h + j] = o; o += hi[i] - lo[i]; }
         }
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nsteps - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nsteps);
     uint64_t rng = seed | 1;
     Halves lows = halves(nsteps, n, sizeof(*pos), pos, best_pos, late_pos, best_io, marks, NULL);
     TabuWalk walk = {.stamp = until, .step = *clock};

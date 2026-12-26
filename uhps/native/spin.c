@@ -150,7 +150,7 @@ ANNEAL_ATTR static void anneal_loop(const double *J, double *phi, float *s, cons
                                     double beta_start, double beta_max, int bi, double *E_io, double *best_io,
                                     float *sbest, double *late_io, float *slate, double *marks,
                                     uint64_t seed, double lambda, SoftTabu tabu, double asp) {
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nflips - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nflips);
     uint64_t x = seed | 1;   // xorshift64* generator for the offsets
     double *pen = tabu.pen;
     Halves lows = halves(nflips, n, sizeof(*s), s, sbest, slate, best_io, marks, NULL);

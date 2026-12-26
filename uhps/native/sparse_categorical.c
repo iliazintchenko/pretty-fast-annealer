@@ -29,7 +29,7 @@ static void sparse_cat_loop(const int *first, const int *vptr, const int *adj, c
                             int *late_cur, double *marks, uint64_t seed, double lambda, SoftTabu tabu,
                             int *moved, float *S, const int *grp, const long *len,
                             Sums *sums, const int *col) {
-    double E = *E_io, beta = beta_start, dbeta = (beta_max - beta_start) / (double)(nmoves - 1);
+    double E = *E_io, beta = beta_start, dbeta = beta_step(beta_start, beta_max, nmoves);
     uint64_t rng = seed | 1;
     double *pen = tabu.pen;
     Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, moved);

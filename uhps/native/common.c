@@ -235,6 +235,9 @@ static inline int work_late(WorkClock *clock, uint64_t work) {
     return 0;
 }
 
+// The step of a linear beta ramp from b0 to b1 over n steps, b1 at the last; 0 for a call of one step (or none).
+static inline double beta_step(double b0, double b1, long n) { return n > 1 ? (b1 - b0) / (double)(n - 1) : 0.0; }
+
 // Soft tabu penalties expire in FIFO order for a fixed tenure. With tenure -c, draw
 // c + 1 .. c + 10 independently of move selection. At most ten moves can expire together.
 typedef struct { int n, var[10]; long step[10]; } Releases;
