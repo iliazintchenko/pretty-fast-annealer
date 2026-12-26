@@ -142,6 +142,7 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
     fits = ((w <= W) & (h <= H)) | (bool(rotation) & (h <= W) & (w <= H))
     if not fits.all():
         raise ValueError(f"item {int(np.flatnonzero(~fits)[0])} fits in no bin")
+    _check_budget(num_steps, seed, cpu_limit)
     n = len(w)
     wi, hi = np.ascontiguousarray(w, dtype=np.int32), np.ascontiguousarray(h, dtype=np.int32)
     lb = max(1, -(-int((w.astype(np.int64) * h).sum()) // (int(W) * int(H))))
@@ -157,12 +158,10 @@ def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int |
     c = _Bp2Order(wi, hi, int(W), int(H), int(bool(rotation)), lb, ffr)
     exact = None
     if rotation:
-        _check_budget(num_steps, seed, cpu_limit)
         grid = _bp2_grid(wi, hi, int(W), int(H), lb)
         if grid is not None:
             exact = lb, grid
     elif columns and ffr >= 0 and num_steps >= 20 * n * n and (not cpu_limit or cpu_limit >= 1):
-        _check_budget(num_steps, seed, cpu_limit)
         exact, c.setup = _bp2_columns(wi, hi, int(W), int(H), goals, int(num_steps) // 10, seed, cpu_limit / 10)
     if exact is None:
         _run(order=n, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=lb, books=books)
@@ -272,8 +271,8 @@ RF_COLS = 1000         # _BinRF: the most patterns a pricing round adds
 RF_MERGES = 256        # _BinRF: the most merged sizes in use at once (its tree's depth in merges)
 RF_EVERY = 10          # _BinRF: a relax-and-fix block at every this many merges made
 RF_PATIENCE = 32       # _BinRF: its work ends at this many times the root's
-RF_IPM = 20            # _BinRF: an interior point iteration's work in simplex pivots (0: no re-solve by it)
-RF_CUTS = 20           # _BinRF: the most subset-row cuts a round adds (0: none)
+RF_IPM = 20            # _BinRF: an interior point iteration's work in simplex pivots
+RF_CUTS = 20           # _BinRF: the most subset-row cuts a round adds
 RF_ROUNDS = 10         # _BinRF: the most rounds of cuts at a node
 RF_IDLE = 100          # _BinRF: a cut is dropped after this many LPs at price 0
 
@@ -310,6 +309,8 @@ def _bin_certificates(sz, d, C, count, bound, lp, node):
     def farley():
         # Use the existing knapsack on integers. Even C copies sum exactly
         # in binary64, and the DP's tie tolerance cannot bridge a unit.
+        if node is None or node.dual is None:   # no root LP solved: no prices
+            return False
         price = np.rint(np.asarray(node.dual, float) * (2**51 // C))
         if price.shape != sz.shape or not np.max(abs(price)) <= 2**52 // C:
             return False
@@ -1078,7 +1079,6 @@ class _BinRF:
         patterns holding two or more of them at most 1; the RF_CUTS most violated, a new row each. A cut is off while
         its sizes are not each left once and dropped after RF_IDLE LPs at price 0; the pricing charges their prices."""
         P, m0 = self.P, self.m0
-        if not RF_CUTS: return False
         ix = np.flatnonzero(x > 1e-9)
         one = np.flatnonzero(self.rest[:m0] == 1)
         if len(ix) == 0 or len(one) < 3: return False
@@ -1172,10 +1172,9 @@ class _BinRF:
                         self.undo(k if self.nbest < b0 or runs == 0 else k - (3 * k) // 4)
                         x, obj = self.cg(False)
                     if not self.open_(): break
-                    if RF_IPM:
-                        self.ipm()
-                        if not self.open_(): break
-                        x, obj = self.cg(False)
+                    self.ipm()
+                    if not self.open_(): break
+                    x, obj = self.cg(False)
                     x, obj = self.cutting(x, obj)
                 p = self.pair(x) if np.ceil(obj - 1e-6) < self.nbest and self.slots < RF_MERGES else None
                 if p is None:   # pruned (or no pair): the right nodes above the last left one undone, that one apart
@@ -1459,6 +1458,14 @@ CUT_FREE = 2             # on types: the bins released to binpack() hold this ma
 CUT_REPACK = 0.3         # on types: binpack()'s share of the budget left after the dive (the tree's the rest)
 
 
+def _patterns(x, types, k, m):
+    """A packing of pieces (x the bin of each, types its type among m) in k bins as (the distinct patterns, one row
+    each with the pieces of each type; the bins cut by each)."""
+    P = np.zeros((k, m), dtype=np.int64)
+    np.add.at(P, (x, types), 1)
+    return np.unique(P, axis=0, return_counts=True)
+
+
 @_clocked
 def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
@@ -1499,9 +1506,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
             s, C, total = s // unit, C // unit, total // unit
     if n <= CUT_ITEMS and total < 2**31:
         k, x = binpack(np.repeat(s, q), C, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=books)
-        P = np.zeros((k, m), dtype=np.int64)
-        np.add.at(P, (x, np.repeat(np.arange(m), q)), 1)
-        pats, cnt = np.unique(P, axis=0, return_counts=True)
+        pats, cnt = _patterns(x, np.repeat(np.arange(m), q), k, m)
         if s is not original and (pats @ original > capacity).any():
             raise RuntimeError("a pattern exceeds the original capacity")
         return k, pats, cnt.astype(np.int64)
@@ -1514,8 +1519,9 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
         g = list(fixed) + _dense_types(_ffd_types(sz, rest, C), m)
         return sum(c for _, c in g), g
 
-    lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, t0 + BIN_LP_CPU * cpu_limit if cpu_limit > 0 else None, int(seed), out,
-                                     once=True, end=t0 + cpu_limit if cpu_limit > 0 else None)
+    budget = _Phase(num_steps, cpu_limit, t0)
+    lp, dive, node, lpwork = _bin_lp(sz, d, C, BIN_CG, budget.part(BIN_LP_CPU).deadline or None, int(seed), out,
+                                     once=True, end=budget.deadline or None)
     k, g = dive if dive is not None else out([])
     goal = max(bound, int(np.ceil(lp - 1e-6))) if target is None else int(target)
     nodes = 0
@@ -1537,9 +1543,7 @@ def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: in
         kb, x = binpack(np.repeat(sz, rel), C, num_steps=max(1, int(CUT_REPACK * num_steps)), seed=seed,
                         cpu_limit=max(0.01, CUT_REPACK * rest) if cpu_limit > 0 else 0.0, target=R - (k - goal))
         if kb < R:
-            P = np.zeros((kb, m), dtype=np.int64)
-            np.add.at(P, (x, np.repeat(np.arange(m), rel)), 1)
-            u, cnt = np.unique(P, axis=0, return_counts=True)
+            u, cnt = _patterns(x, np.repeat(np.arange(m), rel), kb, m)
             k, g = k - R + kb, kept + [(a, int(c)) for a, c in zip(u, cnt)]
 
     if k > goal:
