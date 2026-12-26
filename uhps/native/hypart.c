@@ -345,6 +345,75 @@ static int hp_coin(void *ctx, int a, int b, const TabuMove *m) {
     return rng_next(&((Hyp *)ctx)->rng) >> 63;
 }
 
+// the coarse hypergraph c of g by map (nc vertices): the vertices' weights summed, each net's pins mapped and
+// deduplicated, a net left with one pin dropped, parallel nets (found by a hash of their pin sets, then compared pin by
+// pin) merged into the first with their weights summed. Returns 0, c left unmade, when a step is refused at the run's
+// end.
+static int hg_contract(Hyp *H, const HG *g, const int *map, int nc, HG *c) {
+    c->n = nc;
+    c->vw = calloc(nc, sizeof(long));
+    for (int v = 0; v < g->n; v++) c->vw[map[v]] += g->vw[v];
+    int *stamp = malloc(sizeof(int) * nc);
+    for (int u = 0; u < nc; u++) stamp[u] = -1;
+    int *eptr = malloc(sizeof(int) * (g->m + 1)), *pins = malloc(sizeof(int) * (g->eptr[g->m] + 1));
+    long *ew = malloc(sizeof(long) * (g->m + 1)), *hs = malloc(sizeof(long) * (g->m + 1));
+    int m = 0, np = 0;
+    eptr[0] = 0;
+    for (int e = 0; e < g->m; e++) {
+        if (!hp_take(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ * 4)) break;
+        int st = np;
+        uint64_t hh = 0;
+        for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
+            int u = map[g->pins[p]];
+            if (stamp[u] == e) continue;
+            stamp[u] = e; pins[np++] = u;
+            uint64_t z = (uint64_t)u * 0x9E3779B97F4A7C15ULL; z ^= z >> 29; z *= 0xBF58476D1CE4E5B9ULL; z ^= z >> 32;
+            hh += z;
+        }
+        if (np - st < 2) { np = st; continue; }
+        ew[m] = g->ew[e]; hs[m] = (long)(hh ^ ((uint64_t)(np - st) << 56)); eptr[++m] = np;
+    }
+    if (H->capped) {   // past the run's end: no coarse hypergraph
+        free(stamp); free(eptr); free(pins); free(ew); free(hs); free(c->vw);
+        return 0;
+    }
+    // the nets by hash (stable: each hash's nets in their order), the nets of each hash compared pin by pin
+    int *ix = malloc(sizeof(int) * (m + 1));
+    order_init(ix, m, NULL);
+    order_rank(ix, m, (OrderKeys){hs, .ascending = 1});
+    char *dead = calloc(m + 1, 1);
+    for (int u = 0; u < nc; u++) stamp[u] = -1;
+    for (int i = 0; i < m;) {
+        int j = i + 1;
+        while (j < m && hs[ix[j]] == hs[ix[i]]) j++;
+        for (int a = i; a < j; a++) {
+            int ea = ix[a];
+            if (dead[ea]) continue;
+            for (int p = eptr[ea]; p < eptr[ea + 1]; p++) stamp[pins[p]] = ea;
+            for (int b = a + 1; b < j; b++) {
+                int eb = ix[b];
+                if (dead[eb] || eptr[eb + 1] - eptr[eb] != eptr[ea + 1] - eptr[ea]) continue;
+                int same = 1;
+                for (int p = eptr[eb]; p < eptr[eb + 1] && same; p++) same = stamp[pins[p]] == ea;
+                if (same) { dead[eb] = 1; ew[ea] += ew[eb]; }
+            }
+        }
+        i = j;
+    }
+    c->eptr = malloc(sizeof(int) * (m + 1)); c->pins = malloc(sizeof(int) * (np + 1)); c->ew = malloc(sizeof(long) * (m + 1));
+    int cm = 0, cp = 0;
+    c->eptr[0] = 0;
+    for (int e = 0; e < m; e++) {
+        if (dead[e]) continue;
+        for (int p = eptr[e]; p < eptr[e + 1]; p++) c->pins[cp++] = pins[p];
+        c->ew[cm] = ew[e]; c->eptr[++cm] = cp;
+    }
+    c->m = cm;
+    hg_incidence(c);
+    free(stamp); free(eptr); free(pins); free(ew); free(hs); free(ix); free(dead);
+    return 1;
+}
+
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
 // same group, the cluster's weight at most cmax; by pair: 0 any, 1 a vertex not yet clustered, 2 that else any, 3 any
 // with a vertex not yet clustered on ties, KaHyPar's) until the count falls to n / 2.5, or on to stop when that is
@@ -416,85 +485,13 @@ static int coarsen(Hyp *H, HG *g, const int *grp, long cmax, long stop, int *map
         if (joins) *red_record(&attachments, 1) = v;
         left--;
     }
-    free(seen); free(dk);
-    if (left > n / 1.05) { free(cl); free(rep); free(touched); free(cw); return 0; }
+    free(seen); free(dk); free(rep); free(touched);
+    if (left > n / 1.05) { free(cl); free(cw); return 0; }
     // coarse ids: clusters first, then the vertices left alone
     int nc = ncl;
     for (int v = 0; v < n; v++) map[v] = cl[v] >= 0 ? cl[v] : nc++;
-    c->n = nc;
-    c->vw = calloc(nc, sizeof(long));
-    for (int v = 0; v < n; v++) c->vw[map[v]] += g->vw[v];
-    // nets: pins mapped and deduplicated, single pins dropped, parallel nets merged
-    int *stamp = malloc(sizeof(int) * nc);
-    for (int u = 0; u < nc; u++) stamp[u] = -1;
-    int *eptr = malloc(sizeof(int) * (g->m + 1)), *pins = malloc(sizeof(int) * (g->eptr[g->m] + 1));
-    long *ew = malloc(sizeof(long) * (g->m + 1));
-    uint64_t *hs = malloc(sizeof(uint64_t) * (g->m + 1));
-    int m = 0, np = 0;
-    eptr[0] = 0;
-    for (int e = 0; e < g->m; e++) {
-        if (!hp_take(H, (long)(g->eptr[e + 1] - g->eptr[e]) * MEM_SEQ * 4)) break;
-        int st = np;
-        uint64_t hh = 0;
-        for (int p = g->eptr[e]; p < g->eptr[e + 1]; p++) {
-            int u = map[g->pins[p]];
-            if (stamp[u] == e) continue;
-            stamp[u] = e; pins[np++] = u;
-            uint64_t z = (uint64_t)u * 0x9E3779B97F4A7C15ULL; z ^= z >> 29; z *= 0xBF58476D1CE4E5B9ULL; z ^= z >> 32;
-            hh += z;
-        }
-        if (np - st < 2) { np = st; continue; }
-        ew[m] = g->ew[e]; hs[m] = hh ^ ((uint64_t)(np - st) << 56); eptr[++m] = np;
-    }
-    if (H->capped) {   // past the run's end: no coarse hypergraph
-        free(cl); free(rep); free(touched); free(cw); free(stamp); free(eptr); free(pins); free(ew); free(hs); free(c->vw);
-        return 0;
-    }
-    // parallel nets: sorted by hash, equal hashes compared pin by pin
-    long *ix = malloc(sizeof(long) * (m + 1));
-    for (int e = 0; e < m; e++) ix[e] = e;
-    // sort ix by hs (shell-free: qsort with a global would not be reentrant; a radix on 64 bits is overkill: merge sort)
-    long *tmp = malloc(sizeof(long) * (m + 1));
-    for (long w = 1; w < m; w *= 2) {
-        for (long lo = 0; lo < m; lo += 2 * w) {
-            long mid = lo + w < m ? lo + w : m, hi = lo + 2 * w < m ? lo + 2 * w : m, a = lo, b = mid, o = lo;
-            while (a < mid && b < hi) tmp[o++] = hs[ix[a]] <= hs[ix[b]] ? ix[a++] : ix[b++];
-            while (a < mid) tmp[o++] = ix[a++];
-            while (b < hi) tmp[o++] = ix[b++];
-        }
-        long *t2 = ix; ix = tmp; tmp = t2;
-    }
-    char *dead = calloc(m + 1, 1);
-    for (int u = 0; u < nc; u++) stamp[u] = -1;
-    for (long i = 0; i < m;) {
-        long j = i + 1;
-        while (j < m && hs[ix[j]] == hs[ix[i]]) j++;
-        for (long a = i; a < j; a++) {
-            long ea = ix[a];
-            if (dead[ea]) continue;
-            for (int p = eptr[ea]; p < eptr[ea + 1]; p++) stamp[pins[p]] = (int)ea;
-            for (long b = a + 1; b < j; b++) {
-                long eb = ix[b];
-                if (dead[eb] || eptr[eb + 1] - eptr[eb] != eptr[ea + 1] - eptr[ea]) continue;
-                int same = 1;
-                for (int p = eptr[eb]; p < eptr[eb + 1] && same; p++) same = stamp[pins[p]] == (int)ea;
-                if (same) { dead[eb] = 1; ew[ea] += ew[eb]; }
-            }
-        }
-        i = j;
-    }
-    c->eptr = malloc(sizeof(int) * (m + 1)); c->pins = malloc(sizeof(int) * (np + 1)); c->ew = malloc(sizeof(long) * (m + 1));
-    int cm = 0, cp = 0;
-    c->eptr[0] = 0;
-    for (int e = 0; e < m; e++) {
-        if (dead[e]) continue;
-        for (int p = eptr[e]; p < eptr[e + 1]; p++) c->pins[cp++] = pins[p];
-        c->ew[cm] = ew[e]; c->eptr[++cm] = cp;
-    }
-    c->m = cm;
-    hg_incidence(c);
-    free(cl); free(rep); free(touched); free(cw); free(stamp); free(eptr); free(pins); free(ew); free(hs); free(ix); free(tmp); free(dead);
-    return 1;
+    free(cl); free(cw);
+    return hg_contract(H, g, map, nc, c);
 }
 
 // communities of g's vertices by Louvain's modularity moves on its star expansion (a node per vertex and per net, a
