@@ -764,32 +764,24 @@ def _ttp_cost(D, S):
 
 
 def _tour_neighbours(cost, rng, K):
-    """Rank outgoing and incoming edges with the same random tie key per edge, drawn in row order.
-    For multiple blocks, save the generator at each row start so columns can replay the keys in strips."""
-    from copy import deepcopy
+    """Each city's K least outgoing and K least incoming edges, ties by one random key per edge drawn in row order.
+    The rows go in blocks of about 2^18 entries: a block's rows ranked, and each column's K least (cost, key, row) so
+    far merged with the block's."""
     n = len(cost)
     width = max(1, (1 << 18) // n)
-    out, inn = np.empty((2, n, K), dtype=np.int32)
-    if n <= width:
-        keys = rng.random((n, n))
-        out[:] = _least(cost, keys, K)
-        inn[:] = _least(cost.T, keys.T, K)
-    else:
-        streams = []
-        for i in range(0, n, width):
-            rows = slice(i, i + width)
-            keys = np.empty_like(cost[rows], order="C")
-            for row in keys:
-                streams.append(deepcopy(rng))
-                rng.random(out=row)
-            out[rows] = _least(cost[rows], keys, K)
-        for i in range(0, n, width):
-            cols = slice(i, i + width)
-            keys = np.empty_like(cost[:, cols], order="C")
-            for stream, row in zip(streams, keys):
-                stream.random(out=row)
-            inn[cols] = _least(cost.T[cols], keys.T, K)
-    return out.ravel(), inn.ravel()
+    out = np.empty((n, K), dtype=np.int32)
+    held = None   # each column's least edges so far (cost, key, row), one row of each array per edge
+    for i in range(0, n, width):
+        c = cost[i:i + width]
+        k = rng.random(c.shape)
+        out[i:i + width] = _least(c, k, K)
+        r = np.broadcast_to(np.arange(i, i + len(c))[:, None], c.shape)
+        c, k, r = (c, k, r) if held is None else (np.vstack((h, b)) for h, b in zip(held, (c, k, r)))
+        if len(c) >= K:
+            sel = _least(c.T, k.T, K)
+            c, k, r = (np.take_along_axis(a.T, sel, 1).T for a in (c, k, r))
+        held = c, k, r
+    return out.ravel(), np.ascontiguousarray(held[2].T, dtype=np.int32).ravel()
 
 
 def _least(big, r, K):
