@@ -104,12 +104,8 @@ pts, r, I0, U, h, prod = instance(1, 6, 3)
 for bad in (dict(days=0), dict(vehicles=0), dict(capacity=-1)):
     a = dict(points=pts, demands=r, start=I0, maximum=U, holding=h, production=prod, capacity=100, vehicles=1, days=3)
     a.update(bad)
-    try:
+    with np.testing.assert_raises(ValueError, msg=bad):
         uhps.irp(**a, num_steps=100)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(bad)
 # cpu_limit read while the options are tabled: 12 days (4095 day sets a customer). routing.py's clock passes every
 # deadline at its 100th read, inside the first customer's table; tables that outlast the limit leave no walk, so the
 # run raises as one that finds no plan, at that read.
@@ -124,13 +120,10 @@ class Clock:   # process CPU as routing.py reads it, past any deadline from the 
 
 
 pts, r, I0, U, h, prod = instance(9, 12, 12)
-with patch.object(routing, "time", Clock):
-    try:
-        uhps.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=1.0)
-    except RuntimeError as e:
-        assert str(e) == IRP_NONE, e
-    else:
-        raise AssertionError("12 days, the limit passed while tabled: a plan")
+with patch.object(routing, "time", Clock), \
+        np.testing.assert_raises(RuntimeError, msg="12 days, the limit passed while tabled: a plan") as e:
+    uhps.irp(pts, r, I0, U, h, prod, int(1.2 * r.sum()), 1, 12, cpu_limit=1.0)
+assert str(e.exception) == IRP_NONE, e.exception
 assert len(reads) == 100, len(reads)
 print("cpu_limit passed while 12 days are tabled: no plan, at the first read past it")
 

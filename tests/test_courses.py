@@ -134,11 +134,8 @@ def test_seed():
 
 
 def raises(inst):
-    try:
+    with np.testing.assert_raises(ValueError):
         solve(inst, 1000)
-    except ValueError:
-        return
-    raise AssertionError("no ValueError")
 
 
 def test_bad_input():
@@ -277,12 +274,8 @@ def precedence():
                             [("Precedence", required, 7, [0, 1], ())], [[[[0]]], [[[1]]]],
                             [-1, -1], [1, 1], [], num_steps=1000)[0]
 
-    try:
+    with np.testing.assert_raises_regex(RuntimeError, "no feasible timetable", msg="day 9 precedes day 8"):
         schedule([512, 256])
-    except RuntimeError as e:
-        assert "no feasible timetable" in str(e)
-    else:
-        raise AssertionError("day 9 precedes day 8")
     assert schedule([512, 256], False) == 7
     assert schedule([256, 512]) == schedule([512, 512]) == 0
     print("hard and soft precedence on days 8 and 9")

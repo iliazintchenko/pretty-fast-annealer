@@ -17,10 +17,12 @@ Usage: PYTHONPATH=. python tests/test_sdvrp.py"""
 import itertools
 import signal
 import time
+from unittest.mock import patch
 
 import numpy as np
 
 import uhps
+from budgets import cpu_within
 from oracles import partition_optimum, route_length
 from uhps._anneal.bindings import _lib
 from uhps._anneal.routing import _sd_cost, _sd_split, _sd_visits
@@ -98,16 +100,13 @@ def counted(*a):
     out = rr(*a)
     made.append((a[-1]._obj.value, a[11]))   # (iterations made, budget)
     return out
-_lib.uhps_sdvrp_rr = counted
-try:
+with patch.object(_lib, "uhps_sdvrp_rr", counted):
     check(uhps.sdvrp(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]), np.array([0, 1, 1, 1]), 1, num_steps=1,
                     seed=1), np.array([0, 1, 1, 1]), 1, np.zeros((4, 4)) + 1.0)
     for seed in range(6):
         rng = np.random.default_rng(seed)
         uhps.sdvrp(rng.uniform(0, 100, (6, 2)), np.concatenate([[0], rng.integers(1, 31, 5)]), 20, num_steps=3, seed=seed)
     _sd_visits(D, dem, 60, start, 3, 0.0, 300)
-finally:
-    _lib.uhps_sdvrp_rr = rr
 assert made and all(m <= b for m, b in made), made
 print(f"budget: {len(made)} searches, each within its iterations (three customers: {made[0][0]} of {made[0][1]})")
 # cpu_limit past the start: one route of 1500 unit demands (two split DPs of about a million Python steps each) at
@@ -118,7 +117,7 @@ t = time.process_time()
 routes = uhps.sdvrp(pts, dem, 1500, seed=1, cpu_limit=0.3)
 spent = time.process_time() - t
 check(routes, dem, 1500, np.hypot(*(pts[:, None, :] - pts[None, :, :]).transpose(2, 0, 1)))
-assert spent < 0.3 + 0.4, spent
+cpu_within(spent, 0.3)
 print(f"cpu_limit 0.3 on one long route: {spent:.2f} s, every demand delivered")
 
 
@@ -165,7 +164,8 @@ def budget():
     print("sdvrp long route limit 0.25 cpu", times[-1][1])
     check([list(a.items()) for a in out], q, n)
     assert record["unit"] == "steps" and record["spent"] == 5, record
-    assert all(cpu <= 1.01 * limit + 0.05 for limit, cpu in times), times
+    for limit, cpu in times:
+        cpu_within(cpu, limit, full=False)
     print("ok")
 
 
