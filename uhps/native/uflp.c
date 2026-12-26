@@ -388,9 +388,9 @@ static void uff_charge(void *ctx, int64_t t, int32_t root, int32_t u0) {
 }
 long uhps_uflp_fold(void *h, const unsigned char *b, int *ng, int *nt) {
     Uf *u = h; UF_OPEN(u); int n = u->n, m = u->m; static const UhpsFoldClass K = {uff_terms, uff_charge, NULL};
-    UfFold X = {u, b, malloc(sizeof(long) * m), calloc(n, sizeof(long)), malloc(sizeof(int) * (m + 1)), NULL,
-                calloc(n + 1, sizeof(int)), NULL, calloc(m, sizeof(uint32_t))};
-    int32_t *dv = malloc(sizeof(int32_t) * n), nd = 0; long ne = 0, gain = 0; int g = 0, t = 0;
+    UfFold X = {u, b, xmalloc(sizeof(long) * m), xcalloc(n, sizeof(long)), xmalloc(sizeof(int) * (m + 1)), NULL,
+                xcalloc(n + 1, sizeof(int)), NULL, xcalloc(m, sizeof(uint32_t))};
+    int32_t *dv = xmalloc(sizeof(int32_t) * n), nd = 0; long ne = 0, gain = 0; int g = 0, t = 0;
     for (int i = 0; i < n; i++) if (u->open[i] != b[i]) dv[nd++] = i;
     for (int pass = 0; pass < 2; pass++) {   // the cities' differing near facilities, counted then listed
         long k = 0;
@@ -406,7 +406,7 @@ long uhps_uflp_fold(void *h, const unsigned char *b, int *ng, int *nt) {
             }
         }
         X.cp[m] = (int)k;
-        if (!pass) { ne = k; X.cv = malloc(sizeof(int) * (ne + 1)); X.vc = malloc(sizeof(int) * (ne + 1)); for (int i = 0; i < n; i++) X.vp[i + 1] += X.vp[i]; }
+        if (!pass) { ne = k; X.cv = xmalloc(sizeof(int) * (ne + 1)); X.vc = xmalloc(sizeof(int) * (ne + 1)); for (int i = 0; i < n; i++) X.vp[i + 1] += X.vp[i]; }
         else for (int i = n; i > 0; i--) X.vp[i] = X.vp[i - 1];
         if (pass) X.vp[0] = 0;
     }
@@ -437,7 +437,7 @@ long uhps_uflp_wstart(void *h, const unsigned char *b, long target, int a) {
     if (!u->X) abort();
     if (!uf_fits(u, (u->xheld ? 3L : 2L) * n * u->m)) { UF_CLOSE(u); return -1; }   // X back to zero and the load
     if (u->xheld) { for (int j = 0; j < u->m; j++) uf_contrib(u, j, -1); u->xheld = 0; }   // X back to zero under the old weights
-    if (!u->w && !(u->w = malloc(sizeof(long) * u->m))) abort();
+    if (!u->w) u->w = xmalloc(sizeof(long) * u->m);
     for (int j = 0; j < u->m; j++) u->w[j] = 1;
     uf_load(u, b, 0); u->wt = target; memset(u->walk.stamp, 0, sizeof(int64_t) * n);
     if (u->nopen == 1) { UF_CLOSE(u); return -1; }
@@ -458,7 +458,7 @@ void uhps_uflp_random(void *h) {
 // made the walk's best, tabu cleared. Counted work: m a facility evaluated or opened. Refused at the run's end: the
 // state unchanged.
 void uhps_uflp_greedy(void *h, int k, int s) {
-    Uf *u = h; UF_OPEN(u); int n = u->n, m = u->m, nc = n, *cand = malloc(sizeof(int) * n); long *d = malloc(sizeof(long) * m);
+    Uf *u = h; UF_OPEN(u); int n = u->n, m = u->m, nc = n, *cand = xmalloc(sizeof(int) * n); long *d = xmalloc(sizeof(long) * m);
     for (int i = 0; i < n; i++) { cand[i] = i; u->start[i] = 0; }
     for (int j = 0; j < m; j++) d[j] = UF_BIG;
     for (int first = 1; nc > n - k; first = 0) {

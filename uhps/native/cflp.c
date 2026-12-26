@@ -69,7 +69,7 @@ static void cf_keep(Cf *u) { if (!u->O && u->F + u->C < u->best) { u->best = u->
 // fit, over the demand taken; one of the CF_TOP least is opened at random and takes them. 0 if a round does not fit.
 #define CF_TOP 3
 static int cf_pick(Cf *u, unsigned char *op, long tot) {
-    int n = u->n, m = u->m; unsigned char *as = calloc(m, 1); long left = tot, dmin = CF_BIG;
+    int n = u->n, m = u->m; unsigned char *as = xcalloc(m, 1); long left = tot, dmin = CF_BIG;
     for (int j = 0; j < m; j++) if (u->d[j] < dmin) dmin = u->d[j];
     while (left > 0) {
         int top[CF_TOP], nt = 0, nc = 0; double tv[CF_TOP];
@@ -96,8 +96,8 @@ static int cf_pick(Cf *u, unsigned char *op, long tot) {
 // A start: cf_pick's open set; the customers, largest demand first, each to its cheapest open facility with room, else
 // its cheapest open one. 0 (the state unchanged) if a part does not fit.
 static int cf_random(Cf *u) {
-    int n = u->n, m = u->m, no = 0, ok = 0; unsigned char *op = calloc(n, 1); long tot = 0; int *ix = malloc(sizeof(int) * m), *a = malloc(sizeof(int) * m);
-    long *L = calloc(n, sizeof(long));
+    int n = u->n, m = u->m, no = 0, ok = 0; unsigned char *op = xcalloc(n, 1); long tot = 0; int *ix = xmalloc(sizeof(int) * m), *a = xmalloc(sizeof(int) * m);
+    long *L = xcalloc(n, sizeof(long));
     for (int j = 0; j < m; j++) tot += u->d[j];
     if (!cf_pick(u, op, tot)) goto out;
     for (int i = 0; i < n; i++) no += op[i];
@@ -119,15 +119,14 @@ out:
 }
 void *uhps_cflp_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *near, int K, int Ks,
                    const int *rnp, const int *rn, const int *byf, uint64_t seed, int tmin, int tmax, double target, double deadline) {
-    Cf *u = calloc(1, sizeof(Cf));
+    Cf *u = xcalloc(1, sizeof(Cf));
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->near = near; u->K = K; u->Ks = Ks; u->rnp = rnp; u->rn = rn; u->byf = byf;
     u->tmin = tmin; u->tmax = tmax; u->target = target; u->end = LONG_MAX; u->deadline = deadline;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 5; if (!u->rs) u->rs = 1;
-    u->a = malloc(sizeof(int) * m); u->ba = malloc(sizeof(int) * m); u->nx = malloc(sizeof(int) * m); u->pv = malloc(sizeof(int) * m);
-    u->cnt = calloc(n, sizeof(int)); u->hd = malloc(sizeof(int) * n); u->load = calloc(n, sizeof(long)); u->ftabu = calloc(n, sizeof(int));
-    u->tabu = calloc((size_t)n * m, sizeof(int)); u->lj = malloc(sizeof(int) * (m + 1)); u->li = malloc(sizeof(int) * (m + 1));
-    u->sj = malloc(sizeof(int) * (m + 1)); u->si = malloc(sizeof(int) * (m + 1));
-    if (!u->tabu) abort();
+    u->a = xmalloc(sizeof(int) * m); u->ba = xmalloc(sizeof(int) * m); u->nx = xmalloc(sizeof(int) * m); u->pv = xmalloc(sizeof(int) * m);
+    u->cnt = xcalloc(n, sizeof(int)); u->hd = xmalloc(sizeof(int) * n); u->load = xcalloc(n, sizeof(long)); u->ftabu = xcalloc(n, sizeof(int));
+    u->tabu = xcalloc((size_t)n * m, sizeof(int)); u->lj = xmalloc(sizeof(int) * (m + 1)); u->li = xmalloc(sizeof(int) * (m + 1));
+    u->sj = xmalloc(sizeof(int) * (m + 1)); u->si = xmalloc(sizeof(int) * (m + 1));
     double sc = 0, sd = 0, sf = 0, ss = 0; for (int j = 0; j < m; j++) { sc += (double)c[(long)near[(long)j * K] * m + j]; sd += (double)d[j]; }
     for (int i = 0; i < n; i++) { sf += (double)f[i]; ss += (double)s[i]; }
     u->P = sc / sd + sf / ss; if (!(u->P > 0)) u->P = 1.0;   // the first penalty: a unit's mean cheapest serving cost plus the mean opening cost a unit of capacity
@@ -147,7 +146,7 @@ static void cf_loadbest(Cf *u, const int *a) {   // an assignment loaded and mad
 void uhps_cflp_load(void *h, const int *a) { Cf *u = h; CF_OPEN(u); cf_loadbest(u, a); CF_CLOSE(u); }
 void uhps_cflp_random(void *h) {
     Cf *u = h; CF_OPEN(u);
-    if (cf_random(u)) { int *a = malloc(sizeof(int) * u->m); memcpy(a, u->a, sizeof(int) * u->m); cf_loadbest(u, a); free(a); }
+    if (cf_random(u)) { int *a = xmalloc(sizeof(int) * u->m); memcpy(a, u->a, sizeof(int) * u->m); cf_loadbest(u, a); free(a); }
     CF_CLOSE(u);
 }
 static void cf_undo(Cf *u, int from) { while (u->nl > from) { u->nl--; cf_shift(u, u->lj[u->nl], u->li[u->nl]); } }
@@ -287,8 +286,8 @@ int uhps_cflp_kick(void *h, int kmin, int kmax) {
 double uhps_cflp_fold(void *h, const int *b, int *ng, int *nt) {
     Cf *u = h; CF_OPEN(u);
     if (!cf_fits(u, 2L * u->m + u->n)) { if (ng) *ng = 0; if (nt) *nt = 0; CF_CLOSE(u); return 0; }   // its pass and the load
-    int n = u->n, m = u->m, *p = malloc(sizeof(int) * n), *cb = calloc(n, sizeof(int)), *mark = calloc(n, sizeof(int));
-    long *lb = calloc(n, sizeof(long)); double *sum = calloc(n, sizeof(double)); int g = 0, t = 0;
+    int n = u->n, m = u->m, *p = xmalloc(sizeof(int) * n), *cb = xcalloc(n, sizeof(int)), *mark = xcalloc(n, sizeof(int));
+    long *lb = xcalloc(n, sizeof(long)); double *sum = xcalloc(n, sizeof(double)); int g = 0, t = 0;
     for (int i = 0; i < n; i++) p[i] = i;
     for (int j = 0; j < m; j++) { lb[b[j]] += u->d[j]; cb[b[j]]++; if (u->a[j] != b[j]) { int x = uf_find(p, u->a[j]), y = uf_find(p, b[j]); if (x != y) p[x] = y; mark[u->a[j]] = mark[b[j]] = 1; } }
     u->work += m;
@@ -299,7 +298,7 @@ double uhps_cflp_fold(void *h, const int *b, int *ng, int *nt) {
     }
     double gain = 0;
     for (int i = 0; i < n; i++) if (mark[i] && uf_find(p, i) == i) { g++; if (sum[i] < -1e-9) { gain += sum[i]; t++; } }
-    int *x = malloc(sizeof(int) * m);
+    int *x = xmalloc(sizeof(int) * m);
     for (int j = 0; j < m; j++) x[j] = (u->a[j] != b[j] && sum[uf_find(p, b[j])] < -1e-9) ? b[j] : u->a[j];
     cf_loadbest(u, x);
     free(x); free(p); free(cb); free(mark); free(lb); free(sum);
@@ -400,14 +399,14 @@ typedef struct { Cf *u; Tr t; unsigned char *open, *bopen; double cost, best, *e
 // The cap lives in the walk's u (its work, end, capped): ms_eval's solve reads it in t's count; capped after a refusal.
 static int ms_late(const Ms *M) { return M->end > 0 && cpu_now() + (M->hard ? M->last : 0) >= M->end; }
 void *uhps_cflms_new(int n, int m, const long *f, const long *s, const long *d, const long *c, const int *byf, uint64_t seed, int tmin, int tmax, int R) {
-    Ms *M = calloc(1, sizeof(Ms)); Cf *u = calloc(1, sizeof(Cf)); M->u = u; M->R = R; u->end = LONG_MAX;
+    Ms *M = xcalloc(1, sizeof(Ms)); Cf *u = xcalloc(1, sizeof(Cf)); M->u = u; M->R = R; u->end = LONG_MAX;
     M->best = INFINITY;   // the first transportation can be interrupted
     u->n = n; u->m = m; u->f = f; u->s = s; u->d = d; u->c = c; u->byf = byf; u->tmin = tmin; u->tmax = tmax;
     u->rs = seed * 0x9E3779B97F4A7C15ULL + 9; if (!u->rs) u->rs = 1;
     Tr *t = &M->t; t->n = n; t->m = m; t->f = f; t->s = s; t->d = d; t->c = c;
-    t->x = malloc(sizeof(long) * (size_t)n * m); t->L = malloc(sizeof(long) * n); t->pi = malloc(sizeof(double) * (n + m)); t->dist = malloc(sizeof(double) * (n + m));
-    t->prev = malloc(sizeof(int) * (n + m)); t->done = malloc(sizeof(int) * (n + m)); t->heap = malloc(sizeof(int) * (n + m)); t->hp = malloc(sizeof(int) * (n + m)); t->opl = malloc(sizeof(int) * n);
-    M->open = calloc(n, 1); M->bopen = calloc(n, 1); M->est = malloc(sizeof(double) * n); M->ftabu = calloc(n, sizeof(int)); M->ix = malloc(sizeof(int) * n);
+    t->x = xmalloc(sizeof(long) * (size_t)n * m); t->L = xmalloc(sizeof(long) * n); t->pi = xmalloc(sizeof(double) * (n + m)); t->dist = xmalloc(sizeof(double) * (n + m));
+    t->prev = xmalloc(sizeof(int) * (n + m)); t->done = xmalloc(sizeof(int) * (n + m)); t->heap = xmalloc(sizeof(int) * (n + m)); t->hp = xmalloc(sizeof(int) * (n + m)); t->opl = xmalloc(sizeof(int) * n);
+    M->open = xcalloc(n, 1); M->bopen = xcalloc(n, 1); M->est = xmalloc(sizeof(double) * n); M->ftabu = xcalloc(n, sizeof(int)); M->ix = xmalloc(sizeof(int) * n);
     for (int j = 0; j < m; j++) M->tot += d[j];
     return M;
 }
@@ -425,7 +424,7 @@ static void ms_keep(Ms *M, int k) {   // the flows just solved (t.x) into kf[k]
     Tr *t = &M->t; Kf *K = &M->kf[k]; int m = M->u->m; K->n = 0;
     for (int q = 0; q < t->no; q++) { long b = (long)t->opl[q] * m;
         for (int j = 0; j < m; j++) if (t->x[b + j]) {
-            if (K->n == K->cap) { K->cap = 2 * K->cap + M->u->n + m; K->i = realloc(K->i, sizeof(int) * K->cap); K->x = realloc(K->x, sizeof(long) * K->cap); }
+            if (K->n == K->cap) { K->cap = 2 * K->cap + M->u->n + m; K->i = xrealloc(K->i, sizeof(int) * K->cap); K->x = xrealloc(K->x, sizeof(long) * K->cap); }
             K->i[K->n] = (int)(b + j); K->x[K->n++] = t->x[b + j]; } }
 }
 static void ms_best(Ms *M) {   // the current set solved (unless late under a hard deadline) and made the walk's best (kept if refused)
@@ -442,7 +441,7 @@ static void ms_load(Ms *M, const unsigned char *open) {
 }
 void uhps_cflms_load(void *h, const unsigned char *open) { Ms *M = h; CF_OPEN(M->u); ms_load(M, open); CF_CLOSE(M->u); }   // an open set (capacity covering the demand) loaded as the walk's best
 void uhps_cflms_random(void *h) {   // cf_pick's open set
-    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = calloc(n, 1); CF_OPEN(u);
+    Ms *M = h; Cf *u = M->u; int n = u->n; unsigned char *o = xcalloc(n, 1); CF_OPEN(u);
     if (cf_pick(u, o, M->tot)) ms_load(M, o);
     free(o); CF_CLOSE(u);
 }
@@ -573,12 +572,12 @@ static double lg_eval(Lg *L, const double *u, double *x, double *v) {   // L(u);
     return tot;
 }
 void *uhps_cflg_new(int n, int m, const long *f, const long *s, const long *d, const long *c) {
-    Lg *L = calloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c; L->cend = LONG_MAX;
-    L->u = malloc(sizeof(double) * m); L->ub = malloc(sizeof(double) * m); L->g = malloc(sizeof(double) * m);
-    L->x = malloc(sizeof(double) * (size_t)n * m); L->xb = malloc(sizeof(double) * (size_t)n * m);
-    L->yb = malloc(sizeof(double) * n); L->v = malloc(sizeof(double) * n); L->vb = malloc(sizeof(double) * n);
-    L->it = malloc(sizeof(double) * 2 * (m + 1));
-    L->ix = malloc(sizeof(int) * n); L->fix = calloc(n, 1);
+    Lg *L = xcalloc(1, sizeof(Lg)); L->n = n; L->m = m; L->f = f; L->s = s; L->d = d; L->c = c; L->cend = LONG_MAX;
+    L->u = xmalloc(sizeof(double) * m); L->ub = xmalloc(sizeof(double) * m); L->g = xmalloc(sizeof(double) * m);
+    L->x = xmalloc(sizeof(double) * (size_t)n * m); L->xb = xmalloc(sizeof(double) * (size_t)n * m);
+    L->yb = xmalloc(sizeof(double) * n); L->v = xmalloc(sizeof(double) * n); L->vb = xmalloc(sizeof(double) * n);
+    L->it = xmalloc(sizeof(double) * 2 * (m + 1));
+    L->ix = xmalloc(sizeof(int) * n); L->fix = xcalloc(n, 1);
     for (int j = 0; j < m; j++) L->D += (double)d[j];
     for (int i = 0; i < n; i++) L->cap += (double)s[i];
     for (int j = 0; j < m; j++) {   // u_j: the cheapest service plus its share of an opening cost
@@ -630,7 +629,7 @@ void uhps_cflg_read(void *h, double *out) { Lg *L = h; memcpy(out, L->vb, sizeof
 // is short). Returns the rounds. A solve the run's end refuses ends the dive there (its set from the fixing so far).
 int uhps_cflg_dive(void *h, int iters, double ub, double lo, double hi, int top, uint64_t seed, unsigned char *open) {
     Lg *L = h; LG_OPEN(L); size_t n = (size_t)L->n; int rounds = 0; uint64_t rs = seed * 0x9E3779B97F4A7C15ULL + 3; if (!rs) rs = 1;
-    double *u0 = malloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
+    double *u0 = xmalloc(sizeof(double) * L->m); memcpy(u0, L->ub, sizeof(double) * L->m);
     memset(L->fix, 0, n);
     for (;;) {
         lg_solve(L, iters, ub); rounds++;
@@ -722,10 +721,9 @@ static double cf_pack_row(CfPack *g, CfArc *e, int k, int h, double *u, int *x, 
 static void cf_pack_tree(CfPack *g, CfArc *arcs, int k, int *assign, double *price, long paid, int depth) {
     Tr *t = g->t; int m = t->m, n = t->n, rounds = depth ? 32 : 500;
     if (depth > (g->unit ? 160 : 64) || g->left <= 0) return;
-    CfArc *e = malloc(sizeof(CfArc) * (k + 1));
-    int *a = malloc(sizeof(int) * (3 * m + n));
-    double *u = calloc(5 * m, sizeof(double));
-    if (!e || !a || !u) { g->left = 0; goto done; }
+    CfArc *e = xmalloc(sizeof(CfArc) * (k + 1));
+    int *a = xmalloc(sizeof(int) * (3 * m + n));
+    double *u = xcalloc(5 * m, sizeof(double));
     int *b = a + m, *x = b + m, *room = x + m;
     double *best = u + m, *one = best + m, *two = one + m, *zero = two + m;
     memcpy(a, assign, m * sizeof(int)); memcpy(u, price, m * sizeof(double));
@@ -883,10 +881,9 @@ static void cf_decide(CfDive *b, CfChoice *arcs, int k, int *assign, int depth) 
     CfPack *g = b->g; Tr *t = g->t;
     int n = t->n, m = t->m + g->slack;
     if (--b->nodes < 0 || g->left <= 0 || depth > 256) return;
-    CfChoice *e = malloc((k + 1) * sizeof(CfChoice));
-    int *x = malloc((3 * m + n) * sizeof(int));
-    double *sum = malloc((m + n) * sizeof(double));
-    if (!x || !e || !sum) { g->left = 0; goto done; }
+    CfChoice *e = xmalloc((k + 1) * sizeof(CfChoice));
+    int *x = xmalloc((3 * m + n) * sizeof(int));
+    double *sum = xmalloc((m + n) * sizeof(double));
     int *count = x + m, *site = count + m, *room = site + m;
     double *var = sum + m;
     memcpy(e, arcs, k * sizeof(CfChoice)); memcpy(x, assign, m * sizeof(int));
@@ -963,9 +960,8 @@ done:
 // fill exactly, and two sites can no longer spend the same slack.
 static void cf_balance(CfPack *g, double peak, long work) {
     Tr *t = g->t; int m = t->m + g->slack;
-    CfChoice *e = malloc(m * t->no * sizeof(CfChoice));
-    int *x = malloc(2 * m * sizeof(int)), *out = g->out;
-    if (!e || !x) { free(x); free(e); return; }
+    CfChoice *e = xmalloc(m * t->no * sizeof(CfChoice));
+    int *x = xmalloc(2 * m * sizeof(int)), *out = g->out;
     long limit = g->best;
     g->out = x + m;
     g->left = work / 3;
@@ -1015,13 +1011,12 @@ static long cf_pack_sites(void *h, long ub, long work, int *out, int cover) {
     double unit = cover ? fmax(1, .5 * mean) : 0;
     long limit = (long)fmin(ub - fixed, floor(service + (cover ? 64 * unit : 4 * mean) + 1));
     if (limit <= service) return ub;
-    CfPack g = {t, out, malloc(sizeof(double) * CF_CELLS), M->end, 0, 0, 0, limit, unit, M->tot, -M->tot};
+    CfPack g = {t, out, xmalloc(sizeof(double) * CF_CELLS), M->end, 0, 0, 0, limit, unit, M->tot, -M->tot};
     for (int q = 0; q < t->no; q++) g.slack += t->s[t->opl[q]];
     int maxarcs = m * (cover || t->no < 16 ? t->no : 16);
-    CfArc *e = malloc(sizeof(CfArc) * maxarcs);
-    int *a = malloc(sizeof(int) * m), *count = malloc(sizeof(int) * (n + m));
-    double *price = malloc(sizeof(double) * m);
-    if (!g.dp || !e || !a || !count || !price) goto done;
+    CfArc *e = xmalloc(sizeof(CfArc) * maxarcs);
+    int *a = xmalloc(sizeof(int) * m), *count = xmalloc(sizeof(int) * (n + m));
+    double *price = xmalloc(sizeof(double) * m);
     for (int j = 0; j < m; j++) price[j] = (peak - t->pi[n + j]) * t->d[j];
     if (cover) {
         // Price only arcs that can carry the full demand. Quantize the capacity
