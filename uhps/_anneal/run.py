@@ -538,6 +538,41 @@ def _built_walks(pre, n, keys, build, unit, num_steps, seed, cpu_limit, t0, *, t
                       finish=finish or (lambda h, e, x, initial: x))
 
 
+def _first_state(c, first, hs, before, target):
+    """The run's first state (energy, state, work) once lane 0 is open (hs its walks; before, what was left of the
+    native cap before it opened) from first, c.first or a start's: None, lane 0's first walk's best; a function of the
+    walks, its result; a state of none, charged the native work the opening took. With a positive c.opening_work, that
+    work is charged too, and lane 0's best becomes the first state where it is at the target."""
+    if first is None:
+        first = (*c.best(hs[0]), 0)
+    elif callable(first):
+        first = first(hs)
+    elif first[1] is None:
+        first = (*first[:2], first[2] + before - _lib.uhps_cap_get())
+    if c.opening_work:
+        first = (*first[:2], first[2] + c.opening_work)
+        if first[1] is None and target is not None:
+            e, x = c.best(hs[0])
+            if e <= target:
+                first = (e, x, first[2])
+    return first
+
+
+def _walks_log(c, hs, log, opened, size):
+    """The books of a run of c's walks: the loop's (log) whole where c.drive_books; else its spent (the walks' work in
+    all where c.opening_work is None, else the loop's, else opened, the first state's), its log and lanes, and with
+    c.keys each walk's books (_walk_books, `size` int64s each)."""
+    if c.drive_books:
+        return log
+    walks = None
+    if c.keys is not None:
+        walks = _walk_books(hs, getattr(_lib, f"uhps_{c.pre}_books"), c.keys, size)
+        if c.opening_work is None:   # a CPU-only budget leaves the slice schedule independent of openings
+            log["spent"] = sum(w["work"] for w in walks)
+    return dict(spent=log.get("spent", opened), log=log.get("log", []), lanes=log.get("lanes"),
+                **({} if walks is None else dict(walks=walks)))
+
+
 def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0, *, opening=None, end=None, size=0, finish=None):
     """run()'s order and subset forms on the pricer c: lane k the walks of c (c.new), each with c.fold as its second
     move, lane 0's first walk from start when given (the run's first state, else c.first), on the loop (_drive) under
@@ -564,7 +599,6 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0, *, openi
                                                        take if k == 0 else None, c.renew(k))])
 
     log = {} if books is not None else None
-    walks = None
     deadline = getattr(_lib, f"uhps_{c.clock}_deadline")
     deadline(t0 + cpu_limit if c.deadline and cpu_limit > 0 else 0.0)   # the walks stop there
     try:
@@ -574,18 +608,7 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0, *, openi
                 moves = lane(0)
                 if callable(target):
                     target = target(hs[0])
-                if first is None:   # lane 0's first walk's best
-                    first = (*c.best(hs[0]), 0)
-                elif callable(first):
-                    first = first(hs)
-                elif first[1] is None:
-                    first = (*first[:2], first[2] + before - _lib.uhps_cap_get())
-                if c.opening_work:
-                    first = (*first[:2], first[2] + c.opening_work)
-                    if first[1] is None and target is not None:
-                        e, x = c.best(hs[0])
-                        if e <= target:
-                            first = (e, x, first[2])
+                first = _first_state(c, first, hs, before, target)
                 cut = refused is not None and refused()
             e, x = first[:2]
             clocked = c.clocked(cpu_limit, t0)
@@ -601,15 +624,10 @@ def _run_walks(c, num_steps, seed, cpu_limit, target, books, start, t0, *, openi
             else:
                 e, x = _drive(first, moves, int(num_steps), None, target=None if target is None else _exact(target),
                               books=log, lanes=lane if c.lanes else None, **clocked)
-            if books is not None and not c.drive_books and c.keys is not None:
-                walks = _walk_books(hs, lib("books"), c.keys, size)
-                if c.opening_work is None:   # a CPU-only budget leaves the slice schedule independent of openings
-                    log["spent"] = sum(w["work"] for w in walks)
         finally:
             deadline(0.0)
-        if books is not None and not c.drive_books:
-            log = dict(spent=log.get("spent", first[2]), log=log.get("log", []), lanes=log.get("lanes"),
-                       **({} if walks is None else dict(walks=walks)))
+        if books is not None:
+            log = _walks_log(c, hs, log, first[2], size)
         if finish is not None:
             return e, finish(hs[0], e, x, first[1]), log
         if x is None and first[0] == np.inf and c.fallback:   # the budget spent in the first walk's start
