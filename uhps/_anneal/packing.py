@@ -8,6 +8,7 @@ import numpy as np
 
 from .bindings import _lib
 from .choice import _check_choices
+from .highs import _highs_model, _highs_run
 from .loop import _Phase, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _fold_slice, _report, _tree_move
 from .run import _Assign, _Order, _planned, _run
 
@@ -788,7 +789,6 @@ class _BinRF:
     the groups from _ffd_types, the first incumbent; bound: a lower bound."""
 
     def __init__(self, sz, d, C, start, bound, budget, end=None):
-        from scipy.optimize._highspy._core import _Highs
         m0, tot = len(sz), int(sz @ d)
         M = m0 + RF_MERGES   # the sizes, then room for the merged ones
         self.m0, self.tot, self.M, self.C, self.d, self.budget, self.end = m0, tot, M, C, d, budget, end
@@ -796,11 +796,8 @@ class _BinRF:
         self.sz = sz = np.concatenate((sz, np.full(RF_MERGES, C))).astype(np.int64)
         self.E = np.zeros((M, m0), dtype=np.int64)   # each size in the original sizes
         self.E[np.arange(m0), np.arange(m0)] = 1
-        h = self.h = _Highs()
-        for k, v in (("output_flag", False), ("presolve", "off"), ("simplex_strategy", 4),
-                     ("simplex_scale_strategy", 0), ("primal_feasibility_tolerance", 1e-9),
-                     ("dual_feasibility_tolerance", 1e-10), ("random_seed", 0)):
-            h.setOptionValue(k, v)
+        h = self.h = _highs_model(output_flag=False, presolve="off", simplex_strategy=4, simplex_scale_strategy=0,
+                                  primal_feasibility_tolerance=1e-9, dual_feasibility_tolerance=1e-10, random_seed=0)
         self.inf = inf = h.getInfinity()
         no = np.zeros(0, dtype=np.int32)
         self.rest = rest = np.concatenate((d, np.zeros(RF_MERGES, dtype=np.int64))).astype(np.int64)   # sizes left
@@ -892,15 +889,11 @@ class _BinRF:
         for j in np.flatnonzero(ok != np.asarray(self.on, dtype=bool)):
             self.h.changeColBounds(self.base + int(j), 0.0, self.inf if ok[j] else 0.0); self.on[j] = bool(ok[j])
 
-    def lp(self):   # with end, the simplex within the time left (HiGHS's limit, on its run clock summed over its
-        h, M = self.h, self.M   # runs): none left or stopped by it, the search ends (_RfStop) at its best packing so far
-        if self.end is not None:
-            left = self.end - time.process_time()
-            if left <= 0: raise _RfStop
-            h.setOptionValue("time_limit", h.getRunTime() + left)
-        h.run()
+    def lp(self):   # with end, the simplex within the time left: none left or stopped by it, the search ends
+        h, M = self.h, self.M   # (_RfStop) at its best packing so far
+        status = _highs_run(h, self.end)
+        if status is None: raise _RfStop
         self.work += h.getInfo().simplex_iteration_count * M
-        status = h.modelStatusToString(h.getModelStatus())
         if self.end is not None and status == "Time limit reached": raise _RfStop
         if status != "Optimal":
             raise RuntimeError("the relax-and-fix LP did not solve")
@@ -955,14 +948,11 @@ class _BinRF:
     def ipm(self):   # the fresh solve: the LP solved afresh by the interior point method and crossover (the simplex
         h = self.h   # then warm from its basis), within end as lp()
         h.setOptionValue("solver", "ipm"); h.clearSolver()
-        if self.end is not None:
-            left = self.end - time.process_time()
-            if left <= 0: raise _RfStop
-            h.setOptionValue("time_limit", h.getRunTime() + left)
-        h.run()
+        status = _highs_run(h, self.end)
+        if status is None: raise _RfStop
         i = h.getInfo()
         self.work += (RF_IPM * i.ipm_iteration_count + i.crossover_iteration_count) * self.M
-        if self.end is not None and h.modelStatusToString(h.getModelStatus()) == "Time limit reached": raise _RfStop
+        if self.end is not None and status == "Time limit reached": raise _RfStop
         h.setOptionValue("solver", "simplex"); h.setOptionValue("time_limit", self.inf)
 
     def late(self):
