@@ -914,9 +914,9 @@ _L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, _V)
 _L_LANE = ctypes.CFUNCTYPE(_I, _V, _I)
 _lib.uhps_loop_lanes.restype = _I
 _lib.uhps_loop_lanes.argtypes = [
-    _L_CLOCK, _L_FLAG, _D, _D, _I, _I, _I, ctypes.c_uint64, _I, _I, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG),
-    ctypes.POINTER(_L_FLAG), _V, _V, ctypes.POINTER(_I), ctypes.POINTER(_I), _L_LANE, _L_LANE, _L_LANE,
-    ctypes.POINTER(_D), ctypes.POINTER(_D)]
+    _L_CLOCK, _L_FLAG, _D, _I, _I, _I, ctypes.c_uint64, _I, _I, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG),
+    ctypes.POINTER(_L_FLAG), ctypes.POINTER(_I), ctypes.POINTER(_I), _L_LANE, _L_LANE, _L_LANE, ctypes.POINTER(_D),
+    ctypes.POINTER(_D)]
 _lib.uhps_loop_yield.argtypes = [_I]
 _lib.uhps_loop_yield.restype = None
 _lib.uhps_cpu_deadline.argtypes = [_D]   # the call's process CPU deadline for the kernels (0: none)

@@ -785,9 +785,9 @@ static void lp_search(LP *P, int n, int m, int nh, const int32_t *off, const int
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
     // without a hard clause the first assignment is the flip kernel's, from its own start, at once
-    LoopMove flip_move = {"flips", P, lp_flip_slice, lp_flip_take, NULL, LP_FLIP_LEAST}, fold_move = {"fold", P, lp_fold_slice, NULL, NULL, 0},
-             cd_move = {"conflict-driven", P, lp_cd_slice, .opening = lp_cd_opening, .group = 1},
-             bound_move = {"bound", P, lp_bound_slice, .ready = lp_bound_ready, .opening = lp_bound_opening, .group = 1};
+    LoopMove flip_move = {P, lp_flip_slice, lp_flip_take, NULL, LP_FLIP_LEAST}, fold_move = {P, lp_fold_slice, NULL, NULL, 0},
+             cd_move = {P, lp_cd_slice, .opening = lp_cd_opening, .group = 1},
+             bound_move = {P, lp_bound_slice, .ready = lp_bound_ready, .opening = lp_bound_opening, .group = 1};
     flip_move.opening = lp_flip_opening;   // the uncut steps, added to its slice (loop.c)
     Loop Lo;
     if (!nh && !(flags & LP_F_CD) && !lp_over(P)) {   // one slice of the flip move before the cycle (its books start with the cycle, below)
@@ -862,10 +862,10 @@ static void lp_search(LP *P, int n, int m, int nh, const int32_t *off, const int
         int fl = !(flags & LP_F_CD);   // the flip move, where the flip side runs
         LPFirst F = {P, P->wend == UINT64_MAX ? 0 : S->work + (P->wend - lp_work(P)), P->deadline, -1, 0, 0, fl, 0, .mark = MS_NONE, .smark = S->n};
         F.cmax = P->wend == UINT64_MAX ? LP_CYCLE : fmin(LP_CYCLE, (double)lp_left(P) / LP_SEC / LOOP_CYCLES);
-        LoopMove st[4] = {{"search", &F, lpf_search, NULL, lpf_search_stalled, 0, fl ? fmin((double)LP_LUCKY / LP_SEC, F.cmax) : (double)LP_LUCKY / LP_SEC},
-                          {"flips", &F, lpf_flips, lpf_flips_take, lpf_flips_stalled, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},
-                          {"lucky", &F, lpf_lucky, NULL, NULL, 0, 0, 1, 0, lpf_late_ready},
-                          {"ordered", &F, lpf_ordered, NULL, NULL, 0, 0, 1, !P->bits, lpf_ordered_ready}};
+        LoopMove st[4] = {{&F, lpf_search, NULL, lpf_search_stalled, 0, fl ? fmin((double)LP_LUCKY / LP_SEC, F.cmax) : (double)LP_LUCKY / LP_SEC},
+                          {&F, lpf_flips, lpf_flips_take, lpf_flips_stalled, LP_FLIP_LEAST, LP_FIRST_SLICE, .ready = lpf_flips_ready, .opening = lpf_flips_opening},
+                          {&F, lpf_lucky, NULL, NULL, 0, 0, 1, 0, lpf_late_ready},
+                          {&F, lpf_ordered, NULL, NULL, 0, 0, 1, !P->bits, lpf_ordered_ready}};
         if (!fl) st[1] = st[2], st[2] = st[3];
         Loop Lf;
         loop_init(&Lf, lpf_clock, lpf_stop, &F, LP_SEC, P->wend, st, (LP_LUCKY ? 3 : 1) + fl);

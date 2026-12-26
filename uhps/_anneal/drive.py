@@ -268,8 +268,8 @@ def _drive_loop(first, moves, budget, rng, target, unit, patience, books, giveup
     out = (ctypes.c_double * (6 * cap))() if books is not None else None
     lo = (ctypes.c_double * (1 + 4 * (cap // n)))() if books is not None and lanes is not None else None
     _lib.uhps_loop_yield(yield_after)
-    why = _loop(_lib.uhps_loop_lanes, c_clock, callback(_L_FLAG, stop, 1), unit, 4.0, carry, patience, giveup, int(budget),
-                n, cap, slices, takes, stalls, None, None, ev, led, c_top, c_open, c_fell, out, lo)
+    why = _loop(_lib.uhps_loop_lanes, c_clock, callback(_L_FLAG, stop, 1), unit, carry, patience, giveup, int(budget),
+                n, cap, slices, takes, stalls, ev, led, c_top, c_open, c_fell, out, lo)
     if error is not None:
         raise error
     if why == 3 and completed == len(table):   # LOOP_STALLED with no move left

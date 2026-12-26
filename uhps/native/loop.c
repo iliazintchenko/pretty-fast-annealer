@@ -63,7 +63,6 @@
 enum { LOOP_BUDGET = 1, LOOP_STOP = 2, LOOP_STALLED = 3 };   // why loop_run() returned
 
 typedef struct LoopMove {
-    const char *name;
     void *ctx;
     double (*slice)(void *ctx, uint64_t until);
     int (*take)(void *ctx);
@@ -389,23 +388,22 @@ static int loop_run(Loop *L) {
     }
 }
 
-// ctypes entry point. The table has room for cap moves. Its first n are the class's own (lane
-// 0); the slots of lane k, [k n, (k + 1) n), are filled by open(NULL, k) before the loop asks them. fell(NULL, i): move
-// i's last slice lowered its lane's own best. lanes_out, when given, receives the lanes opened, then per lane its
-// clock at opening, W, F and its own falls (1 + 4 per lane). out has room for cap moves. open NULL: no lanes.
-int uhps_loop_lanes(uint64_t (*clock)(void *), int (*stop)(void *), double unit, double cycle, int carry, int patience, int giveup,
+// ctypes entry point, on loop_init's cycle of 4 nominal seconds. The table has room for cap moves. Its first n are the
+// class's own (lane 0); the slots of lane k, [k n, (k + 1) n), are filled by open(NULL, k) before the loop asks them.
+// fell(NULL, i): move i's last slice lowered its lane's own best. lanes_out, when given, receives the lanes opened, then
+// per lane its clock at opening, W, F and its own falls (1 + 4 per lane). out has room for cap moves. open NULL: no lanes.
+int uhps_loop_lanes(uint64_t (*clock)(void *), int (*stop)(void *), double unit, int carry, int patience, int giveup,
                    uint64_t end, int n, int cap, double (**slice)(void *, uint64_t), int (**take)(void *), int (**stalled)(void *),
-                   const double *least, const double *first, const int *evidence, const int *lead, int (*top)(void *, int),
+                   const int *evidence, const int *lead, int (*top)(void *, int),
                    int (*open)(void *, int), int (*fell)(void *, int), double *out, double *lanes_out) {   // midstop on
     LoopMove mv[LOOP_SLOTS]; Loop L;
     if (n < 1 || cap < n || cap > LOOP_SLOTS) abort();
     memset(mv, 0, sizeof mv);
-    for (int i = 0; i < cap; i++) { mv[i].name = "move"; mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].least = least ? least[i] : 0; mv[i].first = first ? first[i] : 0; mv[i].evidence = evidence ? evidence[i] : 0; mv[i].lead = lead ? lead[i] : 0; }
+    for (int i = 0; i < cap; i++) { mv[i].slice = slice[i]; mv[i].take = take ? take[i] : NULL; mv[i].stalled = stalled ? stalled[i] : NULL; mv[i].evidence = evidence ? evidence[i] : 0; mv[i].lead = lead ? lead[i] : 0; }
     loop_init(&L, clock, stop, NULL, unit, end, mv, n);
-    L.cycle = cycle; L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1; L.top = top;
+    L.carry = carry; L.patience = patience; L.giveup = giveup; L.midstop = 1; L.top = top;
     for (int i = 0; i < n; i++) L.lead_on |= mv[i].lead != 0;
     if (open) { L.lane_open = open; L.lane_fell = fell; L.nb = n; L.lanes = 1; L.cap = cap; }
-    for (int i = 0; i < n; i++) mv[i].gain = 0;
     int why = loop_run(&L);
     for (int i = 0; out && i < L.n; i++) {
         double *o = out + 6 * i;
