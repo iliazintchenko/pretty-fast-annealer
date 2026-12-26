@@ -91,12 +91,8 @@ REFUSED = {
     "plan": (5, (dict(plan=5, cost=W), dict(plan=4, cost=_Plan(5, {})), dict(plan=5, order=5, cost=_Plan(5, {})))),
 }
 for form, (steps, calls) in REFUSED.items():
-    bad = []
     for k in calls:
-        try:
+        with np.testing.assert_raises(ValueError, msg=f"{form} form: the invalid call {sorted(k)} accepted"):
             uhps.anneal.run(num_steps=steps, **k)
-            bad.append(sorted(k))
-        except ValueError:
-            pass
-    check(f"{form} form", {f"invalid calls refused (accepted: {bad})": not bad}, f"{len(calls)} refusals")
+    print(f"{form} form: {len(calls)} refusals: ok", flush=True)
 print("ok: every test passed")

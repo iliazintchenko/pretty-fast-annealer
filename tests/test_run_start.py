@@ -118,18 +118,11 @@ with patch.object(anneal, "RUN_LEVELS", 0):   # the plain run, not by levels
            ("a value not an integer", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 2.5]),
            ("a count that does not match", P4, np.r_[np.repeat(np.arange(4), 30)[:-1], 0])]
     for what, P, st in bad:
-        try:
+        with np.testing.assert_raises(ValueError, msg=f"start {what}: no ValueError"):
             start_solve(P, 16, 1, start=st)
-        except ValueError:
-            continue
-        raise AssertionError(f"start {what}: no ValueError")
-    try:
+    with np.testing.assert_raises_regex(ValueError, "start", msg="start with sizes: no ValueError about start"):
         uhps.anneal.run(np.zeros((3, 3)), fields=np.zeros(3), sizes=np.array([2, 2, 2]), num_steps=64,
                         start=np.zeros(3))
-    except ValueError as e:
-        assert "start" in str(e), f"start with sizes: a ValueError, but not about start: {e}"
-    else:
-        raise AssertionError("start with sizes: no ValueError")
     print("start: six bad starts each raised ValueError: ok", flush=True)
     # through _presolve: the result is never above the start
     elim = 0

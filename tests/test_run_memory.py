@@ -56,19 +56,16 @@ def cat_pair(k):
             np.array([k + 1, k + 1]))
 
 
-said = ""
 with replaced("_memory", MEMORY, lambda: 10**9):
     cat_fits = len(_Form(*cat_pair(2000)).starts) == 3
     cat_J, cat_sizes = cat_pair(50000)
     cat_x = anneal.run(cat_J, sizes=cat_sizes, num_steps=32, seed=1)
 with replaced("_memory", MEMORY, lambda: 10**6):
-    try:
+    with np.testing.assert_raises_regex(MemoryError, "categorical kernel needs",
+                                        msg="categorical kernel by memory: no MemoryError for compressed rows"):
         _Form(cat_J, cat_sizes)
-    except MemoryError as e:
-        said = str(e)
 check("categorical kernel by memory", {"array fits": cat_fits,
-                                      "sparse solve": np.all((0 <= cat_x) & (cat_x < cat_sizes)),
-                                      "compressed rows too large": "categorical kernel needs" in said},
+                                      "sparse solve": np.all((0 <= cat_x) & (cat_x < cat_sizes))},
       "two variables of 2,001 / 50,001 values at 1 GB and 1 MB")
 # where no exchange kernel fits, run() says so before allocating: 100 values of 65 variables, no couplings (the
 # sparse kernel's single-move trees, 97 entries a class of 65, about 50 MB in all) at 32 MB of memory; at 64 MB it is
@@ -77,13 +74,9 @@ z0, zc = sp.csr_matrix((6500, 6500)), np.full(100, 65)
 with replaced("_memory", MEMORY, lambda: 64 * 10**6):
     fits = _swap_layout(z0, zc, 0.0).sparse
 with replaced("_memory", MEMORY, lambda: 32 * 10**6):
-    try:
+    with np.testing.assert_raises(MemoryError, msg="swap sparse kernel by memory: no MemoryError at 32 MB"):
         _swap_layout(z0, zc, 0.0)
-        refused = False
-    except MemoryError:
-        refused = True
-check("swap sparse kernel by memory", {"laid out where it fits": fits, "MemoryError where it would not": refused},
-      "n 6500, 100 values")
+check("swap sparse kernel by memory", {"laid out where it fits": fits}, "n 6500, 100 values")
 # the sparse kernel's estimate counts its whole layout: on 2,000 values of one variable each, no couplings, the walk's
 # peak is 0.56 GB (measured), so at 0.5 GB of memory run() says so before allocating, and at 0.7 GB it is laid out
 z0, zc = sp.csr_matrix((2000, 2000)), np.ones(2000, dtype=np.int64)
@@ -91,13 +84,9 @@ with patch.object(LIBRARY.counts, "_swap_costs", lambda *a: (3., 2., 1.)):
     with replaced("_memory", MEMORY, lambda: 7 * 10**8):
         fits = _swap_layout(z0, zc, 0.0).sparse
     with replaced("_memory", MEMORY, lambda: 5 * 10**8):
-        try:
+        with np.testing.assert_raises(MemoryError, msg="swap sparse kernel, whole layout: no MemoryError at 0.5 GB"):
             _swap_layout(z0, zc, 0.0)
-            refused = False
-        except MemoryError:
-            refused = True
-check("swap sparse kernel by its whole layout", {"laid out at 0.7 GB": fits, "MemoryError at 0.5 GB": refused},
-      "n 2000, 2000 values")
+check("swap sparse kernel by its whole layout", {"laid out at 0.7 GB": fits}, "n 2000, 2000 values")
 # the single-move trees are sized to the moves: 200 values of 513 variables, no couplings (39,800 classes: 24.6
 # million entries, a peak of 4.9 GB of address space; leaves for classes padded to 4096 would be 163 million, 10.8 GB)
 # run in a process of at most 7 GB of address space
