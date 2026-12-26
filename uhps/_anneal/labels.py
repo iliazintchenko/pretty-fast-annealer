@@ -1,4 +1,5 @@
 """Label moves and multilevel cycles."""
+import contextlib
 import ctypes
 import functools
 import time
@@ -44,6 +45,7 @@ LABEL_EVOLVE_CUT = 0.25   # with ties and an end, a tail's evolve step not done 
 # (a slice at least) is dropped, and evolve sits out while its last slice took more
 LABEL_KICK_WIDTH = 4    # a kick moves a variable and up to this many - 1 of its neighbours at its value
 LABEL_KICK_CAP = 1000   # variables queued in a kick's repair at most
+LABEL_KICK_MOST = 2 * LABEL_KICK_WIDTH + LABEL_KICK_CAP   # a kick's steps at most (uhps_labels_kicks' bound)
 LABEL_KICK_BIG = 1024   # a variable with more couplings is not re-priced by a kick's repair, nor kicked with another
 LABEL_KICK_ROUND = 4096 # kicks between two reads of the budget, fewer once their couplings read pass LABEL_KICK_WORK
 LABEL_KICK_WORK = 2e7   # couplings a round of kicks reads (about 20-40 ms)
@@ -61,6 +63,7 @@ LABEL_TAIL_DECAY = 0.8    # a move's (fall, CPU) sums decay by this factor at ea
 LABEL_COMMIT = 10.0   # seconds of CPU before committing to the elite under ties
 
 _EVERY, _LONE, _JOIN, _ORDERED = 1, 2, 4, 8   # uhps_labels' mode bits (labels.c's LAB_*)
+_KICKS, _EVOLVE, _CYCLES, _SWAPS = 0, 1, 2, 3   # the rows of _Labels.yields
 
 
 class _Labels:
@@ -81,9 +84,10 @@ class _Labels:
         # a factor of both signs: a variable alone at its value may lower the energy by joining a value no neighbour
         # holds (with every factor of one sign the factor term only rises), so the kernel draws one (uhps_labels' join)
         self.join = any(c.min() < 0 < c.max() for c in self.U.T)
-        self.yields = np.zeros((4, 2))   # (fall, cost) of kicks' and evolve steps' slices (tail), of whole cycles
-        # from a lane's state (ties), and of swaps' slices (tail, ties), decayed; the cost CPU seconds under an end
-        # (end > 0), else steps: without one the moves are chosen by counted work only
+        self.yields = np.zeros((4, 2))   # (fall, cost) of kicks' and evolve steps' slices (tail; rows _KICKS,
+        # _EVOLVE), of whole cycles from a lane's state (ties; _CYCLES), and of swaps' slices (tail, ties; _SWAPS),
+        # decayed; the cost CPU seconds under an end (end > 0), else steps: without one the moves are chosen by counted
+        # work only
         self.fell = False   # whether the tail's last slice lowered the energy
         self.read = 0.0   # the process CPU of the last energy reading
         self.cursor = 0   # the variable the next call of swaps starts from
@@ -238,7 +242,7 @@ class _Labels:
         args, energy, done = self.chain_args(x), ctypes.c_double(), ctypes.c_long()
         steps, left = 0, int(LABEL_KICKS * self.n)
         while left > 0:
-            if room - steps < 2 * LABEL_KICK_WIDTH + LABEL_KICK_CAP:   # no kick fits in what is left
+            if room - steps < LABEL_KICK_MOST:   # no kick fits in what is left
                 break
             steps += _lib.uhps_labels_kicks(*args, min(left, LABEL_KICK_ROUND),
                                            LABEL_KICK_WIDTH, LABEL_KICK_CAP, LABEL_KICK_BIG, int(rng.integers(1, 2**63)), ctypes.byref(energy),
@@ -267,8 +271,18 @@ class _Labels:
     def ahead(self):
         """With ties: whether the tail's last slice fell and its faster move fell faster per CPU second (without an end,
         per step) than whole cycles from a lane's state, when those fell at all (decayed sums)."""
-        f, c = self.yields[2]
-        return self.ties and self.fell and f > 0 and max((a / b for a, b in self.yields[[0, 1, 3]] if b > 0), default=0.0) > f / c
+        f, c = self.yields[_CYCLES]
+        return self.ties and self.fell and f > 0 and \
+            max((a / b for a, b in self.yields[[_KICKS, _EVOLVE, _SWAPS]] if b > 0), default=0.0) > f / c
+
+    @contextlib.contextmanager
+    def ending(self, end):
+        """The moves' end (self.end) at end for the block, then back to what it was."""
+        kept, self.end = self.end, end
+        try:
+            yield
+        finally:
+            self.end = kept
 
     def tail(self, x, rng, stop, room=np.inf):
         """x moved in place by slices of LABEL_TAIL_SLICE seconds of process CPU (without an end, LABEL_TAIL_STEPS
@@ -282,37 +296,35 @@ class _Labels:
         most of the run's last seconds. At most room steps (each slice's move held to what is left). Returns the
         steps."""
         e, steps, counted = self.energy(x), 0, self.end <= 0
-        every = [3, 0, 1] if self.ties else [0, 1]
+        every = [_SWAPS, _KICKS, _EVOLVE] if self.ties else [_KICKS, _EVOLVE]
         while not stop(steps) and steps < room:
             arms = every   # with ties, evolve sits out while its last slice took more than its share of what is left
             if self.ties and self.end > 0 and \
                     self.slow > LABEL_EVOLVE_CUT * (self.end - time.process_time()):
-                arms = [a for a in every if a != 1]
+                arms = [a for a in every if a != _EVOLVE]
             rate = [f / c if c > 0 else np.inf for f, c in self.yields[arms]]
             j = arms[int(np.argmax(rate))]
             if rng.random() < LABEL_TAIL_TRY:
                 other = [a for a in arms if a != j]
-                j = other[0] if len(other) == 1 else other[int(rng.integers(len(other)))]
+                j = other[int(rng.integers(len(other)))]
             t, before = time.process_time(), steps
-            if j == 1:
-                end = self.end
-                if self.ties and not counted:
-                    self.end = t + max(LABEL_TAIL_SLICE, LABEL_EVOLVE_CUT * (end - t))
-                steps += self.evolve(x, rng, lambda s: stop(steps + s), np.inf if counted else t + LABEL_TAIL_SLICE,
-                                     LABEL_TAIL_STEPS if counted else np.inf, room - steps)
-                self.end = end
-            elif j == 3:
+            if j == _EVOLVE:
+                cut = self.ties and not counted
+                with self.ending(t + max(LABEL_TAIL_SLICE, LABEL_EVOLVE_CUT * (self.end - t)) if cut else self.end):
+                    steps += self.evolve(x, rng, lambda s: stop(steps + s), np.inf if counted else t + LABEL_TAIL_SLICE,
+                                         LABEL_TAIL_STEPS if counted else np.inf, room - steps)
+            elif j == _SWAPS:
                 steps += self.swaps(x, rng, 0.0 if counted else t + LABEL_TAIL_SLICE, LABEL_TAIL_STEPS if counted else 0, room - steps)
             else:
                 full = lambda s: s >= LABEL_TAIL_STEPS if counted else time.process_time() - t > LABEL_TAIL_SLICE
                 steps += self.kicks(x, rng, lambda s: stop(steps + s) or full(s), room - steps)
-            if steps == before and steps + 2 * LABEL_KICK_WIDTH + LABEL_KICK_CAP > room:   # no room left for a slice
+            if steps == before and steps + LABEL_KICK_MOST > room:   # no room left for a slice
                 break
             if self.late(self.read):
                 break
             f = self.energy(x)
             self.yields[j] = LABEL_TAIL_DECAY * self.yields[j] + (e - f, steps - before if counted else time.process_time() - t)
-            if j == 1:
+            if j == _EVOLVE:
                 self.slow = time.process_time() - t
             e, self.fell = f, f < e
         return steps
@@ -526,7 +538,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         cast = LABEL_FIT * last if low == np.inf and n >= LABEL_BIG else last
         if np.isfinite(e):
             if lane is not None and top.ties:
-                top.yields[2] = LABEL_TAIL_DECAY * top.yields[2] + (lane_low - e, last if top.end > 0 else s)
+                top.yields[_CYCLES] = LABEL_TAIL_DECAY * top.yields[_CYCLES] +(lane_low - e, last if top.end > 0 else s)
             log.append((time.process_time() - clock, e))
         return x, e
     full = lambda: used() >= num_steps or cpu_limit and time.process_time() - clock + cast > cpu_limit
@@ -539,7 +551,7 @@ def _run_labels(A, U, q, num_steps, seed, cpu_limit=0.0, clock=None):
         # Use the time left on the best state, reserving one last energy reading.
         best = best.copy()
         spent += (top.tail if top.u is not None else top.kicks)(
-            best, rng, lambda s: used() + s >= num_steps or time.process_time() - clock > cpu_limit - top.read,
+            best, rng, lambda s: used() + s >= num_steps or bool(cpu_limit) and time.process_time() - clock > cpu_limit - top.read,
             num_steps - used())
         low = top.energy(best)
     elif cpu_limit and not top.chained and used() < num_steps and not top.late(2 * top.read):
