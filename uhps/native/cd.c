@@ -1,4 +1,4 @@
-// Conflict-driven search over clauses (CDCL) after MiniSat, with Glucose's restarts and clause-database reduction:
+// Conflict-driven search over clauses (CDCL), with restarts and clause-database reduction by the learned clauses' LBD:
 // decide a variable, propagate the unit clauses that follow, and at a conflict learn the clause that excludes it and
 // jump back to where that clause is unit. A literal is 2·variable + (1 if negated), variables from 0. The clauses live
 // in one arena of 32-bit words: a header (size and flags), the literals, and for a learned clause its LBD (the number
@@ -11,15 +11,15 @@
 // mean. At growing conflict intervals, at level 0, the learned clauses are halved (greatest LBD and least activity
 // first; LBD ≤ 2 and binary ones kept) and the clauses satisfied at level 0 and their false literals removed: the
 // arena is copied compact and the watches rebuilt, so no clause reference outlives it.
-// Chronological backtracking (Nadel and Ryvchin, SAT 2018; Möhle and Biere, SAT 2019; when: cd_back): an implied
+// Chronological backtracking (when: cd_back): an implied
 // literal's level is the highest among the other literals of its reason, so the trail is not in level order; going
 // back to a level keeps the lower-level literals above its start, moved down in order, and propagates them again; a
 // conflict's level is the highest among the false clause's literals, and a false clause with one literal at that
 // level is a late implication, not a conflict; the derivation walks the conflict level's literals only; literals of
 // level 0 can lie anywhere on the trail and are counted, not read off its start.
-// Target phases (Biere and Fleury): the values of the longest trail that propagated without conflict are kept and
+// Target phases: the values of the longest trail that propagated without conflict are kept and
 // tried first; the target is forgotten at growing intervals.
-// Lazy clause generation (Ohrimenko, Stuckey and Codish): a theory propagator (uhps_cd_theory) runs at every unit fixed
+// Lazy clause generation: a theory propagator (uhps_cd_theory) runs at every unit fixed
 // point, each literal it implies and each conflict it finds explained by a clause that learning reads like any other.
 // The search's clock is the work it counts (CD_W_*); the wall clock is read for the deadline alone.
 #include <assert.h>
@@ -28,6 +28,7 @@
 #include <string.h>
 #include "common.c"
 #include "loop.c"                 // loop_past: the one test of a step past the run's end
+#include "sat.c"
 
 #define CD_NONE UINT32_MAX
 #define CD_BIN 0x80000000u         // in a watch: a binary clause, the blocker is its other literal
@@ -40,7 +41,7 @@
 #define CD_LQ 50                   // LBDs averaged for the restart
 #define CD_TQ 5000                 // trail sizes averaged for its postponement
 #define CD_CHRONO 100              // levels between the conflict and the jump's target past which the search goes back one level only,
-#define CD_CHRONO_C 4000           // once this many conflicts have been met (Nadel and Ryvchin's C),
+#define CD_CHRONO_C 4000           // once this many conflicts have been met,
 #define CD_CHRONO_BIG 100000       // or before them when the jump would undo more literals than this
 #define CD_DEADW (1u << 20)        // a restart rebuilds the arena once its dead words pass its live ones by this many
 // The work counted (S->work), the search's clock: a literal propagated, a watch visited, a clause read (in
@@ -70,6 +71,7 @@ _Static_assert(sizeof(CDList) == 64, "a watch list is one cache line");
 
 typedef struct CD {
     int n, cap, ok;                // variables, variables allocated, 0 once the formula is refuted
+    int cut;                       // cd_new stopped at the CPU deadline with fewer variables than asked
     uint32_t *arena; uint64_t na, acap;
     CDList *W;                     // per literal p: the clauses that watch ¬p, visited when p becomes true
     void *Wraw;                    // the allocation W is aligned in
@@ -112,9 +114,6 @@ typedef struct CD {
     int pause;                     // a cut leaves the trail for an identical assumption-free call
     int tlow;                      // the lowest trail place undone or moved since the theory last set it (an incremental theory's mark)
 } CD;
-
-#define CD_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
-    (p) = realloc((p), (size_t)(cap) * sizeof *(p)); assert(p); } } while (0)
 
 // ---- the activity heap ------------------------------------------------------------------------------------------
 HEAP_INDEXED(cd_, int32_t, int, CD *, ctx->heap, ctx->nheap,
@@ -200,7 +199,7 @@ static CDWatch *cd_wblock(CD *S, int k) {   // a block of 1 << k watches
             size_t sz = 2 * S->wgot + 4096;
             if (sz > CD_WCHUNK) sz = CD_WCHUNK;
             if (sz < need) sz = need;
-            CD_FIT(S->wchunks, S->wchunkcap, S->nwchunks + 1); CD_FIT(S->wsize, S->wsizecap, S->nwchunks + 1);
+            GROW(S->wchunks, S->wchunkcap, S->nwchunks + 1); GROW(S->wsize, S->wsizecap, S->nwchunks + 1);
             S->wchunks[S->nwchunks] = malloc(sz * sizeof *b); assert(S->wchunks[S->nwchunks]);
             S->wsize[S->nwchunks++] = sz; S->wgot += sz;
         }
@@ -228,13 +227,13 @@ static void cd_attach(CD *S, uint32_t c) {
 static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uint32_t lbd) {
     uint64_t need = S->na + 1 + n + (learnt ? 2 : 0);
     assert(need < CD_BIN);
-    CD_FIT(S->arena, S->acap, need);
+    GROW(S->arena, S->acap, need);
     uint32_t c = (uint32_t)S->na, *h = S->arena + c;
     h[0] = n << CD_SHIFT | (learnt ? CD_LEARNT : 0);
     memcpy(h + 1, lits, n * sizeof *lits);
     if (learnt) {
         h[1 + n] = lbd; memcpy(h + 2 + n, &S->cinc, 4);
-        CD_FIT(S->learnts, S->lcap, S->nlearnts + 1);
+        GROW(S->learnts, S->lcap, S->nlearnts + 1);
         S->learnts[S->nlearnts++] = c;
     }
     S->na = need;
@@ -249,7 +248,7 @@ static uint32_t cd_alloc(CD *S, const int32_t *lits, uint32_t n, int learnt, uin
 static uint32_t cd_explain(CD *S, const int32_t *lits, int n) {
     uint64_t need = S->deadw + 1 + n;
     assert(need < (S->expand ? CD_LAZY - CD_THEORY : CD_THEORY));
-    CD_FIT(S->reasons, S->rcap, need);
+    GROW(S->reasons, S->rcap, need);
     uint32_t c = (uint32_t)S->deadw;
     S->reasons[c] = (uint32_t)n << CD_SHIFT;
     memcpy(S->reasons + c + 1, lits, n * sizeof *lits);
@@ -313,8 +312,8 @@ static inline __attribute__((always_inline)) uint32_t cd_visit(CD *S, int32_t p,
         w.blk = first;
         if (val[first] == 1) { *j++ = w; continue; }
         uint32_t stop = size;
-        if (limited && S->clock->limit.end - S->clock->work < size)
-            stop = S->clock->limit.end - S->clock->work;
+        if (limited && (S->clock->limit.end - S->clock->work) / CD_W_LIT < size)   // the literals the work left pays for
+            stop = (S->clock->limit.end - S->clock->work) / CD_W_LIT;
         uint32_t k = cd_replacement(val, l, stop);
         if (limited) {
             CD_WORK(S, LIT, k);
@@ -541,10 +540,10 @@ static CD *cd_new(int nvars, double deadline) {
     S->deadline = deadline;
     cd_reserve(S, nvars + 16);
     cd_newlevel(S); S->nlim = 0;   // lim and lstamp allocated
-    while (S->n < nvars && !ms_poll(deadline, S->n)) uhps_cd_new_var(S);
+    while (S->n < nvars && !cpu_poll(deadline, S->n)) uhps_cd_new_var(S);
+    S->cut = S->n < nvars;
     return S;
 }
-CD *uhps_cd_new(int nvars) { return cd_new(nvars, 0); }
 static void cd_probe_free(CD *S);
 void uhps_cd_free(CD *S) {
     for (int i = 0; i < S->nwchunks; i++) free(S->wchunks[i]);
@@ -561,7 +560,7 @@ void uhps_cd_free(CD *S) {
 int uhps_cd_add(CD *S, const int32_t *lits, int n) {
     assert(S->nlim == 0);
     if (!S->ok) return 0;
-    CD_FIT(S->addbuf, S->addcap, n);
+    GROW(S->addbuf, S->addcap, n);
     int32_t *buf = S->addbuf; int k = 0, drop = 0;
     for (int i = 0; i < n; i++) {   // seen: 1 + the sign the variable is in the clause with
         int32_t p = lits[i]; int v = p >> 1;
@@ -606,7 +605,7 @@ static int cd_home(CD *S) {
 // trail is walked from its end over the marked literals: a decision is an assumption (no other decision stands while
 // the assumptions are being placed), an implied literal marks the others of its reason; level 0 needs no assumption.
 static void cd_final(CD *S, int32_t p) {
-    CD_FIT(S->core, S->corecap, S->nlim + 2);
+    GROW(S->core, S->corecap, S->nlim + 2);
     S->ncore = 0; S->core[S->ncore++] = p;
     if (S->level[p >> 1] == 0) return;
     int open = 1; S->seen[p >> 1] = 1;
@@ -637,16 +636,16 @@ void uhps_cd_order(CD *S, int on, double *keep) {
     CD_WORK(S, VAR, 2 * S->n);
 }
 
-// The lucky assignments (Biere's lucky phases, as in CaDiCaL): decisions without search. One pass decides every
+// The lucky assignments: decisions without search. One pass decides every
 // unassigned variable in index order, forward or backward, at one value, propagating after each; when that conflicts
 // the variable takes the other value, once, and the pass is given up if that conflicts too. A Horn pass first
 // decides, for every original clause not yet satisfied, its first unassigned literal of one sign, and then the rest
 // at the other value. work_end: the count past which a pass is given up, -1 returned (UINT64_MAX: none); the count
 // checked includes undoing the pass's trail.
-#define CD_FITS(S, cost, end) ((S)->work <= (end) && (end) - (S)->work >= (cost))
+#define CD_WITHIN(S, cost, end) ((S)->work <= (end) && (end) - (S)->work >= (cost))   // cost more work ends by end
 #define CD_UNDO0(S) ((S)->nlim ? CD_W_UNDO * (uint64_t)((S)->ntrail - (S)->lim[0]) : 0)   // cd_cancel(S, 0, .)'s count
 static int cd_lucky_pass(CD *S, int backward, int value, uint64_t work_end) {
-    if (!CD_FITS(S, CD_W_VAR * (uint64_t)S->n, work_end)) return -1;
+    if (!CD_WITHIN(S, CD_W_VAR * (uint64_t)S->n, work_end)) return -1;
     CD_WORK(S, VAR, S->n);
     for (int k = 0; k < S->n; k++) {
         int v = backward ? S->n - 1 - k : k;
@@ -661,7 +660,7 @@ static int cd_lucky_pass(CD *S, int backward, int value, uint64_t work_end) {
     return 1;
 }
 static int cd_lucky_horn(CD *S, int negative, uint64_t work_end) {
-    if (!CD_FITS(S, CD_W_WORD * S->na, work_end)) return -1;
+    if (!CD_WITHIN(S, CD_W_WORD * S->na, work_end)) return -1;
     CD_WORK(S, WORD, S->na);
     for (uint64_t at = 0; at < S->na; ) {
         if (S->work + CD_UNDO0(S) > work_end) { cd_cancel(S, 0, 0); return -1; }
@@ -679,21 +678,20 @@ static int cd_lucky_horn(CD *S, int negative, uint64_t work_end) {
     }
     return cd_lucky_pass(S, 0, !negative, work_end);
 }
-// 1 with a model (uhps_cd_model) if one of the lucky assignments satisfies the formula, 0 otherwise; which: 1 forward
-// false, 2 forward true, 3 backward false, 4 backward true, 5 negative Horn, 6 positive Horn. At level 0, nothing kept.
+// 1 with a model (uhps_cd_model) if one of the lucky assignments satisfies the formula, 0 otherwise; tried in turn:
+// forward false, forward true, backward false, backward true, negative Horn, positive Horn. At level 0, nothing kept.
 // Given up once the count passes work_end (a pass given up is no assignment, and no later one is made).
-static int cd_lucky_until(CD *S, int *which, uint64_t work_end) {
+static int cd_lucky_until(CD *S, uint64_t work_end) {
     assert(S->nlim == 0);
     if (!S->ok || cd_propagate(S) != CD_NONE) return 0;
     for (int k = 1; k <= 6; k++) {
         int ok = k <= 4 ? cd_lucky_pass(S, k > 2, !(k & 1), work_end) : cd_lucky_horn(S, k == 5, work_end);
         if (ok < 0) return 0;
         if (!ok) continue;
-        if (!CD_FITS(S, CD_W_VAR * (uint64_t)S->n + CD_UNDO0(S), work_end)) { cd_cancel(S, 0, 0); return 0; }   // the model's copy
+        if (!CD_WITHIN(S, CD_W_VAR * (uint64_t)S->n + CD_UNDO0(S), work_end)) { cd_cancel(S, 0, 0); return 0; }   // the model's copy
         for (int u = 0; u < S->n; u++) S->model[u] = S->val[2 * u];
         CD_WORK(S, VAR, S->n);
         cd_cancel(S, 0, 0);
-        if (which) *which = k;
         return 1;
     }
     return 0;
@@ -826,7 +824,7 @@ static int cd_propagate_keep(CD *S, const int32_t *assume, int nassume, uint8_t 
     if (S->rp_on) { ok = S->rp_ok; i = S->rp_i; S->rp_on = 0; }
     else { assert(S->nlim == 0); ok = S->ok; i = 0; }
     for (; i < nassume && ok && S->work + CD_UNDO0(S) + CD_W_VAR * (uint64_t)(S->n + nassume) <= work_end; i++) {
-        if (ms_poll(S->deadline, i)) break;
+        if (cpu_poll(S->deadline, i)) break;
         int32_t p = assume[i];
         if (S->val[p] == 0) ok = 0;
         else if (S->val[p] == 2) { cd_newlevel(S); cd_enqueue(S, p, CD_NONE, S->nlim); ok = cd_propagate(S) == CD_NONE; }
@@ -872,7 +870,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
         P = S->pc = calloc(1, sizeof *P);
         P->ostart = calloc(2 * (size_t)S->n + 1, sizeof *P->ostart);
         for (uint64_t at = 0; at < S->na; ) {
-            if (ms_poll(S->deadline, scanned++)) goto expired;
+            if (cpu_poll(S->deadline, scanned++)) goto expired;
             uint32_t *h = S->arena + at, n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1); int sat = 0;
             at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
             for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
@@ -894,7 +892,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
         P->q = malloc(((size_t)S->n + 1) * sizeof *P->q); P->ok = 1;
         uint32_t nc = 0;
         for (uint64_t at = 0; at < S->na; ) {
-            if (ms_poll(S->deadline, scanned++)) goto expired;
+            if (cpu_poll(S->deadline, scanned++)) goto expired;
             uint32_t c = (uint32_t)at, *h = S->arena + at, n = h[0] >> CD_SHIFT, k = 0; int32_t *l = (int32_t *)(h + 1), last = -1; int sat = 0;
             at += 1 + n + ((h[0] & CD_LEARNT) ? 2 : 0);
             for (uint32_t i = 0; i < n && !sat; i++) sat = S->val[l[i]] == 1;
@@ -915,7 +913,7 @@ static int cd_probe_counts(CD *S, const int32_t *assume, int nassume, uint64_t w
                 int32_t f = q[P->qh++] ^ 1;   // false now
                 CD_WORK(S, PROP, 1); CD_WORK(S, WATCH, ostart[f + 1] - ostart[f]);
                 for (uint32_t j = ostart[f]; j < ostart[f + 1] && ok; j++) {
-                    if (ms_poll(S->deadline, j)) goto expired;
+                    if (cpu_poll(S->deadline, j)) goto expired;
                     uint32_t c = occ[j];
                     if (--cnt[c] > 1) continue;
                     uint32_t *h = S->arena + cref[c], n = h[0] >> CD_SHIFT; int32_t *l = (int32_t *)(h + 1), u = -1; int sat = 0;

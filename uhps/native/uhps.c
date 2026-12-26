@@ -65,6 +65,8 @@
 //   bandwidth.c            graph bandwidth: decision versions over position swaps and rotations, uhps_bw_*()
 //   dom.c                  minimum dominating set on setcover_swap.c's exchange, uhps_dom_*()
 //   labels.c               label variables with sparse and low-rank couplings, uhps_labels*()
+//   sat.c                  (included by maxsat.c, cd.c, cd_xor.c, cd_elim.c, maxsat_loop.c) their CPU poll, polled sort,
+//                          shared work clock, array growth and literal truth test
 //   maxsat.c               weighted partial Max-SAT: clause-weighting local search
 //   cd.c                   conflict-driven clause learning with assumptions and cores: uhps_cd_solve()
 //   cd_xor.c               preprocessing: parity constraints solved by Gaussian elimination
@@ -83,12 +85,12 @@
 //   ocm.c                  one-sided crossing minimisation: windowed insertion with costs read from neighbour lists on perm.c, uhps_ocm_*()
 //   hypart.c               hypergraph partitioning (connectivity metric): levels over per-net block counters, uhps_hp_*()
 //   partition.c            balanced graph cuts by weighted levels and equal-size transfers, uhps_partition()
-//   timetabling.c          (included by timetable.c, exams.c, roster.c) the shared annealing walk in cycles
+//   tc.c                   (included by ctt.c, exams.c, courses.c, roster.c) the shared timetabling walk: annealing in cycles
 //   binpack.c              bin packing: k bins, overflow tabu search, a bin dropped at zero overflow, the fold, uhps_bin_*()
 //   ipm.c                  a primal-dual interior point method (dense normal equations) for column-generation masters
 //   roster.c               nurse rostering (INRC-II, static): annealing over day changes and block swaps, uhps_ro_*()
 //   exams.c                examination timetabling (ITC2007 track 1): annealing over group moves, room moves and Kempe chains, uhps_ex_*()
-//   timetable.c            course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, uhps_tt_*()
+//   ctt.c                  curriculum-based course timetabling (ITC2007 CB-CTT): annealing over moves, swaps and Kempe chains, the fold, uhps_tt_*()
 //   courses.c              course timetabling with time patterns (ITC2019): annealing over time and room moves, uhps_cs_*()
 //   uflp.c                 facility location flip/swap tabu search, uhps_uflp_*(); p-median swap tabu search, uhps_pmed_*()
 //   cflp.c                 capacitated facility location: single-source assignment tabu search, uhps_cflp_*(); multi-source open-set search over exact transportation, uhps_cflms_*()
@@ -296,7 +298,7 @@ uint64_t uhps_route_tries(void) { return route_tries; }
 #include "transfers.c"
 #include "partition.c"
 #include "binpack.c"
-#include "timetable.c"
+#include "ctt.c"
 #include "exams.c"
 #include "courses.c"
 #include "uflp.c"

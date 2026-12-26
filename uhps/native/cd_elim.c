@@ -1,6 +1,6 @@
 // Preprocessing of the hard clauses before the conflict-driven kernel is loaded: unit propagation at level 0,
-// equivalent-literal substitution, bounded variable elimination by clause distribution (Davis and Putnam's resolution
-// step as SatELite bounds it: Eén and Biere, SAT 2005), backward subsumption and self-subsuming resolution.
+// equivalent-literal substitution, bounded variable elimination by clause distribution (a variable resolved away
+// when that adds no clauses), backward subsumption and self-subsuming resolution.
 // A literal is 2·variable + (1 if negated), as in cd.c. The clauses live in one arena of 32-bit words: a header (size
 // and flags), a signature (the set of the clause's variables mod 32), the literals; a clause that loses a literal
 // leaves a filler word behind it, so the arena can still be walked. Every literal has the list of the clauses holding
@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "reduction.c"
+#include "sat.c"
 
 #define EL_DEAD 1u                 // header flags; the size is the header >> EL_SHIFT
 #define EL_QUEUED 2u               // waiting for the backward check
@@ -73,9 +74,6 @@ typedef struct EL {
     int64_t live, lits, fixed, eliminated;
 } EL;
 
-#define EL_FIT(p, cap, need) do { if ((uint64_t)(need) > (uint64_t)(cap)) { (cap) = 2 * (need) + 2; \
-    (p) = realloc((p), (size_t)(cap) * sizeof *(p)); assert(p); } } while (0)
-
 static inline uint32_t el_newstamp(EL *E) {
     if (++E->stamp == 0) { memset(E->mark, 0, 2 * (size_t)E->n * sizeof *E->mark); E->stamp = 1; }
     return E->stamp;
@@ -96,7 +94,7 @@ static int el_flush(EL *E) {
     int n = E->touched.items.len;
     WORK_ADD(E, (uint64_t)n);
     for (int i = 0; i < n; i++) {
-        if (i && ms_poll(E->deadline, i)) return 0;
+        if (i && cpu_poll(E->deadline, i)) return 0;
         int v = red_pop(&E->touched);
         if (!el_can(E, v)) continue;
         E->score[v] = (uint64_t)E->cnt[2 * v] * E->cnt[2 * v + 1];
@@ -116,7 +114,7 @@ static void el_occ_push(EL *E, int32_t p, uint32_t c) {
     ELOcc *o = &E->occ[p];
     if (o->n == o->cap) {
         uint32_t cap = o->cap ? 2 * o->cap : 4;
-        EL_FIT(E->pool, E->pcap, E->npool + cap);
+        GROW(E->pool, E->pcap, E->npool + cap);
         memcpy(E->pool + E->npool, E->pool + o->at, o->n * sizeof *E->pool);
         o->at = E->npool; o->cap = cap; E->npool += cap;
     }
@@ -125,14 +123,14 @@ static void el_occ_push(EL *E, int32_t p, uint32_t c) {
 static inline void el_queue(EL *E, uint32_t c) {
     if (!E->sub || (E->arena[c] & EL_QUEUED)) return;
     E->arena[c] |= EL_QUEUED;
-    EL_FIT(E->queue, E->qcap, E->nq + 1);
+    GROW(E->queue, E->qcap, E->nq + 1);
     E->queue[E->nq++] = c;
 }
 static uint32_t el_add(EL *E, const int32_t *lits, uint32_t n) {
     WORK_ADD(E, n);
     uint64_t need = E->na + 2 + n;
     assert(need < UINT32_MAX);
-    EL_FIT(E->arena, E->acap, need);
+    GROW(E->arena, E->acap, need);
     uint32_t c = (uint32_t)E->na, *h = E->arena + c;
     h[0] = n << EL_SHIFT; h[1] = el_sig(lits, n); memcpy(h + 2, lits, n * sizeof *lits);
     E->na = need;
@@ -165,17 +163,17 @@ static inline void el_unit(EL *E, int32_t p) {
 // live clause holds an assigned variable. Returns 0 at the CPU deadline. E->ok reports a refutation.
 static int el_propagate(EL *E) {
     while (E->ok && E->qhead < E->ntrail) {
-        if (ms_poll(E->deadline, E->qhead)) return 0;
+        if (cpu_poll(E->deadline, E->qhead)) return 0;
         int32_t p = E->trail[E->qhead++], q = p ^ 1; ELOcc *o = &E->occ[p];
         WORK_ADD(E, o->n + E->occ[q].n);
         for (uint32_t i = 0; i < o->n; i++) {
-            if (i && ms_poll(E->deadline, i)) return 0;
+            if (i && cpu_poll(E->deadline, i)) return 0;
             uint32_t c = E->pool[o->at + i]; if (!(E->arena[c] & EL_DEAD)) el_kill(E, c);
         }
         o->n = 0;
         o = &E->occ[q];
         for (uint32_t i = 0; i < o->n; i++) {
-            if (i && ms_poll(E->deadline, i)) return 0;
+            if (i && cpu_poll(E->deadline, i)) return 0;
             uint32_t c = E->pool[o->at + i], *h = E->arena + c;
             if (h[0] & EL_DEAD) continue;
             el_drop(E, c, q);
@@ -237,7 +235,7 @@ static int el_try(EL *E, int v) {
                 assert(len >= 1);
                 if (!build) { if (++count > limit || len > (uint32_t)el_len) return 0; continue; }
                 WORK_ADD(E, len);
-                EL_FIT(E->res, E->rescap, E->nres + 1 + len);
+                GROW(E->res, E->rescap, E->nres + 1 + len);
                 int32_t *w = E->res + E->nres; uint32_t t = 1;
                 w[0] = (int32_t)len;
                 for (uint32_t k = 0; k < n; k++) if (l[k] != p) w[t++] = l[k];
@@ -285,7 +283,7 @@ static void el_replace(EL *E, int32_t p, int32_t r) {
     E->occ[p].n = 0;
     assert(E->cnt[p] == 0);
 }
-static int el_scc_stop(void *ctx, uint64_t step) { return ms_poll(((EL *)ctx)->deadline, step); }
+static int el_scc_stop(void *ctx, uint64_t step) { return cpu_poll(((EL *)ctx)->deadline, step); }
 
 // Prefer a frozen literal, then the least literal in the component.
 static int el_representative(void *ctx, const int *vertices, int n) {
@@ -304,7 +302,7 @@ static int64_t el_equiv(EL *E, int64_t den) {
     int64_t done = 0, can = 0;
     uint32_t *deg = E->graph = calloc((size_t)n2 + 1, sizeof *deg);
     for (uint64_t at = 0; at < E->na; ) {   // the implications: a clause a or b gives not a -> b and not b -> a
-        if (ms_poll(E->deadline, heads)) goto close;
+        if (cpu_poll(E->deadline, heads)) goto close;
         WORK_ADD(E, 1);
         uint32_t *h = E->arena + at;
         if (*h == EL_FILL) { at++; heads++; continue; }
@@ -320,7 +318,7 @@ static int64_t el_equiv(EL *E, int64_t den) {
     int32_t *to = (int32_t *)(deg + n2 + 1);
     uint32_t *fill = (uint32_t *)(to + 2 * nb); memcpy(fill, deg, (size_t)n2 * sizeof *fill);
     for (uint64_t at = 0, i = 0; at < E->na; i++) {
-        if (ms_poll(E->deadline, i)) goto close;
+        if (cpu_poll(E->deadline, i)) goto close;
         uint32_t *h = E->arena + at;
         if (*h == EL_FILL) { at++; continue; }
         uint32_t k = h[0] >> EL_SHIFT;
@@ -334,7 +332,7 @@ static int64_t el_equiv(EL *E, int64_t den) {
     // Substitute only if at least one variable in den would be replaced.
     for (int v = 0; v < E->n; v++) can += idx[2 * v] && el_can(E, v) && (comp[2 * v] >> 1) != v;
     for (int v = 0; can * den >= E->n && v < E->n && E->ok; v++) {
-        if (ms_poll(E->deadline, v)) goto close;
+        if (cpu_poll(E->deadline, v)) goto close;
         int32_t p = 2 * v;
         if (!idx[p] || !el_can(E, v)) continue;
         if (comp[p] == comp[p ^ 1]) { E->ok = 0; break; }   // v equal to its negation: refuted
@@ -354,7 +352,7 @@ close:
 typedef struct { int32_t lit; uint32_t scanned, slots; } ELIndex;
 
 static inline void el_poll(EL *E, uint32_t i) {
-    if (i && ms_poll(E->deadline, i)) longjmp(E->limit.stop, 1);
+    if (i && cpu_poll(E->deadline, i)) longjmp(E->limit.stop, 1);
 }
 // A clause's position in a literal's occurrence list. Keep the removed suffix in the index too, so
 // swapping a clause with the last one changes only the two positions and leaves the probe chains intact.
@@ -373,7 +371,7 @@ static void el_unlink(EL *E, ELIndex *idx, int32_t lit, uint32_t d) {
     if (lit != idx->lit) *idx = (ELIndex){.lit = lit};
     if (!idx->slots && idx->scanned >= f->n) {
         idx->slots = 2 * f->n + 1;
-        EL_FIT(E->res, E->rescap, (uint64_t)idx->slots);
+        GROW(E->res, E->rescap, (uint64_t)idx->slots);
         memset(E->res, -1, idx->slots * sizeof *E->res);
         for (uint32_t i = 0; i < f->n; i++) {
             el_poll(E, i);
@@ -455,7 +453,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
 
     // the clauses of two literals or more into the arena, the units onto the trail; the lists at their exact lengths
     for (int c = 0; c < nh; c++) {
-        if (ms_poll(deadline, c)) return E;
+        if (cpu_poll(deadline, c)) goto cut;
         int k = off[c + 1] - off[c];
         if (k == 1) el_unit(E, lits[off[c]]);
         else for (int32_t a = off[c]; a < off[c + 1]; a++) E->cnt[lits[a]]++;
@@ -466,7 +464,7 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     E->acap = (uint64_t)off[nh] + 2 * (uint64_t)nh + 16; E->arena = malloc((size_t)E->acap * sizeof *E->arena);
     assert(E->acap < UINT32_MAX);
     for (int c = 0; c < nh; c++) {
-        if (ms_poll(deadline, c)) return E;
+        if (cpu_poll(deadline, c)) goto cut;
         uint32_t k = (uint32_t)(off[c + 1] - off[c]), ref = (uint32_t)E->na, *h = E->arena + ref; const int32_t *l = lits + off[c];
         if (k == 1) continue;
         h[0] = k << EL_SHIFT; h[1] = el_sig(l, k); memcpy(h + 2, l, k * sizeof *l);
@@ -478,12 +476,12 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     if (E->budget > el_cap) E->budget = el_cap;
     E->sub_budget = (uint64_t)(el_subshare * (double)E->budget);
     E->limit.end = end_ticks;
-    if (!end_ticks) { E->cut = 1; return E; }
-    if (setjmp(E->limit.stop)) { E->cut = 1; return E; }
+    if (!end_ticks) goto cut;
+    if (setjmp(E->limit.stop)) goto cut;
     uint64_t unit = (uint64_t)(E->lits + E->live), check_at = 0; int64_t check_removed = 0, lits0 = E->lits;
 
     E->sub = 0;   // the clauses the first propagation shortens are not queued for the backward check
-    if (!el_propagate(E)) return E;
+    if (!el_propagate(E)) goto cut;
     E->sub = 1;
     if (E->ok) {
         for (int v = 0; v < n; v++) if (el_can(E, v)) el_touch(E, v);
@@ -493,17 +491,17 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
     for (int round = 0; E->ok && round < el_rounds && E->work < E->budget; round++) {
         // a round: the substitution, then the elimination and the backward checks; the next round only if this one's
         // substitution replaced a variable
-        if (!el_propagate(E)) return E;
+        if (!el_propagate(E)) goto cut;
         int64_t got = E->ok && lits0 >= el_eqlits && open * el_yield >= n ? el_equiv(E, round ? el_yield : el_eqshare) : 0;
         if (round && !got) break;
         check_at = 0;
         uint64_t polled = 0;
         while (E->ok && E->work < E->budget) {
             if (deadline && E->work >= polled) {
-                if (cpu_now() >= deadline) return E;
+                if (cpu_now() >= deadline) goto cut;
                 polled = E->work + 16384;
             }
-            if (E->qhead < E->ntrail) { if (!el_propagate(E)) return E; continue; }
+            if (E->qhead < E->ntrail) { if (!el_propagate(E)) goto cut; continue; }
             if (E->qat < E->nq && E->sub_ticks < E->sub_budget) {
                 uint64_t t = E->work;
                 el_backward(E, E->queue[E->qat++]);
@@ -516,14 +514,14 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
                 if (check_at && (removed - check_removed) * el_yield < n) break;
                 check_at = E->work - E->sub_ticks + unit; check_removed = removed;
             }
-            if (!el_flush(E)) return E;
+            if (!el_flush(E)) goto cut;
             if (!E->nheap) break;
             int v = el_pop(E);
             if (el_can(E, v)) el_try(E, v);
         }
         if (!got) break;
     }
-    if (!el_propagate(E)) return E;
+    if (!el_propagate(E)) goto cut;
 
     // what the kernel gets: the variables neither fixed nor eliminated; one without a clause that is not frozen is
     // eliminated with nothing to resolve
@@ -532,6 +530,9 @@ static EL *el_run(int n, int nh, const int32_t *off, const int32_t *lits, uint8_
         E->o2k[v] = -1;
         if (E->val[2 * v] == 2 && !E->gone[v]) { E->o2k[v] = E->kn; E->k2o[E->kn++] = v; }
     }
+    return E;
+cut:   // stopped at the work limit or the CPU deadline: no kernel (o2k and k2o unset)
+    E->cut = 1;
     return E;
 }
 // The working arrays freed; the values, the maps and the stack stay.
@@ -556,7 +557,7 @@ static void el_replay(const EL *E, uint8_t *x) {
     while (log.len) {
         int len, sat = 0;
         const int *l = red_take(&log, &len);
-        for (int32_t k = 0; k < len && !sat; k++) sat = x[l[k] >> 1] != (l[k] & 1);
+        for (int32_t k = 0; k < len && !sat; k++) sat = lit_true(x, l[k]);
         if (!sat) x[l[0] >> 1] = !(l[0] & 1);
     }
 }

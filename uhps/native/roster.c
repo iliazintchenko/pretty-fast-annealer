@@ -7,7 +7,7 @@
 // the contract, incomplete weekends and shift-off requests. A nurse's own terms are recomputed over her row (days are
 // few), the cover terms per (day, shift, skill). Moves: one nurse's run of 1-4 days to a drawn (shift, skill) or off;
 // one of her assignments moved to a day she is off (her total kept); the swap of a block of days between two nurses
-// (cover unchanged), annealed in cycles (timetabling.c's walk); the fold copies a drawn half of the rows of another
+// (cover unchanged), annealed in cycles (tc.c's walk); the fold copies a drawn half of the rows of another
 // roster at the start of a cycle. The first walk, after a short slice, goes on from a column-generation master over
 // its best, solved by branch-and-price on the whole horizon or, when the whole does not fit, on a rolling horizon's
 // windows (dived when it takes over from a whole horizon's root that left no room) (uhps_ro_cg), the whole horizon's
@@ -17,10 +17,14 @@
 #include <string.h>
 #include <math.h>
 #include <limits.h>
-#include "timetabling.c"
+#include "tc.c"
 
 #define RO_W 100000L   // the weight of a nurse missing below a minimum cover
+// The walk's best is a roster with no cover missing (kept as feasible, c.partial 0); until it has one its penalty is
+// RO_NONE, which uhps_ro_check also returns on a hard violation (timetabling.py's NONE).
+#define RO_NONE (1L << 60)
 
+// the run's CPU deadline as the clock_t that mt_master and mt_sync read; every other time here is cpu_now()'s
 static clock_t ro_until(void) { return (clock_t)ceil(cpu_deadline * CLOCKS_PER_SEC); }
 
 typedef struct {
@@ -206,7 +210,7 @@ static void ro_cross(void *h) {   // a drawn half of the nurses take the other r
 
 static void ro_restore(void *h) {   // from the walk's best once it has one with no cover missing
     RO *S = h;
-    if (S->c.beste < (1L << 60)) for (int n = 0; n < S->N; n++) ro_set_row(S, n, S->c.bp + (long)n * S->D);
+    if (S->c.beste < RO_NONE) for (int n = 0; n < S->N; n++) ro_set_row(S, n, S->c.bp + (long)n * S->D);
 }
 static long ro_book(void *h) { return ((RO *)h)->miss; }
 
@@ -784,6 +788,71 @@ static int ro_split(RoCG *G, const double *xv, int codes, int rest, int *Q, int 
     return -1;
 }
 
+// the whole horizon's root by the interior point IP (freed here): solved, crossed over to a basis the master takes up
+// (its soft limit what was left of limw before the solve), the pool then purged; 0 when the tree cannot go on (no
+// basis, stopped or out of time)
+static int ro_root_ip(RoCG *G, Ip *IP, int64_t limw, int ns, int *smap) {
+    int64_t w0 = IP->work, soft = limw - G->ops;
+    if (ip_solve(IP, RO_IPX, 100, ro_left(G)) < 0) G->stopped = 1;
+    // Each of n crossover columns costs at most m squared. Bill solve and crossover together.
+    MtBasis basis = {0};
+    if (!cpu_expired() && ro_fits(G, (IP->work - w0 + (int64_t)IP->m * IP->m * IP->n) / IP_WORK))
+        basis = ip_cross(IP, ro_columns(G), ns, smap);
+    G->ops += (IP->work - w0) / IP_WORK;
+    if (!basis.head) { ip_free(IP); return 0; }
+    ro_cg_master(G, soft, &basis, NULL);
+    mt_basis_free(&basis);
+    ip_free(IP);
+    if (G->stopped || cpu_expired()) return 0;
+    ro_cg_purge(G, RO_IPP, 0, 0, limw - G->ops);
+    return !G->stopped;
+}
+
+// a node priced by the interior point IP (freed here; its first column ip0, the node's first nn0, the pool's columns
+// open to it from ns): the columns' values (those the node added kept only above RO_IPS) and its objective into *zi;
+// NULL when stopped or out of time
+static double *ro_node_ip(RoCG *G, Ip *IP, int nn0, int ip0, int ns, double *zi) {
+    int D = G->S->D;
+    int64_t w0 = IP->work;
+    if (ip_solve(IP, IP_MIN, 300, ro_left(G)) < 0) G->stopped = 1;
+    G->ops += (IP->work - w0) / IP_WORK;
+    if (G->stopped || cpu_expired()) { ip_free(IP); return NULL; }
+    double *xv = malloc(sizeof(double) * G->nc);
+    for (int j = 0, q = ns; j < nn0; j++) xv[j] = ro_cg_open(G, j) ? IP->x[q++] : 0;
+    int k = nn0;
+    for (int j = nn0; j < G->nc; j++) {
+        int q = ip0 + j - nn0;
+        if (q < IP->n && IP->x[q] <= RO_IPS) continue;
+        if (k != j) { G->cn[k] = G->cn[j]; G->cc[k] = G->cc[j]; memcpy(G->cx + (long)k * D, G->cx + (long)j * D, sizeof(int) * D); }
+        xv[k++] = q < IP->n ? IP->x[q] : 0;
+    }
+    G->nc = k; *zi = IP->pobj;
+    ip_free(IP);
+    return xv;
+}
+
+// with no nurse fixed, the branching on (bn, bi) closed as well: every other fractional (nurse, day, class or code) of
+// at least RO_BPB or among the largest 1 / RO_BPF of them, none below RO_BPL (on the interior point's values, ip:
+// fractional nearly everywhere, RO_BPB only), restricted onto the stack; their count
+static int ro_bp_close(RoCG *G, RedUndo *stk, RedQueue *chl, int bn, int bi, int Q, int ip) {
+    RO *S = G->S;
+    int N = S->N, Lw = G->e - G->a, nf = 0, pushed = 0;
+    double *cv = G->cv, *fv = G->fv, th = RO_BPB;
+    for (int i = 0; i < N * Lw * Q && !ip; i++) if (G->fix[i / (Lw * Q)] < 0 && cv[i] > 1e-6 && cv[i] < 1 - 1e-6) fv[nf++] = -cv[i];
+    if (nf / RO_BPF > 0) {
+        qsort(fv, nf, sizeof(double), mf_cmp);
+        if (-fv[nf / RO_BPF - 1] < th) th = -fv[nf / RO_BPF - 1];
+    }
+    if (th < RO_BPL) th = RO_BPL;
+    for (int n = 0; n < N; n++) if (G->fix[n] < 0) for (int i = 0; i < Lw * Q; i++) {
+        double u = cv[(long)n * Lw * Q + i];
+        if (u >= th && u < 1 - 1e-6 && (n != bn || i != bi)) {
+            ro_bp_push(G, stk, chl, n, G->a + i / Q, ro_bp_mask(S, Q, i % Q), 1); pushed++;
+        }
+    }
+    return pushed;
+}
+
 // the master over window [a, e) and its dive (bp: its branch-and-price, on until limw)
 // within limw of the counted operations: X holds each nurse's days before a, the walk's state her days of the window
 // (her first column) and after it; nurses with fr[n] == 0 keep their first column fixed (fr NULL: all free); each
@@ -855,7 +924,6 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     if (gr < 1) gr = 1;
     MtPick *cvs = NULL;
     double Lb = -HUGE_VAL, Ln = -HUGE_VAL, cut = HUGE_VAL;
-#define RO_CG_USED ro_used(G)
     while (nfree > 0 && !G->stopped && !cpu_expired()) {
         int nn0 = G->nc, ip0 = 0;    // the node's first column, its interior point's index
         double *xv = NULL, zi = 0;   // a node priced by the interior point: its columns' values, its objective
@@ -863,43 +931,16 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
             IP = ip_master(G->T->L, ro_columns(G), mc, smap, &ns);
             ip0 = IP->n;
         }
-        if (bp && root && RO_CG_USED < limw) cut = mt_objective(G->T->L) - RO_BPD;
+        if (bp && root && ro_used(G) < limw) cut = mt_objective(G->T->L) - RO_BPD;
         Ln = mt_generate(&pricing, IP, root, root || bf ? 0 : bp ? RO_BPR : RO_CGR, cut, limw);
         if (root) Lb = Ln;
         if (G->stopped || cpu_expired()) break;
-        if (IP && root) {
-            int64_t w0 = IP->work, soft = limw - G->ops;
-            if (ip_solve(IP, RO_IPX, 100, ro_left(G)) < 0) G->stopped = 1;
-            // Each of n crossover columns costs at most m squared. Bill solve and crossover together.
-            MtBasis basis = {0};
-            if (!cpu_expired() && ro_fits(G, (IP->work - w0 + (int64_t)IP->m * IP->m * IP->n) / IP_WORK))
-                basis = ip_cross(IP, ro_columns(G), ns, smap);
-            G->ops += (IP->work - w0) / IP_WORK;
-            if (!basis.head) break;
-            ro_cg_master(G, soft, &basis, NULL);
-            mt_basis_free(&basis);
-            ip_free(IP); IP = NULL;
-            if (G->stopped || cpu_expired()) break;
-            ro_cg_purge(G, RO_IPP, 0, 0, limw - G->ops);
-            if (G->stopped) break;
-        } else if (IP) {
-            int64_t w0 = IP->work;
-            if (ip_solve(IP, IP_MIN, 300, ro_left(G)) < 0) G->stopped = 1;
-            G->ops += (IP->work - w0) / IP_WORK;
-            if (G->stopped || cpu_expired()) break;
-            xv = malloc(sizeof(double) * G->nc);
-            for (int j = 0, q = ns; j < nn0; j++) xv[j] = ro_cg_open(G, j) ? IP->x[q++] : 0;
-            int k = nn0;
-            for (int j = nn0; j < G->nc; j++) {
-                int q = ip0 + j - nn0;
-                if (q < IP->n && IP->x[q] <= RO_IPS) continue;
-                if (k != j) { G->cn[k] = G->cn[j]; G->cc[k] = G->cc[j]; memcpy(G->cx + (long)k * D, G->cx + (long)j * D, sizeof(int) * D); }
-                xv[k++] = q < IP->n ? IP->x[q] : 0;
-            }
-            G->nc = k; zi = IP->pobj;
-            ip_free(IP); IP = NULL;
+        if (IP) {
+            Ip *ip = IP;
+            IP = NULL;
+            if (root ? !ro_root_ip(G, ip, limw, ns, smap) : !(xv = ro_node_ip(G, ip, nn0, ip0, ns, &zi))) break;
         }
-        if (root && bp && !fr && e - a == D && G->dl <= 0 && RO_CG_USED + uhps_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
+        if (root && bp && !fr && e - a == D && G->dl <= 0 && ro_used(G) + uhps_ro_cgwork(S, D) * (int64_t)RO_CGOPS > RO_BPX * lim0) { kept = 0; break; }
         if (root && bp && !fr && a == 0 && e == D && Lb > S->lb) S->lb = Lb;
         // After crossover the basis is ready for column dives too. Allow a root's time for each of three dives.
         if (root && full && G->bfr && (!G->ipm || G->dl2 - G->t0 > 4 * (cpu_now() - G->t0))) {
@@ -926,15 +967,15 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
         if (!ro_fits(G, (int64_t)G->nc * (2 * (e - a) + 8))) { free(xv); break; }
         if (bp) {   // branch-and-price, depth first: a node whose bound reaches the cutoff or whose LP is whole ends
             int Lw = e - a, integ = 1, bn = -1, bi = -1, Q = G->P, byrest = 0;
-            double zl = xv ? zi : mt_objective(L), *cv = G->cv;
+            double zl = xv ? zi : mt_objective(L);
             for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] <= 1 - 1e-6) integ = 0;
             if (G->dl > 0 && !found) {   // no leaf yet: past the cap, a share's room a node until the clock's end
-                int64_t on = RO_CG_USED + lim0;
-                limw = (double)clock() / CLOCKS_PER_SEC >= G->dl ? 0 : on > RO_BPX * lim0 ? on : RO_BPX * lim0;
+                int64_t on = ro_used(G) + lim0;
+                limw = cpu_now() >= G->dl ? 0 : on > RO_BPX * lim0 ? on : RO_BPX * lim0;
             }
-            double now = (double)clock() / CLOCKS_PER_SEC;
+            double now = cpu_now();
             if (bf && found) limw = now >= G->dl2 ? 0 : INT64_MAX / 4;
-            int prune = Ln >= cut || RO_CG_USED >= limw;
+            int prune = Ln >= cut || ro_used(G) >= limw;
             if (dstart) prefix = 0;
             // A small increase from the root can still round to a competitive leaf. Allow one more grain.
             if (bf && !cmpl && !tl1 && prefix >= 0 && !prune && !integ && zl < cut &&
@@ -1002,7 +1043,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 G->ops += (int64_t)nc * 8;
             }
             // with no nurse fixed, past the share, each free nurse whose largest column is whole fixed to it
-            if (!cdn && !fr && !prune && RO_CG_USED >= lim0) for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] > 1 - 1e-6) {
+            if (!cdn && !fr && !prune && ro_used(G) >= lim0) for (int n = 0; n < N; n++) if (G->fix[n] < 0 && val[n] > 1 - 1e-6) {
                 ro_bp_fix(G, &stk, n, top[n]); sp++; cf = 1;
             }
             // the (nurse, day, class) of largest fractional value; with no nurse fixed, when every class is whole, the
@@ -1019,24 +1060,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                     ro_open_basis(G, o, L);
                 }
             }
-            if (bn >= 0 && !fr) {   // with no nurse fixed, closed: every other fractional one of at least RO_BPB or among
-                                    // the largest 1 / RO_BPF of them, none below RO_BPL (on the interior point's values,
-                                    // fractional nearly everywhere, RO_BPB only)
-                int nf = 0;
-                double *fv = G->fv, th = RO_BPB;
-                for (int i = 0; i < N * Lw * Q && !xv; i++) if (G->fix[i / (Lw * Q)] < 0 && cv[i] > 1e-6 && cv[i] < 1 - 1e-6) fv[nf++] = -cv[i];
-                if (nf / RO_BPF > 0) {
-                    qsort(fv, nf, sizeof(double), mf_cmp);
-                    if (-fv[nf / RO_BPF - 1] < th) th = -fv[nf / RO_BPF - 1];
-                }
-                if (th < RO_BPL) th = RO_BPL;
-                for (int n = 0; n < N; n++) if (G->fix[n] < 0) for (int i = 0; i < Lw * Q; i++) {
-                    double u = cv[(long)n * Lw * Q + i];
-                    if (u >= th && u < 1 - 1e-6 && (n != bn || i != bi)) {
-                        ro_bp_push(G, &stk, &chl, n, a + i / Q, ro_bp_mask(S, Q, i % Q), 1); sp++;
-                    }
-                }
-            }
+            if (bn >= 0 && !fr) sp += ro_bp_close(G, &stk, &chl, bn, bi, Q, xv != NULL);
             // a column for each nurse branched; back to the deepest branching with its other side open while one has none
             for (;;) {
                 int changed = chl.items.len > 0;
@@ -1055,7 +1079,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 }
                 if (!mh_ready(&open, cut)) break;
                 if (cmpl && found && ceil(mh_bound(&open, fmin(pend, ldone)) / gr - 1e-6) * gr >= cut + RO_BPD - 1e-6) break;
-                if ((tl1 > 0 && cpu_now() - tlast > tl1) || RO_CG_USED >= limw) break;
+                if ((tl1 > 0 && cpu_now() - tlast > tl1) || ro_used(G) >= limw) break;
                 if (jmp) ro_open_free(&jo);
                 MtNode node = mh_pop(&open);
                 jo = *(RoOpen *)node.state; free(node.state);
@@ -1066,7 +1090,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
                 stk.len = 0; sp = 0; cf = 1; dstart = 1;
             }
             free(xv);
-            if (G->stopped || !cf || RO_CG_USED >= limw) break;
+            if (G->stopped || !cf || ro_used(G) >= limw) break;
             heavy = !fr && G->ipm && !cdn && sp - sp0 >= RO_IPK * N;   // the next node priced by the interior point, else by the simplex
             if (jmp) { ro_cg_lpb(G, limw - G->ops, &jo.basis); ro_open_free(&jo); jmp = 0; }   // from its parent's basis
             else if (cdn) ro_cg_purge(G, RO_IPP, js, 1, limw - G->ops);   // the dive's closed and costly columns out
@@ -1081,7 +1105,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
         }
         int nb = next.value;
         if (nb >= 0) { G->fix[nb] = top[nb]; nfree--; }
-        if (RO_CG_USED >= limw) for (int n = 0; n < N; n++) if (G->fix[n] < 0) { G->fix[n] = top[n]; nfree--; }   // out of budget: the rest rounded
+        if (ro_used(G) >= limw) for (int n = 0; n < N; n++) if (G->fix[n] < 0) { G->fix[n] = top[n]; nfree--; }   // out of budget: the rest rounded
         if (nfree > 0) ro_cg_lp(G, limw - G->ops);
     }
     if (IP) ip_free(IP);
@@ -1095,8 +1119,7 @@ static int ro_cg_win(RoCG *G, const int *X, int a, int e, const unsigned char *f
     free(ob); free(cvs);
     if (bp) for (int n = 0; n < N; n++) if (!fr || fr[n]) G->fix[n] = found ? bfix[n] : fr ? n : -1;   // column n: her first
     free(bfix); red_free(&chl); free(stk.a); free(smap);
-    G->ops = RO_CG_USED;
-#undef RO_CG_USED
+    G->ops = ro_used(G);
     mt_del(G->T); G->T = NULL; G->bfp = 0;
     return kept && (!G->stopped || found);
 }
@@ -1118,7 +1141,7 @@ int uhps_ro_cg(void *h, long left, int C, int bp, double secs, double secs2) {
     // A fast crossover need not mean fast simplex dives. Reserve half a share of the double cap.
     G->bfr = bp > 1 && (!G->ipm || !ro_cg_big(S, left + left / 2));
     G->rw = bp > 2;
-    G->t0 = (double)clock() / CLOCKS_PER_SEC;
+    G->t0 = cpu_now();
     int *X = malloc(sizeof(int) * (long)N * D), kept = 1;
     memcpy(X, S->x, sizeof(int) * (long)N * D);
     int64_t lim = (int64_t)left * RO_CGOPS;
@@ -1233,6 +1256,12 @@ static RO *ro_data(int N, int D, int Sn, int K, int NR, const int *smin, const i
     return S;
 }
 
+static void ro_free(void *h) {
+    RO *S = h;
+    free(S->rq_off); free(S->rq); free(S->opts); free(S->nopt); free(S->x); free(S->cov); free(S->rc);
+    tc_free(&S->c); free(S);
+}
+
 // Prefer nurses below their soft total, then lighter loads, then shuffled order.
 typedef struct { RO *S; int day, *cnt, *ord; } RoCover;
 static void ro_cover_row(void *ctx, int v, int pass, Choice *c) {
@@ -1252,7 +1281,7 @@ void *uhps_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const in
     long ND = (long)N * D;
     tc_init(&S->c, ND, 0, seed, T0, T1, TR, swapshare, cycle);
     S->c.keep = ro_keep; S->c.restore = ro_restore; S->c.cross = ro_cross; S->c.move = ro_change; S->c.move2 = ro_swap;
-    S->c.book = ro_book;
+    S->c.book = ro_book; S->c.release = ro_free;
     // A swap prices two rows. Restoring or crossing a roster can price every row.
     S->c.most_move = 2L * D;
     S->c.most_restore = S->c.most_cross = ND;
@@ -1278,12 +1307,12 @@ void *uhps_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const in
     }
     free(cnt); free(ord); free(left);
     long end = cap_open(0);
+    S->c.beste = RO_NONE;
     if (!cap_fits(0, ND, end)) {   // only the greedy start, scored by the final checker
         memcpy(S->c.bp, S->x, sizeof(int) * ND);
         return S;
     }
     for (int n = 0; n < N; n++) { S->rc[n] = ro_row(S, n); S->soft += S->rc[n]; }
-    S->c.beste = 1L << 60;
     ro_keep(S);
     double sum = 0; long m = 0;   // the temperatures' unit: the mean rise of a sample of moves
     S->c.temp = 1e-12;
@@ -1303,20 +1332,9 @@ void *uhps_ro_new(int N, int D, int Sn, int K, int NR, const int *smin, const in
     return S;
 }
 
-void uhps_ro_free(void *h) {
-    RO *S = h;
-    free(S->rq_off); free(S->rq); free(S->opts); free(S->nopt); free(S->x); free(S->cov); free(S->rc);
-    tc_free(&S->c); free(S);
-}
-
-// the walk's API (timetabling.c): books (the seventh: the cover missing now), the best roster with no cover missing
-// into x and its penalty (2^60 when there is none), a slice, the fold with another roster
-long uhps_ro_work(void *h) { return ((Tc *)h)->work; }
-void uhps_ro_books(void *h, int64_t *out) { tc_books(h, out); }
-long uhps_ro_best(void *h, int *x) { return tc_best(h, x, NULL); }
+// The walk's API is tc.c's uhps_tc_*() with no rooms: its books' seventh entry the cover missing now, its best the
+// roster with no cover missing and its penalty (2^60 when there is none). The whole horizon's bound:
 double uhps_ro_bound(void *h) { return ((RO *)h)->lb; }
-long uhps_ro_slice(void *h, long left) { return tc_slice(h, left); }
-int uhps_ro_fold(void *h, const int *x, long left) { return tc_fold(h, x, NULL, left); }
 
 // The penalty of roster x, or the walk's missing-roster value on a hard violation.
 long uhps_ro_check(int N, int D, int Sn, int K, int NR, const int *smin, const int *smax, const unsigned char *forb,
@@ -1339,6 +1357,6 @@ long uhps_ro_check(int N, int D, int Sn, int K, int NR, const int *smin, const i
         valid = S->cov[i] >= cmin[i];
         out += w[0] * ro_under(copt[i], S->cov[i]);
     }
-    uhps_ro_free(S);
-    return valid ? out : 1L << 60;
+    ro_free(S);
+    return valid ? out : RO_NONE;
 }

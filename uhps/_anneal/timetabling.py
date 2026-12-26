@@ -4,45 +4,44 @@ import time
 
 import numpy as np
 
-from .bindings import _D, _I, _L, _V, _WALK, _bind, _i32, _i64, _lib, _native, _u64
+from .bindings import _D, _I, _L, _V, _bind, _i32, _i64, _lib, _native, _u64
 from .choice import _check_choices, _choice_rows, _offsets
 from .drive import _opening
 from .loop import _check_budget, _clock, _clocked, _entry_t0, _lane, _piece, _walk_books, _whole
 from .run import _Assign, _built_walks, _planned, _run
 
 
-def _tt_best(pre, n):
+def _tt_best(n, handle=False):   # a walk's best (period, room) state, and with handle the walk
     def best(h):
         bp, br = np.empty(n, dtype=np.int32), np.empty(n, dtype=np.int32)
-        e = getattr(_lib, f"uhps_{pre}_best")(h, bp, br)
+        e = _lib.uhps_tc_best(h, bp, br)
         # Embed the hard flag above the entire signed long range for the scalar loop. A feasible cost stays exact.
-        return e + (_lib.uhps_tc_partial(h) << 64), (bp, br, h) if pre == "cs" else (bp, br)
+        return e + (_lib.uhps_tc_partial(h) << 64), (bp, br, h) if handle else (bp, br)
     return best
 
 
-def _tt_fold(pre):   # their fold with the run's best (its walk's slice before there is one)
-    def fold(h, e, x, left):
-        if x is None:
-            getattr(_lib, f"uhps_{pre}_slice")(h, left)
-        else:
-            arrays = x[:2] if isinstance(x, tuple) else (x,)
-            getattr(_lib, f"uhps_{pre}_fold")(h, *arrays, left)
-    return fold
+def _tt_fold(h, e, x, left):   # the fold with the run's best (the walk's slice before there is one)
+    if x is None:
+        _lib.uhps_tc_slice(h, left)
+    else:
+        _lib.uhps_tc_fold(h, *(x[:2] if isinstance(x, tuple) else (x, None)), left)
 
 
 class _TtAssign(_Assign):
-    """timetable()'s and exams()'s pricer (run()'s assign form): timetabling.c's annealing walk (uhps_tt_*, uhps_ex_*)
-    over a (period, room) per entry, its fold with the run's best; the first state lane 0's first walk's (its work
-    counted), a complete one at the target ends the run; the best checked by the class's own count (uhps_<pre>_check)
-    and, for exams, its coincidences (co: pairs in one period). timed: (start, end) temperatures of a timed walk
-    (uhps_tt_clock: one cycle over the CPU limit from the entry call's start, its move directed), None: cycles by work."""
+    """timetable()'s and exams()'s pricer (run()'s assign form): tc.c's annealing walk (uhps_tc_*) of the class cls
+    (made by uhps_<cls>_new) over a (period, room) per entry, its fold with the run's best; the first state lane 0's
+    first walk's (its work counted), a complete one at the target ends the run; the best checked by the class's own
+    count (uhps_<cls>_check) and, for exams, its coincidences (co: pairs in one period). timed: (start, end)
+    temperatures of a timed walk (uhps_tc_clock: one cycle over the CPU limit from the entry call's start, its move
+    directed), None: cycles by work."""
+    pre = "tc"
     timed = None
     keys = ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "energy")
     settle = True
 
-    def __init__(self, pre, unit, n, data, params, co=None):
-        self.pre, self.unit, self.n, self.data, self.params, self.co = pre, unit, n, data, params, co
-        self.best, self.fold = _tt_best(pre, n), _tt_fold(pre)
+    def __init__(self, cls, unit, n, data, params, co=None):
+        self.cls, self.unit, self.n, self.data, self.params, self.co = cls, unit, n, data, params, co
+        self.best, self.fold = _tt_best(n), _tt_fold
 
     held = None   # a walk made before the run (lane 0's first)
     prior = 0     # work of a discarded rate probe
@@ -53,17 +52,17 @@ class _TtAssign(_Assign):
             return h
         t0, t1, tr, kempe, cycle = self.params
         if self.timed:
-            h = getattr(_lib, f"uhps_{self.pre}_new")(*self.data, seed, *self.timed, tr, kempe, 1)
+            h = getattr(_lib, f"uhps_{self.cls}_new")(*self.data, seed, *self.timed, tr, kempe, 1)
             start = _entry_t0()
-            getattr(_lib, f"uhps_{self.pre}_clock")(h, start, start + cpu_limit)
+            _lib.uhps_tc_clock(h, start, start + cpu_limit)
             return h
         horizon = min(int(num_steps), int(cpu_limit * self.unit)) if cpu_limit > 0 else int(num_steps)
-        return getattr(_lib, f"uhps_{self.pre}_new")(*self.data, seed, t0, t1, tr, kempe, max(1, int(cycle * horizon)))
+        return getattr(_lib, f"uhps_{self.cls}_new")(*self.data, seed, t0, t1, tr, kempe, max(1, int(cycle * horizon)))
 
     def first(self, hs):
         self.walk = hs[0]   # held through check(), scratch for completing a partial timetable
         e, x = self.best(hs[0])
-        return e, x, self.prior + int(getattr(_lib, f"uhps_{self.pre}_work")(hs[0]))
+        return e, x, self.prior + int(_lib.uhps_tc_work(hs[0]))
 
     def check(self, x, e):
         bp, br = x
@@ -74,7 +73,7 @@ class _TtAssign(_Assign):
         if missing.size:
             what = f"{missing.size} lectures" if self.co is None else f"exams {missing.tolist()}"
             raise RuntimeError(f"no complete timetable found: {what} unplaced")
-        pen = int(getattr(_lib, f"uhps_{self.pre}_check")(*self.data, bp, br))
+        pen = int(getattr(_lib, f"uhps_{self.cls}_check")(*self.data, bp, br))
         co = self.co
         if pen != int(e) or (co is not None and len(co) and (bp[co[:, 0]] != bp[co[:, 1]]).any()):
             raise RuntimeError(f"the best timetable checks as {pen}, the search's best {e}")
@@ -88,7 +87,7 @@ TT_CYCLE = 0.2          # the first cycle's length, a share of the budget (num_s
 TT_KEMPE = 0.3          # the share of moves that are Kempe chains between two periods
 TT_UNIT = 1e8           # counted work (moves and the count updates they make) in the loop's nominal second
 TT_TIMED = (5.394, 0.069)   # under cpu_limit: one walk, one cycle cooling from the first to the second as the process
-                            # CPU goes from the call's start to the limit (cb-ctt's tuned start and least temperatures)
+                            # CPU goes from the call's start to the limit (tuned start and least temperatures)
 
 
 @_clocked
@@ -116,7 +115,7 @@ def timetable(days: int, periods_per_day: int, capacities, teachers, lectures, m
     TT_TIMED[0] -> TT_TIMED[1] as the process CPU goes from the call's start to the limit, and whose move is directed:
     a single conflicting lecture in the drawn period must swap with the moved one. With no blocker, the walk tries
     keeping the room or prices exchanges at up to two sampled adequate rooms. Shared ruin and recreate applies
-    the chosen exchange at cb-ctt's annealing temperatures. Two adjacent lectures can also move together on
+    the chosen exchange at the timed walk's annealing temperatures. Two adjacent lectures can also move together on
     a pair of Kempe chains. Room exchanges keep each course's lectures in a room together.
     num_steps is the budget in counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of
     process CPU. target: the run ends once the penalty reaches it. Returns (penalty, period, room) per lecture, the
@@ -180,8 +179,7 @@ _CS_KINDS = ("SameStart", "SameTime", "DifferentTime", "SameDays", "DifferentDay
              "NotOverlap", "SameRoom", "DifferentRoom", "SameAttendees", "Precedence", "WorkDay", "MinGap", "MaxDays",
              "MaxDayLoad", "MaxBreaks", "MaxBlock")
 _CS_DATA = [_I] * 4 + [_i32, _u64] + [_i32] * 8 + [_u64] + [_i32] * 4 + [_I] + [_i32] * 7 + [_i32] * 4 + [_I] + [_i32] * 8
-_bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", [_V, _i32, _i32, _i64], None),
+_bind("cs", ("new", _CS_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L, _L], _V), ("check", [_V, _i32, _i32, _i64], None),
       ("load", [_V, _i32, _i32], None), ("sections", [_V, _i32], _L))
 
 
@@ -310,7 +308,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     class choices a course) and the walk continues from that best with their pairs, moving students too: a student's
     class to a sibling (same subpart and parent; a full one in exchange with one of its students), his classes under
     it to their counterparts under the sibling, at a share the walk adapts; a phase's sections are its best lane's.
-    The walk (courses.c on timetabling.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a
+    The walk (courses.c on tc.c) keeps rooms free of overlaps, leaves an unplaceable class unassigned at a
     large weight and places it by insert-and-eject, weighs a hard distribution's violation at a large weight (priced
     at a weight that grows while it stays broken; a walk whose first cycle ends infeasible prices the hard terms
     alone until feasible), and anneals over a class's time or room (the classes in its way moved to free rooms at
@@ -409,7 +407,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     tail = (i32(gid), off(grp), i32(np.concatenate(grp + [np.zeros(0, np.int64)])), i32(par), i32(limit), i32(sub))
     none = (0, np.zeros(1, np.int32), np.zeros(1, np.int32))
 
-    def students(secs=None):
+    def students(secs=None):   # uhps_cs_new's student arguments: the pairs and weights, and the sections (slots)
         from scipy.sparse import csr_matrix
         if secs is None:   # expected pairs, the other weights in the same units
             pairs = _cs_expected(courses_, anc, limit, enrolment, CS_EXPECT)
@@ -421,7 +419,7 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
             pairs.setdiag(0); pairs.eliminate_zeros()
             w, slots = weights, (len(secs), ptr, ids)
         pairs.sort_indices()
-        return fixed + (i32(pairs.indptr), i32(pairs.indices), i32(pairs.data), w) + slots + tail
+        return (i32(pairs.indptr), i32(pairs.indices), i32(pairs.data), w), slots
 
     _check_budget(num_steps, seed, cpu_limit)
     horizon = min(int(num_steps), int(cpu_limit * CS_UNIT)) if cpu_limit > 0 else int(num_steps)
@@ -433,7 +431,8 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     for frac in CS_PHASES:   # walks on fixed sections, the students sectioned again against each phase's best
         if x is not None and over():
             break
-        data = students(secs if x is not None else None)
+        pw, slots = students(secs if x is not None else None)
+        data = fixed + pw + slots + tail
 
         def build(k, s):
             h = _lib.uhps_cs_new(*data, s, CS_T0, CS_T1, CS_TR, CS_SWAP, max(1, int(CS_CYCLE * horizon)),
@@ -444,16 +443,16 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
 
         def finish(h, e, state, initial):
             nonlocal secs
-            if data[-9]:   # the sections of the same incumbent, even when two lanes tie
-                so = data[-8]
+            if slots[0]:   # the sections of the same incumbent, even when two lanes tie
+                so = slots[1]
                 buf = np.zeros(max(1, int(so[-1])), dtype=np.int32)
                 _lib.uhps_cs_sections(state[2], buf)
                 secs = [np.sort(buf[so[s]:so[s + 1]]).astype(np.int64) for s in range(len(secs))]
             return state[:2]
 
         end = max(cpu_limit * frac - late * (frac == CS_PHASES[-1]), 1e-9) if cpu_limit > 0 else 0.0
-        _, x, phase = _built_walks("cs", n, _TtAssign.keys, build, CS_UNIT, max(1, int(num_steps * (frac - done))),
-                                   seed, end, t0, take=None, best=_tt_best("cs", n), fold=_tt_fold("cs"), finish=finish)
+        _, x, phase = _built_walks("tc", n, _TtAssign.keys, build, CS_UNIT, max(1, int(num_steps * (frac - done))),
+                                   seed, end, t0, take=None, best=_tt_best(n, handle=True), fold=_tt_fold, finish=finish)
         if books is not None:
             # The loop counts lane zero's start and all slices. Add later lanes' greedy starts after they open.
             group = phase["walks"]
@@ -477,11 +476,11 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     if secs and (np.bincount(np.concatenate(secs), minlength=n) > limit).any():
         # Retry an overbooked assignment without soft conflicts.
         secs = _cs_section(order, owner, par, seats, enrolment, rng)
-    data = students(secs)[:-9] + none + tail   # held while the walk reads it
+    data = fixed + students(secs)[0] + none + tail   # held while the walk reads it
     h = _lib.uhps_cs_new(*data, 1, 1.0, 1.0, 1.0, 0.0, 1, 0)
     chk = np.zeros(4, dtype=np.int64)
     _lib.uhps_cs_check(h, bt, br, chk)
-    _lib.uhps_cs_free(h)
+    _lib.uhps_tc_free(h)
     _lib.uhps_tc_deadline(0.0)
     if chk[1] or chk[2] or chk[3]:
         raise RuntimeError(f"no feasible timetable found: {chk[2]} classes unplaced, {chk[1]} hard violations, {chk[3]} clashes")
@@ -508,6 +507,20 @@ def courses(nr_days: int, nr_weeks: int, weights, times, rooms, travel, unavaila
     return int(chk[0]), tidx, ridx, secs
 
 
+# exams()'s search: a walk (exams.c) starts greedily (groups of coinciding exams by falling degree, each at its period of
+# least cost) and keeps every hard constraint; an exam that cannot be placed stays unassigned at a large weight and
+# insert-and-eject places it. If only coinciding groups remain unassigned at the end, their rooms are tried jointly
+# with bounded backtracking. The walk anneals over a group to a drawn period, an exam to a drawn room of its period
+# and, with share EX_KEMPE, the Kempe chain between two periods (the exams linked by a shared student or an exclusion
+# change periods); temperatures in units of the mean rise of a sample of moves; cycles, lanes and the fold as
+# timetable()'s (EX_CYCLE). Under cpu_limit a timed walk is made first and run for EX_PROBE work. Where its rate times
+# cpu_limit allows at most EX_MANY moves an exam it is the run: one walk (no lanes, no fold) cooling once from EX_TT0
+# to EX_TT1 as the process CPU runs to the limit, faster while many moves are accepted (EX_RATIO), starting over from
+# its best at EX_REHEAT when it stalls. Its moves add, with share EX_SWAP of the non-Kempe draws, two drawn exams
+# exchanging their (period, room); with share EX_SHAKE, two drawn periods exchanging all their exams; and with share
+# EX_ROOMS, an exam moving to a drawn other room of its period, exchanging rooms with an exam there when it is full;
+# Kempe chains take EX_KWORK of its work. With more moves an exam to spend, the cycles and lanes are the run
+# (independent lanes then sample more basins than one longer anneal).
 EX_T0 = 1.0             # the first annealing cycle's temperature at its start and end, in units of the mean rise of a sample
 EX_T1 = 0.001           # of refused moves from the start; cold enough that the light terms (room and period
                         # penalties) settle under the heavy ones (two in a row) that set the unit
@@ -552,25 +565,12 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
     their room. Soft, minimised: two_in_a_row per student of two exams in consecutive periods of a day; two_in_a_day per
     student of two exams of a day not consecutive; 1 per student of two exams at most period_spread periods apart;
     mixed_durations per distinct duration beyond the first in a room and period; front_load = (n, k, w): w per exam of
-    the n largest in the last k periods; the periods' and rooms' penalties of each exam. A walk starts greedily (groups of
-    coinciding exams by falling degree, each at its period of least cost) and keeps every hard constraint; an exam that
-    cannot be placed stays unassigned at a large weight and insert-and-eject places it. If only coinciding groups
-    remain unassigned at the end, their rooms are tried jointly with bounded backtracking. It anneals over a group to a
-    drawn period, an exam to a drawn room of its period and, with share EX_KEMPE, the Kempe chain between two
-    periods (the exams linked by a shared student or an exclusion change periods); temperatures in units of the mean
-    rise of a sample of moves; cycles, lanes and the fold as timetable()'s (EX_CYCLE). Under cpu_limit a timed walk
-    is made first and run for EX_PROBE work: where its rate times cpu_limit allows at most EX_MANY moves an exam it
-    is the run, one walk (no lanes, no fold) cooling once from EX_TT0 to EX_TT1 as the process CPU runs to the
-    limit, faster while many moves are accepted (EX_RATIO), starting over from its best at EX_REHEAT when it stalls,
-    whose moves add, with share EX_SWAP of the non-Kempe draws, two drawn exams exchanging their (period, room),
-    with share EX_SHAKE two drawn periods exchanging all their exams and with share EX_ROOMS an exam moving to a
-    drawn other room of its period, exchanging rooms with an exam there when it is full, Kempe chains EX_KWORK of
-    its work; with more moves
-    an exam to spend, the cycles and lanes are the run (independent lanes then sample more basins than one longer
-    anneal). books also gets "many" under cpu_limit. num_steps is the budget in counted work over all lanes;
-    cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
-    reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict when given, gets
-    "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles, work).
+    the n largest in the last k periods; the periods' and rooms' penalties of each exam. The search (annealing walks that
+    keep every hard constraint, an unplaced exam at a large weight) is described above EX_T0. num_steps is the budget in
+    counted work over all lanes; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run
+    ends once the penalty reaches it. Returns (penalty, period, room) per exam, the penalty recomputed. books, a dict
+    when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, folds, folds that lowered their walk, cycles,
+    work), and "many" under cpu_limit.
     """
     def ints(a, name):   # The checker shares the walk's arrays. Accept whole floats without truncation.
         a = np.asarray(a)
@@ -665,9 +665,9 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
         t1 = time.process_time()
         if e > goal and left > 0:
             with _opening(left):
-                _lib.uhps_ex_slice(h, min(int(EX_PROBE), left))
+                _lib.uhps_tc_slice(h, min(int(EX_PROBE), left))
         bk = np.zeros(7, dtype=np.int64)
-        _lib.uhps_ex_books(h, bk)
+        _lib.uhps_tc_books(h, bk)
         many = bk[0] / max(time.process_time() - t1, 1e-6) * cpu_limit / E
         if books is not None:
             books["many"] = many
@@ -677,7 +677,7 @@ def exams(students, durations, period_days, period_durations, room_capacities, *
             c.held = h
         else:
             prior = int(bk[5])
-            _lib.uhps_ex_free(h)
+            _lib.uhps_tc_free(h)
             c = None
     if c is None:   # cycles, lanes and the fold of group, room and Kempe moves
         c = _TtAssign("ex", EX_UNIT, E, data + (np.zeros(5),), (EX_T0, EX_T1, EX_TR, kempe, EX_CYCLE), co)
@@ -750,11 +750,30 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     from the history counts its days before day 0, its excess only on days of the horizon; a run reaching the last day is
     judged on its maximum, and on its minimum when end_min); per assignment outside [min_total, max_total] (history
     included); per working weekend over max_weekends; per weekend worked on one day only when complete_weekends; per
-    shift-off request met (requests: k x 3 (nurse, day, shift or -1 for any)). A walk starts greedily (each minimum filled
-    by the free nurses with the fewest assignments) and anneals over one nurse's run of 1-4 days (one day half the time)
-    to a drawn (shift, skill) or off or, a third of those draws, one of her assignments moved to a day she is off (as it
-    was or as a drawn (shift, skill)) and, with share RO_SWAP, the swap of a block of 1-7 days between two nurses; a
-    missing minimum cover is the partial form (a large weight; the best has none). Cycles, lanes and the fold as timetable()'s.
+    shift-off request met (requests: k x 3 (nurse, day, shift or -1 for any)). The search (annealing walks, a
+    column-generation master solved by branch-and-price, large neighbourhoods) is described in _roster's docstring. With
+    independent parts (no nurse has skills of two), target is unused. num_steps is the budget in counted work;
+    cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
+    reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
+    """
+    return _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
+                   max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt,
+                   requests, hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends,
+                   weights=weights, end_min=end_min, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target,
+                   books=books)
+
+
+def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
+            max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests,
+            hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends, *, weights,
+            end_min, num_steps, seed, cpu_limit, target, books, plan=None, t0=None, initial=None):
+    """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's), and a third,
+    the most tries (0: the run is a try).
+    A walk (roster.c) starts greedily (each minimum filled by the free nurses with the fewest assignments) and anneals
+    over one nurse's run of 1-4 days (one day half the time) to a drawn (shift, skill) or off or, a third of those
+    draws, one of her assignments moved to a day she is off (as it was or as a drawn (shift, skill)) and, with share
+    RO_SWAP, the swap of a block of 1-7 days between two nurses; a missing minimum cover is the partial form (a large
+    weight; the best has none). Cycles, lanes and the fold as timetable()'s.
     When the master's expected work from the size (nurses squared times one row's path; nurses times it by an
     interior-point root) fits in RO_CG of the budget, the first walk, after RO_CGAT of it, spends at most RO_CG of it on
     a column-generation master (a convexity row per nurse, a row per positive optimum cover with its shortfall priced,
@@ -796,23 +815,8 @@ def roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tota
     left of the share passing on to the next parts; the largest by the plan the whole was given (the whole horizon's at
     RO_CG or RO_CGW, the rolling horizon's or the walk alone). Under cpu_limit, when several whole master solves fit
     in RO_CGT, the largest part's opening walk and cycle use its original share scaled to at most four such solves.
-    Time saved on earlier parts goes to the search. With parts, target is unused. num_steps is the budget in counted
-    work; cpu_limit > 0 also ends the run after that many seconds of process CPU. target: the run ends once the penalty
-    reaches it. Returns (penalty, x) with x[n, d] = s * K + k or -1 off; the penalty recomputed.
+    Time saved on earlier parts goes to the search.
     """
-    return _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
-                   max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt,
-                   requests, hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends,
-                   weights=weights, end_min=end_min, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target,
-                   books=books)
-
-
-def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_total, max_total, min_consec_work,
-            max_consec_work, min_consec_off, max_consec_off, max_weekends, complete_weekends, cover_min, cover_opt, requests,
-            hist_last_shift, hist_consec_shift, hist_consec_work, hist_consec_off, hist_total, hist_weekends, *, weights,
-            end_min, num_steps, seed, cpu_limit, target, books, plan=None, t0=None, initial=None):
-    """roster(); plan: the master's (days kept a window, share of the budget) instead of the gate's (a part's), and a third,
-    the most tries (0: the run is a try)."""
     if t0 is None:
         t0 = _entry_t0()
     dl = t0 + cpu_limit if cpu_limit > 0 else 0.0
@@ -874,31 +878,31 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
     warm = min(horizon, initial) if dl and initial is not None else horizon
     parts = [] if plan or expired() else _ro_parts(nsk)
     hs, owns = [], []
-    NONE = 1 << 60
+    NONE = 1 << 60   # roster.c's RO_NONE: a walk with no roster missing no cover, a roster failing the check
 
     def roster_best(h):
         bx = np.empty(N * D, dtype=np.int32)
-        b = _lib.uhps_ro_best(h, bx)
+        b = _lib.uhps_tc_best(h, bx, None)
         return (np.inf, None) if b >= NONE else (float(b), bx)
 
     def lane(k):   # a walk of seed + k * 2^32: the annealing, and the fold
         cycle = RO_CYCLE * (horizon if k else warm)
         h = _lib.uhps_ro_new(*data, int(seed) + (int(k) << 32), RO_T0, RO_T1, RO_TR, RO_SWAP, max(1, int(cycle)))
-        return _lane("ro", hs, owns, h, roster_best, _tt_fold("ro"))
+        return _lane("tc", hs, owns, h, roster_best, _tt_fold)
 
     def walks_now():
-        return _walk_books(hs, _lib.uhps_ro_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "missing"))
+        return _walk_books(hs, _lib.uhps_tc_books, ("moves", "accepted", "folds", "fold_falls", "cycles", "work", "missing"))
 
     def phase(f, *args):
         # The first walk owns all work until the shared loop starts.
-        with _opening(num_steps - _lib.uhps_ro_work(hs[0])):
+        with _opening(num_steps - _lib.uhps_tc_work(hs[0])):
             return f(hs[0], *args)
 
     log = {}
     try:
         with _opening(num_steps):
             h0 = lane(0)
-        setup = _lib.uhps_ro_work(hs[0])
+        setup = _lib.uhps_tc_work(hs[0])
         C, part = (plan or next(((c, f) for c, f in ((D, RO_CG), (D, RO_CGW), (RO_CGC, RO_CG))
                                  if RO_CG > 0 and _lib.uhps_ro_cgwork(hs[0], c) <= f * horizon), (0, 0)))[:2]
         tries = min(plan[2], int(horizon // (RO_PT * max(1, _lib.uhps_ro_cgwork(hs[0], D))))) if plan and len(plan) > 2 else 1
@@ -928,12 +932,12 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
         if num_steps < N * D:
             # No row scoring pass fits. Validate and score the greedy start once below.
             e, x, walks = None, np.empty(N * D, dtype=np.int32), walks_now()
-            _lib.uhps_ro_best(hs[0], x)
+            _lib.uhps_tc_best(hs[0], x, None)
         elif parts and not expired() and (C < D or part == RO_CG or sum(nu.size ** 2 for nu, _ in parts) <= RO_CGS * N * N):
             # each part alone, its share by its nurses where the whole's master fits in RO_CG, else by their square (as
             # the master's work grows)
             x = np.full((N, D), -1, dtype=np.int32)
-            if _lib.uhps_ro_best(hs[0], x.ravel()) >= NONE:
+            if _lib.uhps_tc_best(hs[0], x.ravel(), None) >= NONE:
                 x.fill(-1)   # no whole roster to supply the nurses of an unfinished part
             ex = 1 if C == D and part == RO_CG else 2
             walks, spent, sq = walks_now(), setup, sum(nu.size ** ex for nu, _ in parts)
@@ -962,7 +966,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
             e = None   # score the assembled roster once, below
         else:
             if C and not expired():
-                phase(_lib.uhps_ro_slice, max(1, int((RO_CGAT if C == D else RO_CGCAT) * warm)))
+                phase(_lib.uhps_tc_slice, max(1, int((RO_CGAT if C == D else RO_CGCAT) * warm)))
                 dl2 = t0 + RO_CGT * cpu_limit if cpu_limit > 0 else 0.0
                 # best first from the root when time permits, except in a repeat try (plan's third 0), whose descent from its
                 # walk's state keeps the tries apart (the root's column dives are alike whatever the seed); a part's
@@ -975,7 +979,7 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                 if not expired() and not phase(_lib.uhps_ro_cg, max(1, int(part * horizon)), C, bp, dl, dl2):
                     if not expired():
                         phase(_lib.uhps_ro_cg, max(1, int(RO_CG * horizon)), RO_CGC, 0, dl, dl2)
-                elif C == D > 7 and _lib.uhps_ro_best(hs[0], np.empty(N * D, dtype=np.int32)) > proof():
+                elif C == D > 7 and _lib.uhps_tc_best(hs[0], np.empty(N * D, dtype=np.int32), None) > proof():
                     # the days after each week, then before the last, re-solved in its share, not past the walks' stop
                     left = part * horizon
                     if cpu_limit > 0:
@@ -984,12 +988,12 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                         phase(_lib.uhps_ro_suffix, int(left))
                 goal = proof()
             bx = np.empty(N * D, dtype=np.int32)
-            b = _lib.uhps_ro_best(hs[0], bx)
+            b = _lib.uhps_tc_best(hs[0], bx, None)
             e, x = (np.inf, None) if b >= NONE else (float(b), bx)
             if e > goal and not expired():
                 share = RO_LNS if C else 1.0
                 stop = int(num_steps if cpu_limit > 0 else share * num_steps)
-                e, x = _planned((e, x, int(_lib.uhps_ro_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
+                e, x = _planned((e, x, int(_lib.uhps_tc_work(hs[0]))), h0, stop, None, target=float(goal), books=log,
                               lanes=lane, **_clock(RO_UNIT, share * cpu_limit, t0))
                 spent = int(log["spent"])
                 while C and x is not None and e > goal:   # under cpu_limit, again while a piece (_piece) is left
@@ -998,19 +1002,19 @@ def _roster(shift_min_consec, shift_max_consec, forbidden, nurse_skills, min_tot
                         left = min(left, int((cpu_limit - (time.process_time() - t0)) * RO_UNIT))
                     if left < (_piece(RO_UNIT, cpu_limit) if cpu_limit > 0 else RO_UNIT / 16):
                         break
-                    w0 = _lib.uhps_ro_work(hs[0])
+                    w0 = _lib.uhps_tc_work(hs[0])
                     with _opening(num_steps - spent):
                         _lib.uhps_ro_lns(hs[0], x, left, int(RO_LNSR * RO_UNIT))
-                    used = _lib.uhps_ro_work(hs[0]) - w0
+                    used = _lib.uhps_tc_work(hs[0]) - w0
                     spent += used
-                    b = _lib.uhps_ro_best(hs[0], bx)
+                    b = _lib.uhps_tc_best(hs[0], bx, None)
                     e, x = (float(b), bx.copy()) if b < e else (e, x)
                     if used < left:   # interrupted before the nominal slice could complete
                         break
             walks = walks_now()
     finally:
         for g in hs:
-            _lib.uhps_ro_free(g)
+            _lib.uhps_tc_free(g)
     if x is None:
         raise RuntimeError("no roster meeting every minimum cover found")
     pen = int(_lib.uhps_ro_check(*data, x))

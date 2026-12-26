@@ -424,7 +424,7 @@ _lib.uhps_route_adapt.argtypes = [ctypes.c_void_p]   # the iterated local search
 _lib.uhps_route_adapt.restype = None
 _lib.uhps_perm_deadline.argtypes = [ctypes.c_double]   # perm.c's process-CPU deadline (0: none)
 _lib.uhps_perm_deadline.restype = None
-_lib.uhps_tc_deadline.argtypes = [ctypes.c_double]   # timetabling.c's process-CPU deadline for greedy starts and ejections
+_lib.uhps_tc_deadline.argtypes = [ctypes.c_double]   # tc.c's process-CPU deadline for greedy starts and ejections
 _lib.uhps_tc_deadline.restype = None
 _lib.uhps_route_types.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 _lib.uhps_route_types.restype = None
@@ -879,12 +879,23 @@ _lib.uhps_rf_price.restype = _I   # relax-and-fix pricing: m, sizes, prices, cop
                                  # apart (m x m uint8 or None); cuts: count, sizes (3 each), prices; table, out, best,
                                  # work; the CPU end (0: none; -1 returned once reached)
 _u8n = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")   # any shape
-# course and exam timetabling (timetable.c, exams.c): the data, then the annealing's walk, its fold and the check
+
+
+class _i32_or_none(_i32):
+    """An int32 array, or None for a null pointer."""
+    @classmethod
+    def from_param(cls, obj):
+        return None if obj is None else super().from_param(obj)
+
+
+# the timetabling walk of every class (tc.c: ctt.c, exams.c, courses.c, roster.c): free, work, books, the best into
+# periods and rooms (None: a class without rooms), a slice, the fold with another state, the walk timed
+_bind("tc", *_WALK, ("best", [_V, _i32, _i32_or_none], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32_or_none, _L], _I),
+      ("clock", [_V, _D, _D], None))
+# course and exam timetabling (ctt.c, exams.c): the data, then the walk (tc.c's API) and the check
 for _p, _data in (("tt", [_I] * 5 + [_i32] * 7 + [_u8n]), ("ex", [_I] * 5 + [_i32] * 17 + [_u8n, _u8n, _i32, _f64])):
-    _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32, _i32], _L),
-          ("slice", [_V, _L], _L), ("fold", [_V, _i32, _i32, _L], _I), ("check", _data + [_i32, _i32], _L))
-_bind("tt", ("clock", [_V, _D, _D], None))
-_bind("ex", ("clock", [_V, _D, _D], None), ("kwork", [_V, _D], None), ("complete", [_V, _i32, _i32], _L))
+    _bind(_p, ("new", _data + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), ("check", _data + [_i32, _i32], _L))
+_bind("ex", ("kwork", [_V, _D], None), ("complete", [_V, _i32, _i32], _L))
 # facility location (uflp.c): the flip tabu search as one move of the loop; a flip and the state, for the tests
 _lib.uhps_uflp_new.argtypes = [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I]   # n, m, f, c, ord, cs, seed, tenure
 _lib.uhps_uflp_new.restype = _V
@@ -914,10 +925,9 @@ _bind("pop", ("nearest", [_I, _f64, _D, _f64], _I), ("contest", [_D, _D, _D], _I
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
 _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I], _V), *_WALK,
       ("best", [_V, _i32], _L), ("slice", [_V, _L, _I], _L), ("roots", [_I, _i32, _i32, _i32, _f64], None))
-# nurse rostering (roster.c): the data, then the annealing's walk, its fold and the check
+# nurse rostering (roster.c): the data, then the walk (tc.c's API), the check and the column generation
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
-_bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
-      ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("check", _RO_DATA + [_i32], _L),
+_bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), ("check", _RO_DATA + [_i32], _L),
       ("cg", [_V, _L, _I, _I, _D, _D], _I), ("cgwork", [_V, _I], _L), ("suffix", [_V, _L]), ("lns", [_V, _i32, _L, _L]), ("bound", [_V], _D))
 # capacitated facility location (cflp.c): the single-source assignment walk, its kick, descent and fold; the multi-source
 # open-set walk over exact transportation

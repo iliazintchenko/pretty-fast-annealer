@@ -11,13 +11,13 @@
 // rooms with an exam there when it is full), the exchange of two drawn exams' (period, room) with their groups, the
 // exchange of all the exams of two drawn periods (priced before it is made) and the Kempe chain between two periods
 // (the exams of both linked by shared students or an exclusion change periods; refused unpriced when a period would
-// need more seats than its rooms hold). The walk, its cycles and the Kempe chain's swap are timetabling.c's; the
+// need more seats than its rooms hold). The walk, its cycles and the Kempe chain's swap are tc.c's; the
 // fold starts a cycle
 // from the walk's best with the other timetable's periods for a drawn half of the groups that differ. uhps_ex_*().
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "timetabling.c"
+#include "tc.c"
 
 #define EX_W 1000000L   // the weight of an unassigned exam
 
@@ -34,16 +34,22 @@ typedef struct {
     int *plist, *pn, *ppos;              // the exams of each period
     long *pl, seats;                     // per period: the seats its exams take; the rooms' seats
     long soft;
-    long over; double wc;   // seats over capacity (zero: rooms are never overfilled), their weight
-    long *wt;                            // per exam: its price in insert-and-eject (1 + the rounds it stayed unassigned)
+    long *wt;                           // per exam: its price in insert-and-eject (1 + the rounds it stayed unassigned)
+    double *unsize;                     // per exam: minus its size, insert-and-eject's draw key (the larger of two drawn)
     double swap, shake, rooms;           // the shares of the exchange of two exams, of two periods and of a room move
                                          // (an exchange of rooms where the room is full) in move's draws
     int cett;                            // any of them: the timed walk's moves, with the pre-checks below (else the
                                          // walk is the cycles' and lanes', move for move)
 } EX;
 
+// Every put checks the room's capacity (a shake moves whole rooms' loads), so rooms are never overfilled and the
+// energy moves are priced by is the energy kept.
 static inline long ex_energy(const EX *S) { return S->soft + EX_W * S->c.nun; }
-static double ex_search(void *h) { const EX *S = h; return S->soft + S->wc * S->over + (double)EX_W * S->c.nun; }
+static double ex_search(void *h) { return (double)ex_energy(h); }
+
+// whether an exam at period p breaks a period constraint of type t (0 later than the other, 1 earlier, 2 a different
+// period) against the other exam at q
+static inline int ex_breaks(int t, int p, int q) { return t == 0 ? p <= q : t == 1 ? p >= q : p == q; }
 
 // the soft penalty exam e adds at (p, r) when placed now
 static long ex_ins(EX *S, int e, int p, int r) {
@@ -65,8 +71,7 @@ static int ex_fits_p(EX *S, int e, int p) {
     for (int k = S->hc_off[e]; k < S->hc_off[e + 1]; k++) {
         int q = S->ep[S->hc_oth[k]];
         if (q < 0) continue;
-        int t = S->hc_typ[k];
-        if ((t == 0 && p <= q) || (t == 1 && p >= q) || (t == 2 && p == q) || (t == 3 && p != q)) return 0;
+        if (ex_breaks(S->hc_typ[k], p, q)) return 0;
     }
     S->c.work += 1 + S->adj_off[e + 1] - S->adj_off[e];
     return 1;
@@ -83,9 +88,7 @@ static void ex_put(void *h, int e, int p, int r) {
     S->soft += ex_ins(S, e, p, r);
     int pr = p * S->R + r;
     S->ep[e] = p; S->er[e] = r;
-    S->over -= S->load[pr] > S->rcap[r] ? S->load[pr] - S->rcap[r] : 0;
     S->load[pr] += S->size[e]; S->cnt[pr]++; S->dcnt[(long)pr * S->ND + S->dcl[e]]++; S->exc[pr] += S->excl[e];
-    S->over += S->load[pr] > S->rcap[r] ? S->load[pr] - S->rcap[r] : 0;
     S->ppos[e] = S->pn[p]; S->plist[(long)p * S->E + S->pn[p]++] = e;
     S->pl[p] += S->size[e];
     tc_unlist(&S->c, e);
@@ -94,9 +97,7 @@ static void ex_put(void *h, int e, int p, int r) {
 static void ex_lift(void *h, int e) {
     EX *S = h;
     int p = S->ep[e], r = S->er[e], pr = p * S->R + r;
-    S->over -= S->load[pr] > S->rcap[r] ? S->load[pr] - S->rcap[r] : 0;
     S->load[pr] -= S->size[e]; S->cnt[pr]--; S->dcnt[(long)pr * S->ND + S->dcl[e]]--; S->exc[pr] -= S->excl[e];
-    S->over += S->load[pr] > S->rcap[r] ? S->load[pr] - S->rcap[r] : 0;
     int i = S->ppos[e], m = S->plist[(long)p * S->E + --S->pn[p]];
     S->plist[(long)p * S->E + i] = m; S->ppos[m] = i;
     S->pl[p] -= S->size[e];
@@ -107,7 +108,7 @@ static void ex_lift(void *h, int e) {
 
 static void ex_keep(void *h) {
     EX *S = h;
-    if (!S->over) tc_record(&S->c, (Rank){S->c.nun != 0, ex_energy(S)});
+    tc_record(&S->c, (Rank){S->c.nun != 0, ex_energy(S)});
 }
 
 // the room of period p that costs exam e least (its penalty, a new duration in the room), then the tightest fit
@@ -209,10 +210,10 @@ static double ex_shake_delta(EX *S, int p1, int p2) {
                 if (q >= 0 && q != p1 && q != p2) d += (long)S->adjw[k] * (ro[q] - rp[q]);
             }
             for (int k = S->hc_off[x]; k < S->hc_off[x + 1]; k++) {
-                int q = S->ep[S->hc_oth[k]], t = S->hc_typ[k];
+                int q = S->ep[S->hc_oth[k]];
                 if (q < 0) continue;
                 q = q == p1 ? p2 : q == p2 ? p1 : q;
-                if ((t == 0 && o <= q) || (t == 1 && o >= q) || (t == 2 && o == q) || (t == 3 && o != q)) return HUGE_VAL;
+                if (ex_breaks(S->hc_typ[k], o, q)) return HUGE_VAL;
             }
             S->c.work += 1 + S->adj_off[x + 1] - S->adj_off[x] + S->hc_off[x + 1] - S->hc_off[x];
         }
@@ -338,71 +339,78 @@ static void ex_eject_group(EX *S, int x, int p) {   // x's group unassigned, (ex
     }
 }
 
-// insert-and-eject: an unassigned group into the period whose ejections (exams sharing a student, period constraints
-// broken) are fewest, then each exam into its best room, a room's exams ejected when none has room; `iters` rounds
+// insert-and-eject's period for exam e's group (a round of tc_repair): every period its durations take and no exam of
+// it is tabu at, priced by the weights of the exams it would eject (sharing a student, period constraints broken) and,
+// for each of its exams, of the leavers of the room whose leavers weigh least; ties by a draw
+static void ex_periods(void *h, int e, int pass, Choice *best) {
+    EX *S = h;
+    int g = S->g_of[e];
+    S->c.moves++;
+    for (int p = 0; p < S->P; p++) {
+        long c = 0; int ok = 1;
+        for (int k = S->g_off[g]; k < S->g_off[g + 1] && ok; k++) {
+            int x = S->g_mem[k];
+            if (S->dur[x] > S->pdur[p] || S->c.tabu[(long)x * S->P + p] > S->c.moves) { ok = 0; break; }
+            for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; if (S->ep[f] == p && S->g_of[f] != g) c += S->wt[f]; }
+            for (int j = S->hc_off[x]; j < S->hc_off[x + 1]; j++) {
+                int f = S->hc_oth[j], q = S->ep[f];
+                if (q >= 0 && ex_breaks(S->hc_typ[j], p, q)) c += S->wt[f];
+            }
+            S->c.work += 1 + S->adj_off[x + 1] - S->adj_off[x];
+            long rb = -1;   // the room whose leavers weigh least
+            for (int r = 0; r < S->R; r++) {
+                int k2 = ex_room_out(S, x, p, r, S->c.A);
+                if (k2 < 0) continue;
+                long wsum = 0;
+                for (int i = 0; i < k2; i++) wsum += S->wt[S->c.A[i]];
+                if (rb < 0 || wsum < rb) rb = wsum;
+            }
+            if (rb < 0) { ok = 0; break; }
+            c += rb;
+        }
+        if (ok) choice_rank(best, p, 0, c * 64 + rng_below(&S->c.rng, 64));
+    }
+}
+
+// e's group into period b.value: the exams in its way ejected, then each exam into its best room, a room's exams
+// ejected when none has room; a group placed in part goes back to unassigned, and what stays out weighs more
+static void ex_take(void *h, int e, Choice b) {
+    EX *S = h;
+    int g = S->g_of[e], bp = b.value;
+    for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
+        int x = S->g_mem[k];
+        for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; if (S->ep[f] == bp && S->g_of[f] != g) ex_eject_group(S, f, bp); }
+        for (int j = S->hc_off[x]; j < S->hc_off[x + 1]; j++) {
+            int f = S->hc_oth[j], q = S->ep[f];
+            if (q >= 0 && ex_breaks(S->hc_typ[j], bp, q)) ex_eject_group(S, f, q);
+        }
+    }
+    for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
+        int x = S->g_mem[k], r = ex_room(S, x, bp);
+        if (r < 0) {   // the room that asks fewest exams to leave, emptied of them
+            int rr = -1, best = 0;
+            for (int q = 0; q < S->R; q++) { int k2 = ex_room_out(S, x, bp, q, NULL); if (k2 >= 0 && (rr < 0 || k2 < best)) { rr = q; best = k2; } }
+            if (rr < 0) break;
+            int n = ex_room_out(S, x, bp, rr, S->c.A);
+            for (int i = 0; i < n; i++) if (S->ep[S->c.A[i]] >= 0 && S->g_of[S->c.A[i]] != g) ex_eject_group(S, S->c.A[i], bp);
+            r = ex_room(S, x, bp);
+            if (r < 0) break;
+        }
+        if (!ex_fits_p(S, x, bp)) break;
+        ex_put(S, x, bp, r);
+    }
+    for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {   // a group placed in part goes back to unassigned
+        int x = S->g_mem[k];
+        if (S->ep[x] < 0) { for (int j = S->g_off[g]; j < S->g_off[g + 1]; j++) if (S->ep[S->g_mem[j]] >= 0) ex_lift(S, S->g_mem[j]); break; }
+    }
+    for (int i = 0; i < S->c.nun; i++) S->wt[S->c.un[i]]++;   // what stays out weighs more
+}
+
+// insert-and-eject: `iters` rounds of the larger of two drawn unassigned exams' group into its period (ex_periods,
+// ex_take)
 static void ex_eject(void *h, long iters) {
     EX *S = h;
-    for (long it = 0; it < iters && S->c.nun > 0 && tc_fits(&S->c, S->c.most_round); it++) {
-        int e = S->c.un[rng_below(&S->c.rng, S->c.nun)], e2 = S->c.un[rng_below(&S->c.rng, S->c.nun)];
-        if (S->size[e2] > S->size[e]) e = e2;   // the larger of two drawn
-        int g = S->g_of[e];
-        S->c.moves++;
-        int bp = -1; long bd = 0;
-        for (int p = 0; p < S->P; p++) {
-            long c = 0; int ok = 1;
-            for (int k = S->g_off[g]; k < S->g_off[g + 1] && ok; k++) {
-                int x = S->g_mem[k];
-                if (S->dur[x] > S->pdur[p] || S->c.tabu[(long)x * S->P + p] > S->c.moves) { ok = 0; break; }
-                for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; if (S->ep[f] == p && S->g_of[f] != g) c += S->wt[f]; }
-                for (int j = S->hc_off[x]; j < S->hc_off[x + 1]; j++) {
-                    int f = S->hc_oth[j], q = S->ep[f], t = S->hc_typ[j];
-                    if (q >= 0 && ((t == 0 && p <= q) || (t == 1 && p >= q) || (t == 2 && p == q) || (t == 3 && p != q))) c += S->wt[f];
-                }
-                S->c.work += 1 + S->adj_off[x + 1] - S->adj_off[x];
-                long rb = -1;   // the room whose leavers weigh least
-                for (int r = 0; r < S->R; r++) {
-                    int k2 = ex_room_out(S, x, p, r, S->c.A);
-                    if (k2 < 0) continue;
-                    long wsum = 0;
-                    for (int i = 0; i < k2; i++) wsum += S->wt[S->c.A[i]];
-                    if (rb < 0 || wsum < rb) rb = wsum;
-                }
-                if (rb < 0) { ok = 0; break; }
-                c += rb;
-            }
-            if (!ok) continue;
-            c = c * 64 + rng_below(&S->c.rng, 64);
-            if (bp < 0 || c < bd) { bp = p; bd = c; }
-        }
-        if (bp < 0) continue;
-        for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
-            int x = S->g_mem[k];
-            for (int j = S->adj_off[x]; j < S->adj_off[x + 1]; j++) { int f = S->adj[j]; if (S->ep[f] == bp && S->g_of[f] != g) ex_eject_group(S, f, bp); }
-            for (int j = S->hc_off[x]; j < S->hc_off[x + 1]; j++) {
-                int f = S->hc_oth[j], q = S->ep[f], t = S->hc_typ[j];
-                if (q >= 0 && ((t == 0 && bp <= q) || (t == 1 && bp >= q) || (t == 2 && bp == q) || (t == 3 && bp != q))) ex_eject_group(S, f, q);
-            }
-        }
-        for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {
-            int x = S->g_mem[k], r = ex_room(S, x, bp);
-            if (r < 0) {   // the room that asks fewest exams to leave, emptied of them
-                int rr = -1, best = 0;
-                for (int q = 0; q < S->R; q++) { int k2 = ex_room_out(S, x, bp, q, NULL); if (k2 >= 0 && (rr < 0 || k2 < best)) { rr = q; best = k2; } }
-                if (rr < 0) break;
-                int n = ex_room_out(S, x, bp, rr, S->c.A);
-                for (int i = 0; i < n; i++) if (S->ep[S->c.A[i]] >= 0 && S->g_of[S->c.A[i]] != g) ex_eject_group(S, S->c.A[i], bp);
-                r = ex_room(S, x, bp);
-                if (r < 0) break;
-            }
-            if (!ex_fits_p(S, x, bp)) break;
-            ex_put(S, x, bp, r);
-        }
-        for (int k = S->g_off[g]; k < S->g_off[g + 1]; k++) {   // a group placed in part goes back to unassigned
-            int x = S->g_mem[k];
-            if (S->ep[x] < 0) { for (int j = S->g_off[g]; j < S->g_off[g + 1]; j++) if (S->ep[S->g_mem[j]] >= 0) ex_lift(S, S->g_mem[j]); break; }
-        }
-        for (int i = 0; i < S->c.nun; i++) S->wt[S->c.un[i]]++;   // what stays out weighs more
-    }
+    tc_repair(&S->c, iters, S->c.most_round, NULL, 2, S->unsize, 0, 1, ex_periods, ex_take);
 }
 
 static void ex_set(EX *S, const int *P, const int *R) {   // the timetable becomes (P, R); groups that do not fit stay unassigned
@@ -438,9 +446,9 @@ static void ex_cross(void *h) {
     S->c.work += S->E;
 }
 
-static void ex_restore(void *h) {   // from the walk's best once it has a feasible one
+static void ex_restore(void *h) {   // from the walk's best (the greedy start's state is kept as the first)
     EX *S = h;
-    if (S->c.beste < EX_W * (S->E + 1)) ex_set(S, S->c.bp, S->c.br);
+    ex_set(S, S->c.bp, S->c.br);
 }
 static long ex_book(void *h) { return ex_energy(h); }
 
@@ -498,6 +506,13 @@ static EX *ex_make(int E, int P, int R, int ND, int G, const int *size, const in
     return S;
 }
 
+static void ex_free(void *h) {
+    EX *S = h;
+    free(S->pc); free(S->pl); free(S->ep); free(S->er); free(S->load); free(S->cnt); free(S->dcnt); free(S->exc); free(S->plist);
+    free(S->pn); free(S->ppos); free(S->wt); free(S->unsize);
+    tc_free(&S->c); free(S);
+}
+
 void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int *dur, const int *dcl, const int *pday,
                  const int *pdur, const int *ppen, const int *rcap, const int *rpen, const int *adj_off, const int *adj,
                  const int *adjw, const int *hc_off, const int *hc_oth, const int *hc_typ, const int *g_of, const int *g_off,
@@ -505,13 +520,12 @@ void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int
                  double T0, double T1, double TR, double kempe, long cycle) {
     EX *S = ex_make(E, P, R, ND, G, size, dur, dcl, pday, pdur, ppen, rcap, rpen, adj_off, adj, adjw, hc_off, hc_oth, hc_typ,
                     g_of, g_off, g_mem, excl, large, w, mv);
-    S->wc = 1.0;
     tc_init(&S->c, E, 1, seed, T0, T1, TR, kempe, cycle);
     S->c.put = ex_put; S->c.lift = ex_lift; S->c.keep = ex_keep; S->c.restore = ex_restore; S->c.cross = ex_cross;
     S->c.eject = ex_eject; S->c.move = ex_move; S->c.move2 = ex_kempe; S->c.links = ex_links; S->c.search = ex_search;
-    S->c.home = ex_home; S->c.book = ex_book;
-    S->wt = malloc(sizeof(long) * E);
-    for (int e = 0; e < E; e++) S->wt[e] = 1;
+    S->c.home = ex_home; S->c.book = ex_book; S->c.release = ex_free;
+    S->wt = malloc(sizeof(long) * E); S->unsize = malloc(sizeof(double) * E);
+    for (int e = 0; e < E; e++) { S->wt[e] = 1; S->unsize[e] = -(double)size[e]; }
     // the greedy start: groups by falling degree (exams sharing a student, period constraints, their share of the
     // largest room), each at its period of least cost
     long *key = malloc(sizeof(long) * G); int *ord = malloc(sizeof(int) * G);
@@ -543,7 +557,7 @@ void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int
     }
     free(key); free(ord);
     S->c.nlog = 0;
-    S->c.partial = 1; S->c.beste = EX_W * (E + 1);
+    tc_unset(&S->c);
     ex_eject(S, 500L * E);
     ex_keep(S);
     // the temperatures' unit: the mean rise of a sample of refused moves
@@ -561,21 +575,7 @@ void *uhps_ex_new(int E, int P, int R, int ND, int G, const int *size, const int
     return S;
 }
 
-void uhps_ex_free(void *h) {
-    EX *S = h;
-    free(S->pc); free(S->pl); free(S->ep); free(S->er); free(S->load); free(S->cnt); free(S->dcnt); free(S->exc); free(S->plist);
-    free(S->pn); free(S->ppos); free(S->wt);
-    tc_free(&S->c); free(S);
-}
-
-// the walk's API (timetabling.c): books (the seventh: the energy now), the best timetable into P, R and its energy,
-// a slice, the fold with another timetable
-long uhps_ex_work(void *h) { return ((Tc *)h)->work; }
-void uhps_ex_books(void *h, int64_t *out) { tc_books(h, out); }
-long uhps_ex_best(void *h, int *P, int *R) { return tc_best(h, P, R); }
-long uhps_ex_slice(void *h, long left) { return tc_slice(h, left); }
-int uhps_ex_fold(void *h, const int *P, const int *R, long left) { return tc_fold(h, P, R, left); }
-void uhps_ex_clock(void *h, double t0, double t1) { tc_clock(h, t0, t1); }
+// The walk's API is tc.c's uhps_tc_*(), its books' seventh entry the energy now.
 void uhps_ex_kwork(void *h, double w) { ((Tc *)h)->mixw = w; }   // Kempe chains' share of the work from now on
 
 // Pack a missing group jointly, fewest rooms first. Backtrack over room choices,
@@ -640,6 +640,6 @@ long uhps_ex_check(int E, int P, int R, int ND, int G, const int *size, const in
         else ex_put(S, e, Pe[e], Re[e]);
     }
     if (out == 0) out = S->soft;
-    uhps_ex_free(S);
+    ex_free(S);
     return out;
 }
