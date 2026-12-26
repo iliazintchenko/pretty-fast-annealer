@@ -52,7 +52,7 @@ assert optimum(NL4) == 8276
 
 # Consecutive seeds at the same width must give separate draws, as must the walk without a beam.
 D = abs(np.subtract.outer(np.arange(8.), np.arange(8.))).ravel()
-h = _lib.uhps_ttp_beam_new(8, D, 0.)
+h = _lib.uhps_ttp_beam_new(8, D, 0., ctypes.byref(ctypes.c_int()))
 try:
     beams = set()
     for seed in (1000018, 1000019):

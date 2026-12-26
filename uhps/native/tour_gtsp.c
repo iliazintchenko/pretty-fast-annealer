@@ -181,8 +181,9 @@ static inline void near_put(int g, double d, int K, int *c, double *ld, int *lg,
 // Each point's K nearest groups but its own (K < groups), a group's distance its nearest point's (rounded as tour_dist),
 // nearest first, ties by the lower group: exact, by rings of square grid cells (two points a cell on uniform points)
 // until no point beyond the ring can come before the K-th. grp: each point's group of ng (NULL: each point its own,
-// ng = n); nn: n x K groups; nd: their distances (NULL: not kept).
-void uhps_near_groups(int n, const double *x, const double *y, int rm, const int *grp, int ng, int K, int *nn, double *nd) {
+// ng = n); nn: n x K groups; nd: their distances (NULL: not kept). Stops at the deadline (uhps_tour_deadline); returns
+// the rows filled, the first ones (n when all are).
+int uhps_near_groups(int n, const double *x, const double *y, int rm, const int *grp, int ng, int K, int *nn, double *nd) {
     double x0 = x[0], x1 = x[0], y0 = y[0], y1 = y[0];
     for (int i = 1; i < n; i++) { x0 = fmin(x0, x[i]); x1 = fmax(x1, x[i]); y0 = fmin(y0, y[i]); y1 = fmax(y1, y[i]); }
     const double W = x1 - x0, H = y1 - y0;
@@ -203,7 +204,8 @@ void uhps_near_groups(int n, const double *x, const double *y, int rm, const int
     int *at = malloc(sizeof(int) * ng), *lg = malloc(sizeof(int) * K);
     double *ld = malloc(sizeof(double) * K);
     for (int g = 0; g < ng; g++) at[g] = -1;
-    for (int a = 0; a < n; a++) {
+    int a = 0;
+    for (; a < n; a++) {
         if (!(a % 32) && tour_late()) break;
         const int ga = grp ? grp[a] : a, cx = cell[a] % GX, cy = cell[a] / GX;
         int c = 0;
@@ -234,6 +236,7 @@ void uhps_near_groups(int n, const double *x, const double *y, int rm, const int
         }
     }
     free(cell); free(cs); free(cp); free(fill); free(at); free(lg); free(ld);
+    return a;
 }
 
 // The iterated local search, its state kept across calls (uhps_gtsp_ils_open): a current tour and its own best. An

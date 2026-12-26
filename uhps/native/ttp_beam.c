@@ -100,14 +100,16 @@ static void tb_make(void *ctx, const void *node, int mv, void *out) {
     if (y->fill == (1 << n) - 1) y->fill = 0;
 }
 
-static void *tb_new(int n, const double *D, double cpu_end) {
+static void *tb_new(int n, const double *D, double cpu_end, int *oom) {
     TtpBeam *T = calloc(1, sizeof(TtpBeam));
+    if (!T) { *oom = 1; return NULL; }
     T->n = n; T->R = 2 * (n - 1); T->D = D; T->ns = 1L << (n - 1);
     const long ns = T->ns;
     const int K = TTP_TRIPS;
     const size_t away = sizeof(float) * n * (n - 1) * (ns / 2) * (K - 1);
     T->g = malloc(sizeof(float) * n * ns * K);
     T->a1 = malloc(away); T->a2 = malloc(away);
+    if (!T->g || !T->a1 || !T->a2) { uhps_ttp_beam_free(T); *oom = 1; return NULL; }
     for (int t = 0; t < n; t++) {
         float *g = T->g + t * ns * K;
         const double *Dt = D + (long)t * n;

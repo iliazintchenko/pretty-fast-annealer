@@ -208,153 +208,189 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
             return _atsp_order(t, n)
     ascent = t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0
     if n <= schedule:
-        problem = _Tour(D, 4, min(ATSP_SCHEDULE_K, len(D) - 1), 1, end=ascent)
+        problem = _Tour(D, 4, K=min(ATSP_SCHEDULE_K, len(D) - 1), schedule=1, end=ascent)
     elif schedule:
         extra = adaptive and not sym and 0 < CANDIDATES < 16   # the walk has 16 slots
-        problem = _Tour(D, 4, CANDIDATES + extra, 1 if sym else 2, 0 if sym else n, ascent)
+        problem = _Tour(D, 4, K=CANDIDATES + extra, schedule=1 if sym else 2, pairs=0 if sym else n, end=ascent)
     elif pi is not None and not sym:
-        problem = _Tour(D, 4, CANDIDATES, pi=pi)
+        problem = _Tour(D, 4, K=CANDIDATES, pi=pi)
     else:
-        problem = _Tour(D, 4, CANDIDATES, 0, 0, ascent)
+        problem = _Tour(D, 4, K=CANDIDATES, end=ascent)
     if deadline and time.process_time() >= deadline:   # the candidate rows may be incomplete
         return np.arange(n, dtype=np.int64)
     problem.stop = deadline
-    candidates = problem.nn.reshape(2 * n, -1) if adaptive and problem.pairs else None
-
-    # the native asymmetric move on the n cities: the best read as an order, kicked and descended
+    # the native asymmetric move's candidates on the n cities: each city's nearest successors and predecessors
     K = min(ATSP_OR3_K, n - 1)
-    Cf = np.ascontiguousarray(C)
-    np.fill_diagonal(Cf, np.inf)
-    out, inn = _tour_neighbours(Cf, np.random.default_rng(seed), K)
-    np.fill_diagonal(Cf, diagonal - least)
+    np.fill_diagonal(C, np.inf)
+    nbrs = _tour_neighbours(C, np.random.default_rng(seed), K)
+    np.fill_diagonal(C, diagonal - least)
+    search = _AtspRun(problem, C, K, nbrs, base, lift, order, sym, region, kicks, restarts, t0, deadline,
+                      problem.nn.reshape(2 * n, -1) if adaptive and problem.pairs else None)
+    return search.runs(num_steps, np.random.default_rng(seed), cpu_limit, schedule)
 
-    def or3(energy, best, rng):
-        o = order(best)
+
+class _AtspRun:
+    """atsp()'s moves and runs on its _Tour problem of the matrix C (n cities, lengths from 0): a tour of the problem
+    lifted from an order of the cities (lift) and read back (order), its length less base the order's. The moves: the
+    restart (walks biased to the lane's best, descended and folded in), or3 (the native kicks of orientation-preserving
+    3-opt on the n cities, its candidates nbrs = (out, inn), K a city), near (a region of the best re-solved as an
+    instance of its own) and kick (iterated Lin-Kernighan on the best); the loop's lanes, each from a best of its own;
+    the independent runs. candidates: the twin graph's alpha rows when the candidates follow the run's best
+    (_atsp_adjust), else None."""
+
+    def __init__(self, problem, C, K, nbrs, base, lift, order, sym, region, kicks, restarts, t0, deadline, candidates):
+        self.problem, self.C, self.n, self.K, (self.out, self.inn) = problem, C, len(C), K, nbrs
+        self.base, self.lift, self.order, self.sym = base, lift, order, sym
+        self.region, self.kicks, self.restarts = region, kicks, restarts
+        self.t0, self.deadline, self.candidates = t0, deadline, candidates
+        self.previous = None     # the last best's edges (_atsp_adjust), where the candidates follow it
+        self.seen = [0.0, 0.0]   # the CPU at the run's start and at its last new best
+        n = self.n
+        self.pe, self.px = (problem.pi, problem.pi) if sym else (problem.pi[:n], problem.pi[n:])
+        self.moves = [self.or3] + ([self.near] if region and n // 3 >= 20 else []) + ([self.kick] if kicks else [])
+
+    def or3(self, energy, best, rng):   # the best read as an order, kicked and descended
+        o, C = self.order(best), self.C
         work = ctypes.c_long(0)
-        with _tour_clock(problem.stop):
-            L = _lib.uhps_tour_or3(n, Cf.ravel(), K, out, inn, o, float(Cf[o, np.roll(o, -1)].sum()), ATSP_OR3,
-                                  int(rng.integers(1, 2**63)), ctypes.byref(work), ATSP_OR3_WORK)
+        with _tour_clock(self.problem.stop):
+            L = _lib.uhps_tour_or3(self.n, C.ravel(), self.K, self.out, self.inn, o, float(C[o, np.roll(o, -1)].sum()),
+                                  ATSP_OR3, int(rng.integers(1, 2**63)), ctypes.byref(work), ATSP_OR3_WORK)
         used = max(1, work.value // ATSP_OR3_WORK)
-        e = L - base
+        e = L - self.base
         if e < energy:
-            return e, lift(o), used
+            return e, self.lift(o), used
         return energy, best, used
-    def near(energy, best, rng, left):   # the cities nearest a random one, the tour's stretches between them as single nodes,
-        steps = _within(ATSP_REGION_STEPS, left)   # re-solved within what is left of the budget
-        o = order(best)
-        k = min(region, n // 3)
+
+    def near(self, energy, best, rng, left):
+        """The cities nearest a random one, the tour's stretches between them as single nodes, re-solved within what
+        is left of the budget."""
+        n, C, problem = self.n, self.C, self.problem
+        steps = _within(ATSP_REGION_STEPS, left)
+        o = self.order(best)
+        k = min(self.region, n // 3)
         c = int(rng.integers(n))
         inS = np.zeros(n, dtype=bool)
-        inS[np.argpartition(Cf[c] + Cf[:, c], k)[:k]] = True
+        inS[np.argpartition(C[c] + C[:, c], k)[:k]] = True
         o2 = np.roll(o, -int(np.flatnonzero(inS[o])[0]))   # from a region city
         nodes = np.split(o2, np.flatnonzero(inS[o2[1:]] | inS[o2[:-1]]) + 1)   # a node ends where it or the next is a region city
         first, last = np.array([g[0] for g in nodes]), np.array([g[-1] for g in nodes])
-        S = np.ascontiguousarray(Cf[np.ix_(last, first)])
-        m = len(nodes)
-        if m < 8:
+        S = np.ascontiguousarray(C[np.ix_(last, first)])
+        m = len(nodes)   # at least k: each region city is a node of its own
+        if m < 8:   # only with ATSP_REGION below 8
             return energy, best, steps
         old = float(S[np.arange(m), (np.arange(m) + 1) % m].sum())
-        given = np.concatenate([pe[first], px[last]])   # a stretch's entry that of its first city, exit of its last
+        given = np.concatenate([self.pe[first], self.px[last]])   # a stretch's entry that of its first city, exit of its last
         outer = _lib.uhps_cap_get(), _lib.uhps_cap_bare()
         _lib.uhps_cap(-1, 0)   # charged as steps, which fit: the region's own run ends at its own budget
         try:
-            q = _atsp(S, steps, int(rng.integers(2**31)), problem.stop - t0 if deadline else 0.0, 0, 0, t0, given,
-                      restarts=restarts)
+            q = _atsp(S, steps, int(rng.integers(2**31)), problem.stop - self.t0 if self.deadline else 0.0, 0, 0, self.t0,
+                      given, restarts=self.restarts)
         finally:
             _lib.uhps_cap(*outer)
         new = float(S[q, np.roll(q, -1)].sum())
         if new >= old - 1e-9:
             return energy, best, steps
-        return energy - old + new, lift(np.concatenate([nodes[i] for i in q])), steps
-    def kick(energy, best, rng):   # iterated Lin-Kernighan on the best: its kicks, each kept when not longer
-        t = best.copy()
+        return energy - old + new, self.lift(np.concatenate([nodes[i] for i in q])), steps
+
+    def kick(self, energy, best, rng):   # iterated Lin-Kernighan on the best: its kicks, each kept when not longer
+        problem, t = self.problem, best.copy()
         chains = ctypes.c_long(0)
         with _tour_clock(problem.stop):
             e = _lib.uhps_tour_kicks(problem.n, problem.x, problem.y, 4, problem.K, problem.nn, problem.pi, t, BASIS,
-                                    kicks, ATSP_KICK_SPAN * (1 if sym else 2), 0 if sym else n,
+                                    self.kicks, ATSP_KICK_SPAN * (1 if self.sym else 2), 0 if self.sym else self.n,
                                     int(rng.integers(1, 2**63)), ctypes.byref(chains))
         return (e, t, max(1, chains.value)) if e < energy else (energy, best, max(1, chains.value))
-    pe, px = (problem.pi, problem.pi) if sym else (problem.pi[:n], problem.pi[n:])
-    fs = [or3] + ([near] if region and n // 3 >= 20 else []) + ([kick] if kicks else [])
-    rng = np.random.default_rng(seed)
 
-    def restart(energy, best, rng):   # walks biased to the lane's best (its first: unbiased), each descended and folded in
-        w = 0
-        for _ in range(restarts):
+    def restart(self, energy, best, rng):   # walks biased to the lane's best (its first: unbiased), each descended and folded in
+        problem, w = self.problem, 0
+        for _ in range(self.restarts):
             t = problem.walk(rng, best)
             e, used = problem.descend(t, best)
             energy, best = problem.fold(energy, best, e, t, rng) if best is not None else (e, t)
             w += used
-            if not used or (deadline and time.process_time() >= problem.stop):
+            if not used or (self.deadline and time.process_time() >= problem.stop):
                 break
         return energy, best, w
 
-    seen = [0.0, 0.0]   # the CPU at the run's start and at its last new best
-
-    def lane(k):   # restarts and the native moves from a best of the lane's own, each new one folded into the run's
-        own = {"e": energy if k == 0 else np.inf, "x": best if k == 0 else None}
+    def lane(self, k, first=(np.inf, None)):
+        """Lane k's moves: the restart and the native moves from a best of the lane's own (lane 0's first: the run's
+        first), each new one folded into the run's."""
+        own = {"e": first[0], "x": first[1]}
+        problem = self.problem
 
         def go(f):
             def g(e, x, rng, *left):   # left: the region's pull within what is left of the budget (_Move rest)
-                nonlocal previous
-                le, lx, w = f(own["e"], own["x"], rng, *left) if own["x"] is not None else restart(own["e"], own["x"], rng)
+                le, lx, w = f(own["e"], own["x"], rng, *left) if own["x"] is not None else self.restart(own["e"], own["x"], rng)
                 if le < own["e"]:
                     own["e"], own["x"] = le, lx
                     if le >= e:
                         le, lx = problem.fold(e, x, le, lx, rng)
                 if le < e:
-                    seen[1] = time.process_time()
-                    if candidates is not None:
-                        problem.nn, previous = _atsp_adjust(candidates, order(lx), previous)
+                    self.seen[1] = time.process_time()
+                    if self.candidates is not None:
+                        problem.nn, self.previous = _atsp_adjust(self.candidates, self.order(lx), self.previous)
                 return (le, lx, w) if le < e else (e, x, w)
-            return _Move(g, own=lambda: own["e"], rest=f is near)
-        return [go(restart)] + [go(f) for f in fs]
+            return _Move(g, own=lambda: own["e"], rest=f == self.near)
+        return [go(self.restart)] + [go(f) for f in self.moves]
 
-    t1, top, runs, r, stall, left = time.process_time(), None, 1, 0, False, num_steps
-    while r < runs:   # independent runs on the same candidates, each run's best folded into the runs' best
-        share = left if stall or r == 0 else left // (runs - r)   # the run's work, its first descent within it
-        if share < 1 or (deadline and time.process_time() >= deadline):
-            break
-        if r and not stall:
-            problem.stop = t1 + (r + 1) * (deadline - t1) / runs
-        if candidates is not None:
-            problem.nn = candidates.ravel()
-        best = problem.walk(rng)
-        outer = _lib.uhps_cap_get(), _lib.uhps_cap_bare()
-        _lib.uhps_cap(share if outer[0] < 0 else min(share, outer[0]), 0)
-        try:
-            energy, spent = problem.descend(best)
-        finally:
-            _lib.uhps_cap(*outer)
-        if r == 0 and cpu_limit > 0 and n > ATSP_SCHEDULE and schedule and ATSP_RUNS > 1:
-            d = time.process_time() - t1   # the first walk and descent: the run's unit of CPU
-            if t0 + cpu_limit - time.process_time() >= ATSP_RUN_DESCENTS * d:
-                runs = ATSP_RUNS
-                restarts, fs = 1, [f for f in fs if f is not kick]   # split runs: one restart a pull, no kick move
-        stall = stall or (runs == 1 and cpu_limit > 0 and schedule and ATSP_STALL > 0)
-        stop = t0 + cpu_limit if stall else t1 + (r + 1) * (t0 + cpu_limit - t1) / runs
-        if runs > 1:
-            problem.stop = stop
-        if candidates is not None:
-            problem.nn, previous = _atsp_adjust(candidates, order(best), None)
-        seen[:] = [time.process_time()] * 2
-        if stall:   # ends once without a new best for ATSP_STALL times the CPU it took to reach its last
-            def end(w=ATSP_STALL_MIN * cpu_limit):
-                now = time.process_time()
-                return now >= stop or now - seen[1] >= max(w, ATSP_STALL * (seen[1] - seen[0]))
-        else:
-            end = (lambda: time.process_time() >= stop) if cpu_limit > 0 else _end(0, t0)
-        books = {}   # each run on run()'s cycle form, the runs' stream shared (num_steps shared)
-        c = _Cycle(problem.n, dict(first=(energy, best, spent), moves=lane(0), lanes=lane, end=end, books=books), cast=False)
-        best = _run(order=problem.n, cost=c, cycle=True, num_steps=left if stall else left // (runs - r), seed=rng)
-        energy = c.energy
-        problem.stop = deadline
-        top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
-        r += 1
-        left -= books["spent"]   # the runs share what each leaves
-        if stall and time.process_time() < stop and left > 0:   # stalled: an independent run takes what is left
-            runs += 1
-    return order(top[1]).astype(np.int64) if top is not None else np.arange(n, dtype=np.int64)
+    def runs(self, num_steps, rng, cpu_limit, schedule):
+        """Independent runs on the same candidates, each on run()'s cycle form from a walk and its descent, each run's
+        best folded into the runs' best; returns that as an order (input order when no run starts)."""
+        problem, candidates, deadline, t0, n = self.problem, self.candidates, self.deadline, self.t0, self.n
+        t1, top, runs, r, stall, left = time.process_time(), None, 1, 0, False, num_steps
+        while r < runs:
+            share = left if stall or r == 0 else left // (runs - r)   # the run's work, its first descent within it
+            if share < 1 or (deadline and time.process_time() >= deadline):
+                break
+            if r and not stall:
+                problem.stop = t1 + (r + 1) * (deadline - t1) / runs
+            if candidates is not None:
+                problem.nn = candidates.ravel()
+            best = problem.walk(rng)
+            outer = _lib.uhps_cap_get(), _lib.uhps_cap_bare()
+            _lib.uhps_cap(share if outer[0] < 0 else min(share, outer[0]), 0)
+            try:
+                energy, spent = problem.descend(best)
+            finally:
+                _lib.uhps_cap(*outer)
+            if r == 0 and cpu_limit > 0 and n > ATSP_SCHEDULE and schedule and ATSP_RUNS > 1:
+                d = time.process_time() - t1   # the first walk and descent: the run's unit of CPU
+                if t0 + cpu_limit - time.process_time() >= ATSP_RUN_DESCENTS * d:
+                    runs = ATSP_RUNS   # split runs: one restart a pull, no kick move
+                    self.restarts, self.moves = 1, [f for f in self.moves if f != self.kick]
+            stall = stall or (runs == 1 and cpu_limit > 0 and schedule and ATSP_STALL > 0)
+            if candidates is not None:
+                problem.nn, self.previous = _atsp_adjust(candidates, self.order(best), None)
+            self.seen[:] = [time.process_time()] * 2
+            if cpu_limit > 0:
+                stop = deadline if stall else t1 + (r + 1) * (deadline - t1) / runs
+                if runs > 1:
+                    problem.stop = stop
+                end = self._stalled(stop, cpu_limit) if stall else (lambda: time.process_time() >= stop)
+            else:
+                end = _end(0, t0)
+            books = {}   # each run on run()'s cycle form, the runs' stream shared (num_steps shared)
+            c = _Cycle(problem.n, dict(first=(energy, best, spent), moves=self.lane(0, (energy, best)), lanes=self.lane,
+                                       end=end, books=books), cast=False)
+            best = _run(order=problem.n, cost=c, cycle=True, num_steps=left if stall else left // (runs - r), seed=rng)
+            energy = c.energy
+            problem.stop = deadline
+            top = (energy, best) if top is None else problem.fold(top[0], top[1], energy, best, rng)
+            r += 1
+            left -= books["spent"]   # the runs share what each leaves
+            if stall and time.process_time() < deadline and left > 0:   # stalled: an independent run takes what is left
+                runs += 1
+        return self.order(top[1]).astype(np.int64) if top is not None else np.arange(n, dtype=np.int64)
+
+    def _stalled(self, stop, cpu_limit):
+        """The run's end at stop, or once without a new best for ATSP_STALL times the CPU it took to reach its last
+        (at least ATSP_STALL_MIN of cpu_limit)."""
+        w, seen = ATSP_STALL_MIN * cpu_limit, self.seen
+
+        def end():
+            now = time.process_time()
+            return now >= stop or now - seen[1] >= max(w, ATSP_STALL * (seen[1] - seen[0]))
+        return end
 
 
 def _ready_walk(rng, best, left, score, advance):
@@ -620,7 +656,6 @@ def tsptw(matrix: np.ndarray, windows: np.ndarray, *, num_steps: int | None = No
     return verified if verified is not None else order
 
 
-TTP_CYC = 200000     # a walk's first cycle in moves; a cycle without a lower best doubles the next
 TTP_TARGET = 0.5     # the penalty per broken constraint steered towards this share of states keeping every one
 TTP_P = (0.1, 0.1, 0.1, 0.35, 0.35)   # shares of swap homes, swap rounds, swap teams, partial swap rounds, partial swap teams
 TTP_UNIT = 1e8       # counted work (row entries priced) in the loop's nominal second
@@ -675,9 +710,9 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     when it is given, else counted work against num_steps), from where the beam left it.
     num_steps is the budget in counted work; cpu_limit > 0 also ends the run after that many seconds of process CPU.
     Returns (travel, schedule): schedule[t, r] = o + 1 when t hosts o in round r, -(o + 1) when t plays at o; it breaks
-    no constraints. Without a beam solution the walk starts from a feasible mirrored round robin.
-    books, a dict when given, gets "violations" and
-    "spent", "log", "lanes" and "walks" (moves, accepted, cycles, folds, fold_falls, work, lam).
+    no constraints (RuntimeError if it did). Without a beam solution the walk starts from a feasible mirrored round
+    robin; MemoryError when the beam's bound tables do not fit.
+    books, a dict when given, gets "spent", "log", "lanes" and "walks" (moves, accepted, work, lam).
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
     D = np.ascontiguousarray(dist, dtype=np.float64)
@@ -693,7 +728,10 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
     budget = _Phase(num_steps, cpu_limit, t0)
     opening = budget.part(TTP_BEAM)
     first = (np.inf, None, 0)
-    bh = _lib.uhps_ttp_beam_new(n, Df, opening.deadline)
+    oom = ctypes.c_int(0)
+    bh = _lib.uhps_ttp_beam_new(n, Df, opening.deadline, ctypes.byref(oom))
+    if oom.value:
+        raise MemoryError(f"the beam's bound tables for {n} teams do not fit in memory")
     if bh:   # the beam construction's best is the walk's start and the run's first best
         def beam(width, k):
             out, wk, c0 = np.empty(n * R, dtype=np.int32), ctypes.c_long(0), time.process_time()
@@ -706,7 +744,7 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
         if bx is not None:
             first = (float(c), bx, int(spent * TTP_UNIT) if cpu_limit > 0 else int(spent))
 
-    h = _lib.uhps_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_CYC, TTP_TARGET, p, first[1] is None)
+    h = _lib.uhps_ttp_new(n, Df, int(seed), TTP_FIT_T0, TTP_FIT_T1, TTP_TARGET, p, first[1] is None)
     log, spent, buf = {}, first[2], np.empty(n * R, dtype=np.int32)
 
     def step(rng, left):
@@ -724,15 +762,17 @@ def ttp(dist, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float 
         plan = _Plan(n, dict(first=first, moves=[move], budget=int(num_steps), books=log, **_clock(TTP_UNIT, cpu_limit, t0)))
         x = _run(plan=n, cost=plan, num_steps=num_steps, seed=None)
         e = plan.energy
-        walks = _walk_books([h], _lib.uhps_ttp_books, ("moves", "accepted", "cycles", "folds", "fold_falls", "work", "lam"))
+        walks = _walk_books([h], _lib.uhps_ttp_books, ("moves", "accepted", "work", "lam"))
     finally:
         _lib.uhps_ttp_free(h)
     S = np.asarray(x, dtype=np.int64).reshape(n, R)
     travel, viol = _ttp_cost(D, S)
-    if viol == 0 and abs(e - travel) > 1e-6 * max(1.0, travel):
+    if viol:
+        raise RuntimeError(f"the best schedule breaks {viol} constraints")
+    if abs(e - travel) > 1e-6 * max(1.0, travel):
         raise RuntimeError(f"the best schedule travels {travel}, the search's best {e}")
     if books is not None:
-        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks, violations=viol)
+        books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     return travel, S
 
 
@@ -760,32 +800,24 @@ def _ttp_cost(D, S):
 
 
 def _tour_neighbours(cost, rng, K):
-    """Rank outgoing and incoming edges with the same random tie key per edge, drawn in row order.
-    For multiple blocks, save the generator at each row start so columns can replay the keys in strips."""
-    from copy import deepcopy
+    """Each city's K least outgoing and K least incoming edges, ties by one random key per edge drawn in row order.
+    The rows go in blocks of about 2^18 entries: a block's rows ranked, and each column's K least (cost, key, row) so
+    far merged with the block's."""
     n = len(cost)
     width = max(1, (1 << 18) // n)
-    out, inn = np.empty((2, n, K), dtype=np.int32)
-    if n <= width:
-        keys = rng.random((n, n))
-        out[:] = _least(cost, keys, K)
-        inn[:] = _least(cost.T, keys.T, K)
-    else:
-        streams = []
-        for i in range(0, n, width):
-            rows = slice(i, i + width)
-            keys = np.empty_like(cost[rows], order="C")
-            for row in keys:
-                streams.append(deepcopy(rng))
-                rng.random(out=row)
-            out[rows] = _least(cost[rows], keys, K)
-        for i in range(0, n, width):
-            cols = slice(i, i + width)
-            keys = np.empty_like(cost[:, cols], order="C")
-            for stream, row in zip(streams, keys):
-                stream.random(out=row)
-            inn[cols] = _least(cost.T[cols], keys.T, K)
-    return out.ravel(), inn.ravel()
+    out = np.empty((n, K), dtype=np.int32)
+    held = None   # each column's least edges so far (cost, key, row), one row of each array per edge
+    for i in range(0, n, width):
+        c = cost[i:i + width]
+        k = rng.random(c.shape)
+        out[i:i + width] = _least(c, k, K)
+        r = np.broadcast_to(np.arange(i, i + len(c))[:, None], c.shape)
+        c, k, r = (c, k, r) if held is None else (np.vstack((h, b)) for h, b in zip(held, (c, k, r)))
+        if len(c) >= K:
+            sel = _least(c.T, k.T, K)
+            c, k, r = (np.take_along_axis(a.T, sel, 1).T for a in (c, k, r))
+        held = c, k, r
+    return out.ravel(), np.ascontiguousarray(held[2].T, dtype=np.int32).ravel()
 
 
 def _least(big, r, K):
@@ -882,11 +914,12 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
         if end and time.process_time() >= end:
             return initial()
     # Three clusters have one undirected cycle. Keep the seeded first order for ties, then optimise its cities once.
+    filled = n
     if m > 3:
         Kc = min(GTSP_ILS_CAND, m - 1)   # the search's candidates: each city's nearest other clusters
         cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
-        _lib.uhps_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
-    if end and time.process_time() >= end:
+        filled = _lib.uhps_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
+    if filled < n or end and time.process_time() >= end:
         return initial()
     work = ctypes.c_long(0)
     K = min(GTSP_NEAR, m - 1)
@@ -895,8 +928,7 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
     def kernel(t):   # tour()'s chains on the tour's m cities, their nearest as candidates
         px, py = np.ascontiguousarray(x[t]), np.ascontiguousarray(y[t])
         nn = np.empty(m * K, dtype=np.int32)
-        _lib.uhps_near_groups(m, px, py, rm, None, m, K, nn, None)
-        if end and time.process_time() >= end:
+        if _lib.uhps_near_groups(m, px, py, rm, None, m, K, nn, None) < m:   # stopped at the deadline
             return t
         o = np.arange(m, dtype=np.int32)
         chains = ctypes.c_long(0)
@@ -925,8 +957,7 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
             r = cv[cs[:-1]]
             rx, ry = np.ascontiguousarray(x[r]), np.ascontiguousarray(y[r])
             nn, o = np.empty(m * K, dtype=np.int32), np.empty(m, dtype=np.int32)
-            _lib.uhps_near_groups(m, rx, ry, rm, None, m, K, nn, None)
-            if end and time.process_time() >= end:
+            if _lib.uhps_near_groups(m, rx, ry, rm, None, m, K, nn, None) < m or end and time.process_time() >= end:
                 return np.inf, r
             _lib.uhps_tour_walk(m, rx, ry, rm, K, nn, None, WALK_SHARE, 0, int(rng.integers(1, 2**63)), o)
             order = np.ascontiguousarray(cl[kernel(r[o])])
@@ -975,7 +1006,7 @@ class _Cycle(_Plan):
         return x.astype(np.int64) if self.cast else x
 
 
-def _tour_loop(problem, num_steps, seed, end=None):
+def _tour_loop(problem, num_steps, seed, end):
     """tour()'s loop on a _Tour, run()'s cycle form: the first walk descended whole, then restarts by walks biased to
     the best tour, until num_steps chains or end() (_drive's)."""
     rng = np.random.default_rng(seed)
@@ -997,11 +1028,12 @@ class _Tour:
     cycle = None
     stop = 0.0   # the descents' process-CPU deadline (uhps_tour_deadline); 0: none
 
-    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
-        # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
-        # on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city i and
-        # i + pairs are twins, each walk going from one to the other; pi: given penalties, the candidates read off them
-        # without an ascent
+    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):
+        """round_mode as tour_dist's (4: points is the n x n distance matrix); K: the candidates a city (CANDIDATES);
+        schedule 0: the dense ascent's steps by the bound's gap, 1: by a schedule, 2: the same on the asymmetric
+        transform's graph, -1: as 0, and with nint or ceil rounding a tour the 1-tree proves optimal is kept as cycle;
+        pairs > 0: city i and i + pairs are twins, each walk going from one to the other; end > 0: the ascent ended at
+        that process CPU; pi: given penalties, the candidates read off them without an ascent."""
         self.n = n = len(points)
         sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4
         extra = TOUR_QUADRANT if sparse else 0

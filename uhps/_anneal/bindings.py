@@ -349,7 +349,7 @@ _lib.uhps_gtsp_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctyp
 _lib.uhps_gtsp_ils_open.restype = ctypes.c_void_p
 _lib.uhps_near_groups.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, _i32,
                                  ctypes.c_void_p]
-_lib.uhps_near_groups.restype = None
+_lib.uhps_near_groups.restype = ctypes.c_int
 _lib.uhps_gtsp_ils_close.argtypes = [ctypes.c_void_p]
 _lib.uhps_gtsp_ils_close.restype = None
 _lib.uhps_gtsp_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.POINTER(ctypes.c_long),
@@ -377,7 +377,7 @@ _TwVerify = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_int))
 _lib.uhps_tsptw_ils.argtypes = [ctypes.c_int, _f64, _f64, _i32, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, _f64, ctypes.c_uint64,
                                ctypes.c_double, _f64, ctypes.POINTER(ctypes.c_long), _TwVerify, ctypes.c_double]
 _lib.uhps_tsptw_ils.restype = None
-_lib.uhps_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_long, ctypes.c_double, _f64, ctypes.c_int]
+_lib.uhps_ttp_new.argtypes = [ctypes.c_int, _f64, ctypes.c_uint64, ctypes.c_double, ctypes.c_double, ctypes.c_double, _f64, ctypes.c_int]
 _lib.uhps_ttp_new.restype = ctypes.c_void_p
 _lib.uhps_ttp_free.argtypes = [ctypes.c_void_p]
 _lib.uhps_ttp_free.restype = None
@@ -389,7 +389,7 @@ _lib.uhps_ttp_anneal.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_double
 _lib.uhps_ttp_anneal.restype = ctypes.c_long
 _lib.uhps_ttp_take.argtypes = [ctypes.c_void_p, _i32, ctypes.c_double]
 _lib.uhps_ttp_take.restype = ctypes.c_int
-_lib.uhps_ttp_beam_new.argtypes = [ctypes.c_int, _f64, ctypes.c_double]
+_lib.uhps_ttp_beam_new.argtypes = [ctypes.c_int, _f64, ctypes.c_double, ctypes.POINTER(ctypes.c_int)]
 _lib.uhps_ttp_beam_new.restype = ctypes.c_void_p
 _lib.uhps_ttp_beam_free.argtypes = [ctypes.c_void_p]
 _lib.uhps_ttp_beam_free.restype = None
@@ -814,7 +814,8 @@ _bind("wt", ("new", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, ctypes.c_ui
       ("slice", [_V, _L], _L), ("fold", [_V, _i32], _I), ("take", [_V, _i32, _L], _I),
       ("cost", [_I, _i32, _i32, _i32, _i32, _i32, _I, _i32, _I, _i32], _L))
 # treewidth (treewidth.c): a walk of iterated greedy on an elimination order under the decision form
-_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _D, _L], _V), *_WALK, ("best", [_V, _i32], _L),
+_bind("tw", ("new", [_I, _i32, _i32, ctypes.c_uint64, _I, _I, _D, _D, _D, _I, _I, _I, _D, _D, _I, _I, _D, _L], _V), *_WALK,
+      ("best", [_V, _i32], _L),
       ("check", [_V, _i32], _I), ("core", [_I, _i32, _i32, _I], _I),
       ("slice", [_V, _L], _L), ("take", [_V, _i32, _L], _I))
 # twin-width (twinwidth.c): a walk of greedy contraction sequences under the decision form
@@ -923,8 +924,9 @@ _DecisionTry = ctypes.CFUNCTYPE(_I, _V, _D, _L, ctypes.POINTER(_D))
 _bind("decision", ("search", [_D, _D, _i32, _i32, _I, _L, _DecisionTry], _D))
 _bind("pop", ("nearest", [_I, _f64, _D, _f64], _I), ("contest", [_D, _D, _D], _I))
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
-_bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I], _V), *_WALK,
-      ("best", [_V, _i32], _L), ("slice", [_V, _L, _I], _L), ("roots", [_I, _i32, _i32, _i32, _f64], None))
+_bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I, _I], _V), *_WALK,
+      ("best", [_V, _i32], _L), ("slice", [_V, _L, _I], _L), ("roots", [_I, _i32, _i32, _i32, _f64], None),
+      ("cm", [_I, _i32, _i32, _i32, _I, _i32], None))
 # nurse rostering (roster.c): the data, then the walk (tc.c's API), the check and the column generation
 _RO_DATA = [_I] * 5 + [_i32, _i32, _u8, _u8] + [_i32] * 6
 _bind("ro", ("new", _RO_DATA + [ctypes.c_uint64, _D, _D, _D, _D, _L], _V), ("check", _RO_DATA + [_i32], _L),

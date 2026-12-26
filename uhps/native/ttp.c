@@ -25,7 +25,7 @@ typedef struct {
     double travel, lam, T0, T1, unit, target, wfeas, wall;
     int viol;
     double bt; int bv;              // the walk's best
-    long work, moves, acc, cyc, at, folds, fold_falls, cycles;
+    long work, moves, acc;
     double p[5];                    // move shares: homes, rounds, teams, partial rounds, partial teams
     uint64_t rng;
 } Ttp;
@@ -224,7 +224,7 @@ static void ttp_start(Ttp *P, int fallback) {
     ttp_sums(P);
 }
 
-void *uhps_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, long cyc, double target, const double *p, int fallback) {
+void *uhps_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, double target, const double *p, int fallback) {
     Ttp *P = calloc(1, sizeof(Ttp));
     P->n = n; P->R = 2 * (n - 1); P->D = D; P->rng = (seed << 1) | 1;
     const int R = P->R;
@@ -237,7 +237,7 @@ void *uhps_ttp_new(int n, const double *D, uint64_t seed, double T0, double T1, 
     for (long q = 0; q < (long)n * n; q++) { sum += D[q]; if (D[q] > mx) mx = D[q]; }
     P->unit = sum / ((double)n * (n - 1));
     P->big = 2.0 * mx * n * R + 1.0;
-    P->lam = P->unit; P->target = target; P->cyc = cyc;
+    P->lam = P->unit; P->target = target;
     memcpy(P->p, p, sizeof(double) * 5);
     ttp_start(P, fallback);
     ttp_save(P);
@@ -270,11 +270,10 @@ double uhps_ttp_best(void *h, int *out) {
     return P->bt + P->big * P->bv;
 }
 
-// moves, accepted, cycles, folds, folds that lowered the walk's best, work, lam (rounded)
+// moves, accepted, work, lam (rounded)
 void uhps_ttp_books(void *h, int64_t *out) {
     Ttp *P = h;
-    out[0] = P->moves; out[1] = P->acc; out[2] = P->cycles; out[3] = P->folds; out[4] = P->fold_falls; out[5] = P->work;
-    out[6] = (int64_t)P->lam;
+    out[0] = P->moves; out[1] = P->acc; out[2] = P->work; out[3] = (int64_t)P->lam;
 }
 
 // anneal for about `left` work on the budget's schedule: the temperature T0 (T1 / T0)^f, f running from f0 to f1 (the
@@ -371,9 +370,11 @@ void uhps_ttp_beam_free(void *h) {
 #undef TB_MAX
 #undef TB_MASK
 
-// the beam's tables for n teams (NULL above 18, or when the process CPU passes cpu_end > 0 while they are built)
-void *uhps_ttp_beam_new(int n, const double *D, double cpu_end) {
-    return n <= 16 ? tb_new16(n, D, cpu_end) : n <= 18 ? tb_new18(n, D, cpu_end) : NULL;
+// the beam's tables for n teams (NULL above 18, or when the process CPU passes cpu_end > 0 while they are built; NULL
+// with *oom set when they do not fit in memory)
+void *uhps_ttp_beam_new(int n, const double *D, double cpu_end, int *oom) {
+    *oom = 0;
+    return n <= 16 ? tb_new16(n, D, cpu_end, oom) : n <= 18 ? tb_new18(n, D, cpu_end, oom) : NULL;
 }
 
 // one beam of the given width, equal keys ordered by draws from seed; its schedule into out (n R) when it completes

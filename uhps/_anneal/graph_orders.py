@@ -17,7 +17,9 @@ TW_TP = 0.3             # the acceptance's temperature, in vertices over the tar
 TW_ND = 0.3             # the share of kicks made region moves: a ball of the elimination graph by nested dissection
 TW_LEAF = 16            # the dissection leaves parts of at most this many vertices to the greedy
 TW_RMIN = 32            # the region's least size; drawn log-uniform from here to the vertices left
-TW_UNIT = 5e7           # counted work (adjacency entries read) in the loop's nominal second
+TW_BIG = 16384          # the dissection's parts of more vertices take one minimum cut a BFS round (its separators otherwise
+                        # treedepth()'s: TD_ROUNDS, TD_NOISE, TD_GAMMA, TD_BANDS)
+TW_UNIT = 5e7          # counted work (adjacency entries read) in the loop's nominal second
 _ORDER_KEYS = ("kicks", "accepted", "bests", "work")
 
 
@@ -52,7 +54,8 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     The degeneracy is a lower bound; a walk reaching it ends the run. num_steps is the budget in counted work (no move
     past it; the first state's excepted); cpu_limit > 0
     also ends the run after that many seconds of process CPU (from the call), read inside every pass.
-    Returns (width, order). A pass cut by either budget keeps the remaining vertices in their prior order.
+    Returns (width, order), the width recounted on the order's elimination forest (RuntimeError when the two differ).
+    A pass cut by either budget keeps the remaining vertices in their prior order.
     The width includes all eliminations, counted from the elimination forest for an interrupted pass.
     books, a dict when given, gets "spent", "log" ((work, width) at each fall), "lanes", "walks" and "lower"
     (the verified lower bound or None).
@@ -64,8 +67,9 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     lb = np.empty(7, dtype=np.int64)
 
     def build(k, s):
-        return _lib.uhps_tw_new(n, off, adj, s, TW_C, TW_BACK, TW_WIN, TW_TP,
-                               TW_ND, TW_LEAF, TW_RMIN, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
+        return _lib.uhps_tw_new(n, off, adj, s, TW_C, TW_BACK, TW_WIN, TW_TP, TW_ND, TW_LEAF, TW_RMIN,
+                               TD_ROUNDS, TD_NOISE, TD_GAMMA, TD_BANDS, TW_BIG,
+                               t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps))
 
     def target(h):
         _lib.uhps_tw_books(h, lb)
@@ -74,8 +78,9 @@ def treewidth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     def finish(h, w, order, initial):
         if not np.array_equal(np.sort(order), np.arange(n)):
             raise RuntimeError("the best order is not a permutation of the vertices")
-        if books is not None and not _checked(lambda: _lib.uhps_tw_check(h, order) == w):
-            lb[4] = -1
+        wc = int(_lib.uhps_tw_check(h, order))
+        if wc != w:
+            raise RuntimeError(f"the best order has width {wc}, the search's {int(w)}")
         return order
 
     w, order, log = _built_walks("tw", n, _ORDER_KEYS + ("lower", "regions", "kept"), build, TW_UNIT,
@@ -293,8 +298,8 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     limit = cpu_limit   # the whole graph's walk's: less the lifted forest's check's CPU (the final check costs as much)
     if out.any():   # the kernel's walk, its forest lifted: each piece taken out built alone, under its deepest neighbour
         keep, rid = np.flatnonzero(~out), np.flatnonzero(out)
-        loc = _kernel_index(n, keep); loc[rid] = np.arange(len(rid))
-        kd, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
+        kloc, rloc = _kernel_index(n, keep), _kernel_index(n, rid)   # each vertex's index among the kept, the removed
+        kd, kx = treedepth(len(keep), kloc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
                            cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (1 + TD_LIFT) * (time.process_time() - t0))
                            if cpu_limit > 0 else 0.0)
         if kb["record"]["why"] == "target":
@@ -302,7 +307,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         lift = np.full(n, -1, dtype=np.int64)
         lift[keep] = np.where(kx >= 0, keep[kx], -1)
         lev = np.zeros(n, dtype=np.int64); lev[keep] = _td_levels(kx)[0]
-        RE = loc[E[out[E[:, 0]] & out[E[:, 1]]]]
+        RE = rloc[E[out[E[:, 0]] & out[E[:, 1]]]]
         roff, radj = _split_csr(len(rid), *RE.T)
         h = _lib.uhps_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)

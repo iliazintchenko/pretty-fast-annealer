@@ -15,7 +15,7 @@ typedef struct {
     long *pc;                // their costs
     int held, still;         // orders in the pool; generations with the pool's mean unchanged
     double mean;
-    unsigned char *mk, *in;  // the crossover's chosen positions and items
+    unsigned char *mk, *in;  // the crossover's chosen positions and items (NULL: a walk without a pool)
 } Lop;
 
 static inline PairRow lop_row(Perm *P, int x) {
@@ -93,19 +93,21 @@ static long lop_fresh(Lop *L, int *seq) {
     return s;
 }
 
-// The pool's size set before its first generation (a walk without a pool unchanged).
-void uhps_lop_pool(void *h, int np) {
-    Lop *L = h;
-    if (!L->np) return;
-    L->np = np;
-    size_t rows = (size_t)np + (L->nc > 0 ? L->nc : 1);
-    L->pool = realloc(L->pool, sizeof(int) * L->P.n * rows);
-    L->pc = realloc(L->pc, sizeof(long) * rows);
-}
-
 static void lop_offer(Lop *L, const int *x, long s) {
     PopColumn order = {L->pool, sizeof(int) * L->P.n};
     if (pop_insert(order, L->pc, L->held, L->np, x, s, 0) && L->held < L->np) L->held++;
+}
+
+// The pool of np >= 2 orders, made once before its first generation, the walk's start its first member (a walk
+// without a pool, or np < 2, unchanged: the walk).
+void uhps_lop_pool(void *h, int np) {
+    Lop *L = h;
+    if (!L->mk || np < 2) return;
+    L->np = np;
+    size_t rows = (size_t)np + (L->nc > 0 ? L->nc : 1);
+    L->pool = malloc(sizeof(int) * L->P.n * rows);
+    L->pc = malloc(sizeof(long) * rows);
+    lop_offer(L, L->P.best, L->P.bc);
 }
 
 // the pool filled with random orders descended, up to np, the deadline, np descents in a row that each ended on a
@@ -159,10 +161,10 @@ static long lop_gens(Lop *L, long left, const int *x, long s) {
 
 // a walk: the items in order of decreasing sum of a[x][y] - a[y][x] (ties by index), or in a random order when
 // shuffle, each put at its best position, then the descent. The kick exchanges d drawn pairs. reach >= 0:
-// don't-look bits, a move clearing those within reach positions of its ends. np >= 2 (and n >= 8): the walk's slices
-// are generations of a pool of np orders with nc children each, the walk's start its first member.
+// don't-look bits, a move clearing those within reach positions of its ends. pool (and n >= 8): the walk's slices are
+// generations of a pool (its size set by uhps_lop_pool) with nc children each.
 void *uhps_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, double Tp, int shuffle, int reach,
-                  int np, int nc) {
+                  int pool, int nc) {
     Lop *L = calloc(1, sizeof(Lop));
     Perm *P = &L->P;
     perm_init(P, n, d, seed);
@@ -181,12 +183,7 @@ void *uhps_lop_new(int n, const int *D, const int *AT, uint64_t seed, int d, dou
     P->T = Tp * (mean / ((double)n * (n > 1 ? n - 1 : 1)) + 1e-9);
     memcpy(P->rem, P->ord, sizeof(int) * n);
     perm_start(P, P->rem, 0);
-    if (np >= 2 && n >= 8) {
-        L->np = np; L->nc = nc;
-        uhps_lop_pool(L, np);
-        L->mk = malloc(n); L->in = malloc(n);
-        lop_offer(L, P->best, P->bc);
-    }
+    if (pool && n >= 8) { L->nc = nc; L->mk = malloc(n); L->in = malloc(n); }
     return L;
 }
 

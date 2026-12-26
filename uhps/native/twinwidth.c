@@ -47,6 +47,7 @@
 #define TWIN_SWEEPN 10000   // below this many vertices left after the twins, sweeps only
 #define TWIN_SWEEPW 64      // and below this first width with fewer than TWIN_SWEEPM vertices left,
 #define TWIN_SWEEPM 100000  // sweeps only unless the first is above the best
+#define TWIN_ROUNDN 10000   // on graphs of more vertices, a sweep's round skips the vertices it has already paired
 
 typedef struct {   // the trigraph after `step` steps
     int step, np, ni, first, width;
@@ -543,7 +544,7 @@ static void twn_reduce(void *p, int u) {
     if (s->cut && (s->m - s->todo.items.len) % TWIN_TICK == 0 && twn_late(T)) {
         s->late = 1; s->todo.items.len = 0; return;
     }
-    if (!T->alive[u] || T->pi[u] < 0 || (T->n > 10000 && rm[u] == s->round)) return;
+    if (!T->alive[u] || T->pi[u] < 0 || (T->n > TWIN_ROUNDN && rm[u] == s->round)) return;
     if (!T->dg[u]) { twn_out(T, u); T->iso[T->ni++] = u; return; }
     int cand[TWIN_KN], nk = twn_common(T, u, TWIN_KN, cand);
     TwnChoice b = {.pair = CHOICE_EMPTY, .high = INT_MAX};

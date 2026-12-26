@@ -2,10 +2,10 @@
 // the city at each position and the position of each city, each city's two tour neighbours with the lengths of those
 // two edges, and the length of every candidate edge, so that the chain's enumeration reads lengths and computes one
 // distance per option, the closing edge's. Distances come from the coordinates, with TSPLIB's rounding on request
-// (round_mode 0 none, 1 nearest integer, 2 ceiling), or from a symmetric matrix (round_mode 4: x the row-major
-// matrix, y its second row, so that y - x is the row length).
+// (round_mode 0 none, 1 nearest integer, 2 ceiling, 3 floor), or from a symmetric matrix (round_mode 4: x the
+// row-major matrix, y its second row, so that y - x is the row length).
 //
-// The neighbours are orientation-free (Helsgaun's trick in a small form): nb[2a], nb[2a + 1] are a's neighbours in a
+// The neighbours are orientation-free: nb[2a], nb[2a + 1] are a's neighbours in a
 // fixed order, so a reversal of a path leaves their entries alone; only the ends of an exchange's segments get new
 // neighbours.
 #include <math.h>
@@ -52,11 +52,24 @@ static void tour_set_nb(Tour *T, int a) {
     T->ec[2 * a] = tour_c(T, a, T->nb[2 * a]); T->ec[2 * a + 1] = tour_c(T, a, T->nb[2 * a + 1]);
 }
 
+// T's positions and every city's neighbours (with their edges' lengths) read from T->tour
+static void tour_load(Tour *T) {
+    for (int k = 0; k < T->n; k++) T->pos[T->tour[k]] = k;
+    for (int a = 0; a < T->n; a++) { T->nb[2 * a] = tour_succ(T, a); T->nb[2 * a + 1] = tour_pred(T, a); tour_set_nb(T, a); }
+}
+
+// out[2c], out[2c + 1]: the cities before and after c on tour (the city at each position)
+static void tour_nb_table(int n, const int *tour, int *out) {
+    for (int p = 0; p < n; p++) {
+        int c = tour[p];
+        out[2 * c] = tour[p == 0 ? n - 1 : p - 1]; out[2 * c + 1] = tour[p + 1 == n ? 0 : p + 1];
+    }
+}
+
 static Tour tour_new(int n, int K, int round_mode, const double *x, const double *y, const int *nn, int *tour_io, const double *pi) {
     Tour T = {n, K, round_mode, x, y, nn, tour_io, malloc(sizeof(int) * n), malloc(sizeof(int) * 2 * n),
               malloc(sizeof(double) * n * K), malloc(sizeof(double) * 2 * n), 0.0, pi, calloc(n + 1, sizeof(int))};
-    for (int k = 0; k < n; k++) T.pos[T.tour[k]] = k;
-    for (int a = 0; a < n; a++) { T.nb[2 * a] = tour_succ(&T, a); T.nb[2 * a + 1] = tour_pred(&T, a); tour_set_nb(&T, a); }
+    tour_load(&T);
     for (int a = 0; a < n; a++) for (int k = 0; k < K; k++) T.cc[a * K + k] = tour_c(&T, a, nn[a * K + k]);
     for (int a = 0; a < n; a++) T.L += tour_d(&T, a, tour_succ(&T, a));
     return T;

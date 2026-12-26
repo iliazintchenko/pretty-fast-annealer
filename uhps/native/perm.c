@@ -1,4 +1,5 @@
-// Permutations under insertion, shared by the classes whose state is an order (flowshop.c, lop.c): the insertion
+// Permutations under insertion, shared by the classes whose state is an order (included by flowshop.c, lop.c, fas.c,
+// ocm.c, pmsetup.c, hfs.c, wt.c and binpack2d.c): the insertion
 // descent (every item taken out and put back at its best position, in a random order, until a pass gains nothing),
 // destruction and construction as a kick (d items out at random, put back one by one at their best positions) with
 // its acceptance at a constant temperature, and the fold of two permutations (the items whose predecessor differs are

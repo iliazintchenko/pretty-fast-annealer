@@ -84,10 +84,7 @@ static const UhpsFoldNested ipt_class = {ipt_regions, ipt_resolve};
 double uhps_tour_ipt(int n, const double *x, const double *y, int round_mode, const int *a, const int *b, int *out) {
     int *an = malloc(sizeof(int) * 2 * n), *bn = malloc(sizeof(int) * 2 * n);
     unsigned char *V = malloc(n);
-    for (int p = 0; p < n; p++) {
-        int c = a[p]; an[2 * c] = a[p == 0 ? n - 1 : p - 1]; an[2 * c + 1] = a[p + 1 == n ? 0 : p + 1];
-        c = b[p]; bn[2 * c] = b[p == 0 ? n - 1 : p - 1]; bn[2 * c + 1] = b[p + 1 == n ? 0 : p + 1];
-    }
+    tour_nb_table(n, a, an); tour_nb_table(n, b, bn);
     int m = 0, first = -1;
     for (int c = 0; c < n; c++) {
         int same = (an[2 * c] == bn[2 * c] && an[2 * c + 1] == bn[2 * c + 1]) || (an[2 * c] == bn[2 * c + 1] && an[2 * c + 1] == bn[2 * c]);
