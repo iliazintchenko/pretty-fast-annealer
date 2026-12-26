@@ -54,16 +54,16 @@ typedef struct {
     uint64_t rng;
     long work;
     double b0, b1, kick, islack;
-    int sweeps, isweeps, tries, t, idle, pair, cmin, rate, flow, rounds, pool;
+    int sweeps, isweeps, tries, t, idle, pair, cmin, rate, flow, pool;
     int starts;   // the pool's start types: grow's first 5, or all 8 with the round-robin growings (hypart()'s runs)
     double alpha; long avgw; WFlow F, P;   // P: the pierced network (pierce)
     long flows, flow_falls;
-    int nidle, pen, shortnets, ordered; double cap;
+    int nidle, pen, shortnets, ordered;
     int *best; Rank bc;
     int lcom, *com;   // a fresh cycle's coarse levels within the input's Louvain communities (made at the first)
-    int kah;   // KaHyPar's coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
-    int pair0, pen0; Rank tb[2]; int tn[2];   // the rating's own pair and pen; at k = 2 per coarsening (0 ours, 1
-                                              // KaHyPar's) the lowest final of its fresh cycles and their count
+    int kah;   // the community coarsening (chosen at the first fresh cycle; at k = 2 at each, see cycle)
+    Rank tb[2]; int tn[2];   // at k = 2 per coarsening (0 the plain levels, pair 1 with pen, 1 the community
+                             // coarsening) the lowest final of its fresh cycles and their count
     int *ord; long *conn; double *acc;
     RedUndo trail; Rank logbest;
     long cycles, vcycles, folds, fold_falls, vfalls;
@@ -710,11 +710,6 @@ static inline void st_gmove(Hyp *H, St *s, const GA *a, int v, int to) {
     s->cost += dc;
 }
 
-static int hp_first(void *ctx, int a, int b, const TabuMove *m) {
-    (void)ctx; (void)a; (void)b; (void)m;
-    return 0;
-}
-
 // One pass bars each moved vertex until the next pass. The model maintains the two-way FM
 // prices (savings from leaving, cost of entering), updating only critical nets. On a graph
 // both changes are the other pin's weight. The graph's one heap drops non-fitting items,
@@ -759,7 +754,7 @@ static void fm2(Hyp *H, St *s, int idle, const GA *a) {
                 else if (x.g != ben[u] - pen[u]) { heap_pop(h[b], &hn[b]); FM_PUSH(u); }
                 else {
                     TabuPrice p = {-x.g, 0, s->bw[x.b] + g->vw[u] > s->lmax};
-                    tabu_offer(&best, u, x.b, b, p, NULL, hp_first);
+                    tabu_offer(&best, u, x.b, b, p, NULL, NULL);   // the first on ties
                     break;
                 }
                 if (graph) break;   // clock check per pop
@@ -1019,10 +1014,9 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
         int v = choice_complete(&front, 0, 0, 2, hp_front, NULL).value;
         if (v < 0) break;
         if (cur[v] == 0 || w0 + g->vw[v] > lm) continue;
-        if (ga->oth && 2 <= H->rate && !hp_take(H, (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ)) break;   // v not added
+        if (ga->oth && !hp_take(H, (long)(g->vptr[v + 1] - g->vptr[v]) * 2 * MEM_SEQ)) break;   // v not added
         cur[v] = 0; w0 += g->vw[v]; seen[v] = 1;
         if (ga->oth) {   // a net's other pin u, the net counted by c0 and c1 only through cur[u]: at 1, 0 and 2
-            if (2 > H->rate) continue;
             for (int i = g->vptr[v]; i < g->vptr[v + 1]; i++) {
                 const int u = ga->oth[i];
                 if (cur[u] != 0) {
@@ -1078,7 +1072,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
             s.phi = NULL; s.mask = NULL;
             for (int e = 0; e < g->m; e++) s.cost += g->ew[e] * (cur[g->pins[g->eptr[e]]] != cur[g->pins[g->eptr[e] + 1]]);
         } else { st_nets(&s); restore(H, &s, lmax); }
-        if (H->idle) fm2(H, &s, H->idle, &ga);
+        fm2(H, &s, H->idle, &ga);
         if (inc_better(st_rank(&s), best, 0)) { best = st_rank(&s); memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
@@ -1097,7 +1091,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
         St s; st_init(&s, g, k, cur, lmax + (wide > mw ? wide : mw));
         anneal(H, &s, H->isweeps, H->b0 * 0.25, H->b1);
         restore(H, &s, lmax);
-        if (H->idle) cold(H, &s, H->idle);
+        cold(H, &s, H->idle);
         if (inc_better(st_rank(&s), best, 0)) { best = st_rank(&s); memcpy(part, s.part, sizeof(int) * n); }
         st_free(&s);
     }
@@ -1111,7 +1105,6 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     HG *lv[64]; int *maps[64], L = 0;
     lv[0] = g;
     long cmax = (long)ceil(2.0 * lm / H->cmin);
-    if (H->cap > 0 && cmax > (long)ceil(lm / H->cap)) cmax = (long)ceil(lm / H->cap);
     if (cmax < 1) cmax = 1;
     while (L < 63 && lv[L]->n > H->cmin) {
         HG *c = calloc(1, sizeof(HG));
@@ -1129,7 +1122,7 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     if (!H->capped) {   // past the run's end part is left unmade (the callers stop)
         St s; st_init(&s, lv[L], 2, p, lm);
         if (L > 0) nlevel(H, lv, maps, L, &s, 2, lm, 0);
-        if (H->idle && !H->capped) cold(H, &s, H->idle);
+        if (!H->capped) cold(H, &s, H->idle);
         if (!H->capped) memcpy(part, s.part, sizeof(int) * g->n);   // capped, s may stand at a coarser level
         st_free(&s);
     }
@@ -1198,7 +1191,7 @@ static void initial(Hyp *H, HG *g, int *part) {
         if (H->capped) return;   // past the run's end: part left unmade (the callers stop)
         St s; st_init(&s, g, k, part, H->lslack);
         restore(H, &s, H->lslack);
-        if (H->idle) cold(H, &s, H->idle);
+        cold(H, &s, H->idle);
         memcpy(part, s.part, sizeof(int) * g->n);
         st_free(&s);
     } else tries(H, g, k, H->lslack, part);
@@ -2110,7 +2103,6 @@ static Rank cycle(Hyp *H, const int *a, const int *b, int *out) {
     }
     long goal = (long)H->t * k > H->cmin ? (long)H->t * k : H->cmin;   // the coarsest's size; a cluster weighs at most lmax k / goal
     long cmax = (long)ceil((double)H->lmax * k / goal);
-    if (H->cap > 0 && cmax > (long)ceil(H->lmax / H->cap)) cmax = (long)ceil(H->lmax / H->cap);
     if (cmax < 1) cmax = 1;
     if (!H->cycles) H->t0 = cpu_now();
     int fresh = !a && H->lcom && H->g0.n > goal, path = -1;   // a fresh cycle: the fine levels free
@@ -2125,7 +2117,7 @@ static Rank cycle(Hyp *H, const int *a, const int *b, int *out) {
             com_make(H);
             if (!H->com) { H->tn[1] = 1; path = 0; }
         }
-        H->kah = path == 1; H->pair = path == 1 ? 3 : H->pair0; H->pen = path == 1 ? 0 : H->pen0;
+        H->kah = path == 1; H->pair = path == 1 ? 3 : 1; H->pen = path != 1;
     }
     L = coarse(H, lv, maps, grp, k, goal, cmax, fresh);
     int *part = malloc(sizeof(int) * lv[L]->n);
@@ -2159,7 +2151,7 @@ static Rank cycle(Hyp *H, const int *a, const int *b, int *out) {
                 L = Lw; s = sw; part = pw; tip = tw; path = 1;
             } else {
                 drop(lw, mw, gw, Lw); free(pw);
-                H->kah = 0; H->pair = H->pair0; H->pen = H->pen0;
+                H->kah = 0; H->pair = 1; H->pen = 1;
             }
         }
     }
@@ -2175,12 +2167,11 @@ static Rank cycle(Hyp *H, const int *a, const int *b, int *out) {
     if (ran && !H->capped) {
         restore(H, &s, H->lmax);
         anneal(H, &s, 0, H->b1, H->b1);
-        if (H->idle) cold(H, &s, H->idle);
-        for (int r = 0; H->flow && r < H->rounds; r++) {   // rounds while one lowers the cost
+        cold(H, &s, H->idle);
+        if (H->flow) {   // a round of flows, the cold move again when it lowered the cost
             long c0 = s.cost;
             flows(H, &s);
-            if (s.cost >= c0) break;
-            if (H->idle) cold(H, &s, H->idle);
+            if (s.cost < c0) cold(H, &s, H->idle);
         }
         if (!H->capped) { c = st_rank(&s); memcpy(out, s.part, sizeof(int) * H->g0.n); }
     }
@@ -2301,12 +2292,12 @@ int uhps_hp_fold(void *h, const int *other, long oc) {
 int uhps_hp_take(void *h, const int *x, long c) { return keep(h, x, (Rank){0, c}, 0); }
 
 // the bound on net sizes read when rating pairs, pricing neighbours and growing flow regions (rate); flow refinement
-// (flow: 0 none, 1 every level but the coarsest; alpha the largest region's scale; at most rounds
-// rounds at the finest while one lowers the cost, each then descended by the cold move; avgw the mean block weight
-// that lmax bounds, the regions' unit); pool: rounds of the flat starts per bisection (tries)
-void uhps_hp_set(void *h, int rate, int flow, double alpha, int rounds, int pool, long avgw) {
+// (flow: 0 none, 1 every level but the coarsest, and a round at the finest, then the cold move again when it lowered
+// the cost; alpha the largest region's scale; avgw the mean block weight that lmax bounds, the regions' unit); pool:
+// rounds of the flat starts per bisection, each of the first starts start types of grow (tries)
+void uhps_hp_set(void *h, int rate, int flow, double alpha, int pool, int starts, long avgw) {
     Hyp *H = h;
-    H->rate = rate; H->flow = flow; H->alpha = alpha; H->rounds = rounds; H->pool = pool; H->avgw = avgw;
+    H->rate = rate; H->flow = flow; H->alpha = alpha; H->pool = pool; H->starts = starts; H->avgw = avgw;
 }
 
 // the connected components of the vertices joined by nets (int64 offsets and pins): each vertex's component in lab,
@@ -2325,11 +2316,13 @@ int uhps_hp_components(int n, int m, const int64_t *eptr, const int64_t *pins, i
 // the deadline (process CPU, 0: none); need: the walk's first partition is made whole past it
 void uhps_hp_deadline(void *h, double cpu_end, int need) { ((Hyp *)h)->cpu_end = cpu_end; ((Hyp *)h)->need = need; }
 
-// Limit local search to idle moves without improvement after each split. Scale pair ratings by inverse weight
-// products. A positive cap bounds cluster weight by lmax / cap. With lcom, fresh cycles use Louvain communities.
-void uhps_hp_nlevel(void *h, int idle, double cap, int lcom) {
+// A hypergraph run's configuration (a graph's walks in uhps_hp_graph take none): the n-level's local search ends
+// after idle moves without improvement after each split; pair ratings scale by the inverse weight products (pen); with
+// lcom, fresh cycles use Louvain communities. The input's nets set the flow networks' direct nets, the rate and
+// whether the levels log their joins (ordered).
+void uhps_hp_config(void *h, int idle, int lcom) {
     Hyp *H = h;
-    H->nidle = idle; H->pen = H->pen0 = 1; H->cap = cap; H->lcom = lcom; H->pair0 = H->pair; H->starts = 8;
+    H->nidle = idle; H->pen = 1; H->lcom = lcom;
     int pairs = 0, maxnet = 0;
     for (int e = 0; e < H->g0.m; e++) {
         int d = H->g0.eptr[e + 1] - H->g0.eptr[e];
@@ -2346,15 +2339,15 @@ void uhps_hp_nlevel(void *h, int idle, double cap, int lcom) {
     H->ordered = H->k > 2 && H->k <= HP_BEAMK && pairs > H->g0.m / 2 && !H->shortnets && maxnet <= H->rate;
 }
 
-// h's rating as h0's: KaHyPar's when h0 chose its coarsening
+// h's rating as h0's: the community rating when h0's coarsening is the community one
 void uhps_hp_follow(void *h, void *h0) {
     Hyp *H = h;
     if (((Hyp *)h0)->kah) { H->pair = 3; H->pen = 0; }
 }
 
 // part (in and out) refined by at most rounds rounds of flows over the block pairs while one lowers the cost, block b
-// bounded by lim[b]; returns the cost
-long uhps_hp_flows(void *h, int *part, const long *lim, int rounds) {
+// bounded by lim[b]
+void uhps_hp_flows(void *h, int *part, const long *lim, int rounds) {
     Hyp *H = h;
     H->direct = 2; H->pierce = 0;
     St s; st_init(&s, &H->g0, H->k, part, H->lmax);
@@ -2364,18 +2357,11 @@ long uhps_hp_flows(void *h, int *part, const long *lim, int rounds) {
         flows(H, &s);
         if (s.cost >= c0) break;
     }
-    long c = s.cost;
     memcpy(part, s.part, sizeof(int) * H->g0.n);
     st_free(&s);
-    return c;
 }
 
-// the hypergraph partitioned by initial() alone, into out; returns its cost
-long uhps_hp_initial(void *h, int *out) {
-    Hyp *H = h;
-    initial(H, &H->g0, out);
-    St s; st_init(&s, &H->g0, H->k, out, H->lslack);
-    long c = s.cost;
-    st_free(&s);
-    return c;
+// the hypergraph partitioned by initial() alone, into out
+void uhps_hp_initial(void *h, int *out) {
+    initial(h, &((Hyp *)h)->g0, out);
 }

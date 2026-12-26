@@ -837,8 +837,9 @@ _bind("td", ("kernel", [_I, _i32, _i32, _u8, _i32], _L))
 _bind("hp", ("graph", [_I, _I, _i32, _i32, _i32, _i64, _V, _I, _L, ctypes.c_uint64, _D, _I, _I], _V),
       ("new", [_I, _I, _i32, _i32, _i64, _i64, _I, _L, _L, ctypes.c_uint64, _I, _I, _I, _I, _D, _D, _D, _I, _D, _I], _V),
       *_WALK, ("best", [_V, _i32], _L), ("slice", [_V, _L], _L), ("fold", [_V, _i32, _L], _I), ("take", [_V, _i32, _L], _I),
-      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("nlevel", [_V, _I, _D, _I]), ("deadline", [_V, _D, _I]),
-      ("follow", [_V, _V]), ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], _L), ("flows", [_V, _i32, _i64, _I], _L))
+      ("set", [_V, _I, _I, _D, _I, _I, _L]), ("config", [_V, _I, _I]), ("deadline", [_V, _D, _I]),
+      ("follow", [_V, _V]), ("components", [_I, _I, _i64, _i64, _i64], _I), ("initial", [_V, _i32], None),
+      ("flows", [_V, _i32, _i64, _I], None))
 # Steiner trees (steiner.c): the presolve; a walk of local search, its fold and its books
 _lib.uhps_steiner_reduce.argtypes = [_I, _I, _i32, _i32, _i64, _u8, _I, _I, _D, _i32, _i32, _i32, _i64, _i32, _i32,
                                     ctypes.POINTER(_I)]   # n, m, u, v, w, terminal, probe, rounds, deadline; out: vmap, u, v, w, lists' offsets, lists, m

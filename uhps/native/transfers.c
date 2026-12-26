@@ -1,8 +1,9 @@
 // Equal-size transfers around a cycle of blocks, including swaps. Each directed pair has a greedy
 // sequence of moves. Prefixes of the same length keep all counts, even when a group costs less
 // to move together than vertex by vertex.
+#define TRANSFER_WIDTH 48   // the longest sequence of moves of a directed pair
 typedef struct {
-    int k, width, len[256], path[16], best[16], blocks, size, ties;
+    int k, len[256], path[16], best[16], blocks, size, ties;
     long *gain, *overlap, saving;
     uint64_t *rng;
 } Transfers;
@@ -11,11 +12,11 @@ typedef struct {
 // Each arc adds its prefix gains less the edges to the next arc's moving vertices. Such an
 // edge was counted as saved but stays cut. In a swap it was counted twice and is debited twice.
 static void transfer_cycles(Transfers *t, int depth, unsigned used, int limit, const long *sum) {
-    int k = t->k, w = t->width, first = t->path[0], a = t->path[depth - 1];
+    int k = t->k, w = TRANSFER_WIDTH, first = t->path[0], a = t->path[depth - 1];
     for (int b = first; b < k; b++) {
         int p = a * k + b, m = t->len[p] < limit ? t->len[p] : limit;
         if (!m || (b != first && ((used >> b & 1) || depth >= (k <= 8 ? k : 4)))) continue;
-        long next[64], *gain = t->gain + p * w;
+        long next[TRANSFER_WIDTH], *gain = t->gain + p * w;
         if (depth == 1) memcpy(next, gain, m * sizeof(long));
         else {
             long *loss = t->overlap + (t->path[depth - 2] * k * k + p) * w;
@@ -37,13 +38,13 @@ static void transfer_cycles(Transfers *t, int depth, unsigned used, int limit, c
     }
 }
 
-// Symmetric CSR with positive integer weights. Return the decrease in cut, leaving x at the
+// Symmetric CSR with positive integer weights, k in 3 .. 16 blocks. Return the decrease in cut, leaving x at the
 // new partition. A few equal-cut steps and shuffled ties let the search cross plateaus.
 static long transfers(int n, int k, const int *ptr, const int *col, const int *weight, int *x,
-                      int width, uint64_t *rng, double until) {
-    if (k < 3 || k > 16 || width <= 0 || (until && cpu_now() >= until)) return 0;
-    int w = width > 64 ? 64 : width, pairs = k * k;
-    Transfers t = {.k = k, .width = w, .rng = rng};
+                      uint64_t *rng, double until) {
+    if (until && cpu_now() >= until) return 0;
+    int w = TRANSFER_WIDTH, pairs = k * k;
+    Transfers t = {.k = k, .rng = rng};
     t.gain = malloc(pairs * w * sizeof(long));
     t.overlap = malloc(pairs * k * w * sizeof(long));
     int *seq = malloc(pairs * w * sizeof(int)), *order = malloc((size_t)n * sizeof(int));

@@ -10,8 +10,7 @@ from .loop import _clock, _clocked, _fold_slice, _lane, _report
 from .reduction import _simple_graph, _twins
 from .run import _planned
 
-HP_SLACK = 0.0          # the levels run with lmax raised by this share of the mean block weight, at least the heaviest vertex; the finest state is then brought under lmax
-HP_T = 160              # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
+HP_T = 160             # coarsening stops at about max(HP_CMIN, HP_T k) vertices; a cluster weighs at most lmax k over that
 HP_CMIN = 320           # (and a bisection of the coarsest coarsens on to about HP_CMIN vertices)
 HP_SWEEPS = 6           # annealing sweeps on the coarsest state of a V-cycle or fold
 HP_ISWEEPS = 100        # annealing sweeps per try at the coarsest level
@@ -20,15 +19,13 @@ HP_ISLACK = 0.1         # a try anneals with lmax raised by this share more, the
 HP_B0 = 0.5             # a coarsest try anneals from HP_B0 / 4 to HP_B1 in units of the mean net weight
 HP_B1 = 8.0
 HP_KICK = 1.0           # a V-cycle's (or a fold's) coarsest state is annealed from this beta
-HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost; 0: not
+HP_IDLE = 200           # each level's annealed state then descends by the cold move (best moves even at a loss, each vertex once a pass, undone after the lowest), a pass ending after this many moves without a lower cost
 HP_UNIT = 2e9           # counted work in the loop's nominal second
 HP_RATE = 200           # default net size limit for matching, pricing neighbours and growing flow regions
                         # vertices of higher degree are priced when drawn
 HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
-HP_CAP = 0.0            # > 0: a cluster weighs at most lmax / HP_CAP (also under lmax k over the coarsest's size)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
-HP_ROUNDS = 1           # flow rounds at the finest level, while one lowers the cost
-HP_POOL = 4             # rounds of flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
+HP_POOL = 4           # rounds of flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
 
 
 def _hp_cost(net, pins, ew, k, part):
@@ -145,7 +142,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     With 3 to 8 blocks, a majority of two-pin nets and largest net size between 4 and the limit, splits undo contractions
     in reverse order. Otherwise clusters split in random order. Each split starts a local search from
     the two halves (best moves even at a loss, each unit once, ending after HP_NIDLE moves without a lower cost,
-    undone after the lowest). The levels run with slack (HP_SLACK, at least the heaviest vertex). The finest state
+    undone after the lowest). The levels run with the heaviest vertex's weight of slack. The finest state
     is brought under the bound by the cheapest moves out of each overloaded block (a moved vertex's neighbours
     re-priced), then quenched and descended by the cold move (HP_IDLE: best moves even at a loss, each vertex
     once a pass, undone after the lowest).
@@ -198,7 +195,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     lmax = _hp_limit(W, k, epsilon)
     if vw.max() > lmax:
         raise ValueError("a vertex weighs more than a block may")
-    lslack = lmax + max(int(np.ceil(HP_SLACK * W / k)), int(vw.max()))   # at least one vertex's room, so that a move is open at exact balance
+    lslack = lmax + int(vw.max())   # the levels' bound: one vertex's room, so that a move is open at exact balance
     lab = np.empty(n, dtype=np.int64)
     nc = _lib.uhps_hp_components(n, m, O, P, lab)
     cw = _hp_loads(nc, lab, vw)
@@ -225,8 +222,8 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     def lane(j):   # a walk of seed + j * 2^32: its cycles and the fold
         h = _lib.uhps_hp_new(hn, hm, eptr, pin32, hvw, hew, int(k), lmax, lslack, int(seed) + (int(j) << 32), HP_SWEEPS,
                             HP_ISWEEPS, HP_TRIES, HP_T, HP_B0, HP_B1, HP_KICK, HP_IDLE, HP_ISLACK, HP_CMIN)
-        _lib.uhps_hp_set(h, int(HP_RATE), 1, float(HP_ALPHA), int(HP_ROUNDS), int(HP_POOL), -(-W // k))
-        _lib.uhps_hp_nlevel(h, int(HP_NIDLE), float(HP_CAP), int(j == 0))
+        _lib.uhps_hp_set(h, int(HP_RATE), 1, float(HP_ALPHA), int(HP_POOL), 8, -(-W // k))   # all 8 start types
+        _lib.uhps_hp_config(h, int(HP_NIDLE), int(j == 0))
         if j:
             _lib.uhps_hp_follow(h, hs[0])
         _lib.uhps_hp_deadline(h, t0 + cpu_limit if cpu_limit > 0 else 0.0, int(j == 0))

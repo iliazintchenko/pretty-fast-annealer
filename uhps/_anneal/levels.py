@@ -8,7 +8,7 @@ from .bindings import _lib
 from .core import _fold_halves, _folded, _solve
 from .counts import _Swap, _sub
 from .drive import _CALL
-from .partition import HP_ALPHA, HP_IDLE, HP_RATE, HP_ROUNDS
+from .partition import HP_ALPHA, HP_IDLE, HP_RATE
 from .run import _count, _entries, _memory
 
 RUN_LEVELS = 1       # 1: run() with counts and a cut table (_cut_table) solves by levels (_levels); 0: off
@@ -639,7 +639,8 @@ def _graph_partition(problem, rng, until, *, weighted=True, x=None, share=1.0):
     h = _lib.uhps_hp_graph(n, len(w), row[up].astype(np.int32), col[up].astype(np.int32), (~free).astype(np.int32),
                           _net_weights(w, weighted), None, k, lmax, seed, until, fresh, HP_IDLE)
     try:
-        _lib.uhps_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA if fresh else LEVEL_ALPHA), int(HP_ROUNDS), int(LEVEL_POOL) if fresh else 0, mean)
+        _lib.uhps_hp_set(h, int(HP_RATE), 0, float(HP_ALPHA if fresh else LEVEL_ALPHA), int(LEVEL_POOL) if fresh else 0,
+                         5, mean)   # the first 5 start types (no round-robin growing)
         if fresh:
             _lib.uhps_hp_initial(h, y)
         else:

@@ -112,10 +112,9 @@ void *uhps_hp_graph(int n, int m, const int *row, const int *col, const int *siz
 
 static void gp_hypergraph(GPGraph g, int k, int mean, int limit, uint64_t *rng, double end, int fresh) {
     Hyp *H = uhps_hp_graph(g.n, g.p[g.n] / 2, g.p, g.v, g.size, NULL, g.w, k, limit, rng_next(rng), end, 0, 48);
-    H->pool = 3; H->starts = 8;
+    uhps_hp_set(H, H->rate, 0, 16, 3, 8, mean);
     if (fresh) uhps_hp_initial(H, g.x);
     else {
-        H->alpha = 16; H->avgw = mean;
         long lim[GP_K];
         for (int b = 0; b < k; b++) lim[b] = limit;
         uhps_hp_flows(H, g.x, lim, 1);
@@ -162,8 +161,10 @@ static void gp_move(GPState *s, int v, int b) {
 }
 
 // Two queues, one per side of the cut. A pass can exceed the bound temporarily. Keep
-// its best feasible prefix, or first reduce the larger excess if both sides are too heavy.
-static void gp_pair(GPState *s, int a, int b, int lim, int idle) {
+// its best feasible prefix, or first reduce the larger excess if both sides are too heavy. A pass ends after GP_IDLE
+// moves past that prefix.
+#define GP_IDLE 48
+static void gp_pair(GPState *s, int a, int b, int lim) {
     GPGraph g = s->g;
     long len[2] = {0};
     for (int i = 0; i < s->count; i++) {
@@ -175,7 +176,7 @@ static void gp_pair(GPState *s, int a, int b, int lim, int idle) {
     }
     int t = 0, best = 0, gain = 0, high = 0;
     int peak = s->load[a] > s->load[b] ? s->load[a] : s->load[b];
-    while (t - best < idle) {
+    while (t - best < GP_IDLE) {
         for (int f = 0; f < 2; f++) while (len[f]) {
             HE e = s->heap[f][0];
             if (!s->lock[e.v] && e.g == gp_gain(s, e.v, e.b)) break;
@@ -275,7 +276,7 @@ static long gp_refine(GPGraph g, int k, int n, int last, uint64_t *rng, double e
         int slack = mean / 100;
         if (last && pass >= 2) slack = pass == 2 ? slack / 3 : 0;
         int lim = mean + (slack > maxw ? slack : maxw);
-        for (int i = 0; i < t && cpu_now() < end; i++) gp_pair(&s, order[i] / k, order[i] % k, lim, 48);
+        for (int i = 0; i < t && cpu_now() < end; i++) gp_pair(&s, order[i] / k, order[i] % k, lim);
     }
     long cut = 0;
     if (last && cpu_now() < end) {
@@ -326,7 +327,7 @@ long uhps_partition(int n, int k, int *ptr, int *col, int *weight, int *best, ui
         }
         for (int l = base + 1; l <= depth; l++) gp_free(lv[l]);
         if (cpu_now() >= end || cut == LONG_MAX) break;
-        if (cut < low * 1.03) cut -= transfers(n, k, ptr, col, weight, x, 48, &seed, end);
+        if (cut < low * 1.03) cut -= transfers(n, k, ptr, col, weight, x, &seed, end);
         if (cut < low) { low = cut; last = t; memcpy(best, x, n * sizeof(int)); }
     }
     if (base) gp_free(lv[1]);
