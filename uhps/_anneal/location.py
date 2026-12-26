@@ -1309,7 +1309,7 @@ def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, 
             _lib.uhps_cflms_free(g)
         for g in gone:
             g()
-    c_ = _CflpAssign(pre[4:-1], CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
+    c_ = _CflpAssign(pre[len("uhps_"):-1],CFLP_UNIT * n * m, n if not ss else m, walk, special, state, held_flows, close)
     c_.first = (start[0], start[1], 0)
     bk = {}
     x = _run(assign=c_.n, cost=c_, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=target, books=bk)
