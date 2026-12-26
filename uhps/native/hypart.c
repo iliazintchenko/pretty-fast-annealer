@@ -210,15 +210,13 @@ static void st_free(St *s) { free(s->part); free(s->bw); free(s->phi); free(s->m
 // Keep the hard count even when the graph move can skip the net counters.
 static inline int st_assign(Hyp *H, St *s, int v, int to) {
     HG *g = s->g;
-    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
-    if (!hp_fits(H, wk)) return 0;
+    if (!hp_take(H, (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE)) return 0;
     int from = s->part[v];
     long w = g->vw[v];
     s->over -= (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
     s->bw[from] -= w; s->bw[to] += w;
     s->over += (s->bw[from] > s->lmax) + (s->bw[to] > s->lmax);
     s->part[v] = to;
-    H->work += wk;
     return 1;
 }
 
@@ -266,8 +264,7 @@ static long hp_block(Hyp *H, const St *s, int v, long weight, long limit, uint64
 // block has room
 static long st_best(Hyp *H, St *s, int v, long lmax, int *to, int any) {
     HG *g = s->g;
-    long wk = (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE;
-    if (!hp_fits(H, wk)) { *to = -1; return LONG_MIN; }
+    if (!hp_take(H, (long)(g->vptr[v + 1] - g->vptr[v]) * MEM_LINE)) { *to = -1; return LONG_MIN; }
     int k = s->k, from = s->part[v];
     long ben = 0, tot = 0, *conn = H->conn;
     uint64_t adj = 0, fb = 1ULL << from;
@@ -280,7 +277,6 @@ static long st_best(Hyp *H, St *s, int v, long lmax, int *to, int any) {
         adj |= mk;
         while (mk) { conn[__builtin_ctzll(mk)] += w; mk &= mk - 1; }
     }
-    H->work += wk;
     return hp_block(H, s, v, g->vw[v], lmax, adj, tot - ben, NULL, to, any);
 }
 
@@ -288,6 +284,9 @@ static void log_push(Hyp *H, int v, int f) {
     int *m = red_record(&H->trail, 2);
     m[0] = v; m[1] = f;
 }
+
+// the moves logged: each a record of two ints and red_record's length
+static inline long log_moves(const Hyp *H) { return (long)(H->trail.len / 3); }
 
 // The log is exactly the moves since the lowest feasible cost (or the start if none).
 static void log_start(Hyp *H, const St *s) {
@@ -305,7 +304,7 @@ typedef struct NL NL;
 static void log_undo(Hyp *H, St *s, const GA *a, NL *X);
 
 // annealing sweeps from beta b0 to b1 (in units of the mean net weight), each vertex in a random order offered its best
-// move, then greedy sweeps until one makes no gain; the moves after the lowest feasible cost seen are undone
+// move, then up to 8 greedy sweeps until one makes no gain; the moves after the lowest feasible cost seen are undone
 static void anneal(Hyp *H, St *s, int sweeps, double b0, double b1) {
     HG *g = s->g;
     int n = g->n;
@@ -415,11 +414,11 @@ static int hg_contract(Hyp *H, const HG *g, const int *map, int nc, HG *c) {
 }
 
 // one coarsening pass: vertices in a random order each join the neighbouring cluster of the highest rating (within the
-// same group, the cluster's weight at most cmax; by pair: 0 any, 1 a vertex not yet clustered, 2 that else any, 3 any
-// with a vertex not yet clustered on ties, KaHyPar's) until the count falls to n / 2.5, or on to stop when that is
-// lower (KaHyPar's pass, which runs to its contraction limit). A pair's rating reads each net as contracted so far,
-// as KaHyPar's single-pair contractions leave it: w(e) / (d - 1) for its d distinct clusters (a vertex not yet
-// clustered its own), each cluster on it credited once. Returns the coarse hypergraph's vertex of each vertex in map
+// same group, the cluster's weight at most cmax; by pair: 1 a vertex not yet clustered, 2 that else any, 3 any with a
+// vertex not yet clustered on ties) until the count falls to n / 2.5, or on to stop when that is lower (a pass that
+// runs to the levels' stop). A pair's rating reads each net as contracted so far, as single-pair contractions leave
+// it: w(e) / (d - 1) for its d distinct clusters (a vertex not yet clustered its own), each cluster on it credited
+// once. Returns the coarse hypergraph's vertex of each vertex in map
 // and the coarse hypergraph in c. When requested, joins backs a reduction log of the attached vertices.
 // Returns 0 when it shrinks too little or the walk must stop (hp_quit, read every 4096
 // vertices, or a step refused at the run's end).
@@ -552,8 +551,8 @@ static int louvain(Hyp *H, const HG *g, int deg, int *com, double end, double *q
                 }
                 tot[ci] -= k[i];
                 int b = ci; double bg = acc[ci] - k[i] * tot[ci] / M2, stay = bg;
-                for (int q = 0; q < nn; q++) {
-                    int d = nb[q]; double gn = acc[d] - k[i] * tot[d] / M2;
+                for (int t2 = 0; t2 < nn; t2++) {
+                    int d = nb[t2]; double gn = acc[d] - k[i] * tot[d] / M2;
                     if (gn > bg + 1e-12 * M2) { bg = gn; b = d; }
                     acc[d] = 0;
                 }
@@ -640,7 +639,7 @@ static void hp_refine(Hyp *H, St *s, int idle, int repair) {
             int to; long gn = st_best(H, s, v, s->lmax, &to, repair);
             if (to >= 0) heap_push(&h, &hn, &hc, (HE){gn, v, to});
         }
-        while (hn > 0 && (repair ? s->over && !H->capped : (long)H->trail.len < 3L * idle && !hp_late(H))) {
+        while (hn > 0 && (repair ? s->over && !H->capped : log_moves(H) < idle && !hp_late(H))) {
             HE x = heap_pop(h, &hn);
             if (!hp_source(s, bar, x.v)) continue;
             int to; long gn = st_best(H, s, x.v, s->lmax, &to, repair);
@@ -745,7 +744,7 @@ static void fm2(Hyp *H, St *s, int idle, const GA *a) {
             }
             if (FM_OPEN(v)) FM_PUSH(v);
         }
-        while (hn[0] + hn[1] && (long)H->trail.len < 3L * idle && !hp_late(H)) {
+        while (hn[0] + hn[1] && log_moves(H) < idle && !hp_late(H)) {
             TabuMove best = TABU_EMPTY;
             for (int b = 0; b < 2; b++) while (hn[b]) {
                 HE x = h[b][0];
@@ -823,19 +822,19 @@ static inline long gshare(int alg, int c0, int c1, long w) {
 }
 
 // The next item for a block comes from its frontier (FIFO or a maintained gain heap), then
-// from the shuffled fallback. Rows with two prices per vertex can suspend a block on overflow.
+// from the shuffled fallback. Rows with two prices per vertex can suspend a block on overflow. A vertex may be drawn
+// while its part is avail (1: still in block 1, -1: unassigned); its gain into block b is gain[v * stride + b].
 typedef struct {
-    int *part, *ord, *q, n, width, head, tail, next;
+    int *part, *ord, *q, n, stride, avail, head, tail, next;
     HE **heap; long *count, *gain, *weight, room;
 } HPFront;
 
 static void hp_front(void *arg, int b, int pass, Choice *c) {
     HPFront *f = arg;
-    int available = f->width == 1 ? 1 : -1;  // draw out of block 1 or from unassigned vertices
     if (pass) {
         while (f->next < f->n) {
             int v = f->ord[f->next];
-            if (f->part[v] == available && (!f->weight || f->weight[v] <= f->room)) {
+            if (f->part[v] == f->avail && (!f->weight || f->weight[v] <= f->room)) {
                 choice_rank(c, v, b, 0); break;
             }
             f->next++;
@@ -844,7 +843,7 @@ static void hp_front(void *arg, int b, int pass, Choice *c) {
         if (f->head < f->tail) choice_rank(c, f->q[f->head++], b, 0);
     } else while (f->count[b]) {
         HE x = heap_pop(f->heap[b], &f->count[b]);
-        if (f->part[x.v] != available || x.g != f->gain[x.v * f->width + b]) continue;
+        if (f->part[x.v] != f->avail || x.g != f->gain[x.v * f->stride + b]) continue;
         choice_rank(c, x.v, b, -x.g); break;
     }
 }
@@ -893,7 +892,7 @@ static void grow_rr(Hyp *H, HG *g, long lm, int *cur, int mode) {
     if (s1 != s0) heap_push(&h[1], &hn[1], &hc[1], (HE){0, s1, 1});
     long cap[2] = {W / 2, W - W / 2};
     int on[2] = {1, 1}, turn = 1, released = 0;
-    HPFront front = {cur, ord, NULL, n, 2, .heap = h, .count = hn, .gain = gn};
+    HPFront front = {.part = cur, .ord = ord, .n = n, .stride = 2, .avail = -1, .heap = h, .count = hn, .gain = gn};
     for (int done = 0; !done && !H->capped;) {
         int b = -1;
         for (int t = 0; t < 2 && b < 0; t++) { int x = (turn + 1 + t) % 2; if (on[x]) b = x; }
@@ -1007,7 +1006,8 @@ static void grow(Hyp *H, HG *g, int alg, long lm, int *cur, const GA *ga) {
                 if (c1[e] <= H->rate) sc[v] += gshare(1, 0, c1[e], g->ew[e]);
             }
     HE *h = NULL; long hn = 0, hc = 0;
-    HPFront front = {cur, ord, alg ? NULL : q, n, 1, .heap = &h, .count = &hn, .gain = sc, .weight = g->vw};
+    HPFront front = {.part = cur, .ord = ord, .q = alg ? NULL : q, .n = n, .stride = 1, .avail = 1, .heap = &h, .count = &hn,
+                     .gain = sc, .weight = g->vw};
     long w0 = 0, half = (W + 1) / 2;
     while (w0 < half) {
         front.room = lm - w0;
@@ -1098,7 +1098,7 @@ static void tries(Hyp *H, HG *g, int k, long lmax, int *part) {
     free(ord); free(cur); ga_free(&ga);
 }
 
-static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl);
+static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl, int joined);
 
 // Coarsen to about cmin vertices, partition into two blocks under lm, then refine each split and finish cold.
 static void halve(Hyp *H, HG *g, long lm, int *part) {
@@ -1121,7 +1121,7 @@ static void halve(Hyp *H, HG *g, long lm, int *part) {
     H->pend = end;
     if (!H->capped) {   // past the run's end part is left unmade (the callers stop)
         St s; st_init(&s, lv[L], 2, p, lm);
-        if (L > 0) nlevel(H, lv, maps, L, &s, 2, lm, 0);
+        if (L > 0) nlevel(H, lv, maps, L, &s, 2, lm, 0, 0);   // coarsen logs no joins here
         if (!H->capped) cold(H, &s, H->idle);
         if (!H->capped) memcpy(part, s.part, sizeof(int) * g->n);   // capped, s may stand at a coarser level
         st_free(&s);
@@ -1138,8 +1138,8 @@ static void bisect(Hyp *H, HG *g, int k, double eps1, int *part) {
     if (k == 1 || n < 2) { for (int v = 0; v < n; v++) part[v] = 0; return; }
     long W = 0, mw = 0;
     for (int v = 0; v < n; v++) { W += g->vw[v]; if (g->vw[v] > mw) mw = g->vw[v]; }
-    // The capacity for completion and tabu moves spreads the available slack over all remaining
-    // depths. Reprice in deep short-net bisections (KaHyPar's adaptive imbalance).
+    // The bound of each bisection and of its local searches spreads the available slack over all remaining
+    // depths; in deep short-net bisections it is set anew from the half's own weight (an adaptive imbalance).
     if (k == H->k || (H->shortnets && H->k > HP_BEAMK)) {
         double ratio = H->lslack / ceil((double)W / k);
         eps1 = pow(k == H->k ? ratio : fmax(1, ratio), 1.0 / __builtin_ctz(k)) - 1;
@@ -1597,7 +1597,7 @@ static void flows(Hyp *H, St *s) {
     }
     int *ord = malloc(sizeof(int) * P), no = 0;
     for (int i = 0; i < P; i++) if (pw[i] > 0) ord[no++] = i;
-    for (int i = 1; i < no; i++) { int x = ord[i], j = i; while (j > 0 && pw[ord[j - 1]] < pw[x]) { ord[j] = ord[j - 1]; j--; } ord[j] = x; }
+    order_rank(ord, no, (OrderKeys){pw});   // heaviest first, in pair order on ties
     int *rid = malloc(sizeof(int) * g->n), *nid = malloc(sizeof(int) * (g->m + 1));
     int *q = malloc(sizeof(int) * (g->n + g->m + 1)), *list = malloc(sizeof(int) * (g->n + 1));
     FB B = {rid, nid, q, list, calloc(g->m + 1, sizeof(int)), 0, malloc(sizeof(int) * (hg_pins(g) + 1)),
@@ -1698,8 +1698,7 @@ static long nl_best(Hyp *H, St *s, NL *X, int u, long bound, int *to) {
         if (!hp_fits(H, (len == 1 ? pins : 2 * pins) * MEM_LINE)) { *to = -1; return LONG_MIN; }
         nl_prof(H, s, X, u);
     }
-    if (!hp_fits(H, X->wk[u])) { *to = -1; return LONG_MIN; }   // past the run's end
-    H->work += X->wk[u];
+    if (!hp_take(H, X->wk[u])) { *to = -1; return LONG_MIN; }   // past the run's end
     int k = s->k, from = s->part[u];
     const long *C = X->C + (size_t)u * k;
     long ben = X->ben[u], tot = X->tot[u], cw = X->cw[u], *conn = H->conn;
@@ -1794,7 +1793,7 @@ static void lfm(Hyp *H, St *s, NL *X, int u0, int u1, int idle, HE **h, long *hc
         long gn = nl_best(H, s, X, us[i], s->lmax, &to);
         if (to >= 0) heap_push(h, &hn, hc, (HE){gn, us[i], to});
     }
-    while (hn > 0 && (long)H->trail.len < 3L * idle && !hp_late(H)) {
+    while (hn > 0 && log_moves(H) < idle && !hp_late(H)) {
         HE x = heap_pop(*h, &hn);
         if (X->bar[x.v] == sid) continue;
         long gn = nl_best(H, s, X, x.v, s->lmax, &to);
@@ -1842,7 +1841,7 @@ static void log_undo(Hyp *H, St *s, const GA *a, NL *X) {
 // level l from l + 1's state in *s by the n-level, then its flows unless past end
 static void level1(Hyp *H, HG **lv, int **maps, int l, St *s, double end) {
     H->pend = end;
-    nlevel(H, lv + l, maps + l, 1, s, H->k, H->lslack, 0);
+    nlevel(H, lv + l, maps + l, 1, s, H->k, H->lslack, 0, H->ordered);
     if (H->flow && !(end && cpu_now() > end)) flows(H, s);
 }
 
@@ -1910,8 +1909,9 @@ static void hp_unpack(void *arg, const int *record) {
 }
 
 // from the coarsest level's state in *s (on lv[L]), level by level down to the finest state in *s (k blocks under
-// bound), split by split; with fl, flow refinement after each level but the finest
-static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl) {
+// bound), split by split; with fl, flow refinement after each level but the finest; with joined, each map holds the
+// level's log of joins after its n entries (levels() with H->ordered), which orders the splits
+static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound, int fl, int joined) {
     int n0 = lv[0]->n;
     NL X; X.stamp = 0;
     X.cnt = calloc(lv[0]->m + 1, sizeof(int)); X.tch = malloc(sizeof(int) * (lv[0]->m + 1));
@@ -1938,7 +1938,7 @@ static void nlevel(Hyp *H, HG **lv, int **maps, int L, St *s, int k, long bound,
         double t0 = end ? cpu_now() : 0, el = hp_share(end, hg_pins(g), rest);   // the level's share of the time
         rest -= hg_pins(g);
         X.map = map;
-        int *joins = k > 2 && H->ordered ? map + g->n : NULL;
+        int *joins = joined ? map + g->n : NULL;
         int no = g->n - nc;
         bucket(g->n, map, nc, X.coff, joins ? NULL : X.ch);
         if (joins) {
@@ -2160,7 +2160,7 @@ static Rank cycle(Hyp *H, const int *a, const int *b, int *out) {
         double end = hp_share(H->cpu_end, 1 - HP_RESERVE, 1);
         int m = !a && k <= HP_BEAMK && end && L > 1 ? beam(H, lv, maps, L, &s, tip, end) : L;
         H->pend = end;
-        nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow);
+        nlevel(H, lv, maps, m, &s, k, H->lslack, H->flow, H->ordered);
     }
     H->pend = 0;
     Rank c = {1, 0};
