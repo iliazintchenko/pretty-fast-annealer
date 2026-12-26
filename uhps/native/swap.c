@@ -287,8 +287,7 @@ ANNEAL_ATTR static void swap_loop(Swap *S, Tabu *tb, long *out, const float *noi
         read += P;
         half_mark(&lows, step, E);
         beta += dbeta;
-        x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
-        const float *g = noise + (int64_t)(((x * 2685821657736338717ULL) >> 32) * P >> 32);
+        const float *g = noise + (int64_t)(((rng_next(&x) >> 32) * P) >> 32);   // offset in [0, P)
         int t, u;
         swap_pass(S, g, (float)(1.0 / beta), &t, &u);
         const double dE = S->D[S->rs[t] + (u - S->e[t])];
