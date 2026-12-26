@@ -59,7 +59,7 @@ def optimum(D, dem, tw, cap):
 for seed in range(6):
     pts, dem, tw, D = instance(seed)
     cap = int(60 * dem[1:].mean())
-    assert A._Routes(pts, dem, cap, 0, tw, restarts=100, ils=True).long
+    assert A._Vrp(pts, dem, cap, 0, tw, None, 100).long
     opt = optimum(D, dem, tw, cap)
     routes = uhps.route(pts, dem, cap, num_steps=100, seed=seed, windows=tw)
     assert sorted(c for r in routes for c in r) == list(range(1, len(dem)))
