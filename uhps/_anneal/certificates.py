@@ -125,7 +125,7 @@ def _prove(c, rows, cost, x, bound, bounds, continuous, dual):
             l, u = np.where(p.sense == 0, -inf, rhs), np.where(p.sense == 1, inf, rhs)
             trace = getattr(p, "trace", None)
             st = _lib.uhps_mipt(n, p.m, p.rb, p.rc, rv, l, u, p.cost, p.lo, p.up, 1-p.cont, ceil(bound),
-                               None, 1., 10**13, 0, end, 0., 0, 0, 1, np.empty(n), np.empty(2*n), np.empty(7), 1, None,
+                               None, 1., 10**13, 0, end, 0., 0, 2, 1, np.empty(n), np.empty(2*n), np.empty(7), 1, None,
                                None if trace is None else trace.ctypes.data)
             if st == 2:
                 return True
