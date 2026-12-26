@@ -1182,15 +1182,9 @@ def steiner(n, edges, weights, terminals, *, num_steps: int | None = None, seed:
     checked. books, a dict when given, gets "presolve" (n, m after it), "spent", "log", "lanes" and "walks".
     """
     t0 = time.process_time()
-    E = np.asarray(edges)
-    W = np.asarray(weights)
-    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
-        raise ValueError("n must be a positive integer")
-    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
-        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
-    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
-        raise ValueError("weights must be m non-negative integers below 2^40")
-    T = np.unique(np.asarray(terminals))
+    E, W = _steiner_input(n, edges, weights)
+    T = np.asarray(terminals)
+    T = np.unique(T if T.size else T.astype(np.int64))   # an empty list reads as floats
     if T.dtype.kind not in "iu" or (len(T) and (T.min() < 0 or T.max() >= n)):
         raise ValueError("terminals must be vertices in 0 .. n - 1")
     _check_budget(num_steps, seed, cpu_limit)
@@ -1205,7 +1199,8 @@ def steiner(n, edges, weights, terminals, *, num_steps: int | None = None, seed:
     _, lab = connected_components(coo_matrix((np.ones(m), (u0[kept], v0[kept])), shape=(n, n)), directed=False)
     if len(np.unique(lab[T])) > 1:
         raise ValueError("the terminals are not all joined in the graph")
-    nn, mm, vmap, ru, rv, rw, coff, cids = _steiner_kernel(n, u0, v0, W, kept, term, _steiner_presolve_end(cpu_limit, t0))
+    nn, mm, vmap, ru, rv, rw, coff, cids = _steiner_kernel(n, u0, v0, W, kept, term, _steiner_presolve_end(cpu_limit, t0),
+                                                           False)
     weights64 = rw.astype(np.float64)
     rterm = np.zeros(nn, dtype=np.uint8); rterm[vmap[T]] = 1
     new = lambda s: _lib.uhps_steiner_new(nn, mm, ru, rv, weights64, rterm, s, float(STEINER_SIGMA))
@@ -1231,14 +1226,27 @@ def steiner(n, edges, weights, terminals, *, num_steps: int | None = None, seed:
     return cost, chosen.astype(np.int64)
 
 
-def _steiner_kernel(n, u, v, W, kept, values, end):
-    """Reduce a simple graph. Edge spans lift the tree. Prizes add vertex spans and a best detached part."""
+def _steiner_input(n, edges, weights):
+    """steiner()'s and pcstp()'s n, edges and weights checked; returns the edges and weights as arrays."""
+    E, W = np.asarray(edges), np.asarray(weights)
+    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
+        raise ValueError("n must be a positive integer")
+    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
+        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
+    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
+        raise ValueError("weights must be m non-negative integers below 2^40")
+    return E, W
+
+
+def _steiner_kernel(n, u, v, W, kept, values, end, prized):
+    """Reduce a simple graph; values the terminal mask (uint8), or with prized the prizes (int64). Edge spans lift the
+    tree. Prizes add vertex spans and a best detached part."""
     m, i32 = len(kept), np.int32
     m1, mc = max(1, m), ctypes.c_int()
     vmap, ru, rv, rw = np.zeros(n, i32), np.zeros(m1, i32), np.zeros(m1, i32), np.zeros(m1, np.int64)
     coff, cids = np.zeros(m + 1, i32), np.zeros(m1, i32)
     reduce, extra = _lib.uhps_steiner_reduce, ()
-    if values.dtype != np.uint8:
+    if prized:
         reduce = _lib.uhps_steiner_reduce_pc
         extra = (np.zeros(n, np.int64), np.zeros(n + 1, i32), np.zeros(m1, i32), np.zeros(3, np.int64), np.zeros(m1, i32))
     nn = reduce(n, m, np.ascontiguousarray(u[kept], i32), np.ascontiguousarray(v[kept], i32),
@@ -1271,6 +1279,26 @@ def _one_tree(Ec, vs):   # the edges Ec over the vertices vs (sorted) form one c
     loc = np.searchsorted(vs, Ec)
     G = coo_matrix((np.ones(len(Ec)), (loc[:, 0], loc[:, 1])), shape=(len(vs), len(vs)))
     return connected_components(G, directed=False)[0] == 1
+
+
+def _steiner_mode(h, build):   # a walk's kicks as the settings say; build: the trees it builds anew before its first
+    _lib.uhps_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(round(1000 * STEINER_REGION)), int(STEINER_BALL),
+                          float(STEINER_RWORK), int(build))
+
+
+def _steiner_once(new, nn, s, left, noise, stop):
+    """One walk on a handle of its own from seed s for `left` work (noise on its first state, the CPU end stop; 0:
+    none), then its best's tree under the true weights. Returns the slice's best cost, the tree's cost, its edges, its
+    vertices (a mask), the walk's work and the work with the tree's decoding."""
+    h = new(s)
+    _steiner_mode(h, 0)
+    b = _lib.uhps_steiner_slice(h, left, int(noise), stop)
+    walked = int(_lib.uhps_steiner_work(h))
+    x, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
+    _lib.uhps_steiner_best(h, x); k = _lib.uhps_steiner_tree(h, x, out); c = _lib.uhps_steiner_state(h, x)
+    work = int(_lib.uhps_steiner_work(h))
+    _lib.uhps_steiner_free(h)
+    return b, c, out[:k].copy(), x, walked, work
 
 
 def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, polish=0, plateau=0, rec=None):
@@ -1318,9 +1346,7 @@ def _steiner_search(new, nn, seed, num_steps, cpu_limit, target, t0, build=0, po
 
     def handle(k):
         h = new(int(seed) + (int(k) << 32))
-        _lib.uhps_steiner_mode(h, int(round(1000 * STEINER_LOCAL)),
-                              int(round(1000 * STEINER_REGION)), int(STEINER_BALL), float(STEINER_RWORK),
-                              int(build) * (k == 0))
+        _steiner_mode(h, int(build) * (k == 0))
         hs.append(h); owns.append(np.inf)
         return h, len(hs) - 1
 
@@ -1445,15 +1471,10 @@ def _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, target, t
         for _ in range(STEINER_UNION_K):
             if over():
                 break
-            h = new(int(seed) + (j << 32)); j += 1
-            _lib.uhps_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(round(1000 * STEINER_REGION)),
-                                  int(STEINER_BALL), float(STEINER_RWORK), 0)
-            _lib.uhps_steiner_slice(h, max(1, min(walk, num_steps - spent)), int(j > 1), stop)
-            spent += int(_lib.uhps_steiner_work(h))
-            x, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
-            _lib.uhps_steiner_best(h, x); k = _lib.uhps_steiner_tree(h, x, out); c = _lib.uhps_steiner_state(h, x)
-            _lib.uhps_steiner_free(h)
-            trees.append((c, out[:k].copy(), x))
+            _, c, te, x, walked, _ = _steiner_once(new, nn, int(seed) + (j << 32), max(1, min(walk, num_steps - spent)),
+                                                   j > 0, stop)
+            j += 1; spent += walked   # the tree's decoding not counted
+            trees.append((c, te, x))
             if best is None or c < best[0]:
                 best = trees[-1]; log.append((spent, c))
         if over() or len(trees) < 2:
@@ -1475,15 +1496,50 @@ def _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, target, t
     return best[0], best[1], best[2], {"spent": spent, "log": log, "union": rounds}, []
 
 
-def _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, target):
+def _pcstp_rec(new, nn, ru, rv, rw, rpz, fx, seed, num_steps, e, x, elite, info, end):
+    """pcstp()'s recombination after the loop (fx: the fixed vertices): the union of the trees of the best (cost e,
+    vertex mask x) and the elite solved by the branch and bound from the best, for STEINER_REC nominal seconds' work
+    (or that share of num_steps if less) and until end; info gets "rec". Returns the best's cost and mask, the branch
+    and bound's when lower."""
+    masks = [x] + [s for s in elite if not np.array_equal(s, x)]
+    if len(masks) < 2:
+        return e, x
+    h = new(int(seed) + (3 << 40)); trees = []
+    for s in masks:
+        out = np.zeros(max(nn, 1), np.int32); k = _lib.uhps_steiner_tree(h, s, out); trees.append(out[:k].copy())
+    _lib.uhps_steiner_free(h)
+    ue = np.unique(np.concatenate(trees)).astype(np.int64)
+    uv = np.unique(np.concatenate([ru[ue], rv[ue]] + [np.flatnonzero(s) for s in masks]))
+    idx = np.full(nn, -1, np.int64); idx[uv] = np.arange(len(uv))
+    su, sv = np.ascontiguousarray(idx[ru[ue]], np.int32), np.ascontiguousarray(idx[rv[ue]], np.int32)
+    sw, spz = np.ascontiguousarray(rw[ue], np.int64), np.ascontiguousarray(rpz[uv], np.int64)
+    off = int(rpz.sum()) - int(spz.sum())
+    if (int(sw.sum()) + int(spz.sum()) + 1) * len(uv) >= 2**62:   # the branch and bound's fixed prizes fit
+        return e, x
+    xs = np.ascontiguousarray(x[uv], np.uint8); res = np.zeros(3, np.int64); c0 = time.process_time()
+    pool = np.zeros((len(trees) - 1, max(len(ue), 1)), np.uint8)   # the elite's trees guide the ascents
+    for j, t in enumerate(trees[1:]):
+        pool[j, np.searchsorted(ue, t)] = 1
+    b = _lib.uhps_steiner_bb_pc(len(uv), len(ue), su, sv, sw, spz, np.ascontiguousarray(fx[uv], np.uint8),
+                               int(round(e)) - off, xs, pool.ctypes.data, len(pool),
+                               int(STEINER_REC * min(STEINER_UNIT, num_steps)), end, int(seed) + 5, res)
+    info["rec"] = (len(masks), len(uv), len(ue), int(round(e)), int(b) + off, int(res[0]), int(res[1]),
+                   int(res[2]), round(time.process_time() - c0, 3))
+    if b + off < round(e):
+        y = np.zeros(nn, np.uint8); y[uv[xs > 0]] = 1
+        return float(b + off), y
+    return e, x
+
+
+def _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, target, t0):
     """pcstp()'s search on a graph in parts (each part its vertices and edges; every tree below the bound lies in one):
     each part with an edge searched on its own as _steiner_search, the most edges first, for its edges' share of what
-    is left of num_steps and of the CPU limit; the lowest kept, its cost with the prizes outside its part. Returns as
-    _steiner_search."""
+    is left of num_steps and of the CPU limit from t0; the lowest kept, its cost with the prizes outside its part.
+    Returns as _steiner_search."""
     cnt = np.array([len(es) for _, es in parts])
     order = [int(j) for j in np.argsort(-cnt, kind="stable") if cnt[j]]
     left, edges, ptot, best, spent, rounds = int(num_steps), int(cnt.sum()), float(rpz.sum()), None, 0, []
-    t1, idx = time.process_time(), np.full(nn, -1, np.int32)
+    idx = np.full(nn, -1, np.int32)
     for j in order:
         now, share = time.process_time(), cnt[j] / edges
         vs, es = parts[j]
@@ -1491,7 +1547,7 @@ def _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, target)
         su, sv = np.ascontiguousarray(idx[ru[es]]), np.ascontiguousarray(idx[rv[es]])
         sw, spz = rw[es].astype(np.float64), rpz[vs].astype(np.float64)
         steps = max(1, int(left * share))
-        cl = max(1e-6, (t1 + cpu_limit - now) * share) if cpu_limit > 0 else 0.0
+        cl = max(1e-6, (t0 + cpu_limit - now) * share) if cpu_limit > 0 else 0.0
         out_pz = ptot - float(spz.sum())
         tg = None if target is None else int(target) - int(round(out_pz))
         new = lambda s, a=len(vs), b=len(es), su=su, sv=sv, sw=sw, spz=spz: _lib.uhps_steiner_new_pc(
@@ -1599,15 +1655,8 @@ def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int 
 def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books, union):
     """pcstp(); union False: never the union rounds (their own solve)."""
     t0 = time.process_time()
-    E = np.asarray(edges)
-    W = np.asarray(weights)
+    E, W = _steiner_input(n, edges, weights)
     P = np.asarray(prizes)
-    if not isinstance(n, (int, np.integer)) or isinstance(n, bool) or n < 1 or n >= 2**31:
-        raise ValueError("n must be a positive integer")
-    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
-        raise ValueError("edges must be an m x 2 integer array of vertices in 0 .. n - 1")
-    if W.shape != (len(E),) or W.dtype.kind not in "iu" or (len(W) and (W.min() < 0 or W.max() >= 2**40)):
-        raise ValueError("weights must be m non-negative integers below 2^40")
     if P.shape != (n,) or P.dtype.kind not in "iu" or P.min() < 0 or P.max() >= 2**40:
         raise ValueError("prizes must be n non-negative integers below 2^40")
     _check_budget(num_steps, seed, cpu_limit)
@@ -1649,7 +1698,7 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
         return cost, chosen, vs.astype(np.int64)
 
     def presolve(kept, Pw):
-        return _steiner_kernel(n, u0, v0, W, kept, Pw, _steiner_presolve_end(cpu_limit, t0))
+        return _steiner_kernel(n, u0, v0, W, kept, Pw, _steiner_presolve_end(cpu_limit, t0), True)
 
     nn, mm, vmap, ru, rv, rw, coff, cids, rpz, aoff, aids, lost, lids = presolve(kept, P)
     m = len(kept)
@@ -1678,15 +1727,11 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
         fx = np.zeros(max(nn, 1), np.uint8)
         nf = _lib.uhps_steiner_fix_pc(nn, mm, ru, rv, rw, rpz, int(STEINER_FIX_TRIES), fx)
         # a walk's best bounds the tree; the dual ascent rooted at a fixed vertex takes out what no tree below it uses
-        h = new(int(seed) + ((r + 1) << 41))
-        _lib.uhps_steiner_mode(h, int(round(1000 * STEINER_LOCAL)), int(round(1000 * STEINER_REGION)),
-                              int(STEINER_BALL), float(STEINER_RWORK), 0)
-        ub = _lib.uhps_steiner_slice(h, max(1, int(STEINER_DA_PROBE * min(STEINER_UNIT, num_steps))), 0,
-                                    t0 + cpu_limit if cpu_limit > 0 else 0.0)
-        bx, out = np.zeros(nn, np.uint8), np.zeros(max(nn, 1), np.int32)
-        _lib.uhps_steiner_best(h, bx); nte = _lib.uhps_steiner_tree(h, bx, out); _lib.uhps_steiner_state(h, bx)
-        spent += int(_lib.uhps_steiner_work(h)); _lib.uhps_steiner_free(h)
-        t = tree(kept, vmap, coff, cids, aoff, aids, out[:nte], np.flatnonzero(bx))
+        ub, _, te, bx, _, work = _steiner_once(new, nn, int(seed) + ((r + 1) << 41),
+                                                max(1, int(STEINER_DA_PROBE * min(STEINER_UNIT, num_steps))), 0,
+                                                t0 + cpu_limit if cpu_limit > 0 else 0.0)
+        spent += work   # the tree's decoding counted
+        t = tree(kept, vmap, coff, cids, aoff, aids, te, np.flatnonzero(bx))
         probe = t if probe is None or t[0] < probe[0] else probe
         k0 = k0 or int(bx.sum())   # the first walk's tree: its vertices
         vk, ek = np.zeros(nn, np.uint8), np.zeros(mm, np.uint8)
@@ -1733,45 +1778,14 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
     if weak and union and mm <= STEINER_UNION_SPARSE * nn and k0 <= STEINER_UNION_TREE * nn:
         e, out, mask, info, walks = _pcstp_union(new, nn, ru, rv, rw, rpz, seed, num_steps, cpu_limit, tg, t0)
     elif parts is not None:
-        e, out, mask, info, walks = _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, tg)
+        e, out, mask, info, walks = _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, tg, t0)
     else:
         fx = np.zeros(max(nn, 1), np.uint8)
         nf = _lib.uhps_steiner_fix_pc(nn, mm, ru, rv, rw, rpz, int(STEINER_FIX_TRIES), fx) if mm else 0
-
-        def rec(e, x, elite, info, end):   # the union of the best's and the elite's trees by the branch and bound
-            masks = [x] + [s for s in elite if not np.array_equal(s, x)]
-            if len(masks) < 2:
-                return e, x
-            h = new(int(seed) + (3 << 40)); trees = []
-            for s in masks:
-                out = np.zeros(max(nn, 1), np.int32); k = _lib.uhps_steiner_tree(h, s, out); trees.append(out[:k].copy())
-            _lib.uhps_steiner_free(h)
-            ue = np.unique(np.concatenate(trees)).astype(np.int64)
-            uv = np.unique(np.concatenate([ru[ue], rv[ue]] + [np.flatnonzero(s) for s in masks]))
-            idx = np.full(nn, -1, np.int64); idx[uv] = np.arange(len(uv))
-            su, sv = np.ascontiguousarray(idx[ru[ue]], np.int32), np.ascontiguousarray(idx[rv[ue]], np.int32)
-            sw, spz = np.ascontiguousarray(rw[ue], np.int64), np.ascontiguousarray(rpz[uv], np.int64)
-            off = int(rpz.sum()) - int(spz.sum())
-            if (int(sw.sum()) + int(spz.sum()) + 1) * len(uv) >= 2**62:   # the branch and bound's fixed prizes fit
-                return e, x
-            xs = np.ascontiguousarray(x[uv], np.uint8); res = np.zeros(3, np.int64); c0 = time.process_time()
-            pool = np.zeros((len(trees) - 1, max(len(ue), 1)), np.uint8)   # the elite's trees guide the ascents
-            for j, t in enumerate(trees[1:]):
-                pool[j, np.searchsorted(ue, t)] = 1
-            b = _lib.uhps_steiner_bb_pc(len(uv), len(ue), su, sv, sw, spz, np.ascontiguousarray(fx[uv], np.uint8),
-                                       int(round(e)) - off, xs, pool.ctypes.data, len(pool),
-                                       int(STEINER_REC * min(STEINER_UNIT, num_steps)), end, int(seed) + 5, res)
-            info["rec"] = (len(masks), len(uv), len(ue), int(round(e)), int(b) + off, int(res[0]), int(res[1]),
-                           int(res[2]), round(time.process_time() - c0, 3))
-            if b + off < round(e):
-                y = np.zeros(nn, np.uint8); y[uv[xs > 0]] = 1
-                return float(b + off), y
-            return e, x
-
+        rec = functools.partial(_pcstp_rec, new, nn, ru, rv, rw, rpz, fx, seed, num_steps) if nf and union else None
         e, out, mask, info, walks = _steiner_search(new, nn, seed, num_steps, cpu_limit, tg, t0, STEINER_BUILD,
                                                     STEINER_POLISH * min(STEINER_UNIT, num_steps),
-                                                    STEINER_PLATEAU * min(STEINER_UNIT, num_steps),
-                                                    rec if nf and union else None)
+                                                    STEINER_PLATEAU * min(STEINER_UNIT, num_steps), rec)
     cost, chosen, vs = tree(kept, vmap, coff, cids, aoff, aids, out, np.flatnonzero(mask))
     if cost > int(round(e)) + offset:
         raise RuntimeError(f"the best tree costs {cost}, the search's best {e + offset}")
