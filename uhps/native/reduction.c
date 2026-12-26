@@ -424,7 +424,7 @@ static inline void red_peel_live(RedGraph *g, int64_t need, void *ctx,
     if (minimum) {
         if (!fits(ctx, n)) return;
         *minimum = g->n; *g->work += n;
-    } else if (!nq) return;
+    } else if (!nq && !gone) return;
     g->count = 0;
     for (int i = 0; i < n; i++) {
         int v = g->live[i];
