@@ -38,7 +38,7 @@
 //   tsptw.c                the TSP with time windows on route.c's segments, uhps_tsptw_ils()
 //   ttp.c                  the traveling tournament problem: annealing over double round robins, uhps_ttp_*()
 //   ttp_beam.c             (included twice by ttp.c) its beam construction, for n <= 16 and for n 17-18
-//   shop.c                 job shop: Giffler-Thompson start uhps_shop_gt(); N7 tabu search
+//   shop.c                 job shop: Giffler-Thompson start uhps_shop_start(); N7 tabu search, in time windows uhps_shop_tabu_win()
 //   shop_loop.c            path relinking over a pool of schedules: uhps_shop_relink_*()
 //   fjsp.c                 flexible job shop: N7 and reassignment tabu search, the relink over machines and orders, uhps_fjsp_*()
 //   openshop.c             open shop: fjsp.c's kernel on machine and job orders both free, its relink, its decision

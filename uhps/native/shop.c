@@ -58,28 +58,24 @@ typedef struct {
 #define SHOP_C_GT(n) (16 * (6 + 2 * (uint64_t)shop_log2(n)))
 static inline int shop_log2(int n) { int k = 0; while ((1 << k) < n) k++; return k; }
 // The clock's count of uhps_shop_start's `draws` Giffler-Thompson draws, each with the full pass that scores it.
-uint64_t uhps_shop_start_work(int n, int m, int draws) { return (uint64_t)draws * (SHOP_C_GT(n) + SHOP_C_PASS) * (uint64_t)n * m; }
+static uint64_t shop_start_work(int n, int m, int draws) { return (uint64_t)draws * (SHOP_C_GT(n) + SHOP_C_PASS) * (uint64_t)n * m; }
 
 static inline uint64_t shop_seed(uint64_t seed) { return (seed << 1) | 1; }   // an odd state per seed, distinct for distinct seeds
 
-static inline int shop_jp(const Shop *S, int o) { return S->jpa[o]; }
-static inline int shop_js(const Shop *S, int o) { return S->jsa[o]; }
-static inline int shop_mp(const Shop *S, int o) { return S->mpred[o]; }
-static inline int shop_ms(const Shop *S, int o) { return S->msucc[o]; }
-static inline int shop_end(const Shop *S, int o) { return o < 0 ? 0 : S->r[o] + S->dur[o]; }          // r + p, 0 for none
-static inline int shop_tail(const Shop *S, int o) { return o < 0 ? 0 : S->q[o] + S->dur[o]; }         // q + p, 0 for none
-
-// All three shops share the same graph of job and machine neighbours (-1 at the ends).
+// All three shops share the same graph of job and machine neighbours (-1 at the ends). fixed: the job shop's routes,
+// each job's last operation j m + m - 1; else (flexible and open shops) last[j].
 typedef struct {
     int *r, *q;
     const int *dur, *jp, *js, *mp, *ms;
     uint64_t *work;
     const int *mach, *pos, *last;
-    int n, m;
+    int n, m, fixed;
 } ShopN7;
 static inline ShopN7 shop_n7(const Shop *S) {
-    return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work, S->mach, S->pos, NULL, S->n, S->m};
+    return (ShopN7){S->r, S->q, S->dur, S->jpa, S->jsa, S->mpred, S->msucc, S->work, S->mach, S->pos, NULL, S->n, S->m, 1};
 }
+static inline int n7_end(const ShopN7 *V, int o) { return o < 0 ? 0 : V->r[o] + V->dur[o]; }    // r + p, 0 for none
+static inline int n7_tail(const ShopN7 *V, int o) { return o < 0 ? 0 : V->q[o] + V->dur[o]; }   // q + p, 0 for none
 
 // A negative head means both predecessors are outstanding. The first leaves its finish in r,
 // the last (or only) makes the successor ready and advances the queue by one.
@@ -151,40 +147,84 @@ static Shop *shop_new(int n, int m, const int *mach, const int *dur, const int *
 
 static void shop_free(Shop *S) { free(S->opof); free(S->seq); free(S->pos); free(S->mpred); free(S->msucc); free(S->r); free(S->q); free(S->topo); free(S->mark); free(S->jpa); free(S->jsa); free(S->runs); free(S->apc); free(S); }
 
-// The makespan of the machine orders, or -1 when cyclic. r_out, q_out (n*m each) may be NULL.
-int uhps_shop_makespan(int n, int m, const int *mach, const int *dur, const int *seq, int *r_out, int *q_out) {
-    Shop *S = shop_new(n, m, mach, dur, seq);
-    int ok = shop_eval(S), c = ok ? S->cmax : -1;
-    if (ok && r_out) memcpy(r_out, S->r, sizeof(int) * n * m);
-    if (ok && q_out) memcpy(q_out, S->q, sizeof(int) * n * m);
-    shop_free(S);
-    return c;
+// Giffler-Thompson on the job shop's routes. A job waits for its next operation's machine in a list per machine, in
+// reverse arrival order; a heap of the jobs' earliest completions (one live key per job) selects the machine.
+// Draw from the conflict set (rule 1 restricts it to earliest starters), then release the job's next operation.
+typedef struct { long key; int job, ver; } GtItem;
+HEAP_FIXED(gt_, GtItem, int, a.key < b.key)
+typedef struct { int op, release, ver, link; } GtJob;
+typedef struct { int out, head, time; } GtMachine;   // the next place in seq, the waiting list, the time it is free
+static void gt_key(GtItem *h, int *hn, int cap, GtJob *job, int j, int time, const int *dur) {
+    GtJob *p = job + j;
+    p->ver++;
+    if (*hn == cap) {   // retain only the live key of each job
+        *hn = 0;
+        for (int i = 0; i < cap; i++) if (h[i].ver == job[h[i].job].ver) gt_push(h, hn, h[i]);
+    }
+    long start = p->release > time ? p->release : time;
+    gt_push(h, hn, (GtItem){start + dur[p->op], j, p->ver});
 }
-
-void uhps_shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, int rule, int *seq_out);
+static void shop_gt(int n, int m, const int *mach, const int *dur, uint64_t seed, int rule, int *seq) {
+    uint64_t rng = shop_seed(seed);
+    int N = n * m, cap = N + n, hn = 0;
+    GtMachine *q = calloc(m, sizeof(*q));
+    GtJob *job = calloc(n, sizeof(*job));
+    GtItem *heap = malloc(sizeof(*heap) * cap);
+    int **cand = malloc(sizeof(*cand) * n);
+    for (int k = 0; k < m; k++) { q[k].out = k * n; q[k].head = -1; }
+    for (int step = -n; step < N; step++) {
+        int next, k = -1, time = 0;
+        if (step < 0) next = (step + n) * m;
+        else {
+            GtItem it;
+            do { it = gt_pop(heap, &hn); } while (it.ver != job[it.job].ver);
+            k = mach[job[it.job].op];
+            int nc = 0, low = INT_MAX;
+            for (int *p = &q[k].head; *p >= 0; p = &job[*p].link) {
+                int r = job[*p].release, start = r > q[k].time ? r : q[k].time;
+                if (rule == 1 && start < low) { nc = 0; low = start; }
+                if (start <= low && start < it.key) cand[nc++] = p;
+            }
+            int *pick = cand[rng_mod(&rng, nc)]; GtJob *p = job + *pick;
+            *pick = p->link;
+            int o = p->op, release = p->release;
+            seq[q[k].out++] = o / m;
+            q[k].time = time = (release > q[k].time ? release : q[k].time) + dur[o];
+            next = (o + 1) % m ? o + 1 : -1;
+            if (next < 0) job[o / m].ver = -1;
+        }
+        if (next >= 0) {
+            int h = mach[next], j = next / m;
+            job[j] = (GtJob){next, time, job[j].ver, q[h].head}; q[h].head = j;
+            gt_key(heap, &hn, cap, job, j, q[h].time, dur);
+        }
+        if (k < 0) continue;
+        for (int j = q[k].head; j >= 0; j = job[j].link) gt_key(heap, &hn, cap, job, j, time, dur);
+    }
+    free(cand); free(heap); free(job); free(q);
+}
 
 // The first schedule: the best of `draws` non-delay starts. Returns its makespan.
 int uhps_shop_start(int n, int m, const int *mach, const int *dur, uint64_t seed, int draws, int *seq_out) {
     uint64_t rng = shop_seed(seed);
-    int *t = malloc(sizeof(int) * n * m), best = 0x7fffffff;
+    Shop *S = shop_new(n, m, mach, dur, NULL);
+    int best = 0x7fffffff;
     for (int d = 0; d < draws; d++) {
-        uhps_shop_gt(n, m, mach, dur, rng_next(&rng), 1, t);
-        int c = uhps_shop_makespan(n, m, mach, dur, t, NULL, NULL);
-        if (!d || c < best) { best = c; memcpy(seq_out, t, sizeof(int) * n * m); }
+        shop_gt(n, m, mach, dur, rng_next(&rng), 1, S->seq);
+        shop_index(S);
+        int c = shop_eval(S) ? S->cmax : -1;
+        if (!d || c < best) { best = c; memcpy(seq_out, S->seq, sizeof(int) * n * m); }
     }
-    free(t);
+    shop_free(S);
     return best;
 }
-
-static inline int n7_end(const ShopN7 *V, int o) { return o < 0 ? 0 : V->r[o] + V->dur[o]; }
-static inline int n7_tail(const ShopN7 *V, int o) { return o < 0 ? 0 : V->q[o] + V->dur[o]; }
 
 // Trace tight arcs from a last operation finishing at the makespan. Without a draw,
 // take the first such job and prefer machine arcs. Charge only the jobs examined.
 static int n7_critical(ShopN7 V, int cmax, int *path, uint64_t *rng) {
     int x = -1, seen = 0, j = 0, len = 0;
     while (j < V.n && (rng || x < 0)) {
-        int o = V.last ? V.last[j] : (j + 1) * V.m - 1;
+        int o = V.fixed ? (j + 1) * V.m - 1 : V.last[j];
         if (n7_end(&V, o) == cmax && (!rng || !rng_below(rng, ++seen))) x = o;
         j++;
     }
@@ -192,8 +232,8 @@ static int n7_critical(ShopN7 V, int cmax, int *path, uint64_t *rng) {
         path[len++] = x;
         int mp = V.mp[x], jp = V.jp[x];
         // Fixed routes count the two zero-length arcs from the source as a tie.
-        int a = (!V.last || mp >= 0) && n7_end(&V, mp) == V.r[x];
-        int b = (!V.last || jp >= 0) && n7_end(&V, jp) == V.r[x];
+        int a = (V.fixed || mp >= 0) && n7_end(&V, mp) == V.r[x];
+        int b = (V.fixed || jp >= 0) && n7_end(&V, jp) == V.r[x];
         x = a && (!b || !rng || rng_below(rng, 2)) ? mp : b ? jp : -1;
     }
     for (int i = 0; i < len / 2; i++) { int t = path[i]; path[i] = path[len - 1 - i]; path[len - 1 - i] = t; }
@@ -281,7 +321,7 @@ static inline int n7_ok_before(const ShopN7 *V, int u, int v) { *V->work += SHOP
 typedef struct { int k, a, b; long until, added; } ShopArc;
 #define SHOP_TABU_CAP 8192
 typedef struct ShopZ ShopZ;
-typedef struct { ShopArc arcs[SHOP_TABU_CAP]; int head, count; long max_tenure; int stretch; ShopZ *Z; } ShopTabu;
+typedef struct { ShopArc *arcs; int head, count; long max_tenure; int stretch; ShopZ *Z; } ShopTabu;   // arcs: SHOP_TABU_CAP
 
 static int tabu_has(const ShopTabu *T, int k, int a, int b, long it, uint64_t *work) {
     for (int i = 0; i < T->count; i++) {
@@ -354,10 +394,10 @@ static ShopTabu *shop_tabu_new(int n, long max_tenure, int stretch) {
         ShopZ *Z = T->Z = calloc(1, sizeof(ShopZ)); Z->n = n; Z->max_tenure = max_tenure;
         Z->cap = max_tenure + 2 > SHOP_ZCAP ? (int)max_tenure + 2 : SHOP_ZCAP;   // an entry is live for at most max_tenure iterations, one entry an iteration
         Z->e = malloc(sizeof(ShopStretch) * (size_t)Z->cap); Z->seq = malloc(sizeof(int) * (size_t)Z->cap * n);
-    }
+    } else T->arcs = malloc(sizeof(ShopArc) * SHOP_TABU_CAP);
     return T;
 }
-static void shop_tabu_free(ShopTabu *T) { if (T->Z) { free(T->Z->e); free(T->Z->seq); free(T->Z); } free(T); }
+static void shop_tabu_free(ShopTabu *T) { if (T->Z) { free(T->Z->e); free(T->Z->seq); free(T->Z); } free(T->arcs); free(T); }
 
 // Is the move tabu under the arc tabu: does it create an arc that is forbidden (moving the job at `from` to `to`
 // creates, for every position strictly between, the arc (that job, moved job) when to > from and (moved job, that
@@ -461,20 +501,21 @@ static int n7_moves(ShopN7 V, const int *path, int plen, ShopRun *runs, int *wor
 // The critical segment inside W through the operation x (the one with the largest r + p + q in W): back along
 // head-attaining predecessors and forward along tail-attaining successors while they stay in W. path_out in order.
 static int shop_segment_in(const Shop *S, int x, int stamp, int *path_out) {
+    const ShopN7 V = shop_n7(S);
     int len = 0, y = x;
     while (y >= 0) {   // backwards
         path_out[len++] = y;
-        int mp = shop_mp(S, y), jp = shop_jp(S, y), nx = -1;
-        if (mp >= 0 && S->mark[mp] == stamp && shop_end(S, mp) == S->r[y]) nx = mp;
-        else if (jp >= 0 && S->mark[jp] == stamp && shop_end(S, jp) == S->r[y]) nx = jp;
+        int mp = V.mp[y], jp = V.jp[y], nx = -1;
+        if (mp >= 0 && S->mark[mp] == stamp && n7_end(&V, mp) == S->r[y]) nx = mp;
+        else if (jp >= 0 && S->mark[jp] == stamp && n7_end(&V, jp) == S->r[y]) nx = jp;
         y = nx;
     }
     for (int i = 0; i < len / 2; i++) { int t = path_out[i]; path_out[i] = path_out[len - 1 - i]; path_out[len - 1 - i] = t; }
     y = x;
     for (;;) {   // forwards
-        int ms = shop_ms(S, y), js = shop_js(S, y), nx = -1;
-        if (ms >= 0 && S->mark[ms] == stamp && shop_tail(S, ms) == S->q[y]) nx = ms;
-        else if (js >= 0 && S->mark[js] == stamp && shop_tail(S, js) == S->q[y]) nx = js;
+        int ms = V.ms[y], js = V.js[y], nx = -1;
+        if (ms >= 0 && S->mark[ms] == stamp && n7_tail(&V, ms) == S->q[y]) nx = ms;
+        else if (js >= 0 && S->mark[js] == stamp && n7_tail(&V, js) == S->q[y]) nx = js;
         if (nx < 0) break;
         path_out[len++] = nx; y = nx;
     }
@@ -556,7 +597,7 @@ static inline void win_link_mach(const Shop *S, Win *W, int i, int o) {   // the
 static void win_build(const Shop *S, Win *W) {
     const int stamp = W->stamp;
     for (int i = 0; i < W->ns; i++) {
-        int o = W->set[i], jp = shop_jp(S, o), js = shop_js(S, o);
+        int o = W->set[i], jp = S->jpa[o], js = S->jsa[o];
         W->lr[i] = S->r[o]; W->lq[i] = S->q[o]; W->lp[i] = S->dur[o];
         W->ljp[i] = jp >= 0 && S->mark[jp] == stamp ? W->loc[jp] : -1; W->bjp[i] = jp >= 0 && S->mark[jp] != stamp ? S->r[jp] + S->dur[jp] : 0;
         W->ljs[i] = js >= 0 && S->mark[js] == stamp ? W->loc[js] : -1; W->bjs[i] = js >= 0 && S->mark[js] != stamp ? S->q[js] + S->dur[js] : 0;
@@ -658,6 +699,7 @@ int uhps_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_i
                       int *best_seq, double width, long win_iters, long win_idle, double *t0_io, long *stats) {
     Shop *S = shop_new(n, m, mach, dur, seq_io);
     if (!shop_eval(S)) { shop_free(S); return -1; }
+    const ShopN7 V = shop_n7(S);
     const int N = S->N, L = 10 + n / m;
     ShopTabu *T = shop_tabu_new(n, L + L / 2 + 1, 0);   // the windows keep the arc tabu
     int *path = malloc(sizeof(int) * N), *work = malloc(sizeof(int) * N);
@@ -699,11 +741,11 @@ int uhps_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_i
         for (int k = 0; k < m; k++) {   // W's position range on machine k: ends > T0 from lo, heads >= T1 from hi (both monotone)
             const int *sq = S->seq + k * n, *op = S->opof + k * n;
             int lo = 0, hi = n;
-            for (int a = 0, b = n; a < b;) { int c = (a + b) / 2; if (shop_end(S, op[sq[c]]) > T0) b = c; else a = c + 1; lo = a; }
+            for (int a = 0, b = n; a < b;) { int c = (a + b) / 2; if (n7_end(&V, op[sq[c]]) > T0) b = c; else a = c + 1; lo = a; }
             for (int a = lo, b = n; a < b;) { int c = (a + b) / 2; if (S->r[op[sq[c]]] >= T1) b = c; else a = c + 1; hi = a; }
             for (int p = lo; p < hi; p++) { int o = op[sq[p]]; S->mark[o] = stamp; W.loc[o] = ns; W.set[ns++] = o; }
             if (lo > 0) {   // the last P operation: its end (a path ending in P) and, with no W operation on the machine, its arc into F
-                int a = op[sq[lo - 1]]; long e = shop_end(S, a);
+                int a = op[sq[lo - 1]]; long e = n7_end(&V, a);
                 if (e > K) K = e;
                 if (lo == hi && lo < n) { int b = op[sq[lo]]; long c = e + S->dur[b] + S->q[b]; if (c > K) K = c; }
             }
@@ -711,9 +753,9 @@ int uhps_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_i
         for (int j = 0; j < n; j++) {   // the one job arc from P to F, if any
             const int o0 = j * m;
             int i0 = 0;
-            for (int a = 0, b = m; a < b;) { int c = (a + b) / 2; if (shop_end(S, o0 + c) > T0) b = c; else a = c + 1; i0 = a; }
+            for (int a = 0, b = m; a < b;) { int c = (a + b) / 2; if (n7_end(&V, o0 + c) > T0) b = c; else a = c + 1; i0 = a; }
             if (i0 > 0) {
-                long e = shop_end(S, o0 + i0 - 1);
+                long e = n7_end(&V, o0 + i0 - 1);
                 if (e > K) K = e;
                 if (i0 < m && S->r[o0 + i0] >= T1) { int b = o0 + i0; long c = e + S->dur[b] + S->q[b]; if (c > K) K = c; }
             }
@@ -727,7 +769,7 @@ int uhps_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_i
             for (; wi < win_iters && widle < win_idle; wi++, it++) {
                 if (it >= iters || ((it & 255) == 0 && deadline && cpu_now() >= deadline)) break;
                 int plen = shop_segment_in(S, W.tree.op[1], stamp, path);
-                int nm = n7_moves(shop_n7(S), path, plen, S->runs, S->apc, moves, NULL, 1);
+                int nm = n7_moves(V, path, plen, S->runs, S->apc, moves, NULL, 1);
                 if (nm == 0) break;
                 TabuMove pick = TABU_EMPTY;
                 for (int i = 0; i < nm; i++) {
@@ -752,10 +794,9 @@ int uhps_shop_tabu_win(int n, int m, const int *mach, const int *dur, int *seq_i
         }
         if (T0 <= 0) {   // the sweep wraps: everything exact again, the tracked makespan asserted
             int tracked = S->cmax;
-            if (!shop_eval(S)) break;
-            if (S->cmax != tracked) st[3]++;
-            if (S->cmax < best) best = S->cmax;
-            top = S->cmax - width > 0 ? S->cmax - width : 0;
+            if (!shop_eval(S)) { best = -2; goto cleanup; }
+            if (S->cmax != tracked) st[3]++;   // Python raises on a mismatch
+            top =S->cmax - width > 0 ? S->cmax - width : 0;
             T0 = top;
             if (best <= lb || it == it_wrap) done = 1;   // at the bound, or a whole sweep without an iteration
             it_wrap = it;

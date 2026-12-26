@@ -280,12 +280,12 @@ static int fixed_try(ShopRelink *R, int i, int job_start, int pair_start, int pl
 }
 static int fixed_construct(ShopRelink *R) {
     if (R->filled) {
-        uhps_shop_gt(R->n, R->m, R->mach, R->dur, rng_next(&R->rng), 0, R->t);
+        shop_gt(R->n, R->m, R->mach, R->dur, rng_next(&R->rng), 0, R->t);
         R->clock += SHOP_C_GT(R->n) * R->N;
         return 1;
     }
     if (uhps_shop_start(R->n, R->m, R->mach, R->dur, rng_next(&R->rng), SHOP_STARTS, R->t) < 0) return 0;
-    R->clock += uhps_shop_start_work(R->n, R->m, SHOP_STARTS);
+    R->clock += shop_start_work(R->n, R->m, SHOP_STARTS);
     return 1;
 }
 // The differing positions.
