@@ -51,6 +51,17 @@ def _rounding(name, *, floor=False):
     return modes.index(name)
 
 
+def _round(d, mode):
+    """Distances d (an array, rounded in place, or a number) in a mode of _rounding(name, floor=True): 1 the nearest
+    (halves up), 2 up, 3 down, 0 as they are."""
+    if mode == 1:
+        d += 0.5
+    if mode:
+        f = np.ceil if mode == 2 else np.floor
+        d = f(d, out=d) if isinstance(d, np.ndarray) else f(d)
+    return d
+
+
 @contextmanager
 def _tour_clock(end):
     """Share the absolute deadline across native phases, restoring the caller's clock on every exit."""

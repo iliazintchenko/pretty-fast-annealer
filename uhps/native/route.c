@@ -208,6 +208,11 @@ static inline __attribute__((always_inline)) double ls_d(const LS *S, int i, int
 }
 // (a lookup is written from, to: the depot's row may differ from its column, from the start and to the end (prizes);
 // the customers' distances are symmetric to the bit)
+// The tolerance of a gain at time-warp price mu: relative to the depot's horizon with windows, to the duration with
+// vehicles, else absolute
+static inline double ls_eps(const LS *S, double mu) {
+    return S->tw ? fmax(1e-9, 1e-11 * mu * fabs(S->tw[1])) : S->vof ? fmax(1e-9, 1e-11 * mu * S->vT) : 1e-9;
+}
 static inline double ls_pen(const LS *S, int load) { return load > S->Q ? S->lambda * (load - S->Q) : 0.0; }
 // route r's penalty (its own capacity with vehicle types); the fixed cost's change when r goes from a to b customers
 static inline double ls_penr(const LS *S, int r, int load) { if (!S->rq) return ls_pen(S, load); return load > S->rq[r] ? S->lambda * (load - S->rq[r]) : 0.0; }
@@ -1124,7 +1129,7 @@ static void ls_open(LS *S, int nc, int m, const double *x, const double *y, int 
 #ifdef ROUTE_CC
     S->mu = 1.0;   // the cumulative cost, read as time warp, at its own price
 #endif
-    S->eps = tw ? fmax(1e-9, 1e-11 * mu * fabs(tw[1])) : S->vof ? fmax(1e-9, 1e-11 * mu * S->vT) : 1e-9;   // (vehicles: sums of durations)
+    S->eps = ls_eps(S, mu);   // (vehicles: sums of durations)
     S->DA = arcs; S->ori = arcs ? calloc(nc + 1, sizeof(int)) : NULL;
     const int ncity = md ? nc + 1 + m : nc + 1;   // with depots the copies are cities nc + 1 ..
     double *xs = malloc(sizeof(double) * ncity), *ys = malloc(sizeof(double) * ncity);
@@ -1209,7 +1214,7 @@ static void ls_reset(LS *S, double lambda, double mu) {
 #ifdef ROUTE_CC
     S->mu = 1.0;
 #endif
-    S->eps = S->tw ? fmax(1e-9, 1e-11 * mu * fabs(S->tw[1])) : S->vof ? fmax(1e-9, 1e-11 * mu * S->vT) : 1e-9;
+    S->eps = ls_eps(S, mu);
     for (int r = 0; r < m; r++) { S->R[r].len = 0; S->R[r].load = 0; S->R[r].du = 0.0; S->R[r].warp = 0.0; }
     memset(S->tested, 0, sizeof(int) * (nc + 1)); S->clock = 0; S->moves = 0;
     memset(S->seen, 0, sizeof(int) * (size_t)nc * K); memset(S->dck, 0, sizeof(int) * (size_t)nc * K);
@@ -1296,21 +1301,21 @@ static int *ls_pack(const LS *S, int *t) {
 // distances from the coordinates (dist and d16 unread), tw then with a row per copy after the customers' (nc + 1 + r).
 // ls_solve: the same on an open kernel S, reset first (its penalties lambda and mu, not those of the open)
 static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, long *moves, const int *bn, double lambda,
-                       double mu, double *warp, const double *arcs);
+                       double mu, double *warp);
 double uhps_route_ls(int nc, int m, const double *x, const double *y, int round_mode, const int *demand, int Q, double lambda,
                     int K, const int *nn, int *tour_io, double *length, double *excess, long *moves, const int *bn, const double *dist,
                     const short *d16, const double *tw, double mu, double *warp, const double *arcs, int md) {
     LS S;
     ls_open(&S, nc, m, x, y, round_mode, demand, Q, lambda, K, nn, dist, d16, tw, mu, arcs, md);
-    const double c = ls_solve(&S, tour_io, length, excess, moves, bn, lambda, mu, warp, arcs);
+    const double c = ls_solve(&S, tour_io, length, excess, moves, bn, lambda, mu, warp);
     ls_close(&S);
     return c;
 }
 static double ls_solve(LS *S_, int *tour_io, double *length, double *excess, long *moves, const int *bn, double lambda,
-                       double mu, double *warp, const double *arcs) {
+                       double mu, double *warp) {
     LS S = *S_;
     const int nc = S.nc, m = S.m, Q = S.Q;
-    const double *tw = S.tw;
+    const double *tw = S.tw, *arcs = S.DA;
     ls_reset(&S, lambda, mu);
     int *aback = arcs ? malloc(sizeof(int) * 2 * (nc + 1)) : NULL;
     ls_load(&S, tour_io, aback, 0);

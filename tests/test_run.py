@@ -1183,8 +1183,7 @@ rng = np.random.default_rng(19)
 pts = rng.uniform(0, 100, (30, 2)); dem = np.concatenate([[0], rng.integers(1, 10, 29)])
 cv = uhps.ccvrp(pts, dem, 30, 12, num_steps=20, seed=3)
 pr = anneal._Routes(pts, dem, 30, 0, np.column_stack([np.zeros(30), np.full(30, 1e9), np.zeros(30)]), restarts=20,
-                    copies=12, ils=True, cum=True)
-pr.par[4], pr.long, pr.flags = 0.0, False, dict(region=True)
+                    copies=12, cum=True, search=True)
 rb = {}
 rr = uhps.anneal.run(routes=pr.nc, cost=pr, num_steps=20, seed=3, books=rb)
 bad = []
