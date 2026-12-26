@@ -8,9 +8,12 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.graphs import _search
+from uhps._anneal.reduction import _edges
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-L = anneal._lib
+L = _lib
 
 
 @contextlib.contextmanager
@@ -51,10 +54,10 @@ def graph(rng, V, p):
 
 def whole(e, num_steps, seed, vertices, weights, books=None):
     """cover(weights=)'s search on the graph as given, without the presolve: what cover() runs on its kernel"""
-    e = anneal._edges(np.asarray(e))
+    e = _edges(np.asarray(e))
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     vw = np.ascontiguousarray(weights, dtype=np.int64)
-    _, x = anneal._search(vertices, len(eu), num_steps, True)(vertices, eu, ev, num_steps, seed, 0, books, vw=vw)
+    _, x = _search(vertices, len(eu), num_steps, True)(vertices, eu, ev, num_steps, seed, 0, books, vw=vw)
     return int(vw[x != 0].sum()), x
 
 

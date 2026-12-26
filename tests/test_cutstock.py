@@ -9,6 +9,7 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.packing import _bin_bound
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -18,7 +19,7 @@ def check(k, P, c, s, q, C):
     assert (P @ s <= C).all(), "a pattern exceeds the roll"
     assert (c @ P == q).all(), "the demands are not cut exactly"
     assert int(c.sum()) == k
-    assert k >= anneal._bin_bound(s, C, q)
+    assert k >= _bin_bound(s, C, q)
 
 
 rng = np.random.default_rng(7)

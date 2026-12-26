@@ -50,7 +50,7 @@ STEINER_REC_SHARE = 1 / 16     # with cpu_limit, the loop ends early by this sha
                                # goes to the plateau walk)
 
 
-@_clocked
+@_clocked(meaning="one heap operation or edge scanned")
 def steiner(n, edges, weights, terminals, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -465,7 +465,7 @@ def _pcstp_parts(nn, ru, rv, rw, rpz, parts, seed, num_steps, cpu_limit, target,
     return e, out, x, {**info, "spent": spent, "parts": rounds}, walks
 
 
-@_clocked
+@_clocked(meaning="one heap operation or edge scanned")
 def pcstp(n, edges, weights, prizes, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
           target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """

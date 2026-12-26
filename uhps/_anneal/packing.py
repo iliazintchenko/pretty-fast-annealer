@@ -105,7 +105,7 @@ def _bp2_columns(w, h, W, H, goals, steps, seed, seconds):
     return None, 0
 
 
-@_clocked
+@_clocked(meaning="one free rectangle read or item decoded")
 def binpack2d(widths, heights, W, H, *, rotation: bool = False, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -322,7 +322,7 @@ def _bin_certificates(sz, d, C, count, bound, lp, node):
         return dict(bound=None, lp=None)
     l2 = _bin_bound(sz, C, d)
     return dict(bound=bound if bound <= l2 <= count else None,
-                lp=lp if lp <= count and (lp <= l2 or checked(farley)) else None)
+                lp=lp if lp <= count and (lp <= l2 or node is not None and checked(farley)) else None)
 
 
 def _ffd_types(sz, dem, C):
@@ -1269,7 +1269,7 @@ def _bin_triples(w, C, bound, limit, end):
     if match(1, 0): return bound, bins
 
 
-@_clocked
+@_clocked(meaning="one move evaluation")
 def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1456,7 +1456,7 @@ def _patterns(x, types, k, m):
     return np.unique(P, axis=0, return_counts=True)
 
 
-@_clocked
+@_clocked(meaning="one move evaluation or scaled LP work")
 def cutstock(sizes, demands, capacity, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
              target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """

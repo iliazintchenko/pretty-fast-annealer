@@ -8,16 +8,18 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.labels import _Labels, _run_labels
 
 
 # Only the path needs search. Restore the isolated clique and singletons as separate clusters.
-with patch.object(anneal, "_run_labels", wraps=anneal._run_labels) as search:
+with patch("uhps._anneal.partition._run_labels", wraps=_run_labels) as search:
     edits, labels = uhps.cluster_edit([(1, 3), (3, 5), (0, 2)], 10000, num_steps=10000)
     assert search.call_args.args[0].shape == (3, 3)
     assert edits == 1 and labels[0] == labels[2] and len(set(labels)) == 9998
 
 # A zero-edit partition is optimal. Guard the default call against starting a trillion-step search.
-with patch.object(anneal, "_run_labels", side_effect=AssertionError("unnecessary label search")):
+with patch("uhps._anneal.partition._run_labels", side_effect=AssertionError("unnecessary label search")):
     for edges, n, expected in (([(0, 1)], 2, [0, 0]), ([], 3, [0, 1, 2]),
                                ([(0, 2), (2, 0), (1, 4)], 5, [0, 1, 0, 2, 1])):
         books = {}
@@ -101,7 +103,7 @@ for trial in range(60):
     if not len(E):
         continue
     A = csr_matrix((-2.0 * np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), shape=(n, n))
-    level = anneal._Labels(A, np.ones((n, 1)), n)
+    level = _Labels(A, np.ones((n, 1)), n)
     x = rng.integers(0, n, n).astype(np.int32)
     if trial % 2:
         level.move(x, rng, 0)   # no single move lowers it
@@ -109,7 +111,7 @@ for trial in range(60):
     cnt = np.bincount(x, minlength=n).astype(np.int32)
     sig = np.bincount(x, weights=level.u, minlength=n)
     E_io, nxt = ctypes.c_double(e0), ctypes.c_int(0)
-    anneal._lib.uhps_labels_swaps(n, level.ptr, level.idx, level.w, level.u.ctypes.data, n, x, cnt, sig.ctypes.data,
+    _lib.uhps_labels_swaps(n, level.ptr, level.idx, level.w, level.u.ctypes.data, n, x, cnt, sig.ctypes.data,
                                  3, 0, int(rng.integers(n)), anneal.LABEL_SWAP_MOST, anneal.LABEL_KICK_BIG, 1e-9,
                                  int(rng.integers(1, 2**63)), ctypes.byref(E_io), ctypes.byref(nxt), 0.0)
     e1 = level.energy(x)

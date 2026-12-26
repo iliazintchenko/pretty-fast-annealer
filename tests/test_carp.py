@@ -10,6 +10,8 @@ from scipy.sparse import csgraph
 
 import uhps
 from uhps import anneal
+from uhps._anneal.loop import _drive
+from uhps._anneal.routing import _Arcs, _route_moves
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -80,7 +82,7 @@ def check_transit():
     dem[::3] = 1
     depot = 77
     with patch.object(csgraph, "shortest_path", wraps=csgraph.shortest_path) as paths:
-        p = anneal._Arcs(E, dem, 20, depot)
+        p = _Arcs(E, dem, 20, depot)
     starts = np.r_[depot, depot, E[dem > 0, :2].ravel()]
     ends = np.r_[depot, depot, E[dem > 0, 1::-1].ravel()]
     assert np.array_equal(p.D, np.abs(ends[:, None] - starts))
@@ -98,8 +100,8 @@ for nv, ne, nreq, seed in ((6, 9, 6, 1), (7, 10, 7, 2), (8, 12, 7, 3), (9, 13, 8
     cap = int(max(dem.max(), np.ceil(dem.sum() / 3)))
     W = paths(E, nv)
     opt = optimum(E, dem, cap, W)
-    P = anneal._Arcs(E, dem, cap, 0)
-    anneal._drive((np.inf, None, 0), anneal._route_moves(P, 10), 200, np.random.default_rng(seed))
+    P = _Arcs(E, dem, cap, 0)
+    _drive((np.inf, None, 0), _route_moves(P, 10), 200, np.random.default_rng(seed))
     routes = P.best_routes()
     cost = recount(routes, E, dem, cap, W)
     assert abs(cost - P.best_cost()) < 1e-9, (cost, P.best_cost())

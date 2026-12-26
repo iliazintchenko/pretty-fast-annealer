@@ -63,7 +63,7 @@ def _clauses(clauses, weights=None, deadline=0.0):
     return np.asarray(off), np.asarray(lits), np.asarray(kept), n
 
 
-@_clocked
+@_clocked(feasible=lambda r, b, a: r[0] >= 0)
 def maxsat(hard, soft, *, weights=None, num_steps: int | None = None, seed: int = 42, variables: int | None = None,
            target: int = 0, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """

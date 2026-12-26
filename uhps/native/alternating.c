@@ -1,10 +1,10 @@
-// The alternating cycles of two edge sets, once, for edge assembly on tours and on routes: G[0] the edges of A not in B,
+// The alternating cycles of two edge sets, once, for edge assembly on tours: G[0] the edges of A not in B,
 // G[1] of B not in A, on N nodes (a loop at a node is one edge). From each start in order while it has an edge of
 // G[0] left, a walk takes at each node the first edge not yet taken of the side whose turn it is (G[0] first); on
 // reaching a node at the parity of an earlier visit (its next edge of the same side), the edges since that visit are a
 // cycle, given to child(ctx, es, from, len) as es[from .. len) (es[i] an edge of G[i % 2]), and the walk is cut back to
 // that visit. A walk stuck at a node with no edge of its side left is dropped, its edges spent.
-#ifndef UHPS_ALTERNATING_C   // included by tour_fold.c and route_fold.c; once
+#ifndef UHPS_ALTERNATING_C   // included by tour_fold.c; once
 #define UHPS_ALTERNATING_C
 #include <stdlib.h>
 typedef struct { int a, b; } UhpsEdge;

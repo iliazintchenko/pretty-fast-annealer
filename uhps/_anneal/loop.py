@@ -10,16 +10,11 @@ from collections.abc import MutableMapping as _MutableMapping
 import numpy as np
 
 from .bindings import _lib
-from .certificates import exact as _exact_number
 from .drive import _CALL, _LOOP_SLOTS, _Move, _drive_loop
 
 LOOP_TABLE = _LOOP_SLOTS   # lanes open while the table has room
 LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this many slices, while another move has made
                         # its evidence (_Move: one by default), is stalled (it gives its time to the others until the best falls); 0: never
-
-
-_lib.uhps_cpu_deadline.argtypes = [ctypes.c_double]
-_lib.uhps_cpu_deadline.restype = None
 
 
 class _Solve:
@@ -74,8 +69,10 @@ def _whole(a, what="demands"):
 
 
 def _check_budget(num_steps, seed, cpu_limit):
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    if num_steps < 1:
+        raise ValueError("num_steps must be at least 1")
+    _check_cpu(cpu_limit)
+    _check_seed(seed)
 
 
 def _check_cpu(cpu_limit):
@@ -149,96 +146,19 @@ def _one_blas_thread(d):
                 put(k)
 
 
-# The unit of num_steps of each entry point (the record's "unit"); the others count work (memory the kernels touch).
-_UNITS = dict(run="steps", cluster_edit="steps", sdvrp="steps", clique="steps", tour="chains", atsp="chains",
-              nwfsp="chains", sop="pulls", tsptw="pulls", gtsp="slices", irp="moves", colour="iterations",
-              cover="exchange steps",
-              **dict.fromkeys(("project", "msproject", "mmproject", "lagproject"), "schedules"),
-              **dict.fromkeys(("route", "mtvrp", "ccvrp", "evrp", "mdvrp", "hfvrp", "lrp", "pdptw", "vrpb", "carp",
-                               "top", "shop", "fjsp", "openshop"), "restarts"))
-# The routing entry points: each takes stop (_clocked) besides num_steps, seed and cpu_limit.
-_ROUTING = ("route", "mtvrp", "ccvrp", "evrp", "sdvrp", "mdvrp", "hfvrp", "lrp", "irp", "pdptw", "vrpb", "carp", "top")
-# Where an entry point can return a result that breaks a hard constraint: its test (result, books, arguments).
-_FEASIBLE = dict(maxsat=lambda r, b, a: r[0] >= 0, setpartition=lambda r, b, a: r[1] is not None,
-                 binary_program=lambda r, b, a: r[0] is not None,
-                 top=lambda r, b, a: _top_reachable(a["points"], a.get("end", 0), a["limit"], a.get("windows")),
-                 tsptw=lambda r, b, a: _tsptw_kept(a["matrix"], a["windows"], r))
+# What one unit of num_steps is, by the record's unit (an entry point may name its own, _clocked's meaning).
+_MEANINGS = {
+    "steps": "a spin flip, value change or exchange", "iterations": "one recolouring iteration",
+    "chains": "one chain of exchanges", "pulls": "one search pull (kicks or a restart)",
+    "slices": "one slice of GTSP_ILS iterations", "exchange steps": "one exchange step at the greedy cover",
+    "work": "one count of kernel work based on memory traffic (1/16 of a cache line)",
+}
 
 
-def _unit(name, a):
-    if name == "run":
-        if any(a.get(f) is not None for f in ("order", "subset", "assign")):
-            return "work"
-        if a.get("routes") is not None:
-            return "restarts"
-    return _UNITS.get(name, "work")
-
-
-def _missing_budget(name, a):
-    unit = _unit(name, a)
-    meaning = {
-        "steps": "a spin flip, value change or exchange", "iterations": "one recolouring iteration",
-        "chains": "one chain of exchanges", "pulls": "one search pull (kicks or a restart)",
-        "slices": "one slice of GTSP_ILS iterations", "exchange steps": "one exchange step at the greedy cover",
-        "work": "one count of kernel work based on memory traffic (1/16 of a cache line)",
-    }.get(unit, "one " + unit.removesuffix("s"))
-    meaning = {
-        "cluster_edit": "one label step", "sdvrp": "one step of SDVRP_ITERS iterations",
-        "clique": "one clique search step", "binary_program": "kernel work on a row, column term or knapsack cell",
-        "binpack": "one move evaluation", "hfs": "one decoded job stage", "lop": "one weight entry read",
-        "pmedian": "kernel work evaluating a facility or visiting a city",
-        "locate": "kernel work on a facility, city or sorted list entry",
-        "cflp": "kernel work on a facility or customer", "cutstock": "one move evaluation or scaled LP work",
-        "binpack2d": "one free rectangle read or item decoded", "setpartition": "one row or column entry read",
-        "dfvs": "one arc read", "fas": "one arc read", "fvs": "one edge read or parent visited",
-        "mcs": "one conflict table cell read or changed, or one cover exchange step",
-        "ocm": "one neighbour list entry read",
-        "twinwidth": "one list entry read", "wtardiness": "one job timed", "ttp": "one row entry priced",
-        "timetable": "one move or count update", "roster": "kernel work on a day or scaled pricing work",
-        "exams": "kernel work scanning clashes or rooms", "courses": "kernel work on moves or clashes",
-        **dict.fromkeys(("steiner", "pcstp"), "one heap operation or edge scanned"),
-        **dict.fromkeys(("flowshop", "bfsp", "flowtime"), "one scheduling table cell"),
-        **dict.fromkeys(("pmsetup", "rcmax"), "one position or pair priced"),
-        **dict.fromkeys(("kplex", "kdc", "qclique"), "one adjacency entry or set member read"),
-        **dict.fromkeys(("bandwidth", "cds", "treewidth", "treedepth"), "one adjacency entry read"),
-    }.get(name, meaning)
-    if name == "run" and unit == "work":
-        meaning = "one cost entry read or a unit of work counted by the supplied pricer"
+def _missing_budget(name, unit, meaning):
+    meaning = meaning or _MEANINGS.get(unit, "one " + unit.removesuffix("s"))
     return ValueError(f"{name} needs num_steps (one unit is {meaning}) or cpu_limit (CPU seconds), "
                       "or both. Try cpu_limit=1 for a first look.")
-
-
-def _exact_time(t):
-    if isinstance(t, np.bool_):
-        return int(t)
-    return float(t) if t in (-np.inf, np.inf) else _exact_number(t)
-
-
-def _departure(now, travel, ready, due, service=0):
-    """Advance the exact clock through travel, waiting and service. Only the start of service must meet the deadline."""
-    start = max(ready, now + travel)
-    return None if start > due else start + service
-
-
-def _top_reachable(points, end, limit, windows):
-    """Even the empty routes returned after filtering or a timeout travel from the start to the finish."""
-    if not end:
-        return True
-    p = np.asarray(points, dtype=np.float64)
-    ready = 0 if windows is None else _exact_time(np.asarray(windows, dtype=object).flat[0])
-    return _departure(ready, _exact_time(np.hypot(*(p[end] - p[0]))), 0, _exact_time(limit)) is not None
-
-
-def _tsptw_kept(matrix, windows, order):
-    """Replay the cycle and its return on the original entries. A leg can be smaller than the spacing of the clock."""
-    C = matrix if isinstance(matrix, np.ndarray) else np.asarray(matrix, dtype=object)
-    W = np.asarray(windows, dtype=object)
-    now = _exact_time(W[0, 0])
-    for a, b in zip(order, [*order[1:], 0]):
-        now = _departure(now, _exact_time(C[a, b]), *map(_exact_time, W[b]))
-        if now is None:
-            return False
-    return True
 
 
 def _entry_t0():
@@ -276,14 +196,15 @@ def _report(spent=None, per=None, loops=True, why=None, proven=False, unit=None)
             call.why = why
 
 
-def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
-    """The budget and result record of an entry call (books["record"]): unit, what a unit of num_steps is (_UNITS);
-    num_steps; spent, the work counted in that unit (the entry point's own count (_report, or "spent" in the books it
-    keeps), else its loops' (_drive), over the work a unit where reported; else None); why the run ended: "target"
-    (the run's target or a bound it reached), "num_steps", "cpu_limit", "stop" (a routing entry point's stop()),
-    "stalled" (every move stalled) or "done" (the search ended on its own: searched through, or no move left); cpu,
-    the process CPU seconds of the call; cpu_limit; feasible, whether the result meets every hard constraint
-    (_FEASIBLE: where one that does not can be returned)."""
+def _record(call, books, own, a, num_steps, cpu_limit, cpu, out, unit, test):
+    """The budget and result record of an entry call (books["record"]): unit, what a unit of num_steps is (the entry
+    point's, _clocked's unit, unless the search reported another); num_steps; spent, the work counted in that unit (the
+    entry point's own count (_report, or "spent" in the books it keeps), else its loops' (_drive), over the work a unit
+    where reported; else None); why the run ended: "target" (the run's target or a bound it reached), "num_steps",
+    "cpu_limit", "stop" (a routing entry point's stop()), "stalled" (every move stalled) or "done" (the search ended
+    on its own: searched through, or no move left); cpu, the process CPU seconds of the call; cpu_limit; feasible,
+    whether the result meets every hard constraint (test(result, books, arguments) where the entry point gives one,
+    else a result other than None)."""
     spent = call.reported
     if spent is None and own:
         spent = books.get("spent")
@@ -300,7 +221,6 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
             why = "cpu_limit"
         else:
             why = "num_steps" if spent is not None and spent >= num_steps else "done"
-    test = _FEASIBLE.get(name)
     feasible = bool(test(out, books, a)) if test else out is not None
     proven = call.proven or books.get("proven") or books.get("optimal")
     if feasible:
@@ -312,20 +232,29 @@ def _record(name, call, books, own, a, num_steps, cpu_limit, cpu, out):
         status = "proven_optimal" if proven or (bound is not None and bound == out[0]) else "feasible"
     else:
         status = "proven_infeasible" if proven else "no_solution_found"
-    return dict(unit=call.unit or _unit(name, a), num_steps=int(num_steps), spent=None if spent is None else int(spent),
+    return dict(unit=call.unit or unit, num_steps=int(num_steps), spent=None if spent is None else int(spent),
                 why=why, cpu=cpu, cpu_limit=float(cpu_limit), feasible=feasible, status=status)
 
 
-def _clocked(f):
+def _clocked(f=None, *, unit="work", meaning=None, stop=False, feasible=None):
     """f, an entry point with num_steps and cpu_limit, as the library exports it: cpu_limit > 0 given without num_steps
-    runs num_steps UNBOUNDED; num_steps below 1 is refused (ValueError); BLAS runs on one thread (_one_blas_thread); books, a dict when given (a keyword where f
-    takes none), gets "record", the budget and result record of the call (_record); a routing entry point (_ROUTING)
-    also takes stop, a function read where the run reads its CPU limit in Python (at slice ends), which ends the run
-    once true (sdvrp(): its kernel reads the CPU limit alone, so stop() ends only its start, tour())."""
+    runs num_steps UNBOUNDED; num_steps below 1 is refused (ValueError); BLAS runs on one thread (_one_blas_thread);
+    books, a dict when given (a keyword where f takes none), gets "record", the budget and result record of the call
+    (_record). unit: what a unit of num_steps is ("work": kernel work, memory the kernels touch), or a function of the
+    call's arguments giving it; meaning: one unit in words, or a function of the unit, for the error a call with no
+    budget gets (default by the unit, _MEANINGS); stop: the entry point (a routing one) also takes stop, a function read
+    where the run reads its CPU limit in Python (at slice ends), which ends the run once true (sdvrp(): its kernel reads
+    the CPU limit alone, so stop() ends only its start, tour()); feasible(result, books, arguments): whether a result
+    meets every hard constraint, where the entry point can return one that does not. As @_clocked or
+    @_clocked(unit=..., ...)."""
+    if f is None:
+        return functools.partial(_clocked, unit=unit, meaning=meaning, stop=stop, feasible=feasible)
     sig = inspect.signature(f)
     ps = list(sig.parameters.values())
     own = "books" in sig.parameters
-    routing = f.__name__ in _ROUTING
+    routing = stop
+    unit_of = unit if callable(unit) else lambda a: unit
+    meaning_of = meaning if callable(meaning) else lambda u: meaning
 
     @functools.wraps(f)
     def g(*args, **kwargs):
@@ -355,7 +284,8 @@ def _clocked(f):
         _check_cpu(limit)
         if num_steps is None:
             if not limit:
-                raise _missing_budget(f.__name__, a)
+                u = unit_of(a)
+                raise _missing_budget(f.__name__, u, meaning_of(u))
             num_steps = a["num_steps"] = UNBOUNDED
         if not num_steps >= 1:
             raise ValueError("num_steps must be at least 1")
@@ -384,8 +314,8 @@ def _clocked(f):
         if call.label_log is not None:
             _CALL.label_log[:] = call.label_log
         if books is not None:
-            books["record"] = _record(f.__name__, call, books, own, a, num_steps, a.get("cpu_limit", 0.0),
-                                      time.process_time() - call.t0, out)
+            books["record"] = _record(call, books, own, a, num_steps, a.get("cpu_limit", 0.0),
+                                      time.process_time() - call.t0, out, unit_of(a), feasible)
         return out
     extra = ([] if own else [inspect.Parameter("books", inspect.Parameter.KEYWORD_ONLY, default=None)]) + \
         ([inspect.Parameter("stop", inspect.Parameter.KEYWORD_ONLY, default=None)] if routing else [])

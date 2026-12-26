@@ -10,6 +10,7 @@ import sys
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -50,7 +51,7 @@ def test_waiting_keys():
     mach = np.tile(np.array([0, 1], dtype=np.int32), (64, 1))
     dur = np.tile(np.array([1, 10**6], dtype=np.int32), (64, 1))
     seq = np.empty(128, dtype=np.int32)
-    start = uhps.anneal._lib.uhps_shop_start
+    start = _lib.uhps_shop_start
     start(64, 2, mach.ravel(), dur.ravel(), 1, 1, seq)
     first = seq[:16].copy()
     dur[seq[16:64], 0] = 10000
@@ -79,7 +80,7 @@ def test_shop_budget():
 def test_cyclic_parent():
     # Both machines put a job's second operation before the other job's first.
     # End the slice immediately after path setup. An invalid parent must surface at once.
-    lib = uhps.anneal._lib
+    lib = _lib
     mach = np.array([0, 1, 1, 0], dtype=np.int32)
     dur = np.ones(4, dtype=np.int32)
     pool = np.tile(np.array([1, 0, 0, 1], dtype=np.int32), 2)
@@ -100,7 +101,7 @@ def test_durations():
 
 def test_pool_renewal():
     # Three distinct optimal orders cannot admit a strict improvement.
-    lib = uhps.anneal._lib
+    lib = _lib
     mach = np.tile(np.arange(3, dtype=np.int32), 6)
     dur = np.ones_like(mach)
     pool = np.array([np.tile(np.roll(np.arange(6), k), 3) for k in range(3)], dtype=np.int32)
@@ -122,7 +123,7 @@ def test_pool_renewal():
 
 def test_path_cuts():
     # Stop copies of the same path at successive work limits. A later cut cannot lose an earlier best.
-    lib = uhps.anneal._lib
+    lib = _lib
     rng = np.random.default_rng(11)
     n, m = 8, 5
     mach = np.array([rng.permutation(m) for _ in range(n)], dtype=np.int32)
@@ -166,7 +167,7 @@ def test_window_queue():
     def search(unit):
         seq = np.tile(np.arange(n, dtype=np.int32), m)
         best, st = np.empty_like(seq), np.zeros(17, dtype=np.int64)
-        ms = uhps.anneal._lib.uhps_shop_tabu_win(n, m, mach.ravel(), (dur * unit).ravel(), seq, 0., 500, 17,
+        ms = _lib.uhps_shop_tabu_win(n, m, mach.ravel(), (dur * unit).ravel(), seq, 0., 500, 17,
                                                 best, 64 * unit, 25, 10, np.zeros(1), st)
         assert st[0] > 0 and st[3] == 0 and st[15] > 0
         assert ms == unit * span(mach, dur, best.reshape(m, n))

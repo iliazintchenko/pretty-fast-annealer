@@ -6,7 +6,7 @@ import itertools
 import numpy as np
 
 import uhps
-from uhps import anneal
+from uhps._anneal.graphs import _dom_twins
 
 
 def dominating(n, E, x):
@@ -42,7 +42,7 @@ def test_twins():   # hubs and low vertices on 1-2 hubs, so open twins abound: t
         E = [(v, int(u)) for v in range(h, n) for u in r.choice(h, int(r.integers(1, 3)), replace=False)]
         E = np.array(E + [tuple(r.choice(n, 2, replace=False)) for _ in range(int(r.integers(0, 3)))])
         pairs = np.unique(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n) * (n + 1)]))
-        m, ri, cj = anneal._dom_twins(n, pairs // n, pairs % n)
+        m, ri, cj = _dom_twins(n, pairs // n, pairs % n)
         fired += len(ri) < len(pairs)
         rows = [set(cj[ri == i].tolist()) for i in range(m)]
         k = next(k for k in range(n + 1) for S in itertools.combinations(range(n), k) if all(q & set(S) for q in rows))

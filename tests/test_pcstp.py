@@ -9,6 +9,8 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.trees import _simple_edges
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -78,18 +80,18 @@ for t in range(60):
     if not P.any():
         continue
     opt = exact(n, E, W, P)
-    u0, v0, kept = anneal._simple_edges(E, W)   # a simple graph, as the search's
+    u0, v0, kept = _simple_edges(E, W)   # a simple graph, as the search's
     eu, ev, w = np.ascontiguousarray(u0[kept], i32), np.ascontiguousarray(v0[kept], i32), np.ascontiguousarray(W[kept])
     fx = np.zeros(n, np.uint8)
-    nf = anneal._lib.uhps_steiner_fix_pc(n, len(w), eu, ev, w, P, 16, fx)
+    nf = _lib.uhps_steiner_fix_pc(n, len(w), eu, ev, w, P, 16, fx)
     for fixed in ([np.zeros(n, np.uint8), fx] if nf else [fx]):
         x, res = np.zeros(n, np.uint8), np.zeros(3, np.int64)
-        b = anneal._lib.uhps_steiner_bb_pc(n, len(w), eu, ev, w, P, fixed, 2**40, x, None, 0, 10**9, 0.0, t, res)
+        b = _lib.uhps_steiner_bb_pc(n, len(w), eu, ev, w, P, fixed, 2**40, x, None, 0, 10**9, 0.0, t, res)
         assert res[0] == 1 and b == opt, (t, b, opt, list(res))
-        h = anneal._lib.uhps_steiner_new_pc(n, len(w), eu, ev, w.astype(np.float64), P.astype(np.float64), 1, 0.0)
-        anneal._lib.uhps_steiner_tree(h, x, np.zeros(n, i32))
-        assert round(anneal._lib.uhps_steiner_state(h, np.zeros(n, np.uint8))) == opt
-        anneal._lib.uhps_steiner_free(h)
+        h = _lib.uhps_steiner_new_pc(n, len(w), eu, ev, w.astype(np.float64), P.astype(np.float64), 1, 0.0)
+        _lib.uhps_steiner_tree(h, x, np.zeros(n, i32))
+        assert round(_lib.uhps_steiner_state(h, np.zeros(n, np.uint8))) == opt
+        _lib.uhps_steiner_free(h)
 print("branch and bound: closed at the optimum on 60 graphs")
 
 # one prized vertex far from the others: the optimum is it alone

@@ -4,6 +4,7 @@ import tracemalloc
 import numpy as np
 
 from uhps import anneal
+from uhps._anneal.routing import _Routes, _Top
 
 
 def measured(f, *args, **kw):
@@ -20,8 +21,8 @@ points = rng.integers(0, 10, (n + 1, 2)) / 3.
 ready = rng.integers(0, 40, n + 1)
 tw = np.column_stack([ready, ready + 6, rng.integers(0, 4, n + 1)]).astype(float)
 tw[0] = (0., 60., 0.)
-route, routing = measured(anneal._Routes, points, np.r_[0, np.ones(n, int)], 20, 0, tw)
-top, timed = measured(anneal._Top, points, np.ones(n + 1), 1, 60., 0, 1, tw)
+route, routing = measured(_Routes, points, np.r_[0, np.ones(n, int)], 20, 0, tw)
+top, timed = measured(_Top, points, np.ones(n + 1), 1, 60., 0, 1, tw)
 empty, filtered = measured(anneal.top, np.column_stack([np.arange(n), np.zeros(n)]), np.ones(n), 1, 1., num_steps=1)
 print(f"Peak bytes for {n} customers, route {routing}, top {timed}, no reachable customers {filtered}")
 assert empty == (0., [[]])

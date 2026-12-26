@@ -11,10 +11,11 @@ import numpy as np
 
 import uhps
 from uhps._anneal import bindings, convert
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
-assert uhps.anneal._lib is convert._lib is bindings._lib
+assert _lib is convert._lib is bindings._lib
 assert uhps.simd_path is bindings.simd_path
 assert uhps.anneal.from_one_hot is convert.from_one_hot and uhps.anneal.to_one_hot is convert.to_one_hot
 print("one-hot conversion and solvers share one native handle")

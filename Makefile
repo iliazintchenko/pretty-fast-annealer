@@ -13,8 +13,8 @@ endif
 SRC := uhps/native/uhps.c
 LIB := uhps/native/libuhps.so
 
-# uhps.c includes the kernels (spin.c, categorical.c, sparse_spin.c, sparse_categorical.c), sums.c, eliminate.c and
-# fold.c, and the first two kernels the <name>_<path>.c that match the target; some include headers (route_sp.h)
+# uhps.c includes the library's files (its header lists them) and route_sp.h; spin.c, categorical.c and swap.c include
+# the <name>_<path>.c that matches the target, and mipt.c includes basis.h
 $(LIB): $(SRC) $(wildcard uhps/native/*.c uhps/native/*.h)
 	$(CC) -O3 -ffp-contract=off -fPIC -shared $(ARCH_FLAGS) -o $@ $(SRC) -lm
 

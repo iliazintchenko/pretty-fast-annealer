@@ -4,19 +4,51 @@ import ctypes
 import itertools
 import math
 import os
+import sys
 import weakref
 
 import numpy as np
 import scipy.sparse as sp
 
 import uhps
+import uhps._anneal.core
+import uhps._anneal.counts
+import uhps._anneal.levels
+import uhps._anneal.loop
+import uhps._anneal.run
+import uhps._anneal.spins
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.cats import _Cats, _Form
+from uhps._anneal.core import _solve
+from uhps._anneal.counts import _Swap, _span, _swap_kernels, _swap_layout, _swap_pos
+from uhps._anneal.graphs import _McsSubset, _mcs_adj, _mcs_lists
+from uhps._anneal.levels import _coarse, _cut_table, _levels, _mended, _ring_search
+from uhps._anneal.packing import _BinAssign, _bin_bound
+from uhps._anneal.routing import _Routes
+from uhps._anneal.run import _Plan, _array, _entries, _spin_form
+from uhps._anneal.scheduling import _FlowOrder
+from uhps._anneal.spins import _Spins
+from uhps._anneal.tours import _Cycle
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)), flush=True)
 TABLE = np.array([[0.0, 0.0], [0.0, 1.0]])   # counts' table: the couplings among the variables at 1
 SHIPPED_LEVELS = anneal.RUN_LEVELS
 SPIN_WALK_UNDER = anneal.SPIN_WALK_UNDER
 anneal.RUN_LEVELS = 0   # the sections before the levels' read the plain run
+
+
+LIBRARY = uhps._anneal
+# the library modules that hold run.py's _memory and loop.py's _drive: where a stand-in for either is put
+SITES = {name: [m for k, m in sys.modules.items() if k.startswith("uhps._anneal.") and getattr(m, name, None) is value]
+         for name, value in (("_drive", LIBRARY.loop._drive), ("_memory", LIBRARY.run._memory))}
+
+
+def stand_in(**values):
+    """each name of SITES set to its value in every library module that holds the library's own"""
+    for name, value in values.items():
+        for m in SITES[name]:
+            setattr(m, name, value)
 
 
 def check(name, terms, text):
@@ -63,21 +95,21 @@ def check_spin_storage():
     J[np.ix_(core, core)] = 1
     np.fill_diagonal(J, 1e-12)
     h = np.arange(7, dtype=float)
-    for couplings in (J, anneal._entries(J)):
-        keep, sub, fields, order = anneal._presolve(couplings, h)
+    for couplings in (J, _entries(J)):
+        keep, sub, fields, order = LIBRARY.spins._presolve(couplings, h)
         assert np.array_equal(keep, core) and np.array_equal(fields, h[core])
         assert order == [(5, 5.0, []), (1, 1.0, [])]
         assert isinstance(sub, tuple) == isinstance(couplings, tuple)
-        assert np.array_equal(anneal._array(sub, 5), 1 - np.eye(5))
+        assert np.array_equal(_array(sub, 5), 1 - np.eye(5))
 
     # Overlapping regions must see only their own spins. Every other incident edge contributes to the field.
     np.fill_diagonal(J, 0)
-    problem = anneal._Spins(anneal._entries(J), h, 3.0, 0.25)
+    problem = _Spins(_entries(J), h, 3.0, 0.25)
     x = np.array([1, -1, -1, 1, 1, -1, -1], dtype=np.float32)
     for S in (core, np.array([1, 2, 4]), np.array([1, 5])):
         part = problem.sub(S, x)
         inside = J[np.ix_(S, S)]
-        assert np.array_equal(anneal._array(part.couplings, len(S)), inside)
+        assert np.array_equal(_array(part.couplings, len(S)), inside)
         assert np.array_equal(part.fields, (h + J @ x)[S] - inside @ x[S])
     ref, fold = weakref.ref(problem), problem.fold
     del problem
@@ -131,9 +163,9 @@ def budget_solve(kind, A, c, N, seed):
     if kind == "spin":
         x = uhps.anneal.run(A, num_steps=N, seed=seed)
     elif kind == "counts":   # the scan's own run (_solve), as run() makes it where the cold move's gate is shut
-        problem = anneal._Swap(A, np.ascontiguousarray(TABLE, dtype=np.float64), np.zeros((A.shape[0], 2)),
+        problem = _Swap(A, np.ascontiguousarray(TABLE, dtype=np.float64), np.zeros((A.shape[0], 2)),
                                np.asarray(c, dtype=np.int64), 3.0, 0.25)
-        x = anneal._solve(problem, N, np.random.default_rng(seed)).astype(np.int64)
+        x = _solve(problem, N, np.random.default_rng(seed)).astype(np.int64)
     elif kind == "part":
         x = uhps.anneal.run(A, counts=c, table=1.0 - np.eye(2), num_steps=N, seed=seed)
     else:
@@ -155,8 +187,8 @@ SCANS = []   # one record a _profile call: its generator, its yields (work, lowe
 
 
 def record_scans():
-    """wrap anneal._profile so each scan's record lands in SCANS; returns the original"""
-    orig = anneal._profile
+    """wrap core.py's _profile so each scan's record lands in SCANS; returns the original"""
+    orig = LIBRARY.core._profile
 
     def profile(*args, **kw):
         gen = orig(*args, **kw)
@@ -170,7 +202,7 @@ def record_scans():
                 return end.value
             rec["yields"].append((float(v[0]), float(v[1])))
             yield v
-    anneal._profile = profile
+    LIBRARY.core._profile = profile
     return orig
 
 
@@ -193,7 +225,7 @@ def watched(kind, A, c, N, seed):
     """the run with its walks recorded: (result, the sweeps of each walk's slice in order, the steps all walks took, the tails fired,
     the scan's lowest energy); needs record_scans() installed"""
     sweeps, walks = [], []
-    classes = (anneal._Swap, anneal._Cats)
+    classes = (_Swap, _Cats)
     origs = {cl: cl.walk for cl in classes}
 
     def wrap(cl):
@@ -243,7 +275,7 @@ def run_profile(states_per_walk, energies, budget=60):
         walks.append(np.array(x))
         return Planted(states_per_walk[len(walks) - 1], energies[len(walks) - 1], log)
     f0 = anneal.TAIL_FIRED[0]
-    gen = anneal._profile(walk_from, np.zeros(4), 10.0, np.ones(4), budget, [0], tail=True)
+    gen = LIBRARY.core._profile(walk_from, np.zeros(4), 10.0, np.ones(4), budget, [0], tail=True)
     ys = []
     while True:
         try:
@@ -360,24 +392,24 @@ HEAD_TABLE["spins, presolved to the sparse kernel"] = (3, 1)
 
 def kept():
     """run() on the presolve case with _presolve wrapped: the number of spins the outer presolve kept"""
-    got, p0 = [], anneal._presolve
+    got, p0 = [], LIBRARY.spins._presolve
 
     def p(couplings, fields):
         out = p0(couplings, fields)
         got.append(None if out is None else len(out[0]))
         return out
-    anneal._presolve = p
+    LIBRARY.spins._presolve = p
     try:
         uhps.anneal.run(seed=1, **CASES["spins, presolved to the sparse kernel"][0])
     finally:
-        anneal._presolve = p0
+        LIBRARY.spins._presolve = p0
     return got
 
 
 def traced(kw, seed, partial):
     """run() with PARTIAL set as given; the tables _drive got and the edges _restart got, and the state"""
     tables, edges, grids = [], set(), set()
-    d0, r0, p0 = anneal._drive, anneal._restart, anneal.PARTIAL
+    d0, r0, p0 = LIBRARY.loop._drive, LIBRARY.core._restart, anneal.PARTIAL
 
     def d(first, moves, budget, rng_, **k):
         tables.append((len(moves), k.get("carry", 0)))
@@ -388,11 +420,13 @@ def traced(kw, seed, partial):
         if edge is not None:
             edges.add(edge)
         return r0(walk_from, x, grid, edge, end)
-    anneal._drive, anneal._restart, anneal.PARTIAL = d, r, partial
+    stand_in(_drive=d)
+    LIBRARY.core._restart, anneal.PARTIAL = r, partial
     try:
         x = np.asarray(uhps.anneal.run(seed=seed, **kw))
     finally:
-        anneal._drive, anneal._restart, anneal.PARTIAL = d0, r0, p0
+        stand_in(_drive=d0)
+        LIBRARY.core._restart, anneal.PARTIAL = r0, p0
     return x, tables, edges, grids
 
 
@@ -426,8 +460,8 @@ assert got == [L * L, None], got
 print(f"presolve: kept {got[0]} of {L * L + LEAVES} spins, then none to eliminate in the kept spins: ok", flush=True)
 
 # ---- start states: run(start=...) reproduces, reaches the search, rejects bad starts, and passes through _presolve
-print("kernels: spin_dense", "sparse" if isinstance(anneal._spin_form(start_problem("spin_dense", 1)[0], 600), tuple) else "array",
-      "; spin_sparse", "sparse" if isinstance(anneal._spin_form(start_problem("spin_sparse", 1)[0], 2000), tuple) else "array", flush=True)
+print("kernels: spin_dense", "sparse" if isinstance(_spin_form(start_problem("spin_dense", 1)[0], 600), tuple) else "array",
+      "; spin_sparse", "sparse" if isinstance(_spin_form(start_problem("spin_sparse", 1)[0], 2000), tuple) else "array", flush=True)
 KINDS = ("spin_dense", "spin_sparse", "swap_dense", "swap_sparse")
 # the same problem, seed and start give the same state
 for kind in KINDS:
@@ -475,7 +509,7 @@ elim = 0
 for i in range(20):
     P = start_problem("spin_pre", 200 + i)
     J, h = P[0], P[1]
-    pre = anneal._presolve(anneal._spin_form(J, len(h)), h)
+    pre = LIBRARY.spins._presolve(_spin_form(J, len(h)), h)
     elim += 0 if pre is None else len(h) - len(pre[0])
     st = np.random.default_rng(i).choice([-1, 1], len(h))
     for s0 in (st, start_solve(P, 64, 3)):
@@ -512,16 +546,16 @@ for name in ("partition", "counts_cut", "categorical"):
 # above, and with SCAN_THIN 0, the scan's walks are at W and the run is SCAN_THIN 0's (dense spins from a start: without
 # one the array kernel runs no scan)
 def spin_walks(A, N, seed):
-    swept, orig = [], anneal._Spins.walk
+    swept, orig = [], _Spins.walk
 
     def walk(self, x, rng, sweeps=anneal.W, counted=False):
         swept.append(sweeps)
         return orig(self, x, rng, sweeps, counted)
-    anneal._Spins.walk = walk
+    _Spins.walk = walk
     try:
         return np.asarray(uhps.anneal.run(A, num_steps=N, seed=seed, start=START)), swept
     finally:
-        anneal._Spins.walk = orig
+        _Spins.walk = orig
 _, J, _, _, seed = P["spin_dense"]
 n = J.shape[0]
 START = 2.0 * np.random.default_rng(4).integers(0, 2, n) - 1.0
@@ -619,14 +653,14 @@ for name in ("spin_dense", "spin_sparse", "counts_floor"):
     x, fired, rec, _ = on(name)
     eq = np.array_equal(x, off[name])
     check(f"tail {name}", {"no tail": fired == 0, "equal to RUN_TAIL 0": eq}, f"tails fired {fired} (0); equal to RUN_TAIL 0 {eq}")
-# the c gate at the shipped TAIL_HEAT, both sides: c = b dE / (n ln 2), b 4.0, n = w / W
-for dE, fire in ((0.129, True), (0.131, False)):
+# the c gate at the shipped TAIL_HEAT, both sides: c = b dE / (n ln 2), b 4.0, n 4 (the planted weight's length)
+for dE, fire in ((0.415, True), (0.417, False)):
     anneal.TAIL_HEAT_SEEN[0] = None
     e1 = -1.0 - dE
     ys, ret, walks, steps, fired = run_profile([[A0, B0, A0, B0, A0, B0], [B0, B0]], [[0.0, -1.0, -1.0, e1, e1, e1], [e1 - 0.1, e1 - 0.2]])
     seen = anneal.TAIL_HEAT_SEEN[0]
     b = steps[3][1] if len(steps) >= 4 else None   # the edge after two doublings
-    want_c = b * (-1.0 - e1) / (10 / anneal.W * math.log(2.0)) if b is not None else None
+    want_c = b * (-1.0 - e1) / (4 * math.log(2.0)) if b is not None else None
     side = "below" if fire else "above"
     check(f"tail c {side}", {f"c {side} {SHIPPED}": seen is not None and ((seen <= SHIPPED) if fire else (seen > SHIPPED)),
                              "c as the formula's": seen is not None and want_c is not None and abs(seen - want_c) <= 1e-9,
@@ -634,7 +668,7 @@ for dE, fire in ((0.129, True), (0.131, False)):
                              "lowest": ret[2][0] == ((e1 - 0.2) if fire else e1), "work 60": ret[3] == 60},
           f"dE {dE}; c recorded {seen}, by the formula {want_c}; tails {fired} ({1 if fire else 0}); walks {len(walks)}; "
           f"lowest {ret[2][0]}; work {ret[3]} (60); mobility {ret[1]}")
-anneal._profile = orig_profile
+LIBRARY.core._profile = orig_profile
 anneal.RUN_FIT = 1
 
 # ---- the cold move for exchanges: the separable kernel at zero temperature, each step the lowest exchange
@@ -651,11 +685,11 @@ for seed in range(6):
         counts = np.array([8, 7, 6])
     n = len(J)
     f = np.random.default_rng(seed + 50).normal(size=(n, q)) * (seed % 2)
-    p = anneal._Swap(J, T, f, counts, 3.0, 0.25)
+    p = _Swap(J, T, f, counts, 3.0, 0.25)
     x = p.start(np.random.default_rng(seed))
     F, e = p.fields_of(x)
-    lay = anneal._swap_layout(J, counts, 0.0)
-    pos, val = anneal._swap_pos(lay, x), lay.val
+    lay = _swap_layout(J, counts, 0.0)
+    pos, val = _swap_pos(lay, x), lay.val
     tenure = np.array([3, 5, 2][:q], dtype=np.int64)
     period = 30 if seed % 2 else 0
     until, clock, ec, low = np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64), ctypes.c_double(e), ctypes.c_double(np.inf)
@@ -680,8 +714,8 @@ for seed in range(6):
                     elif ey < low.value + 1e-9:
                         near.append(ey)
         first, late, pf, pl = ctypes.c_double(ec.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
-        anneal._lib.uhps_anneal_swap_sep(J, T, n, q, val, pos, F, 1, np.inf, np.inf, ctypes.byref(ec), ctypes.byref(first), pf,
-                                        ctypes.byref(late), pl, np.empty(2), 7 + step, 0.0, tenure, period, anneal._span(J),
+        _lib.uhps_anneal_swap_sep(J, T, n, q, val, pos, F, 1, np.inf, np.inf, ctypes.byref(ec), ctypes.byref(first), pf,
+                                        ctypes.byref(late), pl, 7 + step, 0.0, tenure, period, _span(J),
                                         until, clock, ctypes.byref(low), -1)
         y = np.empty(n, dtype=np.int64); y[pos] = val
         assert np.bincount(y, minlength=q).tolist() == counts.tolist(), (seed, step)
@@ -692,11 +726,11 @@ for seed in range(6):
         moved = np.flatnonzero(y != y0)
         assert all(until[v * q + y0[v]] == step + tenure[y0[v]] * osc for v in moved), (seed, step)
 print("swap cold: each step the lowest allowed exchange, fields, energy, tabu and lowest exact (6 problems, 60 steps): ok", flush=True)
-calls, move = [0], anneal._swap_cold_move
+calls, move = [0], LIBRARY.counts._swap_cold_move
 def counted(*a):
     calls[0] += 1
     return move(*a)
-anneal._swap_cold_move = counted
+LIBRARY.counts._swap_cold_move = counted
 # on a dense table not a cut's, run() runs the cold move, keeps the counts and reaches the brute-force optimum on small
 # problems
 for seed in range(3):
@@ -726,20 +760,20 @@ for J_, T_, want in ((-Jd, TABLE, 1), (Jd, 1.0 - np.eye(2), 0), (-Js, TABLE, 0))
     x = uhps.anneal.run(J_, counts=[n_ - n_ // 10, n_ // 10], table=T_, num_steps=40 * n_, seed=1)
     assert np.bincount(x, minlength=2).tolist() == [n_ - n_ // 10, n_ // 10]
     assert (calls[0] > c0) == bool(want), (n_, T_.tolist(), want)
-anneal._swap_cold_move = move
+LIBRARY.counts._swap_cold_move = move
 print("swap cold: it runs on a dense table not a cut's only: ok", flush=True)
 # rounding never prunes the lowest exchange: two variables (coupling 1, identity table, fields [[-0.2, -1], [0, 0]]) from
 # [0, 1], whose one exchange lowers -0.2 to -1 (its bound, (0.2 + 1) - 2 = -0.8, gives back 0.2 less a rounding unit)
 J2, f2, T2 = np.array([[0.0, 1.0], [1.0, 0.0]]), np.array([[-0.2, -1.0], [0.0, 0.0]]), np.eye(2)
-p2 = anneal._Swap(J2, T2, f2, np.array([1, 1]), 3.0, 0.25)
+p2 = _Swap(J2, T2, f2, np.array([1, 1]), 3.0, 0.25)
 F2, e2 = p2.fields_of(np.array([0, 1]))
-lay2 = anneal._swap_layout(J2, np.array([1, 1]), 0.0)
-pos2 = anneal._swap_pos(lay2, np.array([0, 1]))
+lay2 = _swap_layout(J2, np.array([1, 1]), 0.0)
+pos2 = _swap_pos(lay2, np.array([0, 1]))
 until2, clock2, ec2, low2 = np.full(4, -1, dtype=np.int64), np.zeros(1, dtype=np.int64), ctypes.c_double(e2), ctypes.c_double(np.inf)
 for step in range(1):
-    anneal._lib.uhps_anneal_swap_sep(J2, T2, 2, 2, lay2.val, pos2, F2, 1, np.inf, np.inf, ctypes.byref(ec2), ctypes.byref(ctypes.c_double(ec2.value)),
-                                    pos2.copy(), ctypes.byref(ctypes.c_double()), np.empty(2, dtype=np.int32), np.empty(2), 7, 0.0,
-                                    np.array([5, 5], dtype=np.int64), 0, anneal._span(J2), until2, clock2, ctypes.byref(low2), -1)
+    _lib.uhps_anneal_swap_sep(J2, T2, 2, 2, lay2.val, pos2, F2, 1, np.inf, np.inf, ctypes.byref(ec2), ctypes.byref(ctypes.c_double(ec2.value)),
+                                    pos2.copy(), ctypes.byref(ctypes.c_double()), np.empty(2, dtype=np.int32), 7, 0.0,
+                                    np.array([5, 5], dtype=np.int64), 0, _span(J2), until2, clock2, ctypes.byref(low2), -1)
     assert clock2[0] == step + 1 and abs(ec2.value + 1.0) < 1e-12, (step, clock2[0], ec2.value)
 x2 = uhps.anneal.run(J2, f2, counts=np.array([1, 1]), table=T2, num_steps=32, seed=1, start=np.array([0, 1]))
 assert x2.tolist() == [1, 0], x2
@@ -767,9 +801,9 @@ def levels_energy(A, f, T, x):
 LP = levels_problems()
 for name in ("dense3", "part2_odd", "part8"):
     A, f, c, T, _, _ = LP[name]
-    fine = anneal._Swap(A, T, np.zeros((A.shape[0], T.shape[0])) if f is None else f, c, 3.0, 0.25)
+    fine = _Swap(A, T, np.zeros((A.shape[0], T.shape[0])) if f is None else f, c, 3.0, 0.25)
     rng = np.random.default_rng(7)
-    coarse, pairs, singles, values = anneal._coarse(fine, rng)
+    coarse, pairs, singles, values = _coarse(fine, rng)
     consts, held = [], True
     for _ in range(5):
         xc = coarse.start(rng)
@@ -783,7 +817,7 @@ for name in ("dense3", "part2_odd", "part8"):
                                     "one single per odd count": len(singles) == np.count_nonzero(c % 2)},
           f"constants {np.round(consts, 9).tolist()}; {len(pairs)} pairs, {len(singles)} singles")
     x = fine.start(rng)
-    coarse, pairs, singles, values = anneal._coarse(fine, rng, x)
+    coarse, pairs, singles, values = _coarse(fine, rng, x)
     cover = np.sort(np.concatenate([pairs.ravel(), singles]))
     check(f"levels coarse {name} within a state", {"pairs at one value": bool(np.all(x[pairs[:, 0]] == x[pairs[:, 1]])),
                                                    "singles at their values": np.array_equal(x[singles], values),
@@ -797,11 +831,11 @@ for cycle in (140, 24):
     anneal.LEVEL_CYCLE = cycle
     for name, (A, f, c, T, N, s) in LP.items():
         anneal.LEVEL_MIN = 32 if name.startswith("part") else 16
-        if anneal._cut_table(T):
+        if _cut_table(T):
             x, y = (uhps.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for _ in range(2))
         else:   # run() keeps the plain run off cut tables: the levels called directly
             fz = np.zeros((A.shape[0], len(c))) if f is None else f
-            x, y = (anneal._levels(anneal._Swap(A, T, fz, c, 3.0, 0.25), N, np.random.default_rng(s)).astype(np.int64) for _ in range(2))
+            x, y = (_levels(_Swap(A, T, fz, c, 3.0, 0.25), N, np.random.default_rng(s)).astype(np.int64) for _ in range(2))
         r = np.random.default_rng(1).permutation(np.repeat(np.arange(len(c)), c))
         e, er = levels_energy(A, f, T, x), levels_energy(A, f, T, r)
         check(f"levels run {name} cycle {cycle}",
@@ -815,14 +849,14 @@ anneal.RUN_LEVELS = 0
 off = {name: uhps.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s) for name, (A, f, c, T, N, s) in LP.items()}
 anneal.RUN_LEVELS = saved[0]
 for name, (A, f, c, T, N, s) in LP.items():
-    cut = bool(anneal._cut_table(T))
+    cut = bool(_cut_table(T))
     eq = np.array_equal(default[name], off[name])
-    pairing, paired = anneal._pairing, []   # the levels pair variables: _pairing() counted
-    anneal._pairing = lambda *a, **k: paired.append(1) or pairing(*a, **k)
+    pairing, paired = LIBRARY.levels._pairing, []   # the levels pair variables: _pairing() counted
+    LIBRARY.levels._pairing = lambda *a, **k: paired.append(1) or pairing(*a, **k)
     try:
         uhps.anneal.run(A, fields=f, counts=c, table=T, num_steps=N, seed=s)
     finally:
-        anneal._pairing = pairing
+        LIBRARY.levels._pairing = pairing
     by_levels = len(paired) > 0
     check(f"levels gate {name}", {"cut table iff a partition": cut == name.startswith("part"), "RUN_LEVELS 1 is the default": anneal.RUN_LEVELS == 1,
                                   "by levels iff a cut table": by_levels == cut, "RUN_LEVELS 0's result off cut tables": cut or eq},
@@ -830,22 +864,22 @@ for name, (A, f, c, T, N, s) in LP.items():
 # fragments moved (_mended): a 20 x 20 grid split in halves, a 3 x 3 square of each half moved into the other, is mended
 # to the clean split; a state without fragments is returned as it is
 A = grid_graph(20, 20)
-problem = anneal._Swap(A, 1.0 - np.eye(2), np.zeros((400, 2)), np.array([200, 200]), 3.0, 0.25)
+problem = _Swap(A, 1.0 - np.eye(2), np.zeros((400, 2)), np.array([200, 200]), 3.0, 0.25)
 clean = (np.arange(400) % 20 >= 10).astype(np.int32)
 x = clean.reshape(20, 20).copy()
 x[8:11, 3:6], x[8:11, 14:17] = 1, 0
 x = x.ravel()
-y = anneal._mended(problem, x)
+y = _mended(problem, x)
 check("levels mend", {"counts held": np.array_equal(np.bincount(y, minlength=2), [200, 200]), "the clean split's energy": problem.fields_of(y)[1] == problem.fields_of(clean)[1],
                       "below the fragments' state": problem.fields_of(y)[1] < problem.fields_of(x)[1],
-                      "no fragments: unchanged": np.array_equal(anneal._mended(problem, clean), clean)},
+                      "no fragments: unchanged": np.array_equal(_mended(problem, clean), clean)},
       f"energy {problem.fields_of(x)[1]} -> {problem.fields_of(y)[1]} (clean split {problem.fields_of(clean)[1]})")
 # recursive bisection where a fresh cycle's levels lose the best's cut (LEVEL_LOSS): at 0.5 (every hierarchy loses that
 # much) a 4-way split of a 40 x 40 grid goes to _halved once: counts held, below a random state, deterministic; at the
 # shipped threshold the grid's hierarchy keeps the cut and the run is LEVEL_LOSS 0's
 A, c4, T4 = grid_graph(40, 40), np.full(4, 400), 1.0 - np.eye(4)
-saved, halved, calls = anneal.LEVEL_LOSS, anneal._halved, []
-anneal._halved = lambda *a, **k: calls.append(1) or halved(*a, **k)
+saved, halved, calls = anneal.LEVEL_LOSS, LIBRARY.levels._halved, []
+LIBRARY.levels._halved = lambda *a, **k: calls.append(1) or halved(*a, **k)
 try:
     anneal.LEVEL_LOSS = 0.5
     x, y = (np.asarray(uhps.anneal.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3)) for _ in range(2))
@@ -856,7 +890,7 @@ try:
     calls.clear()
     on = np.asarray(uhps.anneal.run(A, counts=c4, table=T4, num_steps=200 * 1600, seed=3))
 finally:
-    anneal._halved, anneal.LEVEL_LOSS = halved, saved
+    LIBRARY.levels._halved, anneal.LEVEL_LOSS = halved, saved
 r = np.random.default_rng(1).permutation(np.repeat(np.arange(4), 400))
 e, er = levels_energy(A, None, T4, x), levels_energy(A, None, T4, r)
 check("levels halved", {"one recursive bisection a run": fired == 2, "counts held": np.array_equal(np.bincount(x, minlength=4), c4),
@@ -867,9 +901,9 @@ check("levels halved", {"one recursive bisection a run": fired == 2, "counts hel
 rng = np.random.default_rng(0)
 A = sp.triu(sp.random(600, 600, density=0.01, random_state=0, data_rvs=lambda k: rng.normal(size=k)), 1)
 A = (A + A.T).tocsr()
-problem = anneal._Swap(A, 1.0 - np.eye(4), np.zeros((600, 4)), np.full(4, 150), 3.0, 0.25)
+problem = _Swap(A, 1.0 - np.eye(4), np.zeros((600, 4)), np.full(4, 150), 3.0, 0.25)
 before = (A.indptr.copy(), A.indices.copy(), A.data.copy())
-anneal._mended(problem, problem.start(rng))
+_mended(problem, problem.start(rng))
 x = uhps.anneal.run(A, counts=np.full(4, 150), table=1.0 - np.eye(4), num_steps=200 * 600, seed=0)
 check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_equal(a, b) for a, b in zip(before, (A.indptr, A.indices, A.data))),
                                "counts held": np.array_equal(np.bincount(x, minlength=4), np.full(4, 150))}, f"nnz {A.nnz}")
@@ -879,7 +913,7 @@ check("levels signed sparse", {"couplings unchanged by the mend": all(np.array_e
 import subprocess, sys
 W = np.full((7, 7), np.inf)
 W[1, 3], W[3, 5], W[5, 1], W[3, 1] = -1.0, 0.5, -0.2, 2.0
-ring = anneal._ring_search(W, 8)
+ring = _ring_search(W, 8)
 code = """
 import resource, numpy as np, scipy.sparse as sp, uhps
 resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
@@ -900,13 +934,13 @@ check("levels exchanges over the values held", {"the 3-cycle": ring is not None 
 # ---- the separable exchange draw (uhps_anneal_swap_sep): energy and fields kept, counts held, and its law
 def sep_walk(A, T, f, x, steps, b0, b1, seed, lam=0.7, tenure=3):
     n, q = len(x), len(T)
-    lay = anneal._swap_layout(A, np.bincount(x, minlength=q), 0.0)
-    pos, F = anneal._swap_pos(lay, x), np.ascontiguousarray(f + A @ T[x])
+    lay = _swap_layout(A, np.bincount(x, minlength=q), 0.0)
+    pos, F = _swap_pos(lay, x), np.ascontiguousarray(f + A @ T[x])
     e = ctypes.c_double(float(f[np.arange(n), x].sum() + 0.5 * np.sum(A * T[x][:, x])))
     first, late, pf, pl = ctypes.c_double(e.value), ctypes.c_double(), pos.copy(), np.empty(n, dtype=np.int32)
-    anneal._lib.uhps_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
-                                    ctypes.byref(late), pl, np.empty(2), seed, lam, np.full(q, tenure, dtype=np.int64), 0,
-                                    anneal._span(A), np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
+    _lib.uhps_anneal_swap_sep(A, T, n, q, lay.val, pos, F, steps, b0, b1, ctypes.byref(e), ctypes.byref(first), pf,
+                                    ctypes.byref(late), pl, seed, lam, np.full(q, tenure, dtype=np.int64), 0,
+                                    _span(A), np.full(n * q, -1, dtype=np.int64), np.zeros(1, dtype=np.int64),
                                     ctypes.byref(ctypes.c_double(e.value)), -1)
     y = np.empty(n, dtype=np.int64)
     y[pos] = lay.val
@@ -959,9 +993,9 @@ for seed in np.random.default_rng(3).integers(1, 2**63, N):
     got[y] = got.get(y, 0) + 1
 tv = 0.5 * sum(abs(got.get(k, 0) / N - law.get(k, 0.0)) for k in set(law) | set(got))
 check("swap sep law", {"two steps' states as the exact law (total variation under 0.05)": tv < 0.05}, f"tv {tv:.4f}")
-check("swap sep gate", {"maximum diversity's shape takes it": anneal._swap_kernels(2999 * 3000, 3000, 2, 2, 400 * 2600)[0],
-                        "a sparse level does not": not anneal._swap_kernels(13 * 354, 354, 2, 2, 177 * 177)[0],
-                        "nor a permutation (QAP)": not anneal._swap_kernels(99 * 100, 100, 100, 100, 4950)[0]}, "three shapes")
+check("swap sep gate", {"maximum diversity's shape takes it": _swap_kernels(2999 * 3000, 3000, 2, 2, 400 * 2600)[0],
+                        "a sparse level does not": not _swap_kernels(13 * 354, 354, 2, 2, 177 * 177)[0],
+                        "nor a permutation (QAP)": not _swap_kernels(99 * 100, 100, 100, 100, 4950)[0]}, "three shapes")
 
 # the exchange kernel by memory: a sparse graph on which the array step is modelled cheaper (2000 variables, about 100
 # neighbours each, one at the second value) takes the array kernel; where that kernel's n x n arrays would take more
@@ -971,14 +1005,14 @@ mi, mj = mr.integers(0, 2000, 100_000), mr.integers(0, 2000, 100_000)
 mA = sp.coo_matrix((np.ones(100_000), (mi, mj)), shape=(2000, 2000)).tocsr()
 mA = (mA + mA.T).tocsr(); mA.setdiag(0); mA.eliminate_zeros(); mA.sort_indices()
 mc, mT = np.array([1999, 1]), np.array([[0.0, 1.0], [1.0, 0.0]])
-big = not anneal._swap_layout(mA, mc, 0.0).sparse
-memory = anneal._memory
-anneal._memory = lambda: 64 << 20   # 64 MiB: the array kernel's 48.5 MB is over half of it
+big = not _swap_layout(mA, mc, 0.0).sparse
+memory = LIBRARY.run._memory
+stand_in(_memory=lambda: 64 << 20)   # 64 MiB: the array kernel's 48.5 MB is over half of it
 try:
-    small = anneal._swap_layout(mA, mc, 0.0).sparse
+    small = _swap_layout(mA, mc, 0.0).sparse
     mx = anneal.run(mA, np.zeros((2000, 2)), counts=mc, table=mT, num_steps=16 * 2000, seed=1)
 finally:
-    anneal._memory = memory
+    stand_in(_memory=memory)
 check("swap kernel by memory", {"the array kernel where it fits": big, "the sparse one where it would not": small,
                                 "counts held": np.bincount(mx, minlength=2).tolist() == [1999, 1]}, "n 2000, 64 MiB")
 # the array kernel's peak counts its pair costs, noise and noise draw (24 bytes a padded pair): at [1000, 1000] on the
@@ -987,10 +1021,10 @@ bc = np.array([1000, 1000])
 taken = {}
 try:
     for mb in (90, 120, 160):
-        anneal._memory = lambda mb=mb: mb * 10**6
-        taken[mb] = anneal._swap_layout(mA, bc, 0.0).sparse
+        stand_in(_memory=lambda mb=mb: mb * 10**6)
+        taken[mb] = _swap_layout(mA, bc, 0.0).sparse
 finally:
-    anneal._memory = memory
+    stand_in(_memory=memory)
 check("swap kernel by peak memory", {"90 MB: sparse": taken[90], "120 MB: sparse (the pair arrays counted)": taken[120],
                                      "160 MB: array": not taken[160]}, "n 2000 [1000, 1000]")
 # Two variables coupled on corresponding values. At k = 50,000 the tables would take 40 GB for 100,000 entries.
@@ -999,17 +1033,17 @@ def cat_pair(k):
     return sp.coo_matrix((np.ones(2 * k), (np.r_[i, k + i], np.r_[k + i, i])), shape=(2 * k, 2 * k)).tocsr(), np.array([k + 1, k + 1])
 said = ""
 try:
-    anneal._memory = lambda: 10**9
-    cat_fits = len(anneal._Form(*cat_pair(2000)).starts) == 3
+    stand_in(_memory=lambda: 10**9)
+    cat_fits = len(_Form(*cat_pair(2000)).starts) == 3
     cat_J, cat_sizes = cat_pair(50000)
     cat_x = anneal.run(cat_J, sizes=cat_sizes, num_steps=32, seed=1)
-    anneal._memory = lambda: 10**6
+    stand_in(_memory=lambda: 10**6)
     try:
-        anneal._Form(cat_J, cat_sizes)
+        _Form(cat_J, cat_sizes)
     except MemoryError as e:
         said = str(e)
 finally:
-    anneal._memory = memory
+    stand_in(_memory=memory)
 check("categorical kernel by memory", {"array fits": cat_fits, "sparse solve": np.all((0 <= cat_x) & (cat_x < cat_sizes)),
                                       "compressed rows too large": "categorical kernel needs" in said},
       "two variables of 2,001 / 50,001 values at 1 GB and 1 MB")
@@ -1017,34 +1051,34 @@ check("categorical kernel by memory", {"array fits": cat_fits, "sparse solve": n
 # kernel's single-move trees, 97 entries a class of 65, about 50 MB in all) at 32 MB of memory; at 64 MB it is laid out
 z0, zc = sp.csr_matrix((6500, 6500)), np.full(100, 65)
 try:
-    anneal._memory = lambda: 64 * 10**6
-    fits = anneal._swap_layout(z0, zc, 0.0).sparse
-    anneal._memory = lambda: 32 * 10**6
+    stand_in(_memory=lambda: 64 * 10**6)
+    fits = _swap_layout(z0, zc, 0.0).sparse
+    stand_in(_memory=lambda: 32 * 10**6)
     try:
-        anneal._swap_layout(z0, zc, 0.0)
+        _swap_layout(z0, zc, 0.0)
         refused = False
     except MemoryError:
         refused = True
 finally:
-    anneal._memory = memory
+    stand_in(_memory=memory)
 check("swap sparse kernel by memory", {"laid out where it fits": fits, "MemoryError where it would not": refused}, "n 6500, 100 values")
 # the sparse kernel's estimate counts its whole layout: on 2,000 values of one variable each, no couplings, the walk's
 # peak is 0.56 GB (measured), so at 0.5 GB of memory run() says so before allocating, and at 0.7 GB it is laid out
-swap_costs = anneal._swap_costs
+swap_costs = LIBRARY.counts._swap_costs
 z0, zc = sp.csr_matrix((2000, 2000)), np.ones(2000, dtype=np.int64)
 try:
-    anneal._swap_costs = lambda *a: (3., 2., 1.)
-    anneal._memory = lambda: 7 * 10**8
-    fits = anneal._swap_layout(z0, zc, 0.0).sparse
-    anneal._memory = lambda: 5 * 10**8
+    LIBRARY.counts._swap_costs = lambda *a: (3., 2., 1.)
+    stand_in(_memory=lambda: 7 * 10**8)
+    fits = _swap_layout(z0, zc, 0.0).sparse
+    stand_in(_memory=lambda: 5 * 10**8)
     try:
-        anneal._swap_layout(z0, zc, 0.0)
+        _swap_layout(z0, zc, 0.0)
         refused = False
     except MemoryError:
         refused = True
 finally:
-    anneal._memory = memory
-    anneal._swap_costs = swap_costs
+    stand_in(_memory=memory)
+    LIBRARY.counts._swap_costs = swap_costs
 check("swap sparse kernel by its whole layout", {"laid out at 0.7 GB": fits, "MemoryError at 0.5 GB": refused}, "n 2000, 2000 values")
 # the single-move trees are sized to the moves: 200 values of 513 variables, no couplings (39,800 classes: 24.6 million
 # entries; peak 4.9 GB of address space, not the 163 million leaves of classes padded to 4096, 10.8 GB) run in a process
@@ -1067,7 +1101,8 @@ check("swap sparse trees by the moves", {"runs in 7 GB": out.returncode == 0}, (
 code = """
 import resource, numpy as np, scipy.sparse as sp
 resource.setrlimit(resource.RLIMIT_AS, (6 << 30, 6 << 30))
-from uhps import anneal
+from uhps._anneal.counts import _Swap
+from uhps._anneal.levels import _pairing, _planted
 r, c = [], []
 for base in (0, 10000):
     i = np.arange(10000)
@@ -1076,9 +1111,9 @@ for base in (0, 10000):
 r.append(np.full(79999, 20000)); c.append(np.arange(20001, 100000))
 A = sp.coo_matrix((np.ones(sum(map(len, r))), (np.concatenate(r), np.concatenate(c))), shape=(100000, 100000)).tocsr()
 A = (A + A.T).tocsr()
-p = anneal._Swap(A, 1.0 - np.eye(2), np.zeros((100000, 2)), np.array([50000, 50000]), 3.0, 0.25)
-assert anneal._planted(p)
-pairs, singles = anneal._pairing(p.A, p.n, 2.0, p.weight, np.zeros(0, dtype=np.int64), np.random.default_rng(1), weak=True)
+p = _Swap(A, 1.0 - np.eye(2), np.zeros((100000, 2)), np.array([50000, 50000]), 3.0, 0.25)
+assert _planted(p)
+pairs, singles = _pairing(p.A, p.n, 2.0, p.weight, np.zeros(0, dtype=np.int64), np.random.default_rng(1), weak=True)
 leaf = (pairs >= 20001).all(axis=1).sum()
 assert len(pairs) == 50000 and len(np.unique(pairs)) == 100000 and leaf >= 39990, (len(pairs), leaf)
 print("pairs", len(pairs), "leaf pairs", leaf)
@@ -1094,9 +1129,9 @@ sn = 400
 sJ = 1e4 * (np.ones((sn, sn)) - np.eye(sn)); sh = np.zeros((sn, 2)); sh[:, 1] = np.arange(sn) % 2
 sJ[0, 1] = sJ[1, 0] = 10001   # A constant coupling matrix would bypass the draw.
 sx = np.repeat([0, 1], sn // 2)[np.random.default_rng(5).permutation(sn)]
-st = np.zeros(4, dtype=np.int64); anneal._lib.uhps_swap_sep_stats(st)
+st = np.zeros(4, dtype=np.int64); _lib.uhps_swap_sep_stats(st)
 anneal.run(sJ, sh, counts=np.array([sn // 2, sn // 2]), table=1.0 - np.eye(2), start=sx, num_steps=16 * sn, seed=1)
-anneal._lib.uhps_swap_sep_stats(st)
+_lib.uhps_swap_sep_stats(st)
 check("swap sep bound", {"the separable draw ran": st[2] > 0, "no step enumerated the pairs": st[1] == 0},
       f"{st[2]} steps, {st[1]} enumerated")
 
@@ -1113,10 +1148,10 @@ def spin_ring(n, seed):   # +-1 couplings on a ring with chords 7 and 31 apart: 
 
 
 rated, walked, flipped = [], [], []
-spin_levels, spin_walk, breakout = anneal._spin_levels, anneal._spin_walk, anneal._lib.uhps_breakout
-anneal._spin_levels = lambda *a, **k: rated.append(a[4] if len(a) > 4 else 0.0) or spin_levels(*a, **k)
-anneal._spin_walk = lambda *a, **k: walked.append(a[1]) or spin_walk(*a, **k)
-anneal._lib.uhps_breakout = lambda *a: flipped.append(breakout(*a)) or flipped[-1]
+spin_levels, spin_walk, breakout = LIBRARY.spins._spin_levels, LIBRARY.spins._spin_walk, _lib.uhps_breakout
+LIBRARY.spins._spin_levels = lambda *a, **k: rated.append(a[4] if len(a) > 4 else 0.0) or spin_levels(*a, **k)
+LIBRARY.spins._spin_walk = lambda *a, **k: walked.append(a[1]) or spin_walk(*a, **k)
+_lib.uhps_breakout = lambda *a: flipped.append(breakout(*a)) or flipped[-1]
 big, mid, small = spin_ring(100_000, 5), spin_ring(20_000, 7), spin_ring(600, 6)
 energy = lambda J, s: 0.5 * float(s @ (J @ s))
 t = os.times()
@@ -1135,7 +1170,7 @@ uhps.anneal.run(big, num_steps=50 * 100_000, cpu_limit=30.0, seed=3)
 walk_steps, walk_flips, rated[:] = list(walked), sum(flipped), []
 uhps.anneal.run(mid, num_steps=200 * 20_000, cpu_limit=30.0, seed=3)
 by_steps = list(rated)
-anneal._spin_levels, anneal._spin_walk, anneal._lib.uhps_breakout = spin_levels, spin_walk, breakout
+LIBRARY.spins._spin_levels, LIBRARY.spins._spin_walk, _lib.uhps_breakout = spin_levels, spin_walk, breakout
 check("spin walk and levels under cpu_limit", {
     "100,000 spins at 1 s: by the walk": by_walk == 1 and not by_levels,
     "below the levels' and the single run's energies at the same limit": energy(big, s_big) < min(energy(big, s_lv), energy(big, s_one)),
@@ -1157,15 +1192,15 @@ lop_s, lop_o = uhps.lop(a, num_steps=3_000_000, seed=5, books=lb)
 run_o = uhps.anneal.run(order=40, cost=a.T, num_steps=3_000_000, seed=5, books=rb)
 p = rng.integers(1, 100, (20, 5))
 fs_c, fs_o = uhps.flowshop(p, num_steps=3_000_000, seed=2)
-fl_o = uhps.anneal.run(order=20, cost=anneal._FlowOrder(p, 0, 0), num_steps=3_000_000, seed=2)
+fl_o = uhps.anneal.run(order=20, cost=_FlowOrder(p, 0, 0), num_steps=3_000_000, seed=2)
 rev = fs_o[::-1].copy()   # a start: the run's first state, so the result is never above it
-cf = anneal._FlowOrder(p, 0, 0)
+cf = _FlowOrder(p, 0, 0)
 st_o = uhps.anneal.run(order=20, cost=cf, start=rev, num_steps=200_000, seed=2)
 st_ok = cf.result <= cf.cost(rev)
 bad = []
 for k in (dict(order=7, cost=W, couplings=np.zeros((7, 7))), dict(order=6, cost=W), dict(order=7, cost=W * 1.0),
-          dict(order=21, cost=anneal._FlowOrder(p, 0, 0)), dict(couplings=np.zeros((4, 4)), target=3), dict(),
-          dict(order=20, cost=anneal._FlowOrder(p, 0, 0), start=np.zeros(20, dtype=int))):
+          dict(order=21, cost=_FlowOrder(p, 0, 0)), dict(couplings=np.zeros((4, 4)), target=3), dict(),
+          dict(order=20, cost=_FlowOrder(p, 0, 0), start=np.zeros(20, dtype=int))):
     try:
         uhps.anneal.run(num_steps=10_000, **k)
         bad.append(sorted(k))
@@ -1182,8 +1217,8 @@ check("order form", {"the optimum by enumeration": price(o) == min(price(q) for 
 rng = np.random.default_rng(19)
 pts = rng.uniform(0, 100, (30, 2)); dem = np.concatenate([[0], rng.integers(1, 10, 29)])
 cv = uhps.ccvrp(pts, dem, 30, 12, num_steps=20, seed=3)
-pr = anneal._Routes(pts, dem, 30, 0, np.column_stack([np.zeros(30), np.full(30, 1e9), np.zeros(30)]), restarts=20,
-                    copies=12, cum=True, search=True)
+pr = _Routes(pts, dem, 30, 0, np.column_stack([np.zeros(30), np.full(30, 1e9), np.zeros(30)]), restarts=20,
+             copies=12, cum=True, search=True)
 rb = {}
 rr = uhps.anneal.run(routes=pr.nc, cost=pr, num_steps=20, seed=3, books=rb)
 bad = []
@@ -1202,8 +1237,8 @@ check("routes form", {"every customer once": sorted(c for r in rr for c in r) ==
 # the subset form: mcs()'s walk through run(subset=) on its pricer, validation
 e1 = np.argwhere(np.triu(rng.random((12, 12)) < 0.3, 1)); e2 = np.argwhere(np.triu(rng.random((15, 15)) < 0.3, 1))
 mc_n, mc_f = uhps.mcs(12, e1, 15, e2, num_steps=2_000_000, seed=4)
-a1, h2 = np.ascontiguousarray(anneal._mcs_adj(12, e1)), anneal._mcs_lists(15, e2)
-ps = anneal._McsSubset(12, 15, a1, h2, np.zeros(12, dtype=np.int32), np.zeros(15, dtype=np.int32))
+a1, h2 = np.ascontiguousarray(_mcs_adj(12, e1)), _mcs_lists(15, e2)
+ps = _McsSubset(12, 15, a1, h2, np.zeros(12, dtype=np.int32), np.zeros(15, dtype=np.int32))
 sf = uhps.anneal.run(subset=12, cost=ps, num_steps=2_000_000, seed=4, target=0.0)
 bad = []
 for k in (dict(subset=11, cost=ps), dict(subset=12, cost=W), dict(subset=12, cost=ps, couplings=np.zeros((3, 3)))):
@@ -1217,7 +1252,7 @@ check("subset form", {"mcs()'s map": (sf == mc_f).all() and ps.result == 12 - mc
 
 # the assign form: binpack()'s walk through run(assign=) on its pricer (no LP), validation
 sz = rng.integers(1, 60, 40).astype(np.int32)
-bp = anneal._BinAssign(40, np.ascontiguousarray(sz), 100, float(anneal._bin_bound(sz, 100)), None, None)
+bp = _BinAssign(40, np.ascontiguousarray(sz), 100, float(_bin_bound(sz, 100)), None, None)
 ab = uhps.anneal.run(assign=40, cost=bp, num_steps=500_000, seed=2)
 loads = np.bincount(ab, weights=sz)
 bad = []
@@ -1234,7 +1269,7 @@ check("assign form", {"a packing within the capacity": loads.max() <= 100 and bp
 pts = rng.uniform(0, 100, (30, 2))
 tr = uhps.tour(pts, num_steps=10, seed=3)
 bad = []
-for k in (dict(cycle=True), dict(order=30, cost=W, cycle=True), dict(order=29, cost=anneal._Cycle(30, {}), cycle=True)):
+for k in (dict(cycle=True), dict(order=30, cost=W, cycle=True), dict(order=29, cost=_Cycle(30, {}), cycle=True)):
     try:
         uhps.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
@@ -1245,7 +1280,7 @@ check("cycle form", {"a tour of every city": sorted(tr.tolist()) == list(range(3
 
 # the plan form: validation (openshop(), shop(), the project family and ttp() run through it)
 bad = []
-for k in (dict(plan=5, cost=W), dict(plan=4, cost=anneal._Plan(5, {})), dict(plan=5, order=5, cost=anneal._Plan(5, {}))):
+for k in (dict(plan=5, cost=W), dict(plan=4, cost=_Plan(5, {})), dict(plan=5, order=5, cost=_Plan(5, {}))):
     try:
         uhps.anneal.run(num_steps=5, **k)
         bad.append(sorted(k))
@@ -1270,7 +1305,7 @@ rng = np.random.default_rng(2209)
 n = 200
 J = sym_dense(rng, n, 0.5, -20, 20)
 h = rng.integers(-20, 21, n).astype(np.float64)
-P = anneal._Spins(anneal._spin_form(J, n), h, 3.0, 0.25)
+P = _Spins(_spin_form(J, n), h, 3.0, 0.25)
 P.lam, P.tenure = 4e10, -2   # the cold move's hard tabu, drawn tenure 3-12 flips
 x0 = P.start(rng)
 beta = 1e6 * P.scale(x0)
@@ -1291,7 +1326,7 @@ n = 65
 J = sym_dense(rng, n, 0.6, -128, 127)
 h = rng.integers(-500, 501, n).astype(float)
 packed = np.empty(J.shape, np.int8)
-pack = anneal._lib.uhps_spin_pack
+pack = _lib.uhps_spin_pack
 assert not pack(J, h + 0.5, n, packed)
 for v in (0.5, -129, 128):
     bad = J.copy()
@@ -1309,7 +1344,7 @@ for t, flips in enumerate([0] + [1] * 250 + [300, 1]):
     if flips == 1:
         allowed = (release == 0) | (energy.value - 2 * gains < low)
         expected = energy.value - 2 * gains[allowed].max()
-    e = anneal._lib.uhps_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, t == 0)
+    e = _lib.uhps_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, t == 0)
     if flips == 1:
         assert energy.value == expected
     gains = s * (h + J @ s)

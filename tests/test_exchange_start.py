@@ -21,7 +21,7 @@ for couplings in (A, csr_matrix(A)):
                        start=[0, 1, 1], num_steps=48)
         # The cold walk retains its start on rounded ties. Supply the exchange to test the final guard separately.
         assert uhps.anneal.run(couplings, **options).tolist() == [0, 1, 1]
-        with patch.object(uhps.anneal, "_swap_search", return_value=np.array([1, 0, 1])):
+        with patch("uhps._anneal.counts._swap_search", return_value=np.array([1, 0, 1])):
             x = uhps.anneal.run(couplings, **options)
         assert x.tolist() == ([0, 1, 1] if gap > 0 else [1, 0, 1]), (gap, x)
 print("fixed-count exchanges keep a better start and preserve ties and improvements")

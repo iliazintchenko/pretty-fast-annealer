@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from uhps.anneal import _sd_visits
+from uhps._anneal.routing import _sd_visits
 
 
 def peak():

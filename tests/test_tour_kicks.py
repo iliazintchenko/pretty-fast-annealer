@@ -7,12 +7,14 @@ without the kick move and with one restart a pull (the same order under a counte
 No data. Usage: PYTHONPATH=. python tests/test_tour_kicks.py"""
 import ctypes
 import os
+import sys
+import time
 
 import numpy as np
 
 import uhps
-from uhps import anneal
 from uhps._anneal import tours
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -23,7 +25,7 @@ def length(D, t):
 
 def kicks(problem, t, k, span, pairs, seed):
     chains = ctypes.c_long(0)
-    e = anneal._lib.uhps_tour_kicks(problem.n, problem.x, problem.y, 4, problem.K, problem.nn, problem.pi, t,
+    e = _lib.uhps_tour_kicks(problem.n, problem.x, problem.y, 4, problem.K, problem.nn, problem.pi, t,
                                    tours.BASIS, k, span, pairs, seed, ctypes.byref(chains))
     return e, chains.value
 
@@ -56,12 +58,12 @@ for seed in range(4):   # the asymmetric transform as atsp() builds it
     t = problem.walk(rng)
     L0, _ = problem.descend(t)
     before = t.copy()
-    outer = anneal._lib.uhps_cap_get(), anneal._lib.uhps_cap_bare()
-    anneal._lib.uhps_cap(0, 0)   # no work left: nothing runs
+    outer = _lib.uhps_cap_get(), _lib.uhps_cap_bare()
+    _lib.uhps_cap(0, 0)   # no work left: nothing runs
     try:
         e0, c0 = kicks(problem, t, 50, 40, n, seed + 1)
     finally:
-        anneal._lib.uhps_cap(*outer)
+        _lib.uhps_cap(*outer)
     assert c0 == 0 and np.array_equal(t, before) and e0 == L0, f"seed {seed}: work past the run's end"
     e, c = kicks(problem, t, 500, 40, n, seed + 1)
     pos = np.empty(2 * n, dtype=int)
@@ -96,7 +98,8 @@ finally:
     tours._lib.uhps_tour_kicks = real
 # where the CPU splits the runs (ATSP_RUNS), the plan is the one without the kick move and with one restart a pull: under
 # a counter clock (every reading 1 ms later) the same order as _atsp with kicks 0 and one restart
-clock = uhps.anneal.time
+clock = time
+timed = [mod for name, mod in sys.modules.items() if name.startswith("uhps._anneal.") and getattr(mod, "time", None) is time]
 
 
 class Ticks:
@@ -119,12 +122,14 @@ def counted(self, m, *a, **k):   # a run of the whole instance (its 2n transform
 tours._Cycle.__init__ = counted
 try:
     for kicks, restarts in ((tours.ATSP_KICKS, tours.ATSP_RESTARTS), (0, 1)):
-        uhps.anneal.time = Ticks()
+        for mod in timed:
+            mod.time = Ticks()
         try:
             orders.append(tours._atsp(C, 6000, 1, 1e5, tours.ATSP_REGION, tours.ATSP_SCHEDULE, kicks=kicks,
                                       restarts=restarts))
         finally:
-            uhps.anneal.time = clock
+            for mod in timed:
+                mod.time = clock
 finally:
     tours._Cycle.__init__ = init
 assert len(runs) >= 2 * tours.ATSP_RUNS, f"{len(runs)} runs for two calls: the runs were not split"

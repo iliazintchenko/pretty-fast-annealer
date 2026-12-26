@@ -5,7 +5,8 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse import csgraph
 
-from uhps import anneal
+from uhps._anneal.counts import _Swap
+from uhps._anneal.levels import _mended
 
 
 n = 512
@@ -32,9 +33,9 @@ for positive in (False, True):
     if positive:
         w[0] = 1
     A = sp.csr_matrix((w, (i, (i + 1) % n)), shape=(n, n))
-    problem = anneal._Swap(A + A.T, 1.0 - np.eye(2), np.zeros((n, 2)), np.bincount(x), 3.0, 0.25)
+    problem = _Swap(A + A.T, 1.0 - np.eye(2), np.zeros((n, 2)), np.bincount(x), 3.0, 0.25)
     with patch.object(csgraph, "connected_components", side_effect=counted) as calls:
-        assert np.array_equal(anneal._mended(problem, x), x)
+        assert np.array_equal(_mended(problem, x), x)
         assert positive or not calls.called, "searched fragments without a positive edge"
     assert sum(scans) <= n, sum(scans)
 print("no component search on the negative cycle, no repeated component masks on the mixed cycle")

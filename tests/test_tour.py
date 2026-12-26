@@ -8,6 +8,7 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -25,8 +26,8 @@ def alpha(P, sparse=False):
     n = len(P)
     x, y = np.ascontiguousarray(P[:, 0]), np.ascontiguousarray(P[:, 1])
     nn, pi = np.empty(n * anneal.CANDIDATES, dtype=np.int32), np.empty(n)
-    bound = (anneal._lib.uhps_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0) if sparse else
-             anneal._lib.uhps_tour_alpha(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0))
+    bound = (_lib.uhps_tour_alpha_sparse(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0) if sparse else
+             _lib.uhps_tour_alpha(n, x, y, 1, anneal.CANDIDATES, nn, pi, 0, 0.0))
     return nn.reshape(n, anneal.CANDIDATES), pi, bound
 
 

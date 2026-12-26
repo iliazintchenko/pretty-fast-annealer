@@ -9,6 +9,7 @@ import os
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -32,7 +33,7 @@ def insert(D, cl, t):
 
 
 def check_geometry():
-    lib = uhps.anneal._lib
+    lib = _lib
     rng = np.random.default_rng(91)
     m, n, K = 19, 83, 8
     cl = rng.permutation(np.minimum(np.arange(n), m - 1)).astype(np.int32)

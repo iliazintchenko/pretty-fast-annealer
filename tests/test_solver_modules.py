@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 import numpy as np
 from uhps import anneal as A
+from uhps._anneal.drive import _Move
+from uhps._anneal.loop import _clocked, _drive, _report
 
 
 def cycles():
@@ -19,20 +21,20 @@ with ThreadPoolExecutor(1) as executor:
 assert len(A.LABEL_LOG) == 1
 
 
-@A._clocked
+@_clocked
 def inner(num_steps=1, cpu_limit=0):
-    A._report(7)
+    _report(7)
     raise ArithmeticError
 
 
-@A._clocked
+@_clocked
 def outer(num_steps=1, cpu_limit=0):
     # A nested solve picks up new scheduler settings. The caller keeps its own even after an exception.
-    move = A._Move(lambda e, x, rng: (e, x, 1), own=lambda: 0)
+    move = _Move(lambda e, x, rng: (e, x, 1), own=lambda: 0)
     with patch.object(A, "LOOP_TABLE", 0):
         with np.testing.assert_raises(ArithmeticError):
             inner(num_steps=1, books={})
-        A._drive((0, 0, 0), [move], 1, None, lanes=lambda k: [])
+        _drive((0, 0, 0), [move], 1, None, lanes=lambda k: [])
 
 
 books = {}

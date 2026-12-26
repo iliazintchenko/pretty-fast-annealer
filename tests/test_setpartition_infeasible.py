@@ -4,12 +4,12 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
-from uhps import anneal
+from uhps._anneal.bindings import _lib
 
 
 forced = [[0], [0, 1], [1]]
 triangle = [[0, 2], [0, 1], [1, 2]]   # x = (1/2, 1/2, 1/2) violates the clique cut
-with patch.object(anneal._lib, "uhps_sp_open", side_effect=AssertionError("walk after infeasibility proof")):
+with patch.object(_lib, "uhps_sp_open", side_effect=AssertionError("walk after infeasibility proof")):
     for rows, cuts in ((forced, 0), (triangle, 1)):
         books = {}
         assert uhps.setpartition(rows, books=books, num_steps=10**14) == (-1, None)
@@ -19,7 +19,7 @@ with patch.object(anneal._lib, "uhps_sp_open", side_effect=AssertionError("walk 
 
 # A deadline or a numerical failure at the root supplies no proof.
 for failed in (-np.inf, np.nan):
-    with patch.object(anneal._lib, "uhps_splp_root", return_value=failed):
+    with patch.object(_lib, "uhps_splp_root", return_value=failed):
         books = {}
         assert uhps.setpartition(forced, num_steps=64, books=books) == (-1, None)
         assert not books["proven"] and books["spent"] > 0, books

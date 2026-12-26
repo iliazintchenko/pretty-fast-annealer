@@ -2,6 +2,7 @@
 import numpy as np
 
 import uhps
+from uhps._anneal.programs import _Binary
 
 
 h = 2**51
@@ -12,7 +13,7 @@ for sign, sense in ((1, "<="), (-1, ">="), (1, "=")):
     assert cost == bound == 0 and list(x) == [1, 0] and books["record"]["feasible"], (cost, x, bound)
 
     # Check the primal independently of presolve and the availability of a proof.
-    model = uhps.anneal._Binary([0, -1], rows)
+    model = _Binary([0, -1], rows)
     assert not model.check(np.array([1, 1]), candidate=True)
     assert model.check(np.array([1, 0]), candidate=True)
 

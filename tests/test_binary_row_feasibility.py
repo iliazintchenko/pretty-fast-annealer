@@ -2,6 +2,7 @@
 import numpy as np
 
 import uhps
+from uhps._anneal.programs import _Binary
 
 u = 2**-20
 for sense, price in ((">=", 1), ("<=", -1), ("=", 1)):
@@ -23,10 +24,10 @@ assert uhps.binary_program([1, 1], rows, books=books, num_steps=10000000000) == 
 assert not books["record"]["feasible"]
 
 # A candidate from a heuristic must pass the same test, even through cancellation.
-model = uhps.anneal._Binary([1, 1], [([0, 1], [1, 1], ">=", u)])
+model = _Binary([1, 1], [([0, 1], [1, 1], ">=", u)])
 assert not model.check(np.zeros(2, dtype=int), candidate=True)
 rows = [([0, 1, 2], [2**54, u, -2**54], "<=", 0)]
-model = uhps.anneal._Binary([0, 0, 0], rows)
+model = _Binary([0, 0, 0], rows)
 assert not model.check(np.array([1, 1, 1]), candidate=True)
 assert model.check(np.array([1, 0, 1]), candidate=True)
 print("ok: exact binary feasibility")

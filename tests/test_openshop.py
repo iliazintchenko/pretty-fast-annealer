@@ -10,6 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 def span(p, morders, jorders):   # the makespan of machine and job orders (operations as (j, k)), None when they deadlock
@@ -96,7 +97,7 @@ print("zero times: makespan 0 with and without the decision form; a job of zeros
 
 # Two opposite orders of makespan five. Check every cut through the short descents, the
 # intervening path steps and the long search, including the schedule behind the decision bound.
-L = uhps.anneal._lib
+L = _lib
 p = np.ones(9, dtype=np.int32)
 ops = np.arange(9, dtype=np.int32).reshape(3, 3)
 state = np.concatenate((ops.T.ravel(), ops.ravel()))
@@ -129,7 +130,7 @@ def observe(solver, bound, *args):
 
 p = np.random.default_rng(5).integers(1, 60, (25, 25), dtype=np.int32)
 clock = dict(unit=uhps.anneal.SHOP_UNIT, piece=7_812_500, end=lambda: len(seen) >= 2)
-with patch.object(L, "uhps_openshop_lcg_run", observe), patch.object(uhps.anneal, "_clock", return_value=clock):
+with patch.object(L, "uhps_openshop_lcg_run", observe), patch("uhps._anneal.scheduling._clock", return_value=clock):
     mk, start = uhps.openshop(p, seed=2, num_steps=100)
 check(p, mk, start)
 assert len(seen) == 2 and seen[1] <= seen[0] and mk <= seen[0], (seen, mk)

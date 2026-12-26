@@ -7,6 +7,10 @@ from unittest.mock import patch
 import numpy as np
 import uhps
 import uhps.anneal as A
+from uhps._anneal.bindings import _lib
+from uhps._anneal.drive import _Move, _loop, _refused
+from uhps._anneal.loop import _Phase, _Split, _clocked, _drive, _end, _resume, _tree_move
+from uhps._anneal.run import _walk_over, _walks_until
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -19,21 +23,21 @@ def callback_errors():
         return e, x, 1
 
     with np.testing.assert_raises_regex(RuntimeError, "failed poll"):
-        A._drive((1., 1, 0), [A._Move(go)], 2, None, end=fail)
+        _drive((1., 1, 0), [_Move(go)], 2, None, end=fail)
     with np.testing.assert_raises_regex(RuntimeError, "failed poll"):
-        A._drive((1., 1, 0), [A._Move(go, own=fail)], 2, None, lanes=lambda k: [])
+        _drive((1., 1, 0), [_Move(go, own=fail)], 2, None, lanes=lambda k: [])
     with np.testing.assert_raises_regex(RuntimeError, "failed poll"):
-        A._drive((1., 1, 0), [A._Move(go, done=fail)], 2, None)
+        _drive((1., 1, 0), [_Move(go, done=fail)], 2, None)
 
 
 def finished_moves():
-    @A._clocked
+    @_clocked
     def solve(lanes, num_steps=10, cpu_limit=0.):
         def move(polls):
-            return A._Move(lambda e, x, rng: (e, x, 1), own=lambda: 1, done=iter(polls).__next__)
+            return _Move(lambda e, x, rng: (e, x, 1), own=lambda: 1, done=iter(polls).__next__)
 
         # A completed slot must never be polled again, even to identify the reason for stopping.
-        A._drive((1, 1, 0), [move([True]), move([False, True])], num_steps, None, lanes=lanes)
+        _drive((1, 1, 0), [move([True]), move([False, True])], num_steps, None, lanes=lanes)
 
     for lanes in (None, lambda k: []):
         books = {}
@@ -44,9 +48,9 @@ def finished_moves():
 
 def stop_record():
     # Read exactly one event, just as a routing entry point would on its final slice.
-    @A._clocked
+    @_clocked(stop=True)
     def route(num_steps=10, cpu_limit=0.):
-        return A._end(0, 0)()
+        return _end(0, 0)()
 
     events = iter([True, False])
     books = {}
@@ -62,8 +66,8 @@ def reused_books():
 
 
 def phases():
-    assert A._Phase(10, 4, 7).part(0).deadline == 7
-    split = A._Split(.75, opening=1)
+    assert _Phase(10, 4, 7).part(0).deadline == 7
+    split = _Split(.75, opening=1)
     calls = []
     def take(left):
         calls.append(left)
@@ -72,7 +76,7 @@ def phases():
     assert split.run(8, lambda n: n + 3, take, carry=True) == 8 and calls[-1] == 3
     assert split.run(8, take, take, carry=True) == 8 and calls[-2:] == [8, 2] and split.debt == 1
     # Work after publication counts at once. The new incumbent is visible on the next pull.
-    move = A._resume(lambda rng, left: 1, lambda: calls[-1], after=lambda used, left: take(left))
+    move = _resume(lambda rng, left: 1, lambda: calls[-1], after=lambda used, left: take(left))
     assert move.go(9, None, None, 2) == (2, None, 2)
     assert move.go(2, None, None, 1) == (1, None, 1)
 
@@ -118,7 +122,7 @@ class World:
 
 W = World()
 books = {}
-e, _ = A._drive((10000.0, None, 0), [A._Move(W.a_go, cut=True), A._Move(W.b_go, cut=True, take=W.b_take, stalled=W.b_stalled)],
+e, _ = _drive((10000.0, None, 0), [_Move(W.a_go, cut=True), _Move(W.b_go, cut=True, take=W.b_take, stalled=W.b_stalled)],
                 4000, None, unit=10.0, books=books)
 a, b = books["moves"]
 print(f"two moves, budget 4000, cycle 40: energy 10000 -> {e:.0f}, work {books['spent']}")
@@ -136,7 +140,7 @@ print(f"3. the shares: {'holds' if ok3 else 'FAILS'}")
 
 V = World()
 books1 = {}
-e1, _ = A._drive((10000.0, None, 0), [A._Move(V.a_go, cut=True)], 4000, None, unit=10.0, books=books1)
+e1, _ = _drive((10000.0, None, 0), [_Move(V.a_go, cut=True)], 4000, None, unit=10.0, books=books1)
 R = World(); er, spent = 10000.0, 0
 while spent < 4000:
     er, _, w = R.a_go(er, None, None, 40)
@@ -155,7 +159,7 @@ def alternate(evidence):   # whole pulls: A lowers the best on every third, B ne
     def b(e, x, rng):
         seq.append("b")
         return e, x, 1
-    A._drive((100.0, None, 0), [A._Move(a, evidence=evidence), A._Move(b, evidence=evidence)], 200, None)
+    _drive((100.0, None, 0), [_Move(a, evidence=evidence), _Move(b, evidence=evidence)], 200, None)
     cut = [i for i, m in enumerate(seq) if m == "a"][11]   # A's twelfth pull, its fourth fall
     return seq[:cut].count("b")
 
@@ -176,7 +180,7 @@ def lead(flag):   # routes first (1000 a route): A (the restarts) lowers the len
         seq.append("b")
         return e - (1000 if seq.count("b") in (2, 4, 6, 8, 10) else 0), x, 1
     lv = lambda e: e // 1000
-    A._drive((100500.0, None, 0), [A._Move(a, evidence=8, level=lv), A._Move(b, evidence=8, level=lv, lead=flag)], 60, None)
+    _drive((100500.0, None, 0), [_Move(a, evidence=8, level=lv), _Move(b, evidence=8, level=lv, lead=flag)], 60, None)
     return seq[10:40].count("b"), "a" in seq[-6:]
 
 
@@ -195,7 +199,7 @@ for dives in (None, __import__("numpy").random.default_rng(1)):
         return (5.0, [], (5.0, "leaf")) if not path else None
     if dives is not None:
         node.dive_from = 0   # the random dives from the root (_lp_dives) at once
-    mv = A._tree_move(node, lambda b: b, lambda: lp[0], 1.0, [float("inf")], draw=dives)
+    mv = _tree_move(node, lambda b: b, lambda: lp[0], 1.0, [float("inf")], draw=dives)
     e, x, w = mv.go(9.0, "start", None, 1)
     ok7 = lp[0] == 1 and (e, x) == (5.0, "leaf")
     print(f"7. LP tree, {'dives' if dives is not None else 'passes'}: after one solve the slice reports {(e, x)}: "
@@ -207,22 +211,22 @@ assert ok1 and ok2 and ok3 and ok4 and ok5 and ok6, "a check failed"
 
 def thread_limits():
     with ThreadPoolExecutor(1) as other:
-        with A._walks_until(1e-12):
-            with A._walks_until(0):
-                assert A._walk_over()
-                expired = other.submit(A._walk_over).result()
-        refused = A._refused()
-        other.submit(A._loop, A._lib.uhps_cap_refuse).result()
+        with _walks_until(1e-12):
+            with _walks_until(0):
+                assert _walk_over()
+                expired = other.submit(_walk_over).result()
+        refused = _refused()
+        other.submit(_loop, _lib.uhps_cap_refuse).result()
         # Another thread sets its yield between this thread's setting and loop entry.
-        set_yield = A._lib.uhps_loop_yield
+        set_yield = _lib.uhps_loop_yield
 
         def overlap(y):
             set_yield(y)
             other.submit(set_yield, 0).result()
 
-        with patch.object(A._lib, "uhps_loop_yield", overlap):
+        with patch.object(_lib, "uhps_loop_yield", overlap):
             turns = alternate(1)
-        observed = expired, A._refused() - refused, turns
+        observed = expired, _refused() - refused, turns
         assert observed == (False, 0, y1), observed
 
 
@@ -231,6 +235,6 @@ print("walk deadline, refusal counter and yield isolated across threads")
 
 for slots in (32, 0):
     with patch.object(A, "LOOP_TABLE", slots), np.testing.assert_raises_regex(ValueError, "slots"):
-        A._drive((1., None, 0), [A._Move(W.a_go, cut=True, own=lambda: 1.)], 1, None, lanes=lambda k: [])
+        _drive((1., None, 0), [_Move(W.a_go, cut=True, own=lambda: 1.)], 1, None, lanes=lambda k: [])
 print("invalid move table sizes refused before native entry")
 print("ok: every test passed")

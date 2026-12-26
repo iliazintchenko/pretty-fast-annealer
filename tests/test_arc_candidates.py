@@ -3,14 +3,14 @@ import tracemalloc
 
 import numpy as np
 
-from uhps import anneal
+from uhps._anneal.routing import _Arcs
 
 
 n = 1024
 i = np.arange(n)
 edges = np.column_stack([i, i + 1, np.ones(n)])
 tracemalloc.start()
-arcs = anneal._Arcs(edges, np.ones(n, int), 10)
+arcs = _Arcs(edges, np.ones(n, int), 10)
 extra = tracemalloc.get_traced_memory()[1] - arcs.D.nbytes
 tracemalloc.stop()
 print(f"{n} required edges, peak above distances {extra} bytes")

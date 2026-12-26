@@ -4,12 +4,14 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
+from uhps._anneal.scheduling import _Shop
 
 limit = np.iinfo(np.int32).max
 machines = np.array([[0, 1], [1, 0]], dtype=np.int32)
 durations = np.array([[1, limit - 1]] * 2, dtype=np.int32)
-shop = uhps.anneal._Shop(machines, durations, 1)
-lib = uhps.anneal._lib
+shop = _Shop(machines, durations, 1)
+lib = _lib
 orders = np.zeros(4, dtype=np.int32)
 assert lib.uhps_shop_start(2, 2, shop.mach, shop.dur, 42, 8, orders) == limit
 assert orders.tolist() == [0, 1, 1, 0], orders

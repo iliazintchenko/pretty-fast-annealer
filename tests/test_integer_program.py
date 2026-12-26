@@ -10,6 +10,7 @@ import time
 import numpy as np
 
 import uhps
+from uhps._anneal.programs import _Binary, _aggregate
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -46,7 +47,7 @@ for t in range(40):
     books = {}
     cost, x, bound = uhps.binary_program(c, rows, bounds=(lo, up), num_steps=3_000_000, seed=t, books=books)
     assert books["path"] == "lptree" and bound == opt, (t, books, bound, opt)   # the LP tree exhausted: the optimum proven
-    lp = uhps.anneal._Binary(c, rows, (lo, up)).lptree(10**12, 0, 0.0, 0.0, t, cuts=5)   # with cuts at its root: the same optimum
+    lp = _Binary(c, rows, (lo, up)).lptree(10**12, 0, 0.0, 0.0, t, cuts=5)   # with cuts at its root: the same optimum
     assert lp[2]["exhausted"] and (lp[0] == opt if opt is not None else lp[0] is None), (t, lp[0], lp[2], opt)
     cuts += lp[2]["cuts"] > 0
     if opt is None:
@@ -159,7 +160,7 @@ for t in range(30):
         if np.all(p >= lo) and np.all(p <= up):
             pts.append(p)
     opt = min((v for p in pts if (v := value(c, rows, p)) is not None), default=None)
-    assert opt is None or uhps.anneal._aggregate(c, rows, lo, up, np.zeros(n, np.uint8)) is not None, t
+    assert opt is None or _aggregate(c, rows, lo, up, np.zeros(n, np.uint8)) is not None, t
     cost, x, _ = uhps.binary_program(c, rows, bounds=(lo, up), num_steps=1_000_000, seed=t)
     if opt is None:
         assert cost is None, (t, cost)

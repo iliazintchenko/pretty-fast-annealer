@@ -321,7 +321,7 @@ static inline void soft_release(SoftTabu *a, int j, int field, double *F, const 
 // Keep the minimum of each half of an anneal. Delay saving a state during a descent.
 // Sparse edits supply a list of changed positions so a save costs at most one copy per edit.
 typedef struct {
-    double low, *first, *marks;
+    double low, *first;
     long steps, count;
     int n, width, *moved, pending;
     const unsigned char *state;
@@ -329,8 +329,8 @@ typedef struct {
 } Halves;
 
 static inline Halves halves(long steps, int n, int width, const void *state, void *saved, void *late,
-                            double *first, double *marks, int *moved) {
-    return (Halves){.low = *first, .first = first, .marks = marks, .steps = steps, .n = n, .width = width,
+                            double *first, int *moved) {
+    return (Halves){.low = *first, .first = first, .steps = steps, .n = n, .width = width,
                     .moved = moved, .state = state, .saved = saved, .late = late};
 }
 
@@ -344,9 +344,7 @@ static inline void half_save(Halves *h) {
 }
 
 static inline void half_mark(Halves *h, long step, double energy) {
-    if (step == 3 * h->steps / 4) h->marks[1] = h->low;
     if (step != h->steps / 2) return;
-    h->marks[0] = energy;
     if (h->pending) half_save(h);
     *h->first = h->low;
     h->low = energy;
@@ -411,7 +409,7 @@ static inline int cap_try_clock(WorkClock *clock, uint64_t work, long cost, long
 #define CAP_CLOSE(u, field, on) do { if (on) cap_close((u)->work - w0_); (u)->field = LONG_MAX; (u)->capped = 0; } while (0)
 
 static inline int cap_start_fits(long work, long cost, long end) { return cap_bare || cap_fits(work, cost, end); }   // a walk's first state
-// the same for a move's work counted in Python (anneal.py's _cap_fits, _cap_count)
+// the same for a move's work counted in Python (drive.py's _cap_fits, _cap_count)
 int uhps_cap_fits(long cost) { return cap_fits(0, cost, cap_left < 0 ? LONG_MAX : cap_left); }
 void uhps_cap_count(long counted) { cap_close(counted); }
 void uhps_cap_refuse(void) { cap_refused++; }

@@ -37,7 +37,7 @@ def _rank_rows(costs, k=None, demand=None):
     return order
 
 
-@_clocked
+@_clocked(meaning="kernel work on a facility, city or sorted list entry")
 def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
            target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -94,7 +94,7 @@ def locate(open_costs, costs, *, num_steps: int | None = None, seed: int = 42, c
     return cost, x
 
 
-@_clocked
+@_clocked(meaning="kernel work evaluating a facility or visiting a city")
 def pmedian(costs, p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
             target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1054,7 +1054,7 @@ def _cflp_proof(f, s, d, c, prices, bound, cost, x, flows=None):
     """Verify the price of every facility's fractional knapsack."""
     from fractions import Fraction
     # The integer load and cost sums fit in int64 with inputs below 2^40.
-    if len(f) + len(d) >= 2**23 or bound > cost:
+    if len(f) + len(d) >= 2**23 or not np.isfinite(bound) or not np.isfinite(prices).all() or bound > cost:
         return False
     if flows is not None:
         if ((x != 0) & (x != 1)).any() or (flows < 0).any() or (flows > d).any():
@@ -1083,7 +1083,7 @@ class _NoAssignment(RuntimeError):
     """The facility search ran out of budget without a feasible assignment."""
 
 
-@_clocked
+@_clocked(meaning="kernel work on a facility or customer")
 def cflp(open_costs, capacities, demands, costs, *, single_source: bool = True, num_steps: int | None = None, seed: int = 42,
          cpu_limit: float = 0.0, target: float | None = None, books: dict | None = None):
     """

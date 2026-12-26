@@ -51,7 +51,6 @@ _lib.uhps_anneal_spin.argtypes = [
     _f32,  # spins of that state (in: initial)
     ctypes.POINTER(ctypes.c_double),  # lowest energy of the second half (out)
     _f32,  # spins of that state (out)
-    _f64,  # the energy at the half and the second half's lowest at three quarters (out)
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     ctypes.c_int,  # tabu tenure, in flips
@@ -82,7 +81,6 @@ _lib.uhps_anneal_categorical.argtypes = [
     _i32,  # rows of that state (in: initial)
     ctypes.POINTER(ctypes.c_double),  # lowest energy of the second half (out)
     _i32,  # rows of that state (out)
-    _f64,  # the energy at the half and the second half's lowest at three quarters (out)
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     ctypes.c_int,  # tabu tenure, in moves
@@ -95,7 +93,9 @@ _lib.uhps_anneal_sparse_spin.argtypes = [
     _i64,  # where each row of the couplings starts
     _i32,  # column of each stored coupling
     _f64,  # value of each stored coupling
-] + _spin_args[1:3] + _spin_args[4:8] + _spin_args[9:]
+] + _spin_args[1:3] + _spin_args[4:8] + _spin_args[9:] + [
+    _f64,  # the weights the tree computed, in computations of all n, and the draws rejected (out)
+]
 _lib.uhps_anneal_sparse_spin.restype = None
 _lib.uhps_sparse_room.argtypes = [ctypes.c_double] * 3   # the next sparse spin call's room in flips (< 0: none),
 _lib.uhps_sparse_room.restype = None   # and the flips of a computation of the weights and of a rejected draw
@@ -130,14 +130,12 @@ _lib.uhps_fold_sparse_spin.argtypes = _lib.uhps_anneal_sparse_spin.argtypes[:3] 
 _lib.uhps_fold_sparse_spin.restype = ctypes.c_double
 # breakout local search on sparse spins (breakout.c): a walk opened on the couplings (kept by reference) and fields, a
 # first state, its energy and a seed; continued for a number of flips (the walk's lowest out, and its state where the
-# call lowered it); moved to a state of a given energy; closed
+# call lowered it); closed
 _lib.uhps_breakout_open.argtypes = _lib.uhps_anneal_sparse_spin.argtypes[:3] + [_f64, ctypes.c_int, _f32, ctypes.c_double,
                                                                              ctypes.c_uint64]
 _lib.uhps_breakout_open.restype = ctypes.c_void_p
 _lib.uhps_breakout.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(ctypes.c_double), _f32]
 _lib.uhps_breakout.restype = ctypes.c_long
-_lib.uhps_breakout_take.argtypes = [ctypes.c_void_p, _f32, ctypes.c_double]
-_lib.uhps_breakout_take.restype = None
 _lib.uhps_breakout_close.argtypes = [ctypes.c_void_p]
 _lib.uhps_breakout_close.restype = None
 _lib.uhps_fold_categorical.argtypes = _lib.uhps_eliminate.argtypes[:8] + [ctypes.POINTER(ctypes.c_int32), _f64, _i32, _i32]
@@ -217,7 +215,6 @@ _lib.uhps_anneal_swap.argtypes = [
     _i32,  # positions of that state (in: initial)
     ctypes.POINTER(ctypes.c_double),  # lowest energy of the second half (out)
     _i32,  # positions of that state (out)
-    _f64,  # the energy at the half and the second half's lowest at three quarters (out)
     ctypes.c_uint64,  # seed for the per-step noise offsets
     ctypes.c_double,  # tabu penalty lambda, in temperatures
     _i64,  # tabu tenure of each value, in steps
@@ -903,7 +900,7 @@ _bind("uflp", *_WALK, ("cost", [_V], _L), ("best", [_V, _V], _L), ("state", [_V,
       ("fold", [_V, _V, _V, _V], _L),   # the fold: b, groups, taken
       ("random", [_V]),   # a random open set loaded
       ("greedy", [_V, _I, _I]),   # a sample greedy open set loaded: its open count, the sample's size
-      ("relink_run", [_V, _V, _I, _I], _L),   # the path toward b and its final descent: stall, cap
+      ("relink_run", [_V, _V, _I, _I], _L),   # the path toward b (none: resume a cut one), then its descent: stall, cap
       ("wstart", [_V, _V, _L, _I], _L))   # the weighted walk from b, a closed (-1: the cheapest), to below target
 # the p-median (uflp.c): the swap tabu search on the same state with its extra; a swap and the state, for the tests
 _bind("pmed", ("new", [_I, _I, _i32, _i32, _i32, _i32, ctypes.c_uint64, _I, _I, _I], _V),   # ..., seed, p, tenure
@@ -913,6 +910,31 @@ _bind("pcen", ("new", [_I, _I, _i32, _i32, _i32, _I, _I, ctypes.c_uint64], _V), 
       ("best", [_V, _u8], _L), ("slice", [_V, _L], _L))
 _DecisionTry = ctypes.CFUNCTYPE(_I, _V, _D, _L, ctypes.POINTER(_D))
 _bind("decision", ("search", [_D, _D, _i32, _i32, _I, _L, _DecisionTry], _D))
+# the work scheduler (loop.c) and its Python callbacks (drive.py): a move's slice, a flag, the clock, a lane's query
+_L_SLICE = ctypes.CFUNCTYPE(_D, _V, ctypes.c_uint64)
+_L_FLAG = ctypes.CFUNCTYPE(_I, _V)
+_L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, _V)
+_L_LANE = ctypes.CFUNCTYPE(_I, _V, _I)
+_lib.uhps_loop_lanes.restype = _I
+_lib.uhps_loop_lanes.argtypes = [
+    _L_CLOCK, _L_FLAG, _D, _I, _I, _I, ctypes.c_uint64, _I, _I, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG),
+    ctypes.POINTER(_L_FLAG), ctypes.POINTER(_I), ctypes.POINTER(_I), _L_LANE, _L_LANE, _L_LANE, ctypes.POINTER(_D),
+    ctypes.POINTER(_D)]
+_lib.uhps_loop_yield.argtypes = [_I]
+_lib.uhps_loop_yield.restype = None
+_lib.uhps_cpu_deadline.argtypes = [_D]   # the call's process CPU deadline for the kernels (0: none)
+_lib.uhps_cpu_deadline.restype = None
+# common.c's end of a slice's kernel steps: what is left of the budget (-1: none), and whether the run holds no state yet
+_lib.uhps_cap.argtypes = [_L, _I]
+_lib.uhps_cap.restype = None
+_lib.uhps_cap_get.restype = _L
+_lib.uhps_cap_bare.restype = _I
+_lib.uhps_cap_refused.restype = _L   # steps refused at that end, on this thread
+_lib.uhps_cap_fits.argtypes = [_L]
+_lib.uhps_cap_fits.restype = _I
+_lib.uhps_cap_count.argtypes = [_L]
+_lib.uhps_cap_count.restype = None
+_lib.uhps_cap_refuse.restype = None
 _bind("pop", ("nearest", [_I, _f64, _D, _f64], _I), ("contest", [_D, _D, _D], _I))
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
 _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I, _I], _V), *_WALK,

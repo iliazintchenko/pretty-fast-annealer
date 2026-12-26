@@ -492,7 +492,7 @@ def _swap_kernel(lay, table, q, pos, F, steps, b0, b1, energy, rng, lam, ws, *, 
     """One call of the exchange kernel the layout chose (_swap_layout: sparse, separable draw or array): `steps` steps
     from beta b0 to b1 on the positions pos and fields F in the problem's workspace ws. Return both minima."""
     n = len(pos)
-    lows, args = _anneal_args(energy, pos, rng, lay.noise, lam, lay.tenure, regional=regional)
+    lows, args, _ = _anneal_args(energy, pos, rng, lay.noise, lam, lay.tenure, regional=regional)
     if lay.sparse:
         _lib.uhps_anneal_sparse_swap(*lay.stored, table, n, q, lay.val, pos, F, steps, b0, b1, *args, ws)
     elif lay.sep:

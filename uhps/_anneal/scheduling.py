@@ -26,7 +26,7 @@ SHOP_FIT = 10           # the relink's pool fitted to the budget: at most num_st
 SHOP_FIT_MIN = 4        # takes at most that share of the restarts; 0: SHOP_POOL at any budget
 
 
-@_clocked
+@_clocked(unit="restarts")
 def shop(machines: np.ndarray, durations: np.ndarray, *, num_steps: int | None = None, seed: int = 42,
          cpu_limit: float = 0.0) -> tuple[int, list[list[int]]]:
     """
@@ -178,7 +178,7 @@ class _Shop(_Relink):
         return int(self.cost[i]), [list(map(int, seq[k * self.n:(k + 1) * self.n])) for k in range(self.m)]
 
 
-@_clocked
+@_clocked(unit="restarts")
 def fjsp(jobs, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None):
     """
     The flexible job shop: jobs[j] the operations of job j in order, each a list of (machine, duration) pairs, the
@@ -266,7 +266,7 @@ def _openshop_proven(p, mk, start):
     return not shorter({(i, j+len(p), int(t)) for (i, j), t in np.ndenumerate(p) if t}, dict.fromkeys(range(sum(p.shape)), 0))
 
 
-@_clocked
+@_clocked(unit="restarts")
 def openshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None):
     """
     The open shop: p is n x m, p[j, k] the non-negative integer time job j needs on machine k; every job visits every
@@ -459,7 +459,7 @@ PROJECT_RACE_TOP = 3
 PROJECT_TIED_SLOTS = 20_000
 
 
-@_clocked
+@_clocked(unit="schedules")
 def project(durations, requests, capacities, successors, *, num_steps: int | None = None, seed: int = 42,
             target: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -515,7 +515,7 @@ def project(durations, requests, capacities, successors, *, num_steps: int | Non
     return mk * scale, starts
 
 
-@_clocked
+@_clocked(unit="schedules")
 def msproject(durations, needs, levels, successors, *, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
@@ -581,7 +581,7 @@ def msproject(durations, needs, levels, successors, *, num_steps: int | None = N
     return mk, starts, workers
 
 
-@_clocked
+@_clocked(unit="schedules")
 def mmproject(durations, requests, consumption, capacities, stock, successors, *, num_steps: int | None = None, seed: int = 42,
               cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
@@ -669,7 +669,7 @@ def mmproject(durations, requests, consumption, capacities, stock, successors, *
 
 
 
-@_clocked
+@_clocked(unit="schedules")
 def lagproject(durations, requests, capacities, lags, *, num_steps: int | None = None, seed: int = 42,
                cpu_limit: float = 0.0, target: int | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1106,7 +1106,7 @@ FT_TP = 0.1             # flowtime(): the acceptance's temperature, as FLOW_TP's
 FT_SWAP = 10           # flowtime(): the exchange descent's pairs at most this many positions apart
 
 
-@_clocked
+@_clocked(meaning="one scheduling table cell")
 def flowshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
              books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1134,7 +1134,7 @@ def flowshop(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     return _flow(p, 0, num_steps, seed, cpu_limit, target, books)
 
 
-@_clocked
+@_clocked(meaning="one scheduling table cell")
 def bfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
          books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1155,7 +1155,7 @@ def bfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 
     return _flow(p, 1, num_steps, seed, cpu_limit, target, books)
 
 
-@_clocked
+@_clocked(meaning="one scheduling table cell")
 def flowtime(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
              books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -1173,7 +1173,7 @@ def flowtime(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: floa
     return _flow(p, 0, num_steps, seed, cpu_limit, target, books, sum_=1)
 
 
-@_clocked
+@_clocked(unit="chains")
 def nwfsp(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
     The no-wait flow shop: flowshop() with each job passing from machine to machine without waiting, so a job's
@@ -1359,16 +1359,16 @@ def _rcmax_lp(P, lo, hi, seed, load, best, end=0.0):
 
 def _rcmax_proven(P, bound, prices):
     """The cheapest weighted loads must fit the weighted capacities at T."""
-    T = int(bound) - 1
     if not isinstance(bound, (int, np.integer)) or prices.shape != (P.shape[1],) or not np.isfinite(prices).all():
         return False
+    T = int(bound) - 1
     # Arbitrary integer multipliers work. The sum of job maxima is below 2^31.
     w = np.rint(np.maximum(prices, 0) / max(1., prices.max()) * 2**30).astype(np.int64)
     v = np.where(P <= T, P.astype(np.int64) * w, 2**62).min(axis=1)
     return bool((v == 2**62).any() or int(v.sum()) > T * int(w.sum()))
 
 
-@_clocked
+@_clocked(meaning="one position or pair priced")
 def pmsetup(p, s, *, first=None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
             books: dict | None = None) -> tuple[int, list[np.ndarray]]:
     """
@@ -1436,7 +1436,7 @@ class _PmsOrder(_Order):
         return int(_lib.uhps_pms_makespan(self.jobs, self.m, self.pf, self.sf, self.ff, np.ascontiguousarray(seq, dtype=np.int32)))
 
 
-@_clocked
+@_clocked(meaning="one position or pair priced")
 def rcmax(p, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
           books: dict | None = None) -> tuple[int, list[np.ndarray]]:
     """
@@ -1546,7 +1546,7 @@ HFS_TS_STALL = 10       # its iterations without a new best before it goes back 
 HFS_TS_KICK = 4         # then this many random insertions within a stage
 
 
-@_clocked
+@_clocked(meaning="one decoded job stage")
 def hfs(p, machines, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray, np.ndarray]:
     """
@@ -1711,7 +1711,7 @@ WT_WIN = 50             # with release dates: a descent move's positions within 
 WT_UNIT = 2e7           # counted work (jobs timed) in the loop's nominal second
 
 
-@_clocked
+@_clocked(meaning="one job timed")
 def wtardiness(p, w, d, *, setups=None, first=None, release=None, num_steps: int | None = None, seed: int = 42,
                cpu_limit: float = 0.0, target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """

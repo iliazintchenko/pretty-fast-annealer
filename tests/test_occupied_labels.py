@@ -5,11 +5,11 @@ import numpy as np
 import scipy.sparse as sp
 
 import uhps
-from uhps import anneal
+from uhps._anneal.counts import _Swap
 
 
 sizes = []
-init = anneal._Swap.__init__
+init = _Swap.__init__
 
 
 def measured(self, *args, **kwargs):
@@ -19,7 +19,7 @@ def measured(self, *args, **kwargs):
 
 c = np.zeros(2000, dtype=np.int64)
 c[:2] = 64
-with patch.object(anneal._Swap, "__init__", measured):
+with patch.object(_Swap, "__init__", measured):
     edges = sp.diags([np.ones(127)] * 2, [-1, 1], format="csr")
     x = uhps.anneal.run(edges, counts=c, table=1.0 - np.eye(2000), num_steps=128 * 64, seed=1)
 assert np.array_equal(np.bincount(x, minlength=len(c)), c)

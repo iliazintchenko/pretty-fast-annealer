@@ -3,7 +3,7 @@ import tracemalloc
 
 import numpy as np
 
-from uhps.anneal import _bin_cover
+from uhps._anneal.packing import _bin_cover
 
 
 sizes = np.arange(1, 6)

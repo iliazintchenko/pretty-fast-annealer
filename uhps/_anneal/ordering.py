@@ -22,7 +22,7 @@ LOP_KIDS = 11           # its children a generation
 LOP_UNIT = 3e7          # counted work (entries of the weight rows read) in the loop's nominal second, about 20 ms
 
 
-@_clocked
+@_clocked(meaning="one weight entry read")
 def lop(a, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0, target: int | None = None,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -122,7 +122,7 @@ OCM_RENEW = 8.0         # > 0: a lane but the first starts over once stalled thi
 OCM_UNIT = 3e7          # counted work (neighbour-list entries read) in the loop's nominal second
 
 
-@_clocked
+@_clocked(meaning="one neighbour list entry read")
 def ocm(n_fixed: int, n_free: int, edges, *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
         books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -460,7 +460,7 @@ def _bw_lanes(G, P, seed, stop, starts, hs):
     return lane
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry read")
 def bandwidth(edges, *, n: int | None = None, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
               target: int | None = None, books: dict | None = None) -> tuple[int, np.ndarray]:
     """

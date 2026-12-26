@@ -11,6 +11,8 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.loop import _drive
+from uhps._anneal.routing import _Routes
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -72,7 +74,7 @@ pts, dem, cap = instance(400, 6, 0.99)
 filled, was = {}, anneal.ROUTE_REPAIR
 try:
     for rep in (0, 2):
-        q = anneal._Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, 1)
+        q = _Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, 1)
         anneal.ROUTE_REPAIR = rep
         q.loop(40, np.random.default_rng(1))
         filled[rep] = int(np.isfinite(q.plen).sum())
@@ -112,7 +114,7 @@ for n, seed, width, rounding in ((80, 7, 200.0, "nint"), (150, 8, 120.0, "floor"
     pts, dem, cap = instance(n, seed, 0.9)
     w = windows(pts, seed, width)
     rmode = {"nint": 1, "floor": 3}[rounding]
-    q = anneal._Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, rmode, w)
+    q = _Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, rmode, w)
     q.loop(60, np.random.default_rng(seed))
     routes = q.best_routes()
     assert sorted(c for r in routes for c in r) == list(range(1, n + 1)), n
@@ -133,13 +135,15 @@ assert sorted(map(len, r)) == [1, 2] and sorted(sum(r, [])) == [1, 2, 3]
 print("C5 ok: plain routes fall back to a feasible packing")
 # every pull fits what is left of num_steps, the restarts' and the iterated local search's: a run spends at most
 # num_steps (every routing entry point at several budgets: tests/test_budget.py)
-drive, spent = anneal._drive, []
+drive, spent = _drive, []
+driven = [mod for name, mod in sys.modules.items() if name.startswith("uhps._anneal.") and getattr(mod, "_drive", None) is drive]
 def books_of(first, moves, budget, rng, *a, **k):
     k["books"] = b = k.get("books") if k.get("books") is not None else {}
     r = drive(first, moves, budget, rng, *a, **k)
     spent.append((budget, b["spent"]))
     return r
-anneal._drive = books_of
+for mod in driven:
+    mod._drive = books_of
 try:
     rng = np.random.default_rng(3)
     for n, steps in ((6, 11), (30, 11), (100, 20)):
@@ -159,7 +163,8 @@ try:
     spent.clear(); anneal.route(g.uniform(0, 1000, (301, 2)), np.r_[0, g.integers(1, 10, 300)], 20, num_steps=120, seed=1)
     assert spent and all(w <= b for b, w in spent), ("route regions, random", spent)
 finally:
-    anneal._drive = drive
+    for mod in driven:
+        mod._drive = drive
 print("C6 ok: route(), ccvrp() and top() spend at most num_steps")
 
 # Storage by what is used: SWAP* keeps stamps only for the route pairs it reads (routes near each other), not an m x m
@@ -197,13 +202,13 @@ print("a free fleet with a route a customer: route, carp, hfvrp, lrp (50 routes)
 # penalty its gain, a sum of penalties that cancel, rounds to about -1.5e-9 and the descent would repeat it forever.
 # Two overloaded routes on a line (50 customers of 51 at 100: 48 of them ending at customer 3, then [2, 1]), penalty
 # 10706.4 a unit, in a child process held to 60 s
-code = ("import ctypes, numpy as np\nfrom uhps import anneal as A\nnc, m, K = 50, 2, 20\n"
+code = ("import ctypes, numpy as np\nfrom uhps._anneal.bindings import _lib\nnc, m, K = 50, 2, 20\n"
         "x = np.r_[np.arange(1, 51, dtype=float), [0.0, 0.0]]; y = np.zeros(nc + m); dem = np.full(nc + m, 51, dtype=np.int32); dem[nc:] = 0\n"
         "nn = np.array([[w for w in np.argsort(np.abs(x[:nc] - x[c]), kind='stable') if w != c][:K] for c in range(nc)], dtype=np.int32)\n"
         "r0 = list(range(21, 38)) + [48, 50, 49] + list(range(47, 37, -1)) + list(range(20, 2, -1))\n"
         "t = np.array([nc] + [c - 1 for c in r0] + [nc + 1, 1, 0], dtype=np.int32)\n"
         "L, X, W, M = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_long(); p = lambda a: a.ctypes.data_as(ctypes.c_void_p)\n"
-        "A._lib.uhps_route_ls(nc, m, p(x), p(y), 0, p(dem), 100, ctypes.c_double(10706.397823531915), K, p(nn), p(t), ctypes.byref(L),\n"
+        "_lib.uhps_route_ls(nc, m, p(x), p(y), 0, p(dem), 100, ctypes.c_double(10706.397823531915), K, p(nn), p(t), ctypes.byref(L),\n"
         "    ctypes.byref(X), ctypes.byref(M), None, None, None, None, ctypes.c_double(1.0), ctypes.byref(W), None, 0)\n"
         "assert X.value == 2350 and sorted(t[t < nc]) == list(range(nc)), (L.value, X.value)\n")
 subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

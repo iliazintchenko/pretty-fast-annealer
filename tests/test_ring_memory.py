@@ -3,7 +3,7 @@ import tracemalloc
 
 import numpy as np
 
-from uhps.anneal import _ring_search
+from uhps._anneal.levels import _ring_search
 
 
 w = np.full((7, 7), np.inf)

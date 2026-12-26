@@ -1,20 +1,23 @@
 """The handover pays for the whole native replay and publishes only complete states."""
 import numpy as np
-from uhps import anneal as A
+from uhps._anneal.bindings import _lib
+from uhps._anneal.drive import _opening
+from uhps._anneal.loop import _lane
+from uhps._anneal.reduction import _split_csr
 
-L = A._lib
+L = _lib
 
 
 def check(pre, h, x, cost, short=1):
     work = getattr(L, f"uhps_{pre}_work")
     best = getattr(L, f"uhps_{pre}_best")
-    take = A._lane(pre, [], [], h, None, take=getattr(L, f"uhps_{pre}_take"))[0].take
+    take = _lane(pre, [], [], h, None, take=getattr(L, f"uhps_{pre}_take"))[0].take
     before, after = np.empty_like(x), np.empty_like(x)
     try:
         best(h, before)
         for limit in (short, 10**8):
             start = work(h)
-            with A._opening(limit) as refused:
+            with _opening(limit) as refused:
                 accepted, charged = take(cost, x, None)
                 assert charged == work(h) - start <= limit, (pre, charged, work(h) - start)
                 assert accepted == (limit > short) == (not refused()), pre
@@ -43,7 +46,7 @@ def offer(pre, new, length, source, dest, short=1):
 
 n = 30
 u, v = np.where(np.triu(np.random.default_rng(18).random((n, n)) < .22, 1))
-off, adj, order = A._split_csr(n, u, v, order=True)
+off, adj, order = _split_csr(n, u, v, order=True)
 wd = np.where(order < len(u), 1, -1).astype(np.int32)
 offer("fas", lambda s: L.uhps_fas_new(n, off, adj, wd, s, 8, .5, 60, 1, 0), n, 0, 3)
 offer("tw", lambda s: L.uhps_tw_new(n, off, adj, s, 32, 64, .5, .3, .3, 16, 32, 1, .1, .5, 4, 16384, 0, 10**9),

@@ -13,12 +13,11 @@ from .choice import _check_choices
 from .drive import _Move
 from .highs import _highs_model, _highs_run
 from .location import _NoAssignment, _exact_distances, cflp
-from .loop import (_Phase, _Rate, _check_budget, _clocked, _cpu_end, _departure, _end, _entry_t0,
-    _exact_time, _report, _resume, _stop_of, _whole, _within)
+from .loop import _Phase, _Rate, _check_budget, _clocked, _cpu_end, _end, _entry_t0, _report, _resume, _stop_of, _whole, _within
 from .packing import _ffd_types
 from .reduction import _integer_ids
 from .run import _planned, _run
-from .tours import WALK_SHARE, _round, _rounding, tour
+from .tours import WALK_SHARE, _departure, _exact_time, _round, _rounding, tour
 
 ROUTE_CANDIDATES = 20   # candidates per customer for the route moves: the nearest customers
 ROUTE_NEAR = 40         # route() without windows or pickups: this many (the neighbourhood size, varphi 40), and its
@@ -67,7 +66,7 @@ ROUTE_MD_ILS = 370      # mdvrp(), hfvrp(): up to this many customers price a se
                         # split the work by the loop's shares (carry) and steer penalties to the restarts' target
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def route(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: int | None = None, seed: int = 42,
           rounding: str | None = None, windows: np.ndarray | None = None, cpu_limit: float = 0.0,
           pickups: np.ndarray | None = None) -> list[list[int]]:
@@ -181,7 +180,7 @@ def _split_late_routes(routes, windows, points, pairs=None, rounding=None):
     return out
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def mtvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, duration: float,
           *, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0,
           service: np.ndarray | None = None) -> list[list[list[int]]]:
@@ -351,7 +350,7 @@ def _trip_pack(routes, durations, vehicles, limit):
     return out if place(0) else None
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int, *, num_steps: int | None = None,
           seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -382,7 +381,7 @@ def ccvrp(points: np.ndarray, demands: np.ndarray, capacity: int, vehicles: int,
     return _solve_routes(problem, num_steps, seed, cpu_limit, "the capacity and the vehicles")
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def evrp(points: np.ndarray, demands: np.ndarray, capacity: int, stations: np.ndarray, battery: float,
          *, consumption: float = 1.0, num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -633,7 +632,7 @@ def _charge_candidates(points, nc, stations, k, K):
     return np.ascontiguousarray(nn.reshape(-1))
 
 
-@_clocked
+@_clocked(unit="steps", meaning="one step of SDVRP_ITERS iterations", stop=True)
 def sdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, *, num_steps: int | None = None, seed: int = 42,
           rounding: str | None = None, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
@@ -1677,7 +1676,7 @@ class _Trips(_Lanes):
         return out
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def mdvrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, fleet, *, num_steps: int | None = None, seed: int = 42,
           duration: float | None = None, service: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
@@ -1829,7 +1828,7 @@ class _Depots(_Routes):
         return max(1, int(round(steps * len(cust) / self.nc)))
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def hfvrp(points: np.ndarray, demands: np.ndarray, fleet, *, num_steps: int | None = None, seed: int = 42, end=None,
           cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
     """
@@ -1959,7 +1958,7 @@ LRP_CFLP = 20000        # lrp(): cflp()'s budget for a location phase
 LRP_NEAR = 4            # lrp(): half the tried sets drawn from this many near the best of least estimate (opening plus radial cost)
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def lrp(points: np.ndarray, demands: np.ndarray, capacity: int, depots: int, depot_capacities, open_costs,
         *, vehicle_cost: float = 0.0, rounding: str | None = None, num_steps: int | None = None, seed: int = 42,
         cpu_limit: float = 0.0) -> list[tuple[int, list[int]]]:
@@ -2204,7 +2203,7 @@ IRP_BEST = 0.1      # irp(): the share of moves that give a customer its cheapes
 IRP_NONE = "no plan within the capacity and the supply was found in num_steps moves"   # irp()'s error without a plan
 
 
-@_clocked
+@_clocked(unit="moves", stop=True)
 def irp(points: np.ndarray, demands: np.ndarray, start: np.ndarray, maximum: np.ndarray, holding: np.ndarray,
         production: float, capacity: int, vehicles: int, days: int, *, rounding: str | None = None,
         num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[list[tuple[int, float]]]]:
@@ -2737,7 +2736,7 @@ PAIR_NEAR = 2           # pdptw(): the LNS's runs open with route minimisation, 
 PAIR_AGES = (0.5, 0.1, 4.0, 4000, 0.05, 0.2)   # pdptw(): route minimisation: its earliest start where the restarts idle and its most share in restarts (each), its work per restart's, ejection steps without progress, share of pairs moved per step, an attempt's most share of its work since its stack last fell, while above a third
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def pdptw(points: np.ndarray, demands: np.ndarray, capacity: int, pairs: np.ndarray, *, windows: np.ndarray | None = None,
           num_steps: int | None = None, seed: int = 42, cpu_limit: float = 0.0) -> list[list[int]]:
     """
@@ -3132,7 +3131,7 @@ class _Backhauls(_Ordered):
             self._offer(tour, cost)
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.ndarray, *, vehicles: int | None = None,
          num_steps: int | None = None, seed: int = 42, rounding: str | None = None, end=None,
          cpu_limit: float = 0.0) -> list[list[int]]:
@@ -3193,7 +3192,7 @@ def vrpb(points: np.ndarray, demands: np.ndarray, capacity: int, backhauls: np.n
     return routes
 
 
-@_clocked
+@_clocked(unit="restarts", stop=True)
 def carp(edges: np.ndarray, demands: np.ndarray, capacity: int, *, depot: int = 0, num_steps: int | None = None,
          seed: int = 42, cpu_limit: float = 0.0) -> list[list[tuple[int, int]]]:
     """
@@ -3287,7 +3286,17 @@ class _Arcs(_Routes):
         return out
 
 
-@_clocked
+def _top_reachable(points, end, limit, windows):
+    """Even the empty routes returned after filtering or a timeout travel from the start to the finish."""
+    if not end:
+        return True
+    p = np.asarray(points, dtype=np.float64)
+    ready = 0 if windows is None else _exact_time(np.asarray(windows, dtype=object).flat[0])
+    return _departure(ready, _exact_time(np.hypot(*(p[end] - p[0]))), 0, _exact_time(limit)) is not None
+
+
+@_clocked(unit="restarts", stop=True,
+          feasible=lambda r, b, a: _top_reachable(a["points"], a.get("end", 0), a["limit"], a.get("windows")))
 def top(points: np.ndarray, scores: np.ndarray, vehicles: int, limit: float, *, num_steps: int | None = None, seed: int = 42,
         end: int = 0, cpu_limit: float = 0.0, windows: np.ndarray | None = None,
         service: np.ndarray | None = None) -> tuple[float, list[list[int]]]:

@@ -4,13 +4,14 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.counts import _Swap
 
 
 n = 64
 i = np.arange(n)
 table = 1 - np.eye(n)
 fields = (i[:, None] - i) ** 2
-with patch.object(uhps.anneal._Swap, "__init__", side_effect=AssertionError("quadratic exchange")):
+with patch.object(_Swap, "__init__", side_effect=AssertionError("quadratic exchange")):
     for cost in (1, -1):   # distinct minima, then two rows competing for column zero
         fields[1, 0] = cost
         x = uhps.anneal.run(table, fields, counts=np.ones(n, int), table=table, num_steps=1024)

@@ -304,8 +304,7 @@ uint64_t uhps_route_tries(void) { return route_tries; }
 #include "wt.c"
 #include "ocm.c"
 #include "hypart.c"
-#include "transfers.c"
-#include "partition.c"
+#include "partition.c"   // after hypart.c: its heap of (gain, vertex, block), HE
 #include "binpack.c"
 #include "ctt.c"
 #include "exams.c"

@@ -21,6 +21,7 @@ from scipy import sparse
 
 import uhps
 from uhps import anneal
+from uhps._anneal.loop import _BLAS, _drive
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -34,14 +35,14 @@ def blas_libs():
 
 
 MAPPED = blas_libs()   # after uhps's import: each one held while a call runs
-assert MAPPED is None or len(MAPPED) == len(anneal._BLAS), (MAPPED, anneal._BLAS)
+assert MAPPED is None or len(MAPPED) == len(_BLAS), (MAPPED, _BLAS)
 
 R = lambda s: np.random.default_rng(s)
 euclid = lambda p: np.sqrt(((p[:, None] - p[None]) ** 2).sum(-1))
 
 # the outermost entry's own _drive calls: (budget, spent, work of its first state); nested entries and drives not counted
 calls, depth, drives = [], [0], [0]
-drive = anneal._drive
+drive = _drive
 
 
 def spy(first, moves, budget, rng, *a, **k):
@@ -75,7 +76,8 @@ def entered(f):
 
 
 if __name__ == "__main__":
-    anneal._drive = spy
+    for mod in [m for name, m in sys.modules.items() if name.startswith("uhps._anneal.") and getattr(m, "_drive", None) is drive]:
+        mod._drive = spy   # every module that calls the loop
     for name in dir(anneal):   # entry points call each other: a nested one's loop is its caller's step
         f = getattr(anneal, name)
         if not name.startswith("_") and callable(f) and getattr(f, "__module__", "") == anneal.__name__ and not isinstance(f, type):
@@ -543,7 +545,7 @@ def clocked(name):
     try:
         for L in (None,) + LIMITS:
             t, h, proof[0] = time.process_time(), others(), {}
-            blas = [get() for get, _ in anneal._BLAS]
+            blas = [get() for get, _ in _BLAS]
             try:
                 result = f(num_steps=budgets[0]) if L is None else f(cpu_limit=L)
                 if name == "project" and L is not None and PROVEN[name](proof[0]):
@@ -556,7 +558,7 @@ def clocked(name):
                 if "cpu_limit" not in str(e):
                     raise
                 return None
-            assert blas == [get() for get, _ in anneal._BLAS], (name, "BLAS threads not restored")
+            assert blas == [get() for get, _ in _BLAS], (name, "BLAS threads not restored")
             if L is not None:
                 out.append((L, (time.process_time() - t) / L, name in PROVEN and PROVEN[name](proof[0]), others() - h))
     finally:
@@ -565,7 +567,13 @@ def clocked(name):
 
 
 WHY = {"target", "num_steps", "cpu_limit", "stop", "stalled", "done"}
-UNITS = set(anneal._UNITS.values()) | {"work"}
+UNITS = {"work", "steps", "chains", "pulls", "slices", "moves", "iterations", "exchange steps", "schedules", "restarts"}
+
+
+def stops(name):
+    """Whether the case's entry point takes stop (a routing one); uhps holds the entry points unwrapped."""
+    f = getattr(uhps, name.split("-")[0], None)
+    return f is not None and "stop" in inspect.signature(f).parameters
 
 
 def recorded(name):
@@ -573,7 +581,7 @@ def recorded(name):
     kernel reads the CPU limit alone), of a call at 10^6 of them whose stop() is true after STOP seconds of CPU."""
     f, budgets = CASES[name]
     rows = []
-    for N, stop in ((budgets[0], None),) + (((10**6, STOP),) if name.split("-")[0] in set(anneal._ROUTING) - {"sdvrp"} else ()):
+    for N, stop in ((budgets[0], None),) + (((10**6, STOP),) if stops(name) and name != "sdvrp" else ()):
         b, t = {}, time.process_time()
         k = {} if stop is None else dict(stop=lambda: time.process_time() - t >= stop)
         try:

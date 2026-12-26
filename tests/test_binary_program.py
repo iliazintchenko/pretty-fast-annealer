@@ -13,6 +13,8 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.programs import _Binary, _LpTree, _binary_params
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import models   # noqa: E402
@@ -48,8 +50,8 @@ for t in range(12):
     opt = brute(c, rows, n, m)
     if opt == np.inf:
         continue
-    assert anneal._Binary(c, rows).scope
-    cost, x, bound, info = anneal._Binary(c, rows).run(2_000_000, 1, None)
+    assert _Binary(c, rows).scope
+    cost, x, bound, info = _Binary(c, rows).run(2_000_000, 1, None)
     assert bound is not None and bound <= opt and cost >= opt and feasible(c, rows, x) == cost, (t, bound, opt, cost)
     if cost == bound:
         assert info["over"], (t, info)   # proven optimal: the run ended at the bound (the search's stop), not the budget
@@ -107,12 +109,12 @@ cases = {
     "an agent row as =": lambda cc, rr: rr.__setitem__(n, (rr[n][0], rr[n][1], "=", rr[n][3])),
     "a variable without a job or agent": drop_pair,
 }
-assert anneal._Binary(*changed(lambda cc, rr: cc.__setitem__(0, 12.0))).scope, "a cost written 12.0 is inside the scope"
-assert anneal._Binary(c, rows).scope
-assert anneal._Binary(*changed(negate)).scope
+assert _Binary(*changed(lambda cc, rr: cc.__setitem__(0, 12.0))).scope, "a cost written 12.0 is inside the scope"
+assert _Binary(c, rows).scope
+assert _Binary(*changed(negate)).scope
 for label, f in cases.items():
     cc, rr = changed(f)
-    assert not anneal._Binary(cc, rr).scope, label
+    assert not _Binary(cc, rr).scope, label
     cost, x, bound = uhps.binary_program(cc, rr, num_steps=3_000_000, seed=1)
     # the tree's optimum its own bound (on fractional costs the bound its cost less the tree's improvement threshold)
     assert bound is None or bound == (cost if isinstance(cost, int) else cost - anneal.BINARY_TREE_DELTA), (label, cost, bound)
@@ -158,8 +160,8 @@ assert feasible(c, rows, seq[4][1]) == seq[4][0]
 print("determinism: the same seed twice equal; two threads equal to their sequential runs (costs", [seq[s][0] for s in (4, 5)], ")")
 
 # a caller's target: a value above the best at the budget stops there; the run is then shorter
-cost, x, bound, info = anneal._Binary(c, rows).run(50_000_000, 3, None)
-c2, x2, b2, i2 = anneal._Binary(c, rows).run(50_000_000, 3, cost + 40)
+cost, x, bound, info = _Binary(c, rows).run(50_000_000, 3, None)
+c2, x2, b2, i2 = _Binary(c, rows).run(50_000_000, 3, cost + 40)
 assert c2 <= cost + 40 and i2["over"] and i2["work"] < info["work"] and feasible(c, rows, x2) == c2
 print(f"target: {cost + 40} stops at {c2} after {i2['work']} counts (the budget 50000000, its best {cost})")
 
@@ -176,20 +178,20 @@ part = [([j for j, s in enumerate(cols) if i in s], [1] * sum(i in s for s in co
 cp = np.array([len(s) * 10 + int(r.integers(0, 9)) for s in cols])
 bk = {}
 k3, x3, b3 = uhps.binary_program(cp, part, num_steps=20_000_000, seed=1, books=bk)
-assert bk["path"] == "partition" and anneal._Binary(cp, part).partition() and not anneal._Binary(cc, cover).partition()
+assert bk["path"] == "partition" and _Binary(cp, part).partition() and not _Binary(cc, cover).partition()
 for lab, (cst, xx, bb, C, R) in {"cover": (k1, x1, b1, cc, cover), "knapsack": (k2, x2, b2, -v, knap), "set partitioning": (k3, x3, b3, cp, part)}.items():
     assert xx is not None and feasible(C, R, xx) == cst, lab
     assert (bb == cst) if lab == "knapsack" else bb is None, lab   # the knapsack's LP tree (packing structure) proves it
-    assert not anneal._Binary(C, R).scope, lab
-assert anneal._Binary(-v, knap).packing and not anneal._Binary(cc, cover).packing
+    assert not _Binary(C, R).scope, lab
+assert _Binary(-v, knap).packing and not _Binary(cc, cover).packing
 print(f"outside the structure, every point checked: cover {k1}, set partitioning {k3} (no bound), knapsack {k2} (the LP tree's optimum)")
 
 # set partitioning with costs of up to 6 decimals goes to setpartition() on the costs scaled by a power of ten: the same
 # point as the integer costs times 1e-3 (the scale keeps the order), the cost in the caller's units; thirds stay out
 bk = {}
 k5, x5, _ = uhps.binary_program(cp / 1000, part, num_steps=20_000_000, seed=1, books=bk)
-assert bk["path"] == "partition" and anneal._Binary(cp / 1000, part).partition() == 1000 and np.array_equal(x5, x3) and abs(k5 - k3 / 1000) < 1e-9
-assert not anneal._Binary(cp + 1 / 3, part).partition()
+assert bk["path"] == "partition" and _Binary(cp / 1000, part).partition() == 1000 and np.array_equal(x5, x3) and abs(k5 - k3 / 1000) < 1e-9
+assert not _Binary(cp + 1 / 3, part).partition()
 print(f"set partitioning with decimal costs: {k5} (integer costs / 1000)")
 
 # set covering goes to setcover(): the optimum by brute force on small covers, with a negated row, a row always met and
@@ -205,7 +207,7 @@ for t in range(20):
     k, xx, _ = uhps.binary_program(C, R, num_steps=2_000_000, seed=t, books=bk)
     opt = min(C @ y for y in map(np.array, itertools.product((0, 1), repeat=n)) if met(R, y))
     assert bk["path"] == "cover" and k == opt and feasible(C, R, xx) == k, (t, k, opt)
-assert anneal._Binary(cc, cover).cover() is not None and anneal._Binary(-v, knap).cover() is None and anneal._Binary(cp, part).cover() is None
+assert _Binary(cc, cover).cover() is not None and _Binary(-v, knap).cover() is None and _Binary(cp, part).cover() is None
 big = [(sorted(r.choice(3000, 8, replace=False).tolist()), [1] * 8, ">=", 1) for _ in range(4000)]
 t0 = time.process_time()
 k4, x4, _ = uhps.binary_program(r.integers(1, 50, 3000), big, seed=1, cpu_limit=1.0)
@@ -286,16 +288,16 @@ print("read_mps: a GAP's MPS reads as read_gap's layout, and solves alike")
 # slices: the native slice driven 1e6 counts at a time to 2e8, against one call to the same end and
 # against binary_program()'s own path (the loop's slices of 4 nominal seconds): the same best, point, bound and books
 c, rows = models.gap(np.random.default_rng(6), 60, 5, "E")
-P = anneal._Binary(c, rows)
+P = _Binary(c, rows)
 
 
 def native(step, end):
-    h = anneal._lib.uhps_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_params(), *P.quad)
-    w, k, out, x = anneal._lib.uhps_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n)
-    while w < end and not anneal._lib.uhps_mip01_info(h, None):
-        w = anneal._lib.uhps_mip01_slice(h, min(end, w + step)); k += 1
-    best = anneal._lib.uhps_mip01_best(h, x.ctypes.data); raw = anneal._lib.uhps_mip01_bound(h); anneal._lib.uhps_mip01_info(h, out.ctypes.data)
-    anneal._lib.uhps_mip01_free(h)
+    h = _lib.uhps_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, _binary_params(), *P.quad)
+    w, k, out, x = _lib.uhps_mip01_first(h), 0, np.zeros(7 + 3 * 32), np.zeros(P.n)
+    while w < end and not _lib.uhps_mip01_info(h, None):
+        w = _lib.uhps_mip01_slice(h, min(end, w + step)); k += 1
+    best = _lib.uhps_mip01_best(h, x.ctypes.data); raw = _lib.uhps_mip01_bound(h); _lib.uhps_mip01_info(h, out.ctypes.data)
+    _lib.uhps_mip01_free(h)
     return (best, raw, x.tobytes(), out.tobytes()), k, out
 
 
@@ -309,16 +311,16 @@ print(f"slices: {ka} native slices of 1e6 counts, one of 2e8 and binary_program(
 # chains: on the same handle, a quarter of each 4e6 counts to the walk and the rest to the ejection chains; they
 # start once the walk holds a point, and the walk's dives wait for a tenth of the walk's own work (the chains' left out)
 end = 400_000_000
-h = anneal._lib.uhps_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, anneal._binary_params(), *P.quad)
-w, on, out = anneal._lib.uhps_mip01_first(h), [], np.zeros(7 + 3 * 32)
-anneal._lib.uhps_mip01_ec_new(h)
-while w < end and not anneal._lib.uhps_mip01_info(h, None):
-    w = anneal._lib.uhps_mip01_slice(h, w + 1_000_000)
-    on.append((anneal._lib.uhps_mip01_best(h, None) < np.inf, anneal._lib.uhps_mip01_ec_on(h)))
+h = _lib.uhps_mip01_new(P.n, P.m, P.rb, P.rc, P.rv, P.sense, P.rhs, P.cost, P.lo, P.up, P.cont, 7, 1, end, -np.inf, _binary_params(), *P.quad)
+w, on, out = _lib.uhps_mip01_first(h), [], np.zeros(7 + 3 * 32)
+_lib.uhps_mip01_ec_new(h)
+while w < end and not _lib.uhps_mip01_info(h, None):
+    w = _lib.uhps_mip01_slice(h, w + 1_000_000)
+    on.append((_lib.uhps_mip01_best(h, None) < np.inf, _lib.uhps_mip01_ec_on(h)))
     if on[-1][1]:
-        w = anneal._lib.uhps_mip01_ec(h, w + 3_000_000)
-anneal._lib.uhps_mip01_info(h, out.ctypes.data)
-anneal._lib.uhps_mip01_free(h)
+        w = _lib.uhps_mip01_ec(h, w + 3_000_000)
+_lib.uhps_mip01_info(h, out.ctypes.data)
+_lib.uhps_mip01_free(h)
 first = next(k for k, (found, _) in enumerate(on) if found)
 assert on[first][1] and out[3] >= 1 and out[7] > 0.3 * end, (on[:first + 1], out[3], out[7])
 print(f"chains: on at the walk's first point (slice {first}); its dives at {int(out[7])} of {end} counts, past a tenth of its own")
@@ -326,18 +328,18 @@ print(f"chains: on at the walk's first point (slice {first}); its dives at {int(
 # prices: the chains in slices of 2e5 counts, far shorter than a pricing phase; a phase a slice cuts goes on at the next
 # round, so the run's bound (no dives: the walk's work stays under a tenth of the end) is a whole phase's L
 c, rows = models.gap(np.random.default_rng(9), 200, 10, "E")
-Q = anneal._Binary(c, rows)
+Q = _Binary(c, rows)
 end = 40_000_000_000
-h = anneal._lib.uhps_mip01_new(Q.n, Q.m, Q.rb, Q.rc, Q.rv, Q.sense, Q.rhs, Q.cost, Q.lo, Q.up, Q.cont, 7, 1, end, -np.inf, anneal._binary_params(), *Q.quad)
-w, out = anneal._lib.uhps_mip01_first(h), np.zeros(7 + 3 * 32)
-anneal._lib.uhps_mip01_ec_new(h)
-while w < 2_000_000_000 and not anneal._lib.uhps_mip01_info(h, None):
-    w = anneal._lib.uhps_mip01_slice(h, w + 1_000_000)
-    if anneal._lib.uhps_mip01_ec_on(h):
-        w = anneal._lib.uhps_mip01_ec(h, w + 200_000)
-lb, best = anneal._lib.uhps_mip01_bound(h), anneal._lib.uhps_mip01_best(h, None)
-anneal._lib.uhps_mip01_info(h, out.ctypes.data)
-anneal._lib.uhps_mip01_free(h)
+h = _lib.uhps_mip01_new(Q.n, Q.m, Q.rb, Q.rc, Q.rv, Q.sense, Q.rhs, Q.cost, Q.lo, Q.up, Q.cont, 7, 1, end, -np.inf, _binary_params(), *Q.quad)
+w, out = _lib.uhps_mip01_first(h), np.zeros(7 + 3 * 32)
+_lib.uhps_mip01_ec_new(h)
+while w < 2_000_000_000 and not _lib.uhps_mip01_info(h, None):
+    w = _lib.uhps_mip01_slice(h, w + 1_000_000)
+    if _lib.uhps_mip01_ec_on(h):
+        w = _lib.uhps_mip01_ec(h, w + 200_000)
+lb, best = _lib.uhps_mip01_bound(h), _lib.uhps_mip01_best(h, None)
+_lib.uhps_mip01_info(h, out.ctypes.data)
+_lib.uhps_mip01_free(h)
 assert out[3] == 0 and lb >= 0.995 * best, (out[3], lb, best)
 print(f"prices: phases resumed across slices of 2e5 counts: bound {lb:.1f} for a best of {best:.0f}, no dives")
 
@@ -405,7 +407,7 @@ print("independent sets by cover() and 0-1 programs of more rows than variables 
 # ends past it); the cost at or below every feasible dive's point
 for t, (n, m, kind, budget) in enumerate([(40, 4, "D", 2_000_000), (40, 4, "D", 5_000_000), (60, 5, "E", 3_000_000), (60, 5, "D", 10_000_000)]):
     c, rows = models.gap(np.random.default_rng(30 + t), n, m, kind)
-    P = anneal._Binary(c, rows)
+    P = _Binary(c, rows)
     cost, x, bound, info = P.run(budget, 1, None)
     pts = [p for _, _, p in info["dives"] if p >= 0]
     assert info["dives"] and cost is not None and cost <= min(pts, default=cost) and feasible(c, rows, x) == cost, (t, cost, pts)
@@ -428,7 +430,7 @@ for t in range(12):
     got = []
     for flips, merge in ((0, 0), (1, 0), (0, 1), (1, 1)):
         anneal.BINARY_FLIPS, anneal.BINARY_MERGE = flips, merge
-        P = anneal._Binary(C, R)
+        P = _Binary(C, R)
         lp = P.lptree(10**12, 0, 0.0, 0.0, t)
         assert lp[2]["exhausted"] and lp[0] == opt and (opt is None or feasible(C, R, lp[1]) == opt), (t, flips, merge, lp[0], opt)
         got.append(len(P.merged[0]) - 1)
@@ -459,28 +461,28 @@ code = ("import numpy as np, uhps, time; rows = [([3 * t + i, 3 * t + j], [2, 2]
         "    assert 'lproot' not in b and time.process_time() - t0 < 5, (s, b)\n")
 subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 try:
-    anneal._Binary(np.ones(257), [([3 * t + i, 3 * t + j], [2, 2], ">=", 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]).lptree(0.9, 0, 0.0, 0.0, 1)
+    _Binary(np.ones(257), [([3 * t + i, 3 * t + j], [2, 2], ">=", 2) for t in range(85) for i, j in ((0, 1), (1, 2), (0, 2))]).lptree(0.9, 0, 0.0, 0.0, 1)
     raise AssertionError("lptree() ran with no unit of work")
 except ValueError:
     pass
 print("no unit of work for the LP tree: the pipeline skipped at num_steps 1-12 (257 binaries), lptree() refuses it")
 
 # An absolute deadline in the past cannot admit presolve, a root solve or a restricted child.
-P = anneal._Binary([-4, -3] + [0] * 255, [([0, 1], [1, 1], "=", 1)])
+P = _Binary([-4, -3] + [0] * 255, [([0, 1], [1, 1], "=", 1)])
 for rens in (False, True):
     cost, x, info, work, root, *_ = P.lptree(10**12, 0, 1e-9, 0, 0, rens=rens)
     assert cost is x is root is None and work == info["nodes"] == info["pivots"] == 0 and not info["exhausted"], info
 print("expired LP and RENS do no work")
 
 # The fixing LP consumes the patience. Its integral coordinates leave one variable that presolve fixes.
-P = anneal._Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 2.4)])
+P = _Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 2.4)])
 cost, x, info, _, root, *_ = P.lptree(10**9, 0, time.process_time() + 1, 1e-9, 1, rens=True)
 assert np.allclose(root, [1, .2, 0]) and cost == 3 and x.tolist() == [1, 1, 0], (cost, info, root)
 assert not info["exhausted"]
 print("RENS found a point in the first restriction after the fixing LP used its patience")
 
 # Work runs out after the fixing or cut LP. Rounding 1/2 up satisfies the row before any child runs.
-P = anneal._Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 3)])
+P = _Binary([1, 2, 3], [([0, 1, 2], [2, 2, 1], ">=", 3)])
 for cuts, limit in ((0, 176), (1, 175)):
     cost, x, info, work, root, *_ = P.lptree(limit, 0, 0, 0, 1, rens=True, cuts=cuts)
     assert info["nodes"] == 0 and not info["exhausted"]
@@ -491,10 +493,10 @@ print("RENS kept the feasible point from the fixing and cut LPs without a child"
 c = [-4, -3] + [0] * 255
 rows = [([0, 1], [1, 1], "=", 1)]
 point = np.r_[1, np.zeros(256, dtype=int)]
-probe = anneal._LpTree(-4, point, dict(exhausted=False, nodes=1), 1, point.astype(float), np.zeros(257))
-stopped = anneal._LpTree(None, None, dict(exhausted=False, nodes=0), 0, None, None)
-with patch.object(anneal._Binary, "lptree", side_effect=[probe, stopped]), \
-        patch.object(anneal._Binary, "pbw", return_value=(None, None, {})):
+probe = _LpTree(-4, point, dict(exhausted=False, nodes=1), 1, point.astype(float), np.zeros(257))
+stopped = _LpTree(None, None, dict(exhausted=False, nodes=0), 0, None, None)
+with patch.object(_Binary, "lptree", side_effect=[probe, stopped]), \
+        patch.object(_Binary, "pbw", return_value=(None, None, {})):
     cost, x, bound = uhps.binary_program(c, rows, num_steps=1000, seed=1)
     assert cost == -4 and feasible(c, rows, x) == cost and bound is None, cost
 print("the probe's feasible point survives an interrupted main LP and walk")

@@ -1,13 +1,14 @@
 """A sparse swap scan must still choose a best pair, even when all closings are tabu."""
 import numpy as np
 
-from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.location import _Locate
 
 
-lib = anneal._lib
+lib = _lib
 for n, p, m in ((1000, 500, 1000), (64, 3, 1)):
     c = (np.arange(n)[:, None] - np.arange(m)) % n if m > 1 else np.zeros((n, m), int)
-    a = anneal._Locate(np.zeros(n, int), c)
+    a = _Locate(np.zeros(n, int), c)
     h = lib.uhps_pmed_new(n, m, a.f, a.c, a.ord, a.cs, 1, p, 20, 20)
     try:
         x = np.zeros(n, np.uint8)

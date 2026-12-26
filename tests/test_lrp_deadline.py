@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 # The relaxed assignment is already integral. Its descent scans all pairs across the two depots.
@@ -44,7 +45,7 @@ else:
 
 # A cancelled transportation must leave the output untouched. Assigning everyone to the cheaper
 # depot overloads it, so at least one augmenting path is needed.
-lib = uhps.anneal._lib
+lib = _lib
 f, s = np.zeros(2, np.int64), np.ones(2, np.int64)
 d, c = np.ones(2, np.int64), np.array([0, 0, 1, 1], np.int64)
 order = np.array([0, 1, 0, 1], np.int32)

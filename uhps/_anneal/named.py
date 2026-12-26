@@ -3,6 +3,7 @@ Every function passes its keyword options (num_steps, cpu_limit, seed, books, ..
 import numpy as np
 import scipy.sparse as sp
 
+from ..utils import energy
 from .graphs import cover
 from .programs import binary_program
 from .routing import route, top
@@ -26,9 +27,7 @@ def ising(couplings, fields=None, **options):
     """Ising model: minimise 0.5 s J s + h s over spins s = +-1, couplings J symmetric with zero diagonal (array or
     scipy.sparse), fields h (default zeros). Returns (energy, s). Options as uhps.anneal.run()."""
     s = run(couplings, fields, **options)
-    x = s.astype(np.float64)
-    e = 0.5 * x @ (couplings @ x) + (0.0 if fields is None else np.asarray(fields, dtype=np.float64) @ x)
-    return float(e), s
+    return float(energy(s, couplings, fields=fields)), s
 
 
 def qubo(Q, **options):
@@ -181,12 +180,13 @@ def gap(costs, loads, capacities, **options):
     """Generalized assignment: each of n jobs to one of m agents, costs and loads m x n, each agent's load at most its
     capacity; the cost minimised. Returns (cost, agent, lower bound or None), agent one per job; (None, None, bound)
     if no feasible assignment was found. Options as binary_program()."""
-    c, a = np.asarray(costs), np.asarray(loads)
+    # the values as Python numbers (integers exact at any size), as given
+    c, a, cap = (v.astype(np.int64) if v.dtype.kind == "b" else v for v in map(np.asarray, (costs, loads, capacities)))
     m, n = c.shape
     # x[i, j] at j * m + i: the job rows, then the agent rows.
     rows = [(list(range(j * m, j * m + m)), [1] * m, "=", 1) for j in range(n)]
-    rows += [(list(range(i, n * m, m)), [int(a[i, j]) for j in range(n)], "<=", int(capacities[i])) for i in range(m)]
-    cost, x, bound = binary_program(np.array([int(c[i, j]) for j in range(n) for i in range(m)]), rows, **options)
+    rows += [(list(range(i, n * m, m)), a[i].tolist(), "<=", cap[i].item()) for i in range(m)]
+    cost, x, bound = binary_program(np.array(c.T.ravel().tolist()), rows, **options)
     return cost, None if x is None else np.asarray(x).reshape(n, m).argmax(axis=1), bound
 
 

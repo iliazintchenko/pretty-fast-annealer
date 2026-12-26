@@ -67,7 +67,7 @@ static inline int cat_pass(double *F, const float *S, const double *ra, const do
 // one[r]: the slot of a two-value variable r, else -1.
 ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, const int *grp, int *cur,
                                  const float *noise, long nmoves, double beta_start, double beta_max, double *E_io,
-                                 double *best_io, int *best_cur, double *late_io, int *late_cur, double *marks,
+                                 double *best_io, int *best_cur, double *late_io, int *late_cur,
                                  uint64_t seed, double lambda, SoftTabu tabu,
                                  float *o, float *S, const int *multi, const int *mfirst, int nmulti, const int *one,
                                  const int *blk, const double *zero) {
@@ -75,7 +75,7 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
     uint64_t x = seed | 1;
     double *pen = tabu.pen;
     const double *ra = 0, *rb = zero;   // rows of the last move, applied in the next pass (none yet: add zeros)
-    Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, marks, NULL);
+    Halves lows = halves(nmoves, V, sizeof(*cur), cur, best_cur, late_cur, best_io, NULL);
     for (long t = 0; t < nmoves; t++) {
         half_mark(&lows, t, E);
         beta += dbeta;
@@ -106,8 +106,7 @@ ANNEAL_ATTR static void cat_loop(const double *Jt, double *F, int m, int V, cons
 // As uhps_anneal_spin otherwise.
 void uhps_anneal_categorical(const double *Jt, double *F, int m, int V, const int *grp, int *cur, const float *noise,
                             long nmoves, double beta_start, double beta_max, double *E_io, double *best_io,
-                            int *best_cur, double *late_io, int *late_cur, double *marks, uint64_t seed, double lambda,
-                            int tenure) {
+                            int *best_cur, double *late_io, int *late_cur, uint64_t seed, double lambda, int tenure) {
     SoftTabu tabu = soft_tabu(V, tenure > 0 ? tenure : 0, seed);
     double *zero = calloc(m, sizeof(double));
     float *o = calloc(V + 64, sizeof(float)), *S = malloc(sizeof(float) * m);
@@ -127,7 +126,7 @@ void uhps_anneal_categorical(const double *Jt, double *F, int m, int V, const in
         blk[j] = gj[0] == gj[7] ? gj[0] : spins ? V : -1;
     }
     cat_loop(Jt, F, m, V, grp, cur, noise, nmoves, beta_start, beta_max, E_io, best_io, best_cur, late_io, late_cur,
-             marks, seed, lambda, tabu, o, S, multi, mfirst, nmulti, one, blk, zero);
+             seed, lambda, tabu, o, S, multi, mfirst, nmulti, one, blk, zero);
     soft_free(&tabu); free(o); free(S); free(zero); free(multi); free(mfirst); free(one); free(blk);
 }
 

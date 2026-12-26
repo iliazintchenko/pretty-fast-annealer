@@ -9,6 +9,7 @@ import numpy as np
 
 import uhps
 import uhps._anneal.scheduling as sch
+from uhps._anneal.run import _run
 
 
 def cost(p, w, d, s, f, order):
@@ -103,7 +104,7 @@ print("validation")
 # A problem without setups needs only per-job data at the kernel boundary.
 n = 256
 p = np.ones(n, dtype=np.int32)
-with patch.object(uhps.anneal, "_run", wraps=uhps.anneal._run) as run:
+with patch.object(sch, "_run", wraps=_run) as run:
     c, order = uhps.wtardiness(p, p, np.full(n, n), num_steps=10**6, target=0)
     sizes = [a.size for a in run.call_args.kwargs["cost"].arrays]
     assert max(sizes) <= n, sizes

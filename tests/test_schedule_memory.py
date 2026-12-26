@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 import uhps
+from uhps._anneal.scheduling import _Shop
 
 
 class ScheduleMemory(unittest.TestCase):
@@ -21,7 +22,7 @@ class ScheduleMemory(unittest.TestCase):
 
     def test_window(self):
         machines = np.tile(np.arange(100), (100, 1))
-        shop = uhps.anneal._Shop(machines, np.ones_like(machines), 30)
+        shop = _Shop(machines, np.ones_like(machines), 30)
         self.assertEqual(shop.pool.size, machines.size)
 
     def test_flow(self):

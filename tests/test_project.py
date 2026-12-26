@@ -13,6 +13,8 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.scheduling import _Project
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import psplib   # noqa: E402
@@ -33,7 +35,7 @@ def ok(label, d, r, c, s, mk, st):
 # project() equals _Project.run at the default budget with the critical-path bound as target
 mk, st = uhps.project(dur, req, cap, succ, seed=11, num_steps=50000)
 ok("j1201_2, project(), seed 11", dur, req, cap, succ, mk, st)
-P = anneal._Project(dur, req, cap, succ)
+P = _Project(dur, req, cap, succ)
 assert (mk, list(st)) == (lambda m, s, i: (m, list(P.starts(s))))(*P.run(50_000, 11, P.cp)), "project() is _Project.run with the bound"
 
 # determinism: the same seed twice; two threads, each equal to its sequential run
@@ -59,7 +61,7 @@ print(f"target: {mk + 5} gives {m_hi}; {cp - 10} (under the critical path {cp}) 
 # A resource-bound project can grow its restarts before a sixteenth of
 # the remaining budget would pay for a larger population.
 d4, r4, c4, s4 = psplib.read_sm(os.path.join(D, "j120", "j12036_4.sm"))
-P4 = anneal._Project(d4, r4, c4, s4)
+P4 = _Project(d4, r4, c4, s4)
 pp, fit = anneal.PROJECT_POP, anneal.PROJECT_FIT
 assert (d4 @ r4 / c4).mean() > 1.25 * P4.cp
 for problem, budget, f, grows in ((P4, fit, fit, False), (P4, 800_000, fit, True), (P, 200_000, 1000, True)):
@@ -90,7 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "-x", "c", "-", "-lm", "-o", so], input=probe, text=True, check=True)
     worst_is_max = ctypes.CDLL(so).worst_is_max
     worst_is_max.argtypes = [ctypes.c_void_p, ctypes.c_int]
-L = anneal._lib
+L = _lib
 h = L.uhps_project_new(P.n, P.K, P.dur, P.req, P.cap, P.ps, P.pl, P.ss, P.sl, 7, 40, anneal.PROJECT_PMUT, anneal.PROJECT_PEAK,
                       anneal.PROJECT_SLACK, anneal.PROJECT_BIAS, anneal.PROJECT_DROP, None, None, None, None, None, 0, None,
                       None, None, None)
@@ -110,7 +112,7 @@ print("the drop's reference: the population's largest makespan after the initial
 # The two parallel activities use the whole resource. The critical path is unreachable,
 # so even a budget ending halfway through a justification must be spent exactly.
 fork = ([1, 2, 3, 2], [[0], [1], [1], [1]], [1], [[1, 2], [3], [3], []])
-Q = anneal._Project(*fork)
+Q = _Project(*fork)
 for budget in (*range(1, 32), 5001, 20_000, 20_001):
     m, y, info = Q.run(budget, 7, Q.cp)
     assert m == 8 and psplib.check(*fork, Q.starts(y)) == m
@@ -121,7 +123,7 @@ for budget in (*range(1, 32), 5001, 20_000, 20_001):
 req8 = np.zeros((6, 8), dtype=int)
 req8[1, 7], req8[2, 7] = 127, 1
 branches = ([1, 3, 1, 6, 0, 2], req8, [127] * 8, [[1, 2], [4], [3], [4], [5], []])
-B = anneal._Project(*branches)
+B = _Project(*branches)
 h = L.uhps_project_new(B.n, B.K, B.dur, B.req, B.cap, B.ps, B.pl, B.ss, B.sl, 7, 2, 0., 0, 0., 0., 0.,
                       None, None, None, None, None, 0, None, None, None, None)
 try:
@@ -140,7 +142,7 @@ parallel = ([1, 3, 5, 4, 6, 2, 0, 0, 4, 5, 3, 1],
             [[0, 0], [3, 1], [1, 4], [2, 2], [4, 1], [1, 3], [0, 0], [0, 0],
              [2, 3], [3, 2], [1, 2], [0, 0]], [4, 4],
             [[1, 2, 3, 4, 5], [6], [6], [7], [7], [10], [8], [9], [11], [11], [11], []])
-Pj = anneal._Project(*parallel)
+Pj = _Project(*parallel)
 wide = 200 * Pj.n
 work = (Pj.dur @ Pj.req.reshape(Pj.n, Pj.K) / Pj.cap).mean()
 bound = int(work / 1.25)
@@ -163,7 +165,7 @@ pi = rng.permutation(n)                   # activity a is called pi[a]
 inv = np.argsort(pi)
 dp, rp = dur[inv], req[inv]
 sp = [[int(pi[b]) for b in succ[inv[x]]] for x in range(n)]
-P2 = anneal._Project(dp, rp, cap, sp)
+P2 = _Project(dp, rp, cap, sp)
 assert not P2.src and not P2.sink and P2.cp == P.cp
 mk2, st2 = uhps.project(dp, rp, cap, sp, seed=11, num_steps=50000)
 ok(f"permuted (the original's {mk}; not canonicalised, so only valid)", dp, rp, cap, sp, mk2, st2)
@@ -171,7 +173,7 @@ ok(f"permuted (the original's {mk}; not canonicalised, so only valid)", dp, rp, 
 # no dummy source or sink: the library adds both
 dn, rn = dur[1:-1], req[1:-1]
 sn = [[b - 1 for b in succ[a] if b != n - 1] for a in range(1, n - 1)]
-P3 = anneal._Project(dn, rn, cap, sn)
+P3 = _Project(dn, rn, cap, sn)
 assert P3.src and P3.sink and P3.n == n and P3.cp == P.cp
 mk3, st3 = uhps.project(dn, rn, cap, sn, seed=11, num_steps=50000)
 assert len(st3) == n - 2

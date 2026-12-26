@@ -7,7 +7,7 @@ import uhps
 
 
 # The second case exceeds the relax-and-fix pricing limit. The last needs L2 beyond the volume bound.
-with patch.object(uhps.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
+with patch("uhps._anneal.packing._bin_lp", side_effect=AssertionError("LP after optimal first fit")):
     for sizes, capacity, expected in (([5_000_000] * 8, 10_000_000, 4),
                                       ([9_999_999, 10_000_001] * 4, 20_000_000, 4),
                                       ([6, 6, 6, 1, 1], 10, 3)):

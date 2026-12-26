@@ -16,7 +16,7 @@ from .run import _Subset, _deadline, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
 
-@_clocked
+@_clocked(unit="iterations")
 def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -180,7 +180,7 @@ def _search(V, E, num_steps, weighted=False, until=0.0):
     return functools.partial(_cover, until=until)
 
 
-@_clocked
+@_clocked(unit="exchange steps")
 def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, vertices: int | None = None,
           target: int = 0, books: dict | None = None, weights: np.ndarray | None = None,
           cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
@@ -288,7 +288,7 @@ def _complement(n, u, v):
     return np.nonzero(np.triu(a, 1))
 
 
-@_clocked
+@_clocked(unit="steps", meaning="one clique search step")
 def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: int | None = None, seed: int = 42,
            vertices: int | None = None, books: dict | None = None, cpu_limit: float = 0.0) -> tuple[int, np.ndarray]:
     """
@@ -372,7 +372,7 @@ KPLEX_STARTS = 32     # greedy k-plexes grown for the reductions' bound, from th
 KPLEX_UNIT = 1.2e9    # counted work (adjacency entries and members read) in the loop's nominal second, about one CPU second
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry or set member read")
 def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42,
           cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -428,7 +428,7 @@ KDC_STARTS = 32       # greedy sets grown for the reductions' bound, from the ve
 KDC_UNIT = 1.2e9      # counted work (adjacency entries and members read) in the loop's nominal second
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry or set member read")
 def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -446,7 +446,7 @@ def kdc(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: in
     return _relaxed_clique("kdc", edges, k, vertices, num_steps, seed, cpu_limit, books)
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry or set member read")
 def qclique(edges: np.ndarray, gamma: float, *, vertices: int | None = None, num_steps: int | None = None, seed: int = 42,
             cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """
@@ -556,7 +556,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
 CDS_UNIT = 2e8   # counted work (adjacency entries read) in the loop's nominal second
 
 
-@_clocked
+@_clocked(meaning="one adjacency entry read")
 def cds(edges: np.ndarray, *, weights: np.ndarray | None = None, vertices: int | None = None, num_steps: int | None = None,
         seed: int = 42, cpu_limit: float = 0.0, books: dict | None = None) -> tuple[float, np.ndarray]:
     """
@@ -1174,7 +1174,7 @@ def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books, pairs
     return len(u), f
 
 
-@_clocked
+@_clocked(meaning="one conflict table cell read or changed, or one cover exchange step")
 def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_steps: int | None = None, seed: int = 42,
         cpu_limit: float = 0.0, books: dict | None = None) -> tuple[int, np.ndarray]:
     """

@@ -7,6 +7,7 @@ import numpy as np
 
 import uhps
 from uhps._anneal import certificates, programs
+from uhps._anneal.bindings import _lib
 
 
 def withdraw(c, rows, point, cost, bound, **kw):
@@ -77,7 +78,7 @@ with patch.object(uhps.anneal, "SETPART_CUT_ROUNDS", 0):
 
 # A solver status or an arbitrary vector of prices is never a proof on its own.
 books = {}
-with patch.object(uhps.anneal._lib, "uhps_splp_root", return_value=np.inf):
+with patch.object(_lib, "uhps_splp_root", return_value=np.inf):
     assert uhps.setpartition([[0, 1]], costs=[3, 1], books=books, num_steps=10**14) == (-1, None)
 assert not books["proven"] and books["lp"][0] is None
 uhps.binary_program([1, 1], [([0, 1], [1, 1], ">=", 1)], books=books, num_steps=10000000000)

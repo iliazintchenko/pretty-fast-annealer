@@ -10,13 +10,10 @@ from .bindings import _lib
 
 
 def checked(proof, *args):
-    """Missing data, unsupported arithmetic and incomplete proofs give no certificate."""
+    """Whether proof(*args) holds and was completed before the call's CPU deadline. An error in a proof is raised."""
     from .loop import _cpu_end
-    try:
-        end = _cpu_end() or inf
-        return process_time() < end and bool(proof(*args)) and process_time() < end
-    except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError, MemoryError, RuntimeError, ImportError):
-        return False
+    end = _cpu_end() or inf
+    return process_time() < end and bool(proof(*args)) and process_time() < end
 
 
 def exact(v):
@@ -35,12 +32,14 @@ def _prove(c, rows, cost, x, bound, bounds, continuous, dual):
     from .loop import _cpu_end
     end = _cpu_end()
     if isinstance(bound, list):
+        if any(v != v for v in bound):   # a failed bound (NaN) proves nothing
+            return False
         bound = max(inf if v == inf else exact(v) for v in bound)
     if dual.get("scaled"):
         return False
     if dual.get("direct"):
-        # Coverage was checked on the original incidence lists during lifting.
-        return dual["partition"] >= bound and (x is None or
+        # Coverage was checked on the original incidence lists during lifting. No checked LP bound: no proof.
+        return "partition" in dual and dual["partition"] >= bound and (x is None or
                 bound <= cost == sum(map(int, np.asarray(c)[x != 0])))
     p = dual.get("model")
     n = len(c)
@@ -131,27 +130,23 @@ def _prove(c, rows, cost, x, bound, bounds, continuous, dual):
                 return True
 
     # For wide or rational data, close a box by its objective or a single
-    # contradictory row. Bisecting an integer interval covers both children.
-    left = 1500000
-    def close():
-        nonlocal left
+    # contradictory row. Bisecting an integer interval covers both children,
+    # the lower half searched first, depth first.
+    def least(t, lo, hi):
+        return sum(a * (lo[j] if a > 0 else hi[j]) for j, a in t)
+
+    left, boxes = 1500000, [(lo, hi)]
+    while boxes:
         left -= n + len(model)
         if left < 0 or end and process_time() >= end:
             return False
-        def least(t):
-            return sum(a * (lo[j] if a > 0 else hi[j]) for j, a in t)
-        if least(goal) >= bound or any(least(t) > b for t, b in model):
-            return True
+        lo, hi = boxes.pop()
+        if least(goal, lo, hi) >= bound or any(least(t, lo, hi) > b for t, b in model):
+            continue
         j = min((j for j in range(n) if not cont[j] and lo[j] < hi[j]), key=lambda j: hi[j]-lo[j], default=None)
         if j is None or hi[j] - lo[j] == inf:
             return False
-        l, h = lo[j], hi[j]
-        hi[j] = (l + h) // 2
-        if not close():
-            return False
-        lo[j], hi[j] = hi[j] + 1, h
-        ok = close()
-        lo[j] = l
-        return ok
-
-    return close()
+        mid = (lo[j] + hi[j]) // 2
+        boxes.append(([*lo[:j], mid + 1, *lo[j + 1:]], hi))
+        boxes.append((lo, [*hi[:j], mid, *hi[j + 1:]]))
+    return True

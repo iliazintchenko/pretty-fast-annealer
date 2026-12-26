@@ -4,9 +4,10 @@ import ctypes
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
-lib = uhps.anneal._lib
+lib = _lib
 x = np.array([-4., 0., 4., 10., -10.])
 y = np.array([6., 3., 6., 0., 0.])
 cl = np.arange(5, dtype=np.int32)

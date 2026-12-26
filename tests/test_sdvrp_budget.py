@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 import uhps
+from uhps._anneal.routing import _sd_visits
 
 
 def check(routes, demands, capacity):
@@ -43,7 +44,7 @@ q = np.ones(n + 1, dtype=np.int64)
 q[0] = 0
 start = [dict.fromkeys(range(1, n + 1), 1)]
 t = time.process_time()
-out = uhps.anneal._sd_visits(d, q, n, start, 1, t + 0.25, 10**8)
+out = _sd_visits(d, q, n, start, 1, t + 0.25, 10**8)
 times.append((0.25, time.process_time() - t))
 print("sdvrp long route limit 0.25 cpu", times[-1][1])
 check([list(a.items()) for a in out], q, n)

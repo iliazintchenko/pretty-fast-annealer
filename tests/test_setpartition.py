@@ -72,8 +72,9 @@ print("60 rows with cuts: the same run and books with the heap filled")
 # under cpu_limit the first dive runs even when the LP leaves none of its share (SETPART_LP_CPU of the limit): the root
 # here is followed by CPU spun past that share; its dive is the walks' first best (books "dive"), the later ones skipped
 import uhps.anneal as A
+from uhps._anneal.bindings import _lib
 rows, cost, _ = inst(60, 600)
-lp_root = A._lib.uhps_splp_root
+lp_root = _lib.uhps_splp_root
 
 
 def late_root(*a):
@@ -83,19 +84,19 @@ def late_root(*a):
     return v
 
 
-A._lib.uhps_splp_root = late_root
+_lib.uhps_splp_root = late_root
 try:
     b = {}
     c, x = uhps.setpartition(rows, costs=cost, seed=5, cpu_limit=1.0, books=b)
 finally:
-    A._lib.uhps_splp_root = lp_root
+    _lib.uhps_splp_root = lp_root
 assert b["dive"] is not None and c > 0 and c <= b["dive"], (b["dive"], c)
 print(f"the first dive past the LP's share: {b['dive']}, the run {c}")
 
 # Advance the process clock past the whole budget as the root or a fractional tree node returns.
 # Neither the first dive nor the strong-branching children may start after that point.
 def end_after(phase):
-    solve = getattr(A._lib, phase)
+    solve = getattr(_lib, phase)
     now = time.process_time
     calls = []
 
@@ -104,9 +105,9 @@ def end_after(phase):
         calls.append(v)
         return v
 
-    with patch.object(A, "SETPART_CUT_ROUNDS", 0), patch.object(A._lib, phase, last), \
+    with patch.object(A, "SETPART_CUT_ROUNDS", 0), patch.object(_lib, phase, last), \
             patch.object(time, "process_time", lambda: now() + (3 if calls else 0)), \
-            patch.object(A._lib, "uhps_splp_dive", wraps=A._lib.uhps_splp_dive) as dives:
+            patch.object(_lib, "uhps_splp_dive", wraps=_lib.uhps_splp_dive) as dives:
         b = {}
         assert uhps.setpartition([[0, 2], [0, 1], [1, 2]], cpu_limit=2, books=b) == (-1, None)
     assert len(calls) == 1 and np.isfinite(calls[0]) and not b["proven"], (phase, calls, b)

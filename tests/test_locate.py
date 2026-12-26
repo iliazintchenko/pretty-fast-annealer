@@ -12,12 +12,14 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.location import _Locate
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 D = os.environ.get("UHPS_LOCATE_DATA")
 if not D:
     raise SystemExit("UHPS_LOCATE_DATA is not set: it names the folder holding UflLib's gs250a-1 and gs250a-1.opt")
-L = anneal._lib
+L = _lib
 
 
 def scratch(f, c, op):
@@ -49,7 +51,7 @@ print("a failed swap allocation raised MemoryError")
 rng = np.random.default_rng(5)
 for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
     f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
-    P = anneal._Locate(f, c)
+    P = _Locate(f, c)
     h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, 3, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
     op, S = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64)
     refused = 0
@@ -65,7 +67,7 @@ for n, m, flips in ((23, 31, 3000), (40, 17, 2000)):
 # with swaps step by step
 for n, m, sets, steps in ((23, 31, 6, 2000), (40, 17, 6, 2000)):
     f, c = rng.integers(0, 6, n), rng.integers(0, 9, (n, m))
-    P = anneal._Locate(f, c)
+    P = _Locate(f, c)
     h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, 4, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
     assert L.uhps_uflp_swapon(h)
     pairs = swaps = 0
@@ -166,7 +168,7 @@ print("determinism: the same seed twice equal; two threads equal to their sequen
 # the kick: the kick and its descent against scratch; then a run with the kick twice equal, its books; the kick's
 # length 0; pmedian has no kick
 r = np.random.default_rng(3); fk, ck = r.integers(50, 400, 90), r.integers(0, 1000, (90, 110))
-P = anneal._Locate(fk, ck)
+P = _Locate(fk, ck)
 for s in range(5):
     h = L.uhps_uflp_new(P.n, P.m, P.f, P.c, P.ord, P.cs, s, anneal.UFLP_TMIN, anneal.UFLP_TMAX)
     assert L.uhps_uflp_swapon(h)
@@ -232,7 +234,7 @@ def sparse_step(P, o):
 rng = np.random.default_rng(83)
 for t in range(60):
     n_, m_ = int(rng.integers(20, 70)), int(rng.integers(20, 90))
-    P = anneal._Locate(rng.integers(0, 30, n_), rng.integers(0, 1000, (n_, m_)))
+    P = _Locate(rng.integers(0, 30, n_), rng.integers(0, 1000, (n_, m_)))
     for q in (0.5, 0.7, 0.9):
         o = (rng.random(n_) < q).astype(np.uint8)
         o[rng.integers(n_)] = 1
@@ -267,14 +269,14 @@ for label, args, kw in bad:
         raise AssertionError(f"no ValueError on {label}")
 # the fold move: the fold against a recount, then runs
 from uhps import anneal as A
-L, rng = A._lib, np.random.default_rng(84)
+L, rng = _lib, np.random.default_rng(84)
 
 import ctypes
 ng, nt = ctypes.c_int(), ctypes.c_int()
 for t in range(200):   # the fold: a takes b's lower groups; exact, so never above a, nor above b
     n, m = int(rng.integers(2, 40)), int(rng.integers(1, 60))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = A._Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
+    P = _Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
     assert L.uhps_uflp_swapon(h)
     a, g = (rng.random((2, n)) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = g[rng.integers(n)] = 1
     L.uhps_uflp_load(h, a); x = np.zeros(n, dtype=np.uint8)
@@ -297,7 +299,7 @@ print(f"runs: locate {a1[0]} with {len(b['lanes'])} lanes, twice equal; pmedian 
 for t in range(100):
     n, m = int(rng.integers(2, 30)), int(rng.integers(1, 50))
     f, c = rng.integers(0, 3000, n), rng.integers(0, 1000, (n, m))
-    P = A._Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
+    P = _Locate(f, c); h = L.uhps_uflp_new(n, m, P.f, P.c, P.ord, P.cs, t, A.UFLP_TMIN, A.UFLP_TMAX)
     assert L.uhps_uflp_swapon(h)
     a = (rng.random(n) < rng.uniform(0.1, 0.9)).astype(np.uint8); a[rng.integers(n)] = 1; k = int(a.sum())
     v = low = L.uhps_uflp_wstart(h, a.ctypes.data, -1, int(rng.integers(-1, n)))   # target -1: the slices never end early

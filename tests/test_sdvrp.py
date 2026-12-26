@@ -13,6 +13,7 @@ import time
 import numpy as np
 
 import uhps
+from uhps._anneal.routing import _sd_visits
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -21,7 +22,7 @@ def test_full_deliveries():
     distance = np.array([[0., 1.], [1., 0.]])
     for n, iters in ((100_000, 0), (20_000, 1)):
         start = time.process_time()
-        out = uhps.anneal._sd_visits(distance, np.array([0, n]), 1, [], 1, 0., iters)
+        out = _sd_visits(distance, np.array([0, n]), 1, [], 1, 0., iters)
         elapsed = time.process_time() - start
         assert len(out) == n and all(r == {1: 1} for r in out)
         print(f"{n} full deliveries, {iters} iterations in {elapsed:.4f}s")
@@ -85,7 +86,7 @@ D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
 assert abs(check(routes, np.array([0, 20, 20, 20]), 30, D) - 200.0) < 1e-9, routes
 # the search over whole visits from a delivery split needlessly (each customer on two routes): every demand met, the
 # capacity kept, never longer than its start, a seed gives the same routes
-from uhps.anneal import _sd_visits, _sd_cost
+from uhps._anneal.routing import _sd_cost
 rng = np.random.default_rng(7)
 pts = rng.uniform(0, 100, (13, 2))
 D = np.sqrt(((pts[:, None] - pts[None]) ** 2).sum(-1))
@@ -99,13 +100,13 @@ assert cost <= _sd_cost(D, start) + 1e-9 and len(out) < len(start), (cost, out)
 assert _sd_visits(D, dem, 60, start, 3, 0.0, 3000) == out
 # the budget: the search's iterations, a region's walk among them, never pass it (num_steps 1: 20 iterations on three
 # customers of demand 1 against capacity 1, where a region's walk alone was 150), nor on the instances above
-from uhps import anneal
-rr, made = anneal._lib.uhps_sdvrp_rr, []
+from uhps._anneal.bindings import _lib
+rr, made = _lib.uhps_sdvrp_rr, []
 def counted(*a):
     out = rr(*a)
     made.append((a[-1]._obj.value, a[11]))   # (iterations made, budget)
     return out
-anneal._lib.uhps_sdvrp_rr = counted
+_lib.uhps_sdvrp_rr = counted
 try:
     check(uhps.sdvrp(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]), np.array([0, 1, 1, 1]), 1, num_steps=1,
                     seed=1), np.array([0, 1, 1, 1]), 1, np.zeros((4, 4)) + 1.0)
@@ -114,7 +115,7 @@ try:
         uhps.sdvrp(rng.uniform(0, 100, (6, 2)), np.concatenate([[0], rng.integers(1, 31, 5)]), 20, num_steps=3, seed=seed)
     _sd_visits(D, dem, 60, start, 3, 0.0, 300)
 finally:
-    anneal._lib.uhps_sdvrp_rr = rr
+    _lib.uhps_sdvrp_rr = rr
 assert made and all(m <= b for m, b in made), made
 print(f"budget: {len(made)} searches, each within its iterations (three customers: {made[0][0]} of {made[0][1]})")
 # cpu_limit past the start: one route of 1500 unit demands (two split DPs of about a million Python steps each) at
