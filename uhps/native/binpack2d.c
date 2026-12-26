@@ -23,10 +23,12 @@ typedef struct {
     long before; int forcing;    // work before the attempt, and which cost to refresh after repricing
     const int *iw, *ih;
     long *area, *wt, abin;
-    int64_t *used;                // bin loads, or pair stamps in a skyline repair
-    long *miss;
+    int64_t *used;                // the rectangle decode's bin loads
+    long *miss;                   // the rectangle decode's failed fit's work for an omitted item
+    int64_t *stamp;               // the skyline repair's tabu stamps (bp2_tabu)
+    long *wsave;                  // the weights before a force, put back after it
     int *seq2;                    // a scratch order
-    int *pl, *tq;                  // a decode's placement, with the failed fit's work for an omitted item; a tabu swap's order
+    int *pl, *tq;                  // a decode's placement; a tabu swap's order
     Bp2Rect **fr;                  // maximal free rectangles per bin
     int *fcp, *nf;                 // fcp[b] of room, nf[b] held
     long mv;                       // the most work a move has taken: a move fits the run's end if this does
@@ -501,7 +503,7 @@ static long bp2_tabu(Bp2 *B, int *U, int m, int nb, int iter, int *out) {
         long c = bp2_sky(B, seq, m, ff, B->fq);
         if (best < 0 || c < best) { best = c; for (int q = 0; q < m; q++) memcpy(out + 4 * seq[q], B->fq + 4 * seq[q], 4 * sizeof(int)); }
         // Store only committed unordered pairs in the permutation scratch (iter <= m).
-        TabuWalk walk = {.stamp = B->used};
+        TabuWalk walk = {.stamp = B->stamp};
         while (walk.step < iter && best != 0 && m >= 2) {
             TabuMove move = TABU_EMPTY;
             int made = 0;
@@ -711,11 +713,12 @@ void *uhps_bp2_new(int n, const int *w, const int *h, int W, int H, int rot, int
     Perm *P = &B->P;
     perm_init(P, n, 1, seed);
     B->W = W; B->H = H; B->rot = rot; B->iw = w; B->ih = h; B->abin = (long)W * H; B->ffr = ffr;
-    B->used = xmalloc(sizeof(*B->used) * n);
     B->area = xmalloc(sizeof(long) * n); B->wt = xmalloc(sizeof(long) * n); B->seq2 = xmalloc(sizeof(int) * n);
-    B->pl = xmalloc(sizeof(int) * 4 * n); B->miss = xmalloc(sizeof(long) * n); B->tq = xmalloc(sizeof(int) * n);
+    B->pl = xmalloc(sizeof(int) * 4 * n); B->tq = xmalloc(sizeof(int) * n);
     B->nf = xmalloc(sizeof(int) * n); B->fr = xcalloc(n, sizeof(Bp2Rect *)); B->fcp = xcalloc(n, sizeof(int));
-    if (ffr >= 0) {
+    if (ffr < 0) { B->used = xmalloc(sizeof(*B->used) * n); B->miss = xmalloc(sizeof(long) * n); }
+    else {
+        B->stamp = xmalloc(sizeof(*B->stamp) * n); B->wsave = xmalloc(sizeof(long) * n);
         B->priority = xmalloc(sizeof(*B->priority) * n);
         B->sk = xcalloc(n, sizeof(Bp2Sky)); B->sw = xmalloc(sizeof(int) * n); B->sh = xmalloc(sizeof(int) * n);
         B->done = xmalloc(n); B->seg2 = xmalloc(sizeof(Bp2Seg) * (2 * n + 4));
@@ -759,6 +762,7 @@ void uhps_bp2_free(void *h) {
     for (int b = 0; b < B->P.n; b++) free(B->fr[b]);
     perm_release(&B->P);
     free(B->used); free(B->area); free(B->wt); free(B->seq2); free(B->goal.saved); free(B->pl); free(B->miss); free(B->tq); free(B->nf);
+    free(B->stamp); free(B->wsave);
     free(B->fr); free(B->fcp); free(B->solpl); free(B->fp); free(B->fq); free(B->uq); free(B->priority);
     if (B->sk) {
         for (int b = 0; b < B->P.n; b++) { free(B->sk[b].s); free(B->sk[b].p); free(B->sk[b].c); free(B->sk[b].d); }
@@ -815,9 +819,9 @@ static int bp2_attempt(void *h, double target, long until, double *value) {
         int ff = brief || B->nforce % 3 == 0 ? 0 : B->nforce % 3 == 1 ? n / 2 : n;
         long c = bp2_sky(B, P->best, n, ff, B->fp);
         if (B->nforce == 0 && B->K > 2 && c) c = bp2_start_force(B, c);
-        memcpy(B->miss, B->wt, sizeof(long) * n);
+        memcpy(B->wsave, B->wt, sizeof(long) * n);
         int r = c == 0 ? 1 : bp2_force(B, &c);
-        memcpy(B->wt, B->miss, sizeof(long) * n);
+        memcpy(B->wt, B->wsave, sizeof(long) * n);
         B->nforce++;
         B->sqnew = 0;
         if (r < 0) { bp2_finish(B); return 0; }
