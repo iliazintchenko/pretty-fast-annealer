@@ -298,8 +298,8 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
     limit = cpu_limit   # the whole graph's walk's: less the lifted forest's check's CPU (the final check costs as much)
     if out.any():   # the kernel's walk, its forest lifted: each piece taken out built alone, under its deepest neighbour
         keep, rid = np.flatnonzero(~out), np.flatnonzero(out)
-        loc = _kernel_index(n, keep); loc[rid] = np.arange(len(rid))
-        kd, kx = treedepth(len(keep), loc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
+        kloc, rloc = _kernel_index(n, keep), _kernel_index(n, rid)   # each vertex's index among the kept, the removed
+        kd, kx = treedepth(len(keep), kloc[KE], num_steps=max(1, int(num_steps * TD_KERNEL)), seed=seed, books=kb,
                            cpu_limit=max(1e-3, TD_KERNEL * cpu_limit - (1 + TD_LIFT) * (time.process_time() - t0))
                            if cpu_limit > 0 else 0.0)
         if kb["record"]["why"] == "target":
@@ -307,7 +307,7 @@ def treedepth(n: int, edges, *, num_steps: int | None = None, seed: int = 42, cp
         lift = np.full(n, -1, dtype=np.int64)
         lift[keep] = np.where(kx >= 0, keep[kx], -1)
         lev = np.zeros(n, dtype=np.int64); lev[keep] = _td_levels(kx)[0]
-        RE = loc[E[out[E[:, 0]] & out[E[:, 1]]]]
+        RE = rloc[E[out[E[:, 0]] & out[E[:, 1]]]]
         roff, radj = _split_csr(len(rid), *RE.T)
         h = _lib.uhps_tdp_new(len(rid), roff, radj, int(seed), TD_RMIN, TD_ROUNDS, TD_EXACT, TD_NOISE, TD_GAMMA, TD_BANDS,
                              t0 + cpu_limit if cpu_limit > 0 else 0.0, int(num_steps), None)

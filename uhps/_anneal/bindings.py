@@ -349,7 +349,7 @@ _lib.uhps_gtsp_ils_open.argtypes = [ctypes.c_int, ctypes.c_int, _f64, _f64, ctyp
 _lib.uhps_gtsp_ils_open.restype = ctypes.c_void_p
 _lib.uhps_near_groups.argtypes = [ctypes.c_int, _f64, _f64, ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, _i32,
                                  ctypes.c_void_p]
-_lib.uhps_near_groups.restype = None
+_lib.uhps_near_groups.restype = ctypes.c_int
 _lib.uhps_gtsp_ils_close.argtypes = [ctypes.c_void_p]
 _lib.uhps_gtsp_ils_close.restype = None
 _lib.uhps_gtsp_ils.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint64, _i32, ctypes.c_double, ctypes.POINTER(ctypes.c_long),

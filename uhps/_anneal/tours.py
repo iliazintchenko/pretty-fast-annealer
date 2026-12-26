@@ -208,14 +208,14 @@ def _atsp_search(matrix, num_steps, seed, cpu_limit, region, schedule, t0, pi, d
             return _atsp_order(t, n)
     ascent = t0 + ATSP_ASCENT * cpu_limit if cpu_limit else 0.0
     if n <= schedule:
-        problem = _Tour(D, 4, min(ATSP_SCHEDULE_K, len(D) - 1), 1, end=ascent)
+        problem = _Tour(D, 4, K=min(ATSP_SCHEDULE_K, len(D) - 1), schedule=1, end=ascent)
     elif schedule:
         extra = adaptive and not sym and 0 < CANDIDATES < 16   # the walk has 16 slots
-        problem = _Tour(D, 4, CANDIDATES + extra, 1 if sym else 2, 0 if sym else n, ascent)
+        problem = _Tour(D, 4, K=CANDIDATES + extra, schedule=1 if sym else 2, pairs=0 if sym else n, end=ascent)
     elif pi is not None and not sym:
-        problem = _Tour(D, 4, CANDIDATES, pi=pi)
+        problem = _Tour(D, 4, K=CANDIDATES, pi=pi)
     else:
-        problem = _Tour(D, 4, CANDIDATES, 0, 0, ascent)
+        problem = _Tour(D, 4, K=CANDIDATES, end=ascent)
     if deadline and time.process_time() >= deadline:   # the candidate rows may be incomplete
         return np.arange(n, dtype=np.int64)
     problem.stop = deadline
@@ -914,11 +914,12 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
         if end and time.process_time() >= end:
             return initial()
     # Three clusters have one undirected cycle. Keep the seeded first order for ties, then optimise its cities once.
+    filled = n
     if m > 3:
         Kc = min(GTSP_ILS_CAND, m - 1)   # the search's candidates: each city's nearest other clusters
         cn, cd = np.empty(n * Kc, dtype=np.int32), np.empty(n * Kc)
-        _lib.uhps_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
-    if end and time.process_time() >= end:
+        filled = _lib.uhps_near_groups(n, x, y, rm, cl.ctypes.data, m, Kc, cn, cd.ctypes.data)
+    if filled < n or end and time.process_time() >= end:
         return initial()
     work = ctypes.c_long(0)
     K = min(GTSP_NEAR, m - 1)
@@ -927,8 +928,7 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
     def kernel(t):   # tour()'s chains on the tour's m cities, their nearest as candidates
         px, py = np.ascontiguousarray(x[t]), np.ascontiguousarray(y[t])
         nn = np.empty(m * K, dtype=np.int32)
-        _lib.uhps_near_groups(m, px, py, rm, None, m, K, nn, None)
-        if end and time.process_time() >= end:
+        if _lib.uhps_near_groups(m, px, py, rm, None, m, K, nn, None) < m:   # stopped at the deadline
             return t
         o = np.arange(m, dtype=np.int32)
         chains = ctypes.c_long(0)
@@ -957,8 +957,7 @@ def _gtsp(points, clusters, num_steps, seed, rounding, end, stop):
             r = cv[cs[:-1]]
             rx, ry = np.ascontiguousarray(x[r]), np.ascontiguousarray(y[r])
             nn, o = np.empty(m * K, dtype=np.int32), np.empty(m, dtype=np.int32)
-            _lib.uhps_near_groups(m, rx, ry, rm, None, m, K, nn, None)
-            if end and time.process_time() >= end:
+            if _lib.uhps_near_groups(m, rx, ry, rm, None, m, K, nn, None) < m or end and time.process_time() >= end:
                 return np.inf, r
             _lib.uhps_tour_walk(m, rx, ry, rm, K, nn, None, WALK_SHARE, 0, int(rng.integers(1, 2**63)), o)
             order = np.ascontiguousarray(cl[kernel(r[o])])
@@ -1007,7 +1006,7 @@ class _Cycle(_Plan):
         return x.astype(np.int64) if self.cast else x
 
 
-def _tour_loop(problem, num_steps, seed, end=None):
+def _tour_loop(problem, num_steps, seed, end):
     """tour()'s loop on a _Tour, run()'s cycle form: the first walk descended whole, then restarts by walks biased to
     the best tour, until num_steps chains or end() (_drive's)."""
     rng = np.random.default_rng(seed)
@@ -1029,11 +1028,12 @@ class _Tour:
     cycle = None
     stop = 0.0   # the descents' process-CPU deadline (uhps_tour_deadline); 0: none
 
-    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):   # round_mode 4: points is the
-        # n x n distance matrix; schedule 1: the dense ascent's steps by a schedule, not by the bound's gap; 2: the same
-        # on the asymmetric transform's graph; end > 0: the ascent ended at that process CPU; pairs > 0: city i and
-        # i + pairs are twins, each walk going from one to the other; pi: given penalties, the candidates read off them
-        # without an ascent
+    def __init__(self, points, round_mode, K=None, schedule=0, pairs=0, end=0.0, pi=None):
+        """round_mode as tour_dist's (4: points is the n x n distance matrix); K: the candidates a city (CANDIDATES);
+        schedule 0: the dense ascent's steps by the bound's gap, 1: by a schedule, 2: the same on the asymmetric
+        transform's graph, -1: as 0, and with nint or ceil rounding a tour the 1-tree proves optimal is kept as cycle;
+        pairs > 0: city i and i + pairs are twins, each walk going from one to the other; end > 0: the ascent ended at
+        that process CPU; pi: given penalties, the candidates read off them without an ascent."""
         self.n = n = len(points)
         sparse = TOUR_SPARSE and n >= TOUR_SPARSE and round_mode != 4
         extra = TOUR_QUADRANT if sparse else 0
