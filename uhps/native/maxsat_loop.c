@@ -537,7 +537,7 @@ static int lp_flip_take(void *ctx) {
                             P->best >= 0 ? P->bx : NULL, nh && !P->weighted, lp_show, P, P->deadline);
         if (!S) { P->ended = 1; return 0; }
         S->clock = &P->clock; WORK_ADD(S->clock, S->work);   // opening already checked above
-        if (nh) { S->max_tries_wo = UINT64_MAX; S->geo = LP_GEO; }
+        if (nh) { S->p.max_tries_wo = UINT64_MAX; S->geo = LP_GEO; }
         if (P->fold) ms_fold_open(S);
     } else if (S->status == 3) { memcpy(S->val, P->bx, (size_t)P->n); S->init_set = 1; S->hard = 0; WORK_ADD(&P->clock, LP_W_VAR * (uint64_t)P->n); }   // no model of its own: its next start from the best (a try on the hard clauses alone dropped)
     else if ((uint64_t)P->best < S->best_cost) {
