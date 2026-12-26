@@ -146,33 +146,26 @@ long uhps_colour_conflicts(int V, const int *off, const int *nbr, const int *col
     return t / 2;
 }
 
-static _Thread_local long col_target = -1;   // the parents' level (set by the duet), for the stats
-
 // TabuCol from col_io for at most iters iterations or until no edge conflicts; col_io ends as the last state, best_out
-// as the best state (the most recent of the best when the search ends on one). stats: iterations run, best
-// conflicts, iteration of the best, mean |C|, end conflicts, the first iteration at or under the target (-1 if never),
-// the start conflicts, the first iteration at the final best. Returns the best conflicts.
+// as the best state (the most recent of the best when the search ends on one). stats (5 entries): iterations run, best
+// conflicts, iteration of the best, mean |C|, end conflicts. Returns the best conflicts.
 long uhps_colour_tabu(int V, int k, const int *off, const int *nbr, int *col_io, long iters, uint64_t seed,
                      int *best_out, double *stats) {
     Col S;
     col_init(&S, V, k, off, nbr, col_io, seed);
     memcpy(best_out, col_io, V * sizeof(int));
-    long start = S.total, t_level = S.total <= col_target ? 0 : -1, first_best = 0;
     while (S.it < iters && S.nc) {
         int v = col_step(&S);
-        if (S.total < S.best) first_best = S.it;
         if (S.total <= S.best) {
             // On consecutive bests only this move separates the two colourings.
             if (S.it > S.best_it + 1) memcpy(best_out, col_io, V * sizeof(int));
             else if (v >= 0) best_out[v] = col_io[v];
             S.best = S.total; S.best_it = S.it;
         }
-        if (t_level < 0 && S.total <= col_target) t_level = S.it;
     }
     if (stats) {
         stats[0] = (double)S.it; stats[1] = (double)S.best; stats[2] = (double)S.best_it;
         stats[3] = S.it ? S.csum / S.it : 0; stats[4] = (double)S.total;
-        stats[5] = (double)t_level; stats[6] = (double)start; stats[7] = (double)first_best;
     }
     long best = S.best;
     col_free(&S);

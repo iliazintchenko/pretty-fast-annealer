@@ -29,8 +29,8 @@ def colour(edges: np.ndarray, k: int, *, num_steps: int | None = None, seed: int
     Search only the k-core. Restore peeled vertices in reverse order, each with fewer than k coloured neighbours.
     With two colours, solve bipartite components directly and use spins where a scan fits.
     Otherwise use TabuCol at zero temperature, one conflicting vertex recoloured per iteration. Loop: a
-    duet, two parents crossed by the partition crossover, two elites, the restart's length read
-    from the children's descents; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
+    duet, two parents crossed by the partition crossover, two elites, each search's length set by the graph's edges
+    and vertices; when the duet stalls, its elite swap and kick are its fresh start, the elite copied in
     with its smallest colour class emptied, its vertices put where they conflict least, and searched.
     Two duets race: one crosses by the largest classes, the other by random classes. The first runs to its stall, then the second, which leaves the race if, after patience generations, its best
     is not a tenth below the first's at as many generations; then each run to a stall goes to the duet in the race with
@@ -100,12 +100,12 @@ def _colour_search(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
 
 
 def _tabucol(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
-    rng, count, duets = np.random.default_rng(seed), np.zeros(3), []
+    rng, count, duets = np.random.default_rng(seed), np.zeros(1), []   # count: kernel iterations
     for crossover in (0, 1):
         d = dict(best=np.empty(V, dtype=np.int32), pool=np.empty(4 * V, dtype=np.int32), fit=np.empty(4, dtype=np.int64),
-                 state=np.zeros(7, dtype=np.uint64), stalls=0, out=False)
+                 state=np.zeros(6, dtype=np.uint64), stalls=0, out=False)
         d["c"] = _lib.uhps_colour_start(V, k, off, nbr, int(rng.integers(1, 2**63)), d["pool"], d["fit"], d["state"], d["best"])
-        d["state"][6] = crossover
+        d["state"][5] = crossover
         duets.append(d)
 
     # Keep the cheapest start outside the race so it cannot change either duet's stall or crossover decisions.
@@ -126,7 +126,7 @@ def _tabucol(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
             if d is duets[1] and d["stalls"] == 0 and g >= patience and d["c"] > 0.9 * trace[min(g, len(trace)) - 1]:
                 d["out"] = True
             return d["out"]
-        return _Move(go, stalled=lambda: bool(d["state"][5]) or behind())
+        return _Move(go, stalled=lambda: bool(d["state"][4]) or behind())
 
     # a stall (parents nearly identical, patience without a lower best, or the second duet out of the race) ends the
     # loop; then the elite swap and kick. After the first runs, the next run goes to the duet in the race with the lower
