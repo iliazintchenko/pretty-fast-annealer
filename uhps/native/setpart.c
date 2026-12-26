@@ -192,6 +192,7 @@ typedef struct {
     double *rdse;
     uint8_t *fixr, *fix;
     int tag, rtag, infeasible, fractional;
+    int cliques;            // 0: the cut rows not yet checked; 1: each a clique of distinct columns meeting pairwise; -1: not
     int64_t last;
     __int128 root, *loss;   // exact bound and extra cost of including each column
 } SpLP;
@@ -329,22 +330,25 @@ double uhps_splp_root(void *p, const int64_t *cost, double end, double *out, dou
     return isfinite(lb) ? lb : NAN;
 }
 
-// Certified integer bound on this branch (-1 for exact infeasibility). Columns banned
-// globally by reduced costs need their own bound from the unrestricted root prices.
+// Certified integer bound on this branch (-1 for exact infeasibility); 0 when nothing is certified. The cut rows are
+// checked once to be cliques (the bound holds only then); a deadline during the check leaves it for the next call.
+// Columns banned globally by reduced costs need their own bound from the unrestricted root prices, so their extra
+// costs are kept at the root call; with no certified root bound they certify nothing.
 int64_t uhps_splp_check(void *p, const int64_t *cost, int nb, const int32_t *ban, double end) {
     SpLP *S = p;
     Mtree *T = &S->tree;
     Mt *L = T->L;
-    if (!T->nodes) {
+    if (!S->cliques) {
         for (int k = 0; k < L->nc; k++)
             for (int i = L->cbeg[k]; i < L->cbeg[k + 1]; i++) {
                 if (end && cpu_now() >= end) return 0;
                 for (int j = L->cbeg[k]; j < i; j++)
-                    if (L->ecol[i] == L->ecol[j] || !spl_meet(S, L->ecol[i], L->ecol[j])) return 0;
+                    if (L->ecol[i] == L->ecol[j] || !spl_meet(S, L->ecol[i], L->ecol[j])) { S->cliques = -1; return 0; }
             }
-        S->loss = xmalloc(L->n * sizeof(*S->loss));
+        S->cliques = 1;
     }
-    if (!S->loss) return 0;
+    if (S->cliques < 0) return 0;
+    if (!T->nodes && !S->loss) S->loss = xmalloc(L->n * sizeof(*S->loss));
     if (S->infeasible && !nb) return -1;
     __int128 cap = ((__int128)INT64_MAX << 32) + 1;
     __int128 b = S->infeasible ? cap : mt_incidence_certificate(L, cost, L->y, 1, 0, T->nodes ? NULL : S->loss, end);
