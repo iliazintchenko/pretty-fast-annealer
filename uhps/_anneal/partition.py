@@ -6,7 +6,7 @@ import numpy as np
 from .bindings import _lib
 from .drive import _CALL
 from .labels import _ranks, _run_labels
-from .loop import _clock, _clocked, _fold_slice, _lane, _report
+from .loop import _check_budget, _clock, _clocked, _fold_slice, _lane, _report
 from .reduction import _simple_graph, _twins
 from .run import _planned
 
@@ -26,6 +26,10 @@ HP_RATE = 200           # default net size limit for matching, pricing neighbour
 HP_ALPHA = 16.0         # a flow region's first scale: each side up to what the other block may take under (1 + alpha eps) ceil(W / k)
 HP_NIDLE = 20           # a split's local search ends after this many moves without a lower cost
 HP_POOL = 4           # rounds of flat starts per bisection of the coarsest (BFS, greedy growing by 3 scores, label propagation, round-robin growing by 3 gains)
+
+
+class _NoPartition(RuntimeError):
+    """hypart() found no partition within the balance bound."""
 
 
 def _hp_cost(net, pins, ew, k, part):
@@ -86,9 +90,7 @@ def _hp_sparse_start(pins, sizes, vw, ew, k, epsilon, seed, steps, end, walks):
         _, x = hypart(group[pins[mask]], np.r_[0, sizes[keep].cumsum()], k, epsilon=epsilon,
                       vertex_weights=coarse, net_weights=ew[keep], seed=seed, num_steps=steps,
                       cpu_limit=limit, books=book)
-    except RuntimeError as exc:
-        if str(exc) != "no partition within the balance bound was found":
-            raise
+    except _NoPartition:
         x = None
     walks.extend(book["walks"])
     if x is None:
@@ -171,8 +173,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
         raise ValueError("offsets must rise from 0 to len(pins) and pins be vertex indices >= 0")
     if not 2 <= int(k) <= 64 or not 0 <= epsilon < np.inf:
         raise ValueError("k must lie in 2 .. 64 and epsilon be finite and >= 0")
-    if num_steps < 1 or not 0 <= cpu_limit < np.inf or not 0 <= int(seed) < 2**32:
-        raise ValueError("num_steps must be at least 1, cpu_limit finite and >= 0, seed in 0 .. 2^32 - 1")
+    _check_budget(num_steps, seed, cpu_limit)
     n = int(P.max()) + 1 if len(P) else 0
     if vertex_weights is not None:
         n = max(n, len(vertex_weights))
@@ -196,6 +197,8 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     if vw.max() > lmax:
         raise ValueError("a vertex weighs more than a block may")
     lslack = lmax + int(vw.max())   # the levels' bound: one vertex's room, so that a move is open at exact balance
+    if lslack + (HP_ALPHA - 1) * lmax >= 2**63:   # the flows' largest region bound, in C longs
+        raise ValueError("epsilon too large: the block bound times HP_ALPHA must fit in a signed 64-bit integer")
     lab = np.empty(n, dtype=np.int64)
     nc = _lib.uhps_hp_components(n, m, O, P, lab)
     cw = _hp_loads(nc, lab, vw)
@@ -249,7 +252,7 @@ def hypart(pins, offsets, k: int, *, epsilon: float = 0.03, vertex_weights=None,
     if books is not None:
         books.update(spent=log["spent"], log=log["log"], lanes=log.get("lanes"), walks=walks)
     if x is None:
-        raise RuntimeError("no partition within the balance bound was found")
+        raise _NoPartition("no partition within the balance bound was found")
     part = np.zeros(n, dtype=np.int64)
     part[live] = x
     if fill.any():
