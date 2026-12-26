@@ -2,9 +2,10 @@
 and from_one_hot() keep every state's energy (all states of small random problems; from_binary() integer ones too)
 and leave their inputs as given; to_one_hot() against the layout the docstring states (labels in sorted order, value
 0 a variable's first slot); run() on the converted problems reaches the brute-force minimum, read back in the original
-form; refusals; simd_path() names a built path. No data. Usage: PYTHONPATH=. python tests/test_convert.py"""
+form; refusals; simd_path() names a built path; from_binary() cancels integer row sums and linear terms before
+converting to float (a unit field and offset next to 2^54 terms). No data.
+Usage: PYTHONPATH=. python tests/test_convert.py"""
 import itertools
-import os
 import platform
 
 import numpy as np
@@ -12,8 +13,6 @@ import numpy as np
 import uhps
 from uhps._anneal import bindings, convert
 from uhps._anneal.bindings import _lib
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 assert _lib is convert._lib is bindings._lib
 assert uhps.simd_path is bindings.simd_path
@@ -124,4 +123,20 @@ arm = platform.machine() in ("aarch64", "arm64")
 assert path in (("sve", "sve-streaming", "neon", "scalar", "scalar-test") if arm else
                 ("avx512", "avx2", "avx512-simde", "avx2-simde", "scalar", "scalar-test")), path
 print(f"simd_path(): {path} on {platform.machine()}")
+
+
+def field_cancellation():
+    """Cancel integer row sums and linear terms before converting to float."""
+    M = 2**54
+    Q = np.zeros((5, 5), dtype=np.int64)
+    Q[0, 1:] = Q[1:, 0] = [M, M, 1, 3]
+    f = np.array([-M, -2*M, 2*M, -2, 2])
+    J, h, off = uhps.from_binary(Q, fields=f)
+    assert h[0] == off == 1, (h, off)
+    # With the other variables fixed, the cost of switching the first bit on is +1.
+    assert 2 * (h[0] + J[0, 3] - J[0, 4]) == 1
+    print("binary conversion retained unit field and offset")
+
+
+field_cancellation()
 print("ok: every test passed")
