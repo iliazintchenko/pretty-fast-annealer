@@ -4,7 +4,9 @@
 
 PFA is one library for many hard optimisation problems: routing, scheduling, timetabling, graph colouring,
 packing and more. It has one function per problem type (see the [solver guide](#solver-guide)), each taking the
-problem in its natural form.
+problem in its natural form. [How PFA compares](#how-pfa-compares) gives its standing against the best program
+for each problem; [ideas that travel between problems](#ideas-that-travel-between-problems) shows which techniques
+built for one problem improved another.
 
 ## Install and try it
 
@@ -383,6 +385,158 @@ Use integer inputs. These searches minimise makespan and return it with one star
   room option indices per class (−1 for no room), and each student's classes.
 - `roster` schedules nurses for whole weeks starting Monday. It returns penalty and a nurse × day array
   encoding shift × number of skills + skill, or −1 for a day off. Minimum coverage is mandatory.
+
+## How PFA compares
+
+Each problem type was run against the strongest program we could find for it, on the same machine with the same
+CPU time per run, over several benchmark sets and fixed seeds. **AHEAD** means PFA is better on more instances than
+it is worse on, with a lower mean gap, on every set and budget measured. **SATURATED** means some sets leave nothing
+to win, because both programs reach the proven optimum on every run, and PFA is ahead on the rest. **MIXED** means
+the signals split. Of 89 problem types, 71 are AHEAD, 16 SATURATED and 2 MIXED; none is behind. *Margin* shows one
+main set: instances where PFA is better / level / worse, then the mean gap to the best known or best seen, PFA vs
+the reference. A reference marked (rebuild) is a validated re-implementation of a published method with no public
+code; one marked (published) is compared with the paper's own reported results.
+
+| Problem | Function | Reference | Result | Margin |
+|---|---|---|---|---|
+| **Programs and set systems** | | | | |
+| Pseudo-Boolean (OPB) | `binary_program` | HiGHS | AHEAD | 4/6/2 · 0.13 vs 0.71 % |
+| Integer and mixed programs | `integer_program` | Local-MIP | AHEAD | 16/3/1 · 1.8 vs 14.3 % |
+| Multidimensional knapsack | `knapsack` | DQPSO | AHEAD | 15/9/3 · 0.016 vs 0.031 % |
+| Quadratic knapsack | `qkp` | IHEA (rebuild) | SATURATED | 2/178/0 · 0 vs 0.00003 % |
+| Generalized assignment | `gap` | PREC (rebuild) | AHEAD | 19/1/7 · 0.09 vs 0.53 % |
+| Set cover, hitting set | `setcover` | Root (PACE 2025) | AHEAD | 9/3/0 · 0.005 vs 0.38 % |
+| Set partitioning | `setpartition` | SCIP, HiGHS | SATURATED | 5/7/1 · 0.012 vs 54.7 % |
+| QUBO | `qubo` | PR1, HMA, D²TS | MIXED | 2/13/0 · ahead or level on every set |
+| Side-chain packing | `sidechain` | toulbar2 | SATURATED | 15/32/0 · 0 vs 2.1 kcal/mol |
+| Weighted partial Max-SAT | `maxsat` | PASMaxSAT, Aperture | AHEAD | 6/4/2 · 0.40 vs 0.45 % |
+| **Graphs and hypergraphs** | | | | |
+| Max-cut, spin glasses | `maxcut`, `ising` | BLS | AHEAD | 5/0/0 · 0 vs 0.28 % |
+| Vertex cover, independent set | `cover`, `mis` | MetaVC, MetaVC2 | SATURATED | 5/1/0 · 0 vs 0.25 % |
+| Weighted independent set | `mis(weights=)` | CHILS | AHEAD | 4/0/0 · 0.001 vs 0.21 % |
+| Maximum (weight) clique | `clique` | SCCWalk | AHEAD | 4/4/2 · 0.20 vs 0.22 % |
+| Maximum k-plex | `kplex` | Nukplex | SATURATED | 14/21/1 · 0.34 vs 0.63 % |
+| Maximum k-defective clique | `kdc` | kDC | AHEAD | 28/12/2 · 0.27 vs 5.78 % |
+| Maximum quasi-clique | `qclique` | NuQClq | AHEAD | 5/45/2 · 0.33 vs 0.79 % |
+| Dominating set | `dom` | PACE 2025 winner | AHEAD | 10/4/0 · 0.003 vs 0.039 % |
+| Connected dominating set | `cds` | NestedLS | AHEAD | 20/5/5 · 0.17 vs 0.59 % |
+| Treedepth | `treedepth` | ExTREEm (PACE 2020) | AHEAD | 8/6/6 · 4.3 vs 5.9 % |
+| Treewidth | `treewidth` | Meiji (PACE 2017) | AHEAD | 8/7/5 · 2.7 vs 1661 % (a few reference outliers) |
+| Twin-width | `twinwidth` | GUTHM (PACE 2023) | AHEAD | 9/5/6 · 2.5 vs 2807 % (a few reference outliers) |
+| Undirected feedback vertex set | `fvs` | SALS (rebuild), BPD | SATURATED | 17/13/3 · 0.08 vs 0.28 % |
+| Directed feedback vertex set | `dfvs` | TRSA (rebuild) | AHEAD | 8/11/1 · 0.026 vs 0.19 % |
+| Feedback arc set | `fas` | ils.c, FASDC | AHEAD | 15/11/0 · 0.68 vs 1.57 % |
+| Maximum common subgraph | `mcs` | SymSplit, RRSplit | AHEAD | 35/5/0 · 0.64 vs 20.8 % |
+| Graph colouring | `colour` | HEAD | AHEAD | 6/0/0 · 3.1 vs 8.1 s to a legal colouring |
+| Graph bandwidth | `bandwidth` | DRSA (published) | AHEAD | every published best reached, 5 of 113 improved |
+| Balanced partitioning | `partition` | KaHIP | AHEAD | 5/1/1 · 1.1 vs 17.7 % |
+| Hypergraph partitioning | `hypart` | KaHyPar | AHEAD | 7/2/2 · 1.9 vs 6.1 % |
+| Modularity clustering | `modularity` | Leiden | AHEAD | 4/0/0 · 0.10 vs 0.40 % |
+| Correlation clustering | `correlation` | GAEC+KLj | AHEAD | 7/4/1 · 0.07 vs 0.45 % |
+| Cluster editing | `cluster_edit` | KaPoCE (PACE 2021) | AHEAD | 6/14/0 · 0.001 vs 0.009 % |
+| Steiner tree | `steiner` | CIMAT (PACE 2018) | AHEAD | 8/1/2 · 0.05 vs 0.17 % |
+| Prize-collecting Steiner tree | `pcstp` | SCIP-Jack | AHEAD | 10/8/2 · 0.12 vs 0.18 % |
+| **Location and diversity** | | | | |
+| Facility location | `locate` | CMCS (rebuild) | MIXED | 3/21/0 at 10 s; level at 60 s, optima open |
+| Capacitated facility location | `cflp` | Kong (published) | SATURATED | all 165 known optima on every run |
+| p-median, k-median | `pmedian` | PopStar | AHEAD | 7/1/0 · 0.0008 vs 0.0065 % |
+| Vertex p-center | `pcenter` | VWDT (rebuild) | SATURATED | proven optimum on every run of both |
+| Max-min diversity | `maxmin` | Porumbel-Hao-Glover | AHEAD | 29/2/0 · 0.02 vs 3.43 % |
+| Maximum diversity | `diversity` | OBMA | AHEAD | 10/0/0 · 0.012 vs 0.047 % |
+| Quadratic assignment | `qap` | BMA | AHEAD | 8/2/2 · 0.30 vs 0.33 % |
+| **Packing and cutting** | | | | |
+| Bin packing | `binpack` | SSBCP | SATURATED | proven optimum on Hard28 and AI; 2/14/0 elsewhere |
+| Cutting stock | `cutstock` | SSBCP, packingsolver | SATURATED | proven optimum on every run of 69 |
+| 2D bin packing | `binpack2d` | GDA (rebuild) | AHEAD | 3/55/2 · 0.82 vs 1.73 % |
+| **Tours and tournaments** | | | | |
+| TSP | `tour` | LKH-3 | AHEAD | 6/2/1 · 0.017 vs 0.028 % |
+| Generalised TSP | `gtsp` | GLNS, GLKH | AHEAD | 10/0/1 · 0.23 vs 0.52 % |
+| Asymmetric TSP | `atsp` | LKH-3 | AHEAD | 1/7/0 · 0.0001 vs 0.11 % |
+| Sequential ordering | `sop` | cats-ts-sop | AHEAD | 12/1/0 · 0.11 vs 10.9 % |
+| TSP with time windows | `tsptw` | LKH-3 | AHEAD | 8/17/1 · 0.004 vs 0.016 % |
+| Traveling tournament | `ttp` | Frohner-Neumann-Raidl | AHEAD | 8/0/0 · schedules on 32 vs 24 of 32 runs |
+| **Vehicle routing** | | | | |
+| Capacitated VRP | `route` | AILS-II | AHEAD | 13/2/5 · 0.09 vs 0.14 % |
+| VRP with time windows | `vrptw` | PyVRP | AHEAD | 15/4/1 · 0.04 vs 0.33 % |
+| Pickup and delivery VRP | `vrpspd` | LKH-3, MA-FIRD | AHEAD | 12/2/0 · 0.17 vs 1.10 % |
+| Split-delivery VRP | `sdvrp` | Alkaid-SDVRP | AHEAD | 26/2/8 · 0.14 vs 0.50 % |
+| Multi-trip VRP | `mtvrp` | MA+CLS (rebuild) | AHEAD | 5/21/1 · 0.0007 vs 0.008 % |
+| Cumulative VRP | `ccvrp` | UHGS (rebuild) | AHEAD | 16/5/6 · 0.09 vs 0.97 % |
+| Electric VRP | `evrp` | b-LAHC | AHEAD | 7/6/4 · 0.41 vs 0.66 % |
+| Multi-depot VRP | `mdvrp` | HGSADC (rebuild) | AHEAD | 7/26/0 · 0.006 vs 0.020 % |
+| Location-routing | `lrp` | HGAMP | AHEAD | 21/22/0 · 0.02 vs 0.25 % |
+| Heterogeneous fleet VRP | `hfvrp` | AILS-HFVRP | SATURATED | 4/4/0 · 0.03 vs 0.09 % |
+| VRP with backhauls | `vrpb` | ILSB-SPB (rebuild) | SATURATED | proven optimum on every run of 28 |
+| Pickup and delivery with windows | `pdptw` | Sartori-Buriol | AHEAD | 4/52/0 · same vehicles, shorter |
+| Inventory routing | `irp` | HGS-IRP | AHEAD | 33/7/12 · 0.39 vs 1.91 % |
+| Team orienteering | `top` | SISR-TOP | AHEAD | 31/13/1 · 0.14 vs 0.75 % |
+| Orienteering with windows | `toptw` | SISR-OP | AHEAD | 24/33/3 · 0.10 vs 0.23 % |
+| Arc routing | `carp` | HGS-CARP | SATURATED | 21/12/1 · 0.11 vs 0.69 % |
+| **Shops and sequencing** | | | | |
+| Job shop | `shop` | TS/PR (rebuild) | AHEAD | 8/7/0 · 0.45 vs 0.71 % |
+| Flexible job shop | `fjsp` | MAE (rebuild) | AHEAD | 4/9/2 · 0.13 vs 0.19 % |
+| Open shop | `openshop` | Aries | SATURATED | proven optimum on every run of 150 |
+| Flow shop | `flowshop` | EMILI IGirms | AHEAD | 10/13/0 · 0.05 vs 0.11 % |
+| Hybrid flow shop | `hfs` | PR-TS (rebuild) | AHEAD | 14/5/5 · 0.29 vs 0.55 % |
+| Blocking flow shop | `bfsp` | HyPRR | AHEAD | 12/0/0 · 0.14 vs 1.17 % |
+| Flow shop, total flowtime | `flowtime` | EMILI | AHEAD | 12/0/0 · 0.14 vs 0.55 % |
+| No-wait flow shop | `nwfsp` | LKH-3 | SATURATED | 2/16/0 · 0 vs 0.0003 % |
+| Linear ordering | `lop` | MA-LOP | AHEAD | 6/0/0 · 0.04 vs 0.12 % |
+| One-sided crossing minimisation | `ocm` | CIMAT (PACE 2024) | AHEAD | 4/15/1 · 0.00004 vs 0.002 % |
+| Parallel machines with setups | `pmsetup` | Santos SA | AHEAD | 56/4/0 · 0.69 vs 7.88 % |
+| Parallel machines, makespan | `rcmax` | exact LR algorithm | AHEAD | 23/29/4 · 0.09 vs 0.26 % |
+| Weighted completion, release dates | `wcompletion` | SiPSi | AHEAD | 25/5/0 · 0.004 vs 0.046 % |
+| Weighted tardiness | `wtardiness` | SiPS, ILS-RVND (rebuild) | SATURATED | 42/54/24 · 0.49 vs 0.63 % with setups |
+| **Projects** | | | | |
+| RCPSP | `project` | GANS (published) | AHEAD | 30.26 vs 30.27 % above critical path, j120 |
+| Multi-skill RCPSP | `msproject` | iMOPSE LDEGR | AHEAD | 32/4/0 · 0.07 vs 2.89 % |
+| Multi-mode RCPSP | `mmproject` | relax-and-solve (published) | AHEAD | 0.17 vs 0.96 points above best known |
+| RCPSP with time lags | `lagproject` | LCG (rebuild) | AHEAD | 9/38/6 · 0.09 vs 1.41 % |
+| **Timetabling and rostering** | | | | |
+| Course timetabling (ITC2007) | `timetable` | cb-ctt | AHEAD | 18/3/0 · 7.5 vs 19.9 % |
+| University timetabling (ITC2019) | `courses` | UniTime | AHEAD | 6/0/0 · 4.5 vs 31.7 % |
+| Exam timetabling | `exams` | SCHC-acp (rebuild), CETT | AHEAD | 10/0/2 · 1.2 vs 4.3 % |
+| Nurse rostering (INRC-II) | `roster` | Legrain-Omer-Rosat | AHEAD | 10/0/2 · 0.41 vs 1.55 % |
+
+## Ideas that travel between problems
+
+PFA is one solver, not a bundle of separate ones. A technique built for one problem class is reused by others.
+Each row is a technique that measurably improved a class it was not built for. Counts read better / level / worse
+for PFA; percentages are gaps to the best value known or seen (lower is better).
+
+| Technique | Built for | Reused by | Effect |
+|---|---|---|---|
+| One search loop: work-counted clock, effort to the moves that improve | Max-SAT | every class | base of all |
+| Merge two solutions by the edges where they differ | tours | vehicle routing | VRPTW gap to PyVRP +3.34 -> +1.74 % |
+| Penalty steered to a target share of feasible runs | routing | CVRP, GAP, knapsacks | GAP 1.49 -> 0.41 % at 10 s |
+| Coarsen, solve small, refine level by level | partitioning | communities, max-cut | ahead of Leiden 12 of 12 |
+| Weights that grow on constraints left unmet | vertex cover | Max-SAT | at parity with noSAT-MaxSAT |
+| Routes priced in both directions of travel | vehicle routing | arc routing | vs MAENS 197/23/4 runs |
+| Routes that carry their depot | vehicle routing | multi-depot VRP | +0.058 % vs UHGS +0.082 % |
+| Depot reloads inside a route | vehicle routing | multi-trip VRP | vs PyVRP +0.12 vs +1.88 % |
+| Battery charge as a load that grows with distance | multi-trip VRP | electric VRP | vs VNS-EVRP +0.328 vs +3.097 % |
+| Arrival times summed inside route segments | VRPTW | cumulative VRP | vs AVNS-LNS +0.141 vs +6.528 % |
+| Depot capacity priced as excess load | routing, location | location-routing | vs HGAMP +0.075 vs +0.278 % |
+| Delivery options priced by the routing | location-routing | inventory routing | vs HGS-IRP +0.714 vs +1.817 % |
+| Demands split, covered as in packing | routing, bin packing | split delivery | vs Alkaid +0.557 vs +0.714 % |
+| Critical-block tabu search, solution pool | job shop | flexible job shop | vs CP-SAT +0.72 vs +8.39 % |
+| The schedule solved as an asymmetric tour | asymmetric TSP | no-wait flow shop | vs TMIIG 0.000 vs 0.985 % |
+| Insertion priced from cached machine tables | flow shop | total flowtime | vs EMILI 1.092 vs 1.384 % |
+| Activity lists, workers as resources | projects | multi-skill projects | vs LDEGR 0.101 vs 2.877 % |
+| Sparse insertion over a linked order | linear ordering | feedback arc set | vs flywire-mfas 0.699 vs 1.672 % |
+| Add/swap/drop walk on a pairing table | max clique | common subgraph | vs McSplit 1.10 vs 25.46 % |
+| One missing-edge budget in the clique walk | k-plex | k-defective clique | vs kDC 0.47 vs 5.64 % |
+| Constraint weights, decision version | covers, colouring | connected dominating set | vs NestedLS 0.173 vs 0.593 % |
+| Decision version with failure weights on an order | p-center, vertex cover | graph bandwidth | vs DRSA 44/7/1 runs |
+| Weights on whatever is left out or over | bin packing, exams | unrelated machines | vs LR 0.182 vs 0.249 % |
+| LP by column generation and dives | bin packing | set partitioning | vs HiGHS/SCIP 17/27/8 at 10 s, behind at 60 s |
+| The same LP and dives | set partitioning | facility location | vs HiGHS/SCIP 48/0/0 at 10 s |
+| Moves on the complement graph beside the clique walk | vertex cover | weighted clique | vs FastWClq 10/0/0 |
+| Partition crossover: cut where two orders agree as sets | tours | weighted tardiness | 1500 of 1500 runs optimal |
+| Skip moves near unchanged cities | tours | TSP with windows | vs LKH-3 23/81/0 |
+| Iterated local search beside the restarts | CVRP | multi-depot VRP | vs PyVRP 0/1/11 -> 10/1/1 |
+| The same search with vehicle types | multi-depot VRP | mixed fleet VRP | vs PyVRP 0.14 vs 0.37 % at 60 s |
+| Re-solve the loosest spins as a small problem | routing, ATSP | QUBO | vs Glover 2010: 50/44/30 -> 54/45/25 |
 
 ## Working from source
 
