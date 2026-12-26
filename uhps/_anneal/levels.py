@@ -41,6 +41,14 @@ LEVEL_PATH = 0.5     # with _two_hop the augmenting paths take couplings of at l
 LEVEL_HOP_BYTES = 48   # a two-hop product's bytes per entry at its peak (the product, its COO form, the mask, the sort): the
                        # product's entries are held under half of the machine's memory (_two_hop)
 LEVEL_LOSS = 5.0     # more than two values held: where a fresh cycle's levels hold the best's state (projected) at over this many times its energy at the coarsest, the rest of the run is recursive bisection (_halved); 0: never. 5 is fitted on seen graphs (the projection ratio of the one seen graph where recursive bisection wins against the highest of the rest)
+LEVEL_SAMPLES = 1 << 16   # pairs a level's beta scale is read from (_level_scale)
+REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none
+REGION_STEPS = 70    # steps a variable of one region's solve
+REGION_BAND = 0.25   # a region: this share of its values' variables, those nearest the cuts among them
+REGION_VALUES = 8    # the most values in a region
+RING_LONGEST = 8     # maximum closed walk length for a cyclic exchange (_cycled_seq)
+RING_STOP = 12       # a pair search (_Ring.pair_run) ends this many moves after its last best
+RING_CAP = 400       # and after this many moves in all
 
 
 def _mesh(A):
@@ -181,7 +189,8 @@ def _pairing(A, n, bar, weight, odd, rng, x=None, greedy=False, apart=False, rat
         groups, want = [np.flatnonzero(mate < 0)], [len(odd)]
     else:   # a value's free variables are as many as its count, modulo 2
         groups = [np.flatnonzero((mate < 0) & (x == v)) for v in range(int(x.max()) + 1)]
-        want = [int(v in set(odd.tolist())) for v in range(len(groups))]
+        oddset = set(odd.tolist())
+        want = [int(v in oddset) for v in range(len(groups))]
     singles = {}
     for v, (free, w) in enumerate(zip(groups, want)):
         free = free[np.argsort(weight[free], kind="stable")]
@@ -296,12 +305,12 @@ def _coarse(problem, rng, x=None, greedy=False, apart=False, rate=False, weak=Fa
     return coarse, pairs, singles, odd.astype(np.int32)
 
 
-def _level_scale(problem, rng, samples=1 << 16):
-    """The beta scale of a level: one over the mean |dE| of an exchange, over sampled pairs at different values of a
-    random state."""
+def _level_scale(problem, rng):
+    """The beta scale of a level: one over the mean |dE| of an exchange, over LEVEL_SAMPLES sampled pairs at different
+    values of a random state."""
     x = problem.start(rng)
     F, _ = problem.fields_of(x)
-    r, s = rng.integers(0, problem.n, samples), rng.integers(0, problem.n, samples)
+    r, s = rng.integers(0, problem.n, LEVEL_SAMPLES), rng.integers(0, problem.n, LEVEL_SAMPLES)
     a, b = x[r], x[s]
     keep = a != b
     r, s, a, b = r[keep], s[keep], a[keep], b[keep]
@@ -660,12 +669,6 @@ def _flowed(problem, x, rng, until=0.0, share=1.0):
     return _graph_partition(problem, rng, until, x=x, share=share)
 
 
-REGION_SHARE = 0.25  # the levels' share of the budget spent re-solving regions of the best (_regioned); 0: none
-REGION_STEPS = 70    # steps a variable of one region's solve
-REGION_BAND = 0.25   # a region: this share of its values' variables, those nearest the cuts among them
-REGION_VALUES = 8    # the most values in a region
-
-
 def _regioned(problem, x, budget, rng, until=0.0, pace=(0.0, 1), greedy=False):
     """x lowered by regions solved as problems of their own: a value drawn by the weight of its couplings to other
     values, with the REGION_VALUES - 1 values it couples to most; the REGION_BAND share of their variables nearest
@@ -964,13 +967,6 @@ def _ring_search(W, longest, values=None):
     return [int(on[a]) for a in c] if gain(c) < 0.0 else None
 
 
-RING_LONGEST = 8     # maximum closed walk length for a cyclic exchange (_cycled_seq)
-
-
-RING_STOP = 12       # a pair search (_pair_run) ends this many moves after its last best
-RING_CAP = 400       # and after this many moves in all
-
-
 class _Ring:
     """A sparse problem's state with its fields, moved one variable at a time and rolled back (the cyclic exchanges'
     working state)."""
@@ -1003,8 +999,9 @@ class _Ring:
         a -> b and b -> a, each the unmoved variable of most gain (fields read as they change), starting from
         `starts` (variables at a or b next to the other) and growing with each move's neighbours at a or b. Ends
         RING_STOP moves after its best, or at RING_CAP. Returns (best gain with one variable more at b, its moves;
-        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs. The run is pairing.c's:
-        the candidates of each side in a heap of (gain, variable) as heapq keeps it, a candidate whose gain changed
+        best gain with the counts unchanged, its moves), the moves as (variable, value) pairs. The run is pairing.c's
+        uhps_ring_run: the candidates of each side in a binary heap of (gain, variable) on common.c's heapq sift policy
+        (the right child on ties, down to a leaf before sifting back up), a candidate whose gain changed
         pushed again at its gain now."""
         dv, ds = np.empty(RING_CAP, dtype=np.int32), np.empty(RING_CAP, dtype=np.int32)
         best, lens, energy = np.empty(2), np.empty(2, dtype=np.int64), ctypes.c_double(self.energy)
