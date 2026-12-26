@@ -21,6 +21,15 @@ typedef struct {
     int64_t work, normal;                // work forming the normal matrix once
 } Ip;
 
+#define IP_ARRAYS 20
+
+// the per-column arrays (cap entries each), allocated, grown and freed together
+static void ip_arrays(Ip *P, double **out[IP_ARRAYS]) {
+    double **a[IP_ARRAYS] = {&P->c, &P->u, &P->x, &P->w, &P->z, &P->v, &P->th, &P->rc, &P->ru, &P->rx, &P->rw, &P->rh,
+                             &P->dx, &P->dz, &P->dw, &P->dv, &P->ax, &P->az, &P->aw, &P->av};
+    memcpy(out, a, sizeof(a));
+}
+
 static Ip *ip_new(int m, const double *b) {
     Ip *P = calloc(1, sizeof(Ip));
     P->m = m; P->cap = 64; P->nzcap = 1024;
@@ -29,16 +38,16 @@ static Ip *ip_new(int m, const double *b) {
     P->M = malloc(sizeof(double) * (size_t)m * m);
     P->cb = malloc(sizeof(int) * (P->cap + 1)); P->cb[0] = 0;
     P->ci = malloc(sizeof(int) * P->nzcap); P->cv = malloc(sizeof(double) * P->nzcap);
-    double **a[] = {&P->c, &P->u, &P->x, &P->w, &P->z, &P->v, &P->th, &P->rc, &P->ru, &P->rx, &P->rw, &P->rh, &P->dx,
-                    &P->dz, &P->dw, &P->dv, &P->ax, &P->az, &P->aw, &P->av};
-    for (int i = 0; i < 20; i++) *a[i] = malloc(sizeof(double) * P->cap);
+    double **a[IP_ARRAYS];
+    ip_arrays(P, a);
+    for (int i = 0; i < IP_ARRAYS; i++) *a[i] = malloc(sizeof(double) * P->cap);
     return P;
 }
 
 static void ip_free(Ip *P) {
-    double *a[] = {P->c, P->u, P->x, P->w, P->z, P->v, P->th, P->rc, P->ru, P->rx, P->rw, P->rh, P->dx, P->dz, P->dw,
-                   P->dv, P->ax, P->az, P->aw, P->av};
-    for (int i = 0; i < 20; i++) free(a[i]);
+    double **a[IP_ARRAYS];
+    ip_arrays(P, a);
+    for (int i = 0; i < IP_ARRAYS; i++) free(*a[i]);
     free(P->sx); free(P->sz); free(P->sw); free(P->sv); free(P->sy);
     free(P->b); free(P->y); free(P->rb); free(P->dy); free(P->M); free(P->cb); free(P->ci); free(P->cv); free(P);
 }
@@ -48,9 +57,9 @@ static void ip_col(Ip *P, double c, double u, int nz, const int *rows, const dou
     if (P->n == P->cap) {
         P->cap *= 2;
         P->cb = realloc(P->cb, sizeof(int) * (P->cap + 1));
-        double **a[] = {&P->c, &P->u, &P->x, &P->w, &P->z, &P->v, &P->th, &P->rc, &P->ru, &P->rx, &P->rw, &P->rh, &P->dx,
-                        &P->dz, &P->dw, &P->dv, &P->ax, &P->az, &P->aw, &P->av};
-        for (int i = 0; i < 20; i++) *a[i] = realloc(*a[i], sizeof(double) * P->cap);
+        double **a[IP_ARRAYS];
+        ip_arrays(P, a);
+        for (int i = 0; i < IP_ARRAYS; i++) *a[i] = realloc(*a[i], sizeof(double) * P->cap);
     }
     int j = P->n++, q0 = P->cb[j];
     while (q0 + nz > P->nzcap) { P->nzcap *= 2; P->ci = realloc(P->ci, sizeof(int) * P->nzcap); P->cv = realloc(P->cv, sizeof(double) * P->nzcap); }
