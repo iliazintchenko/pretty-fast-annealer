@@ -115,11 +115,7 @@ static void fold_child(void *ctx, const int *es, int from, int len) {
 double uhps_tour_fold(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const int *a,
                      const int *b, int *out, uint64_t seed) {
     int *adjA = malloc(sizeof(int) * 2 * n), *adjB = malloc(sizeof(int) * 2 * n);
-    for (int p = 0; p < n; p++) {
-        int pa = a[p == 0 ? n - 1 : p - 1], na_ = a[p + 1 == n ? 0 : p + 1], pb = b[p == 0 ? n - 1 : p - 1], nb_ = b[p + 1 == n ? 0 : p + 1];
-        adjA[2 * a[p]] = pa; adjA[2 * a[p] + 1] = na_;
-        adjB[2 * b[p]] = pb; adjB[2 * b[p] + 1] = nb_;
-    }
+    tour_nb_table(n, a, adjA); tour_nb_table(n, b, adjB);
     Fold F = {n, K, round_mode, x, y, nn, malloc(sizeof(int) * n), malloc(sizeof(int) * n), malloc(sizeof(int) * n),
               malloc(sizeof(int) * n), malloc(sizeof(int) * 2 * n), INFINITY, malloc(sizeof(int) * 2 * n)};
     UhpsEdge *GA = malloc(sizeof(UhpsEdge) * n), *GB = malloc(sizeof(UhpsEdge) * n);

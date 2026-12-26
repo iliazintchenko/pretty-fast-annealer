@@ -341,7 +341,7 @@ static double tour_descent(int n, const double *x, const double *y, int round_mo
     int *rn = NULL;   // ref's two neighbours of each city
     if (ref) {
         rn = malloc(sizeof(int) * 2 * n);
-        for (int p = 0; p < n; p++) { int c = ref[p]; rn[2 * c] = ref[p == 0 ? n - 1 : p - 1]; rn[2 * c + 1] = ref[p + 1 == n ? 0 : p + 1]; }
+        tour_nb_table(n, ref, rn);
     }
     red_seed(&queue, NULL);
     tour_queue_descent(&T, &queue, depth, chains, end, capped, rn, C, buf, touched);
@@ -408,8 +408,7 @@ double uhps_tour_kicks(int n, const double *x, const double *y, int round_mode, 
         red_reset(&queue);   // a descent cut by the deadline or the cap leaves cities queued
         if (T.L <= best + 1e-9) { best = T.L; memcpy(keep, T.tour, sizeof(int) * n); continue; }
         memcpy(T.tour, keep, sizeof(int) * n);   // restored: positions, then every city's neighbours
-        for (int q = 0; q < n; q++) T.pos[T.tour[q]] = q;
-        for (int a = 0; a < n; a++) { T.nb[2 * a] = tour_succ(&T, a); T.nb[2 * a + 1] = tour_pred(&T, a); tour_set_nb(&T, a); }
+        tour_load(&T);
         T.L = best;
     }
     tour_free(&T); red_free(&queue); free(buf); free(keep); free(touched); free(C);
@@ -462,10 +461,7 @@ static void candidate_walk(int n, const double *x, const double *y, int round_mo
 void uhps_tour_walk(int n, const double *x, const double *y, int round_mode, int K, const int *nn, const int *best,
                    double share, int pairs, uint64_t seed, int *tour_out) {
     int *bn = best ? malloc(sizeof(int) * 2 * n) : NULL;
-    if (best) for (int p = 0; p < n; p++) {
-        int c = best[p];
-        bn[2 * c] = best[p == 0 ? n - 1 : p - 1]; bn[2 * c + 1] = best[p + 1 == n ? 0 : p + 1];
-    }
+    if (best) tour_nb_table(n, best, bn);
     candidate_walk(n, x, y, round_mode, K, nn, bn, share, pairs, tour_late, seed, tour_out);
     free(bn);
 }
