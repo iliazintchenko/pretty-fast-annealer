@@ -386,6 +386,29 @@ Use integer inputs. These searches minimise makespan and return it with one star
 - `roster` schedules nurses for whole weeks starting Monday. It returns penalty and a nurse × day array
   encoding shift × number of skills + skill, or −1 for a day off. Minimum coverage is mandatory.
 
+## Philosophy
+
+**Compute per solved problem.** Given unlimited compute, random guessing finds the optimum, and no algorithm is
+needed. The goal of a solver is to reduce the compute it takes to reach the lowest state of a given problem.
+
+**Tuning is compute.** The work spent tuning parameters for a problem is part of the work of solving it. A good solver
+needs little tuning.
+
+**Solve the problem as stated.** Mapping a problem to another form takes polynomial time, but if solving takes
+exponential time, a polynomial increase in size is an exponential increase in time. An optimal solver solves the
+problem in its native space.
+
+**A good solver has to sweat.** The more problem types a solver has been benchmarked on, the more kinds of local
+optima it has seen, and the better it is on each of them.
+
+**Parallelise across problems, not within one.** A chip does the most work when each of its cores, threads or
+streaming units solves its own instance, or runs its own independent search. Splitting one instance across them
+adds synchronisation and communication, and the speed-up falls short of the number of units: it buys a shorter wait
+for one answer at the cost of total compute.
+
+**Solving is one stage.** Modeling, mapping into an energy, reducing the problem, solving, mapping back and deploying:
+in production pipelines, all of these stages matter.
+
 ## How UHPS compares
 
 Each problem type was run against the strongest program we could find for it, on the same machine with the same
