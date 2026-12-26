@@ -267,15 +267,15 @@ BIN_WALK_FIRST = 1 / 64  # with the LP tree: the first walk's share of a nominal
 BIN_RF = 0.95          # with cpu_limit, first fit decreasing above the bound: the relax-and-fix's share of it
 BIN_RF_UNIT = 1e8      # the relax-and-fix's work (pivots x sizes, pricing cells) in the loop's nominal second
 BIN_RF_CELLS = 7e7     # cell budget for relax-and-fix pricing and for its rounding by bin
-RF_MF = 400.0          # _bin_rf: a pattern's cost in the LP
-RF_COLS = 1000         # _bin_rf: the most patterns a pricing round adds
-RF_MERGES = 256        # _bin_rf: the most merged sizes in use at once (its tree's depth in merges)
-RF_EVERY = 10          # _bin_rf: a relax-and-fix block at every this many merges made
-RF_PATIENCE = 32       # _bin_rf: its work ends at this many times the root's
-RF_IPM = 20            # _bin_rf: an interior point iteration's work in simplex pivots (0: no re-solve by it)
-RF_CUTS = 20           # _bin_rf: the most subset-row cuts a round adds (0: none)
-RF_ROUNDS = 10         # _bin_rf: the most rounds of cuts at a node
-RF_IDLE = 100          # _bin_rf: a cut is dropped after this many LPs at price 0
+RF_MF = 400.0          # _BinRF: a pattern's cost in the LP
+RF_COLS = 1000         # _BinRF: the most patterns a pricing round adds
+RF_MERGES = 256        # _BinRF: the most merged sizes in use at once (its tree's depth in merges)
+RF_EVERY = 10          # _BinRF: a relax-and-fix block at every this many merges made
+RF_PATIENCE = 32       # _BinRF: its work ends at this many times the root's
+RF_IPM = 20            # _BinRF: an interior point iteration's work in simplex pivots (0: no re-solve by it)
+RF_CUTS = 20           # _BinRF: the most subset-row cuts a round adds (0: none)
+RF_ROUNDS = 10         # _BinRF: the most rounds of cuts at a node
+RF_IDLE = 100          # _BinRF: a cut is dropped after this many LPs at price 0
 
 
 def _capacity_bound(w, C, prefix):
@@ -385,182 +385,220 @@ def _bin_rows(m):
     return int(BIN_LP_CELLS // (2 * (m + 1)))
 
 
+def _nbins(groups):
+    """The bins of a list of (pattern, count)."""
+    return sum(c for _, c in groups)
+
+
 def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
-    """Gilmore and Gomory's LP by column generation: rows the sizes sz (ascending, demands d), columns the patterns
-    (counts that fit a bin). Its dual (a price per size, every pattern priced at most 1, the demands' price maximised)
-    is solved by a simplex on a dictionary over the prices: from the slack basis of the singletons and first fit
-    decreasing's bins, primal simplex (Dantzig's column), then the dual simplex after each added pattern (the leaving
-    row the most negative; with BIN_LP_STEEP sizes or more, or a total size that is a multiple of C (every packing at
-    the size bound then fills its bins and the prices s / C are optimal wherever the LP reaches that bound: a
-    degenerate LP), in the LP and its dive, by dual steepest edge read on the dictionary's rows), both in C
-    (uhps_lp_primal, uhps_lp_dual; the right-hand sides and the objective perturbed by 1e-7, Bland's rule after 2m
-    pivots of a call; after 8m the dictionary is built afresh). The pricing oracle is the bounded knapsack
-    (uhps_lp_knap) of the prices (on the LPs that take the steepest edge, smoothed toward the prices of the best
-    Farley bound so far, BIN_LP_SMOOTH of those and the rest the LP's: Wentges); its best pattern is
-    added when it prices above 1 at the LP's prices (else the pricing is tried again nearer the LP's, halving that
-    share, and with the LP's own a pattern that does not price out ends the LP; with the smoothing, up to BIN_LP_MORE
-    more join it while they price out: the best at the LP's own prices, Farley's bound read at those prices too, then
-    each the best at them over the sizes in none of the patterns so far), while Farley's bound and the LP round up to
-    different bin counts. Then the dive: the patterns the LP uses at least once are fixed, their items' demand
-    taken off, and the LP solved again from its basis on the rest, until first fit decreasing packs the rest within the
-    first LP's bins rounded up or every item has a bin; when the LP uses none whole, its BIN_DIVE_TRY most used are
-    tried in turn, one bin each, the first kept whose rest's LP still rounds up to the first LP's bins (else the last);
-    the tree (_lp_tree over node) searches from there, its first root solve from the LP's dictionary as it stood before
-    the dive. Where the sizes fill whole bins exactly and number BIN_LP_STEEP or more, a dead end of a perfect packing
-    shows only many bins below the step that made it, past the reach of the tree's later passes in the budget: every
-    root solve starts from that dictionary, the random dives follow the first pass (node.dive_from 1) and a pruned child
-    gives way to the next drawn (node.give_way); there the dive's step and the tree's children are the LP's patterns
-    (most used first, at most BIN_DIVE_TRY) holding the size above C / 2 whose bin's gap has the fewest exact
-    completions by the sizes up to C / 2 left (subsets summing to it, counted over the loads): the exact cover's most
-    constrained first, as the gaps with many completions, filled first, spend the small sizes the others need. With
-    BIN_LP_STEEP sizes or more, once the dive's rest holds at most half the sizes, the rest is handed to a fresh LP and
-    dive on the sizes it holds (this function on them, its steepest edge and redive as here: like), whose bins end the
-    dive (a pivot runs over the whole dictionary, most of whose rows and columns the rest no longer needs). At most
-    `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP solved by then until end instead). Bins are kept as (pattern, count); out(bins)
-    -> (bins used, the state) completes a dive's bins (the rest by first fit decreasing). once: first fit decreasing's
-    distinct patterns enter the dictionary once each (also when one row per bin would exceed the dictionary budget).
-    end: the process time at which a tree node's
-    solve stops (None: none). like: (steep, redive) given instead of read from the sizes. node.prices(until): the root
-    LP solved on toward its optimum (on a copy of its dictionary as it stood before the dive) until that process time,
-    its prices divided by the most a pattern is worth at them (Farley's: no pattern prices above 1), or None when its
-    simplex gave up. Returns (Farley's lower bound, the dive's (bins, state), the tree's node, the LP's work; None for
+    """Gilmore and Gomory's LP on the sizes sz (ascending, demands d) by column generation (_BinLP), then its dive. At
+    most `rounds` pricing rounds in all and, with stop, until that process time (the dive of a root LP solved by then
+    until end instead). Bins are kept as (pattern, count); out(bins) -> (bins used, the state) completes a dive's bins
+    (the rest by first fit decreasing). once, end, like: as _BinLP. Returns (Farley's lower bound, the dive's (bins,
+    state), the tree's node (the _BinLP, None when the root LP was not solved), the LP's work (a function); None for
     the last three when the knapsack table or the initial dictionary would be too large)."""
     sz, d = np.asarray(sz, dtype=np.int64), np.asarray(d, dtype=np.int64)
-    m = len(sz)
-    rows = _bin_rows(m)
-    if (C + 1) * m > BIN_LP_CELLS: return float(sz @ d) / C, None, None, None
-    rng = np.random.default_rng(seed)
-    st = {}   # buf (row 0 the objective; row r: its basic variable = T[r, 0] + T[r, 1:] . the nonbasic ones), R rows,
-              # row_of / col_of (a price's row when basic, its column when not),
-              # labels (j < m a price, m + p pattern p's slack)
-    left, work, lim = [rounds], [0], [stop]
+    if (C + 1) * len(sz) > BIN_LP_CELLS: return float(sz @ d) / C, None, None, None
+    lp = _BinLP(sz, d, C, rounds, stop, seed, out, once, end, like)
+    ok = lp.build(d, [])
+    if lp.T is None: return float(sz @ d) / C, None, None, None
+    lb, ok = lp.solve(lp.d) if ok else (0.0, False)
+    lp.root = lp.snapshot()
+    return lb, lp.dive(lb, ok), (lp if ok else None), lp.spent
 
-    def late():
-        return lim[0] is not None and time.process_time() > lim[0]
 
-    def add(a):   # the row 1 - a . price >= 0 in the nonbasic variables
-        buf, R = st["buf"], st["R"]
-        if R == len(buf):
-            if R == rows: return False
-            new = np.empty((min(2 * R, rows), m + 1))
-            new[:R] = buf
-            buf = st["buf"] = new
-            st["lab_b"] = np.concatenate((st["lab_b"], st["lab_b"]))
+class _BinLP:
+    """Gilmore and Gomory's LP by column generation, its dive, and the node of the tree over its dives (_lp_tree calls
+    it): rows the sizes sz (ascending, demands d), columns the patterns (counts that fit a bin). Its dual (a price per
+    size, every pattern priced at most 1, the demands' price maximised) is solved by a simplex on a dictionary over the
+    prices: from the slack basis of the singletons and first fit decreasing's bins (build), primal simplex (Dantzig's
+    column), then the dual simplex after each added pattern (the leaving row the most negative; with steep, by dual
+    steepest edge read on the dictionary's rows), both in C (uhps_lp_primal, uhps_lp_dual; the right-hand sides and the
+    objective perturbed by 1e-7, Bland's rule after 2m pivots of a call; after 8m the dictionary is built afresh).
+    steep: BIN_LP_STEEP sizes or more, or a total size that is a multiple of C (every packing at the size bound then
+    fills its bins and the prices s / C are optimal wherever the LP reaches that bound: a degenerate LP), in the LP and
+    its dive. redive: the sizes fill whole bins exactly and number BIN_LP_STEEP or more. like: (steep, redive) given
+    instead of read from the sizes. once: first fit decreasing's distinct patterns enter the dictionary once each (also
+    when one row per bin would exceed the dictionary budget). end: the process time at which a tree node's solve stops
+    (None: none). The tree reads and sets limit and refused (_tree_move's cap on the LP work), visits, dive_from and
+    give_way; dual holds the root bound's prices (None until the root LP is solved)."""
+
+    def __init__(self, sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
+        self.sz, self.d, self.C, self.m = sz, d, C, len(sz)
+        self.rounds, self.out, self.once, self.end = rounds, out, once, end
+        self.rows = _bin_rows(self.m)
+        self.rng = np.random.default_rng(seed)
+        # The dictionary: T (row 0 the objective; row r: its basic variable = T[r, 0] + T[r, 1:] . the nonbasic ones),
+        # R rows in use, row_of / col_of (a price's row when basic, its column when not), lab_b / lab_n (the basic and
+        # nonbasic variables: j < m a price, m + p pattern p's slack), pats (the patterns of the rows); None until built.
+        self.T = self.R = self.row_of = self.col_of = self.lab_b = self.lab_n = self.pats = None
+        self.left, self.work, self.lim = rounds, 0, stop   # pricing rounds left; the work; the process time to stop at
+        self.done = np.zeros(1, dtype=np.int32)
+        exact = int(sz @ d) % C == 0
+        self.steep, self.redive = like or (self.m >= BIN_LP_STEEP or exact, exact and self.m >= BIN_LP_STEEP)
+        self.shrink = like is not None or self.m >= BIN_LP_STEEP
+        self.cold = self.steep   # dual steepest edge and smoothed pricing: the LP and its dive; False in the tree's nodes
+        self.big = np.flatnonzero(2 * sz > C)   # sizes above C / 2: a bin each
+        self.cut = {}   # the tree's patterns (cut to what was left) by their bytes
+        self.root, self.reroot = None, True   # the dictionary before the dive; the next root node starts from it
+        self.limit, self.refused, self.dual = None, False, None
+        if self.redive: self.dive_from, self.give_way = 1, True
+
+    def spent(self):
+        """The LP's work so far."""
+        return self.work
+
+    def snapshot(self):
+        return (self.T.copy(), self.R, self.row_of.copy(), self.col_of.copy(), self.lab_b.copy(), self.lab_n.copy(),
+                list(self.pats))
+
+    def restore(self, s):
+        T, self.R, row_of, col_of, lab_b, lab_n, pats = s
+        self.T, self.row_of, self.col_of, self.lab_b, self.lab_n, self.pats = (
+            T.copy(), row_of.copy(), col_of.copy(), lab_b.copy(), lab_n.copy(), list(pats))
+
+    def late(self):
+        return self.lim is not None and time.process_time() > self.lim
+
+    def add(self, a):   # the row 1 - a . price >= 0 in the nonbasic variables
+        m, T, R = self.m, self.T, self.R
+        if R == len(T):
+            if R == self.rows: return False
+            new = np.empty((min(2 * R, self.rows), m + 1))
+            new[:R] = T
+            T = self.T = new
+            self.lab_b = np.concatenate((self.lab_b, self.lab_b))
         r = np.zeros(m + 1)
         for j in np.flatnonzero(a):
-            if st["row_of"][j] >= 0: r -= a[j] * buf[st["row_of"][j]]
-            else: r[st["col_of"][j]] -= a[j]
-        r[0] += 1.0 + 1e-7 * rng.random()
-        buf[R] = r; st["R"] = R + 1; st["lab_b"][R] = m + len(st["pats"]); st["pats"].append(a)
+            if self.row_of[j] >= 0: r -= a[j] * T[self.row_of[j]]
+            else: r[self.col_of[j]] -= a[j]
+        r[0] += 1.0 + 1e-7 * self.rng.random()
+        T[R] = r; self.R = R + 1; self.lab_b[R] = m + len(self.pats); self.pats.append(a)
         return True
 
-    def objective(dem):   # row 0 for the demands (perturbed)
-        dem = dem * (1 + 1e-7 * rng.random(m))
-        T, row_of, col_of = st["buf"], st["row_of"], st["col_of"]
+    def objective(self, dem):   # row 0 for the demands (perturbed)
+        dem = dem * (1 + 1e-7 * self.rng.random(self.m))
+        T, row_of, col_of = self.T, self.row_of, self.col_of
         b = row_of >= 0
         T[0] = dem[b] @ T[row_of[b]] if b.any() else 0.0
         T[0, col_of[~b]] += dem[~b]
 
-    done = np.zeros(1, dtype=np.int32)
+    def prices_now(self):   # the LP's prices: the basic ones' values, at least 0
+        p = np.zeros(self.m)
+        b = self.row_of >= 0
+        p[b] = np.maximum(self.T[self.row_of[b], 0], 0.0)
+        return p
 
-    def fits(cost, count=1):
+    def fits(self, cost, count=1):
         """How many pivots or pricing tables fit in the tree's remaining LP work."""
-        if node.limit is not None:
-            count = min(count, (node.limit - work[0]) // cost)
-            node.refused = count == 0
+        if self.limit is not None:
+            count = min(count, (self.limit - self.work) // cost)
+            self.refused = count == 0
         return count
 
-    def simplex(f, *a):   # Bland's rule after 2m pivots, stop after 8m to bound the cost of degeneracy
-        it = 0
-        cost = st["R"] * (m + 1) + BIN_LP_CALL
+    def simplex(self, f, *a):   # Bland's rule after 2m pivots, stop after 8m to bound the cost of degeneracy
+        it, m = 0, self.m
+        cost = self.R * (m + 1) + BIN_LP_CALL
         while it < 8 * m:
-            chunk = fits(cost, min(BIN_LP_CHUNK, 8 * m - it))
+            chunk = self.fits(cost, min(BIN_LP_CHUNK, 8 * m - it))
             if not chunk: return False
-            k = f(st["buf"], st["R"], m + 1, st["lab_b"], st["lab_n"], st["row_of"], st["col_of"], it, 2 * m,
-                  chunk, *a, done)
-            it += int(done[0])
-            work[0] += int(done[0]) * cost
+            k = f(self.T, self.R, m + 1, self.lab_b, self.lab_n, self.row_of, self.col_of, it, 2 * m, chunk, *a,
+                  self.done)
+            it += int(self.done[0])
+            self.work += int(self.done[0]) * cost
             if k: return k > 0
-            if late(): return False
+            if self.late(): return False
         return False
 
-    primal = lambda: simplex(_lib.uhps_lp_primal)
-    dual = lambda: simplex(_lib.uhps_lp_dual, int(cold[0]))
-    exact = int(sz @ d) % C == 0
-    steep, redive = like or (m >= BIN_LP_STEEP or exact, exact and m >= BIN_LP_STEEP)
-    shrink = like is not None or m >= BIN_LP_STEEP
-    cold = [steep]   # the LP and its dive (dual steepest edge, smoothed pricing); False in the tree's nodes
+    def primal(self):
+        return self.simplex(_lib.uhps_lp_primal)
 
-    def build(dem, seeds):   # one objective row, singletons, first fit's bins and the seed patterns
-        groups = _ffd_types(sz, dem, C)
+    def resolve(self):   # the dual simplex
+        return self.simplex(_lib.uhps_lp_dual, int(self.cold))
+
+    def build(self, dem, seeds):   # one objective row, singletons, first fit's bins and the seed patterns
+        sz, m, rows = self.sz, self.m, self.rows
+        groups = _ffd_types(sz, dem, self.C)
         # Equal bins impose the same inequality. Keep their independent perturbations where they fit.
-        count = len(groups) if once else sum(c for _, c in groups)
-        tight = 1 + m + count + len(seeds) > rows
+        count = len(groups) if self.once else _nbins(groups)
+        short = 1 + m + count + len(seeds) > rows
         # First fit already bounds the price of every size in demand. Leave room to price new patterns.
-        singles = np.flatnonzero(dem == 0) if tight else range(m)
-        need = 1 + len(singles) + (len(groups) if tight else count) + len(seeds)
+        singles = np.flatnonzero(dem == 0) if short else range(m)
+        need = 1 + len(singles) + (len(groups) if short else count) + len(seeds)
         if need > rows: return False
         size = min(rows, max(2 * m + 64, need))
-        st.update(buf=np.zeros((size, m + 1)), R=1, row_of=-np.ones(m, dtype=np.int64),
-                  col_of=np.arange(1, m + 1, dtype=np.int64),
-                  lab_b=-np.ones(size, dtype=np.int64), lab_n=np.arange(m, dtype=np.int64), pats=[])
+        self.T, self.R = np.zeros((size, m + 1)), 1
+        self.row_of, self.col_of = -np.ones(m, dtype=np.int64), np.arange(1, m + 1, dtype=np.int64)
+        self.lab_b, self.lab_n, self.pats = -np.ones(size, dtype=np.int64), np.arange(m, dtype=np.int64), []
         for j in singles:
-            a = np.zeros(m, dtype=np.int64); a[j] = 1; add(a)
+            a = np.zeros(m, dtype=np.int64); a[j] = 1; self.add(a)
         for a, c in _dense_types(groups, m):
-            for _ in range(1 if once or tight else c): add(a)
-        for a in seeds: add(a)
-        objective(dem.astype(float))
-        return primal()
+            for _ in range(1 if self.once or short else c): self.add(a)
+        for a in seeds: self.add(a)
+        self.objective(dem.astype(float))
+        return self.primal()
 
-    def solve(dem, whole=False):   # column generation on the demands (whole: to the LP's optimum, else until
-                                   # Farley's bound and the LP round up alike); (Farley's bound, False: gave up)
+    def solve(self, dem, whole=False):
+        """Column generation on the demands (whole: to the LP's optimum, else until Farley's bound and the LP round up
+        alike): (Farley's bound, False when it gave up). The pricing oracle is the bounded knapsack (uhps_lp_knap) of
+        the prices (cold: smoothed toward the prices of the best Farley bound so far, BIN_LP_SMOOTH of those and the
+        rest the LP's: Wentges); its best pattern is added when it prices above 1 at the LP's prices (else the pricing
+        is tried again nearer the LP's, halving that share, and with the LP's own a pattern that does not price out
+        ends the LP; with the smoothing, up to BIN_LP_MORE more join it while they price out: the best at the LP's own
+        prices, Farley's bound read at those prices too, then each the best at them over the sizes in none of the
+        patterns so far). The root's solve keeps its bound's prices in dual."""
+        sz, m, C = self.sz, self.m, self.C
         cap = np.ascontiguousarray(np.minimum(dem, C // sz), dtype=np.int64)
-        lb, pc, al = 0.0, None, BIN_LP_SMOOTH if cold[0] else 0.0
+        lb, pc, al = 0.0, None, BIN_LP_SMOOTH if self.cold else 0.0
         cost = m * (C + 1) + BIN_LP_CALL
-        while left[0] > 0 and not late():
-            if not fits(cost): return lb, False
-            left[0] -= 1
-            p = np.zeros(m)
-            b = st["row_of"] >= 0
-            p[b] = np.maximum(st["buf"][st["row_of"][b], 0], 0.0)
+        while self.left > 0 and not self.late():
+            if not self.fits(cost): return lb, False
+            self.left -= 1
+            p = self.prices_now()
             q = p if pc is None or al == 0 else al * pc + (1 - al) * p
             a = np.zeros(m, dtype=np.int64)
             K = _lib.uhps_lp_knap(m, sz, q, cap, C, a)
-            work[0] += cost
+            self.work += cost
             if float(dem @ q) / max(K, 1.0) > lb: lb, pc = float(dem @ q) / max(K, 1.0), q
-            if not whole and np.ceil(lb - 1e-6) >= np.ceil(st["buf"][0, 0] - 1e-6): break
+            if not whole and np.ceil(lb - 1e-6) >= np.ceil(self.T[0, 0] - 1e-6): break
             if a @ p <= 1.0 + 1e-6:   # no pattern prices out at the LP's prices: optimal, else priced again nearer them
                 if q is p: break
                 al = al / 2 if al > 0.05 else 0
                 continue
-            al = BIN_LP_SMOOTH if cold[0] else 0.0
-            if not add(a): return lb, False
+            al = BIN_LP_SMOOTH if self.cold else 0.0
+            if not self.add(a): return lb, False
             # Smoothed pricing also tries the LP's own prices, then the sizes unused so far.
             for t in range(BIN_LP_MORE if q is not p else 0):
-                if not fits(cost): return lb, False
+                if not self.fits(cost): return lb, False
                 b = np.zeros(m, dtype=np.int64)
                 K = _lib.uhps_lp_knap(m, sz, p, cap, C, b)
-                work[0] += cost
+                self.work += cost
                 if t == 0 and float(dem @ p) / max(K, 1.0) > lb: lb, pc = float(dem @ p) / max(K, 1.0), p
                 if K <= 1.0 + 1e-6 or (b == a).all(): break
-                if not add(b): return lb, False
+                if not self.add(b): return lb, False
                 p = np.where((a > 0) | (b > 0), 0.0, p)
-            if not dual(): return lb, False
-        if dem is d and not whole:
-            node.dual = pc   # keep the root bound's prices across the dive and the tree
+            if not self.resolve(): return lb, False
+        if dem is self.d and not whole:
+            self.dual = pc   # keep the root bound's prices across the dive and the tree
         return lb, True
 
-    def used():   # the LP's count of each pattern (its slack's reduced cost)
-        x = np.zeros(len(st["pats"]))
-        for c, lab in enumerate(st["lab_n"]):
-            if lab >= m: x[lab - m] = max(-st["buf"][0, c + 1], 0.0)
+    def reseed(self, res):   # the dictionary afresh on the rest, the patterns the LP used as seeds; as solve()
+        x = self.used()
+        seeds = [np.minimum(self.pats[r], res) for r in np.flatnonzero(x > 1e-6)]
+        if not self.build(res, [a for a in seeds if a.any()]): return 0.0, False
+        return self.solve(res)
+
+    def used(self):   # the LP's count of each pattern (its slack's reduced cost)
+        x = np.zeros(len(self.pats))
+        for c, lab in enumerate(self.lab_n):
+            if lab >= self.m: x[lab - self.m] = max(-self.T[0, c + 1], 0.0)
         return x
 
-    nb = lambda fixed: sum(c for _, c in fixed)
-    big = np.flatnonzero(2 * sz > C)   # sizes above C / 2: a bin each
-
-    def tight(res):   # with redive: the size above C / 2 left whose bins can be completed exactly in the fewest ways
-        on = big[res[big] > 0]          # (subsets of the sizes up to C / 2 left summing to its gap; None: none left)
+    def scarce(self, res):
+        """The size above C / 2 left whose bins can be completed exactly in the fewest ways (subsets of the sizes up
+        to C / 2 left summing to its gap, counted over the loads); None: none left."""
+        sz, C, big = self.sz, self.C, self.big
+        on = big[res[big] > 0]
         if not len(on): return None
         N = np.zeros(C + 1); N[0] = 1.0
         for j in np.flatnonzero((2 * sz <= C) & (res > 0)):
@@ -570,118 +608,127 @@ def _bin_lp(sz, d, C, rounds, stop, seed, out, once=False, end=None, like=None):
             N = M
         return int(on[np.argmin(N[C - sz[on]])])
 
-    def mrv(x, res):   # with redive: the LP's patterns holding tight()'s size, most used first; None: no such size
-        j = tight(res)
-        if j is None: return None
-        return [int(r) for r in np.argsort(-x, kind="stable") if x[r] > 1e-6 and st["pats"][r][j] > 0][:BIN_DIVE_TRY]
+    def choices(self, x, res):
+        """The next step of a dive or the tree, by the LP's pattern counts x: (tops, whole, singles). With redive, tops
+        the LP's patterns holding scarce()'s size, most used first, at most BIN_DIVE_TRY (the exact cover's most
+        constrained first, as the gaps with many completions, filled first, spend the small sizes the others need);
+        None without redive or with no size above C / 2 left. whole: (pattern, count) of the patterns the LP uses at
+        least once; singles: its BIN_DIVE_TRY most used patterns."""
+        tops = None
+        if self.redive:
+            j = self.scarce(res)
+            if j is not None:
+                tops = [int(r) for r in np.argsort(-x, kind="stable")
+                        if x[r] > 1e-6 and self.pats[r][j] > 0][:BIN_DIVE_TRY]
+        whole = [(int(r), int(np.floor(x[r] + 1e-6))) for r in np.flatnonzero(x >= 1 - 1e-6)]
+        singles = [int(r) for r in np.argsort(-x, kind="stable")[:BIN_DIVE_TRY] if x[r] > 1e-6]
+        return tops, whole, singles
 
-    pats = {}   # the tree's patterns by their bytes
-
-    def node(path):   # the tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left)
-        left[0], lim[0], cold[0] = rounds, end, False
-        if not path and root:   # the root's first solve (with redive each): its dictionary before the dive
-            st.update({k: (v.copy() if hasattr(v, "copy") else v) for k, v in root.items()})
-            if not redive: root.clear()
+    def dive(self, lb, ok):
+        """The dive from the root LP (lb its Farley bound, ok: solved): the patterns the LP uses at least once are
+        fixed, their items' demand taken off, and the LP solved again from its basis on the rest, until first fit
+        decreasing packs the rest within lb's bins rounded up or every item has a bin; when the LP uses none whole, its
+        BIN_DIVE_TRY most used are tried in turn, one bin each, the first kept whose rest's LP still rounds up to lb's
+        bins (else the last); with redive the step is choices()' tops instead. With shrink (BIN_LP_STEEP sizes or more),
+        once the rest holds at most half the sizes, it is handed to a fresh LP and dive on the sizes it holds (_bin_lp
+        on them, its steepest edge and redive as here), whose bins end the dive (a pivot runs over the whole dictionary,
+        most of whose rows and columns the rest no longer needs). A root solved in time dives on until end. Returns
+        out(the bins fixed)."""
+        sz, d, C, m = self.sz, self.d, self.C, self.m
+        aim = int(np.ceil(lb - 1e-6))
         res, fixed = d.copy(), []
+        if ok and not self.late(): self.lim = self.end   # a root solved in time: its dive runs on to the end
+        while res.any() and self.left > 0 and not self.late():
+            if self.shrink and 2 * np.count_nonzero(res) <= m:   # the rest by a fresh LP and dive on the sizes it holds
+                on = np.flatnonzero(res)
+                _, sub, _, w = _bin_lp(sz[on], res[on], C, self.left, self.lim, int(self.rng.integers(2**62)),
+                                       lambda f: f, self.once, self.lim, (self.steep, self.redive))
+                if sub is None: break
+                self.work += w()
+                for a, c in sub:
+                    b = np.zeros(m, dtype=np.int64); b[on] = a
+                    fixed.append((b, c)); res = res - c * b
+                break
+            if not ok:
+                ok = self.reseed(res)[1]
+                if not ok: break
+            tops, whole, singles = self.choices(self.used(), res)
+            if tops is not None: cands = [[(r, 1)] for r in tops]
+            else: cands = [whole] if whole else [[(r, 1)] for r in singles]
+            took = False
+            for t, cand in enumerate(cands):   # the first whose rest still rounds up to the LP's bins, else the last
+                put, rest = [], res.copy()
+                for r, c in cand:
+                    rest = _take(self.pats[r], c, rest, put)
+                if not put: continue
+                self.objective(rest.astype(float))
+                ok = self.primal()
+                more_lb, ok = self.solve(rest) if ok and rest.any() else (0.0, ok)
+                if not ok or _nbins(fixed) + _nbins(put) + np.ceil(more_lb - 1e-6) <= aim or t == len(cands) - 1:
+                    fixed += put; res = rest; took = True
+                    break
+            if not took or _nbins(fixed) + _nbins(_ffd_types(sz, res, C)) <= aim: break   # first fit decreasing ends it
+        return self.out(fixed)
+
+    def key(self, r, res):   # pattern r cut to res, kept for the tree by its bytes
+        a = np.minimum(self.pats[r], res); k = a.tobytes(); self.cut[k] = a
+        return k
+
+    def __call__(self, path):
+        """The tree's node (_lp_tree): the patterns of `path` fixed (a bin each, cut to what is left), the LP solved on
+        the rest; its children those of choices(), the whole patterns together first. The root's first solve (with
+        redive each) starts from the dictionary as it stood before the dive."""
+        sz, C, m = self.sz, self.C, self.m
+        self.left, self.lim, self.cold = self.rounds, self.end, False
+        if not path and self.reroot:
+            self.restore(self.root)
+            self.reroot = self.redive
+        res, fixed = self.d.copy(), []
         for ch in path:
-            for key, c in ch:
-                res = _take(pats[key], c, res, fixed)
+            for k, c in ch:
+                res = _take(self.cut[k], c, res, fixed)
         if not res.any():
-            return nb(fixed), None, out(fixed)
-        objective(res.astype(float))
-        ok = primal()
-        more, ok = solve(res) if ok else (0.0, False)
-        if not ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
-            if node.refused: return None
-            x = used()
-            seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
-            ok = build(res, [a for a in seeds if a.any()])
-            more, ok = solve(res) if ok else (0.0, False)
+            return _nbins(fixed), None, self.out(fixed)
+        self.objective(res.astype(float))
+        ok = self.primal()
+        more, ok = self.solve(res) if ok else (0.0, False)
+        if not ok:
+            if self.refused: return None
+            more, ok = self.reseed(res)
             if not ok: return None
-        bound = nb(fixed) + int(np.ceil(more - 1e-6))
+        bound = _nbins(fixed) + int(np.ceil(more - 1e-6))
         g = _ffd_types(sz, res, C)
-        if nb(fixed) + nb(g) <= bound:   # first fit decreasing packs the rest at the bound
-            return bound, None, out(fixed + _dense_types(g, m))
-        x = used()
+        if _nbins(fixed) + _nbins(g) <= bound:   # first fit decreasing packs the rest at the bound
+            return bound, None, self.out(fixed + _dense_types(g, m))
+        x = self.used()
         on = np.flatnonzero(x > 1e-6)
         if (np.abs(x[on] - np.round(x[on])) < 1e-6).all():   # an integral optimum: a packing
             f2, r2 = list(fixed), res
             for r in on:
-                r2 = _take(st["pats"][r], int(round(x[r])), r2, f2)
-            if not r2.any(): return bound, None, out(f2)
-
-        def key(r):
-            a = np.minimum(st["pats"][r], res); k = a.tobytes(); pats[k] = a
-            return k
-        tops = mrv(x, res) if redive else None
-        if tops is not None: return bound, [((key(r), 1),) for r in tops], None
-        kids = []
-        whole = [(key(r), int(np.floor(x[r] + 1e-6))) for r in on if x[r] >= 1 - 1e-6]
-        if whole: kids.append(tuple(whole))
-        for r in np.argsort(-x, kind="stable")[:BIN_DIVE_TRY]:
-            if x[r] > 1e-6 and ((key(r), 1),) not in kids: kids.append(((key(r), 1),))
+                r2 = _take(self.pats[r], int(round(x[r])), r2, f2)
+            if not r2.any(): return bound, None, self.out(f2)
+        tops, whole, singles = self.choices(x, res)
+        if tops is not None: return bound, [((self.key(r, res), 1),) for r in tops], None
+        kids = [tuple((self.key(r, res), c) for r, c in whole)] if whole else []
+        for r in singles:
+            if ((self.key(r, res), 1),) not in kids: kids.append(((self.key(r, res), 1),))
         return bound, kids, None
 
-    node.limit, node.refused = None, False
-    ok = build(d, [])
-    if not st: return float(sz @ d) / C, None, None, None
-    lb, ok = solve(d) if ok else (0.0, False)
-    root = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in st.items()}
-    aim = int(np.ceil(lb - 1e-6))
-    res, fixed = d.copy(), []
-    dive_ok = ok
-    if ok and not late(): lim[0] = end   # a root solved in time: its dive runs on to the end
-    while res.any() and left[0] > 0 and not late():
-        if shrink and 2 * np.count_nonzero(res) <= m:   # the rest by a fresh LP and dive on the sizes it holds
-            on = np.flatnonzero(res)
-            _, sub, _, w = _bin_lp(sz[on], res[on], C, left[0], lim[0], int(rng.integers(2**62)), lambda f: f, once,
-                                   lim[0], (steep, redive))
-            if sub is None: break
-            work[0] += w()
-            for a, c in sub:
-                b = np.zeros(m, dtype=np.int64); b[on] = a
-                fixed.append((b, c)); res = res - c * b
-            break
-        if not dive_ok:   # the dictionary afresh on the rest, the patterns the LP used as seeds
-            x = used()
-            seeds = [np.minimum(st["pats"][r], res) for r in np.flatnonzero(x > 1e-6)]
-            dive_ok = build(res, [a for a in seeds if a.any()]) and solve(res)[1]
-            if not dive_ok: break
-        x = used()
-        tops = mrv(x, res) if redive else None
-        whole = [(r, int(np.floor(x[r] + 1e-6))) for r in np.flatnonzero(x >= 1 - 1e-6)]
-        top = np.argsort(-x, kind="stable")[:BIN_DIVE_TRY]
-        if tops is not None: cands = [[(r, 1)] for r in tops]
-        else: cands = [whole] if whole else [[(int(r), 1)] for r in top if x[r] > 1e-6]
-        took = False
-        for t, cand in enumerate(cands):   # the first whose rest still rounds up to the LP's bins, else the last
-            put, rest = [], res.copy()
-            for r, c in cand:
-                rest = _take(st["pats"][r], c, rest, put)
-            if not put: continue
-            objective(rest.astype(float))
-            dive_ok = primal()
-            more_lb, dive_ok = solve(rest) if dive_ok and rest.any() else (0.0, dive_ok)
-            if not dive_ok or nb(fixed) + nb(put) + np.ceil(more_lb - 1e-6) <= aim or t == len(cands) - 1:
-                fixed += put; res = rest; took = True
-                break
-        if not took or nb(fixed) + nb(_ffd_types(sz, res, C)) <= aim: break   # first fit decreasing ends it
-
-    def prices(until):   # node.prices; the draws as they were (the tree's perturbations unchanged)
-        st.update({k: (v.copy() if hasattr(v, "copy") else v) for k, v in root.items()})
-        state, left[0], lim[0], cold[0] = rng.bit_generator.state, rounds, until, steep
-        ok = solve(d, True)[1]
-        rng.bit_generator.state = state
+    def prices(self, until):
+        """The root LP solved on toward its optimum (on a copy of its dictionary as it stood before the dive) until
+        that process time, its prices divided by the most a pattern is worth at them (Farley's: no pattern prices
+        above 1), or None when its simplex gave up; the draws as they were (the tree's perturbations unchanged)."""
+        self.restore(self.root)
+        state = self.rng.bit_generator.state
+        self.left, self.lim, self.cold = self.rounds, until, self.steep
+        ok = self.solve(self.d, True)[1]
+        self.rng.bit_generator.state = state
         if not ok: return None
-        p = np.zeros(m)
-        b = st["row_of"] >= 0
-        p[b] = np.maximum(st["buf"][st["row_of"][b], 0], 0.0)
-        K = _lib.uhps_lp_knap(m, sz, p, np.ascontiguousarray(np.minimum(d, C // sz), dtype=np.int64), C,
-                             np.zeros(m, dtype=np.int64))
+        p = self.prices_now()
+        K = _lib.uhps_lp_knap(self.m, self.sz, p, np.ascontiguousarray(np.minimum(self.d, self.C // self.sz),
+                                                                       dtype=np.int64), self.C,
+                              np.zeros(self.m, dtype=np.int64))
         return p / max(K, 1.0)
-    node.prices = prices
-    if redive: node.dive_from, node.give_way = 1, True
-    return lb, out(fixed), (node if ok else None), (lambda: work[0])
 
 
 def _bin_cover(sz, d, C, pi, k, end=None):
@@ -727,171 +774,168 @@ def _bin_cover(sz, d, C, pi, k, end=None):
     return [(A[i], 1) for i in path[:length]] if length else None
 
 
-def _bin_rf(sz, d, C, start, bound, budget, end=None):
-    """Root, relax-and-fix and item-merging dive:
-    the Gilmore-Gomory LP (rows the sizes, demands d, covered at least; columns the patterns, cost RF_MF each) by
-    HiGHS's primal simplex, warm from its last basis, no presolve or scaling, tolerances 1e-9 / 1e-10,
-    the columns priced by uhps_rf_price (up to RF_COLS a round, each size in at most 3, the sizes left with their
-    copies), a column of cost 2 per size keeping the LP feasible. The root runs first with a column per size at RF_MF x
-    the incumbent's bins / (the sizes' sum / C) x its size / C (dual inequalities: each price at most that),
-    priced on one copy of each size when the copies number above 1.2 per size, then without them; an LP at the fixed
-    bins plus the sizes left / C is optimal and ends its pricing. Every pattern's waste is at most, at the root, the
-    LP's (C (LP - the sizes' sum / C)), later what one bin fewer than the incumbent leaves to all bins together; the
-    patterns over it, or holding more than the sizes left, are bounded at 0.
-    After each LP the rounding: the LP's columns above 0.6 (each whole copy at 1, the rest at its value) by
-    value, ties by their sizes largest first, a bin kept while its waste fits what the LP's bins rounded up leave to all
-    bins and it meets at least 2 items left, the rest best fit decreasing into every bin. Relax-and-fix: the columns at
-    1 or more fixed (their copies, cut to what is left; a column that no longer fits whole skipped), else the largest by
-    value (rounded to 0.01, ties by its largest size), or while one bin fewer than the incumbent leaves a gap, the
-    largest at 0.51 or more whose shortfalls from 1 fit the gap; their sizes leave the LP, which is solved again (priced
-    only while it is above the last), until the fixed bins and the LP rounded up reach the incumbent; then the last
-    quarter of the fixings is undone and the dive goes on, three dives, then all undone; a block that found no packing
-    at the bound is followed by a fresh solve (the LP by HiGHS's interior point method and crossover,
-    the simplex warm from its basis) and up to RF_ROUNDS rounds of subset-row cuts (three original sizes left
-    once each and held together pairwise in the LP; over the patterns holding two or more of them at most 1; the
-    RF_CUTS most violated a round, each a row; a cut is off while its sizes are not each left once and dropped after
-    RF_IDLE LPs at price 0; the pricing charges their prices). Between relax-and-fix blocks (one at every RF_EVERY
-    merges) branch-and-price on the Ryan-Foster scheme, depth first: of the pairs of sizes the LP holds
-    together a fractional number of times, the largest sum is merged into a new size (as many copies as that number
-    rounded up, one for a size with itself, a node each; the LP's patterns holding both rewritten), the LP priced
-    again, then its cut rounds; once the LP rounds up to the incumbent (or holds no such pair) the right branch: the
-    nodes kept apart on top undone, the last merged copy unmerged and its two sizes kept apart (the patterns holding
-    both bounded at 0, the pricing's recovery skipping them, a merged size apart from every size apart from either of
-    its two); with no node left, the run ends. It runs until its work (the LP's simplex pivots times the sizes, an
-    interior point iteration as RF_IPM pivots, plus the pricing's cells and steps) passes budget or RF_PATIENCE times
-    the root's, a packing reaches bound (a lower bound) or, with end, until that process time (each LP solved within the
-    time left, each pricing and rounding stopped there: one stopped, or no time left before an LP, ends the search with
-    its best packing so far; without end, at least one LP, and an LP not solved raises). start: the groups from
-    _ffd_types, the first incumbent. Returns (the packing of the fewest bins found as [(pattern, count)], the
-    work)."""
-    from scipy.optimize._highspy._core import _Highs
-    m0, tot = len(sz), int(sz @ d)
-    M = m0 + RF_MERGES   # the sizes, then room for the merged ones
-    L0, goal = tot / C, max(int(bound), -(-tot // C))
-    sz = np.concatenate((sz, np.full(RF_MERGES, C))).astype(np.int64)
-    E = np.zeros((M, m0), dtype=np.int64); E[np.arange(m0), np.arange(m0)] = 1   # each size in the original sizes
-    h = _Highs()
-    for k, v in (("output_flag", False), ("presolve", "off"), ("simplex_strategy", 4),
-                 ("simplex_scale_strategy", 0), ("primal_feasibility_tolerance", 1e-9),
-                 ("dual_feasibility_tolerance", 1e-10), ("random_seed", 0)):
-        h.setOptionValue(k, v)
-    inf, no = h.getInfinity(), np.zeros(0, dtype=np.int32)
-    rest = np.concatenate((d, np.zeros(RF_MERGES, dtype=np.int64))).astype(np.int64)   # the sizes left
-    for i in range(M):
-        h.addRow(float(rest[i]), inf, 0, no, np.zeros(0))
-    one = lambda i: (np.array([i], dtype=np.int32), np.ones(1))
-    for i in range(M):   # the cover's stand-in: a unit of size i at 2 bins
-        h.addCol(2 * RF_MF, 0.0, inf, 1, *one(i))
-    best = [sum(c for _, c in start), _dense_types(start, m0)]
-    mult = best[0] / L0
-    for i in range(m0):   # the dual inequalities' columns
-        h.addCol(RF_MF * float(np.ceil(mult * sz[i] * 1e9) / C / 1e9), 0.0, inf, 1, *one(i))
-    base = M + m0
-    P = np.zeros((1024, M), dtype=np.int16)   # the patterns (HiGHS column base + j)
-    waste, on, seen, order_ = [], [], {}, {}
-    order = lambda j: order_.get(j) or order_.setdefault(j, tuple(sorted(np.repeat(sz, P[j]), reverse=True)))
-    fixed, stack, nodes, slots = [], [], [], [0]   # the fixed bins; the fixings (bins each); the dive's nodes, a copy
-                                                   # each ([a, b, merged size, kept apart]); the merged sizes in use
-    cf = np.zeros((M, M), dtype=np.uint8)   # sizes kept apart (the right branches, carried to merged sizes)
-    bad = [np.zeros(0, dtype=bool), np.zeros(0, dtype=bool)]   # per pattern: holds sizes kept apart; dead (a freed size)
-    cuts, cut_on, cut_idle, mu = [], [], [], [np.zeros(0)]   # subset-row cuts (three sizes each, HiGHS row M + c); on;
-    seen_cut = set()                                         # LPs since its price was last above 0; their prices
-    work, patience = [0], [np.inf]   # the work; past the root, the most it may reach
-    table = [np.empty(0)]   # the pricing's DP
-    big = [np.argsort(-sz[:m0], kind="stable")]   # the sizes in use, largest first
+class _BinRF:
+    """Root, relax-and-fix and item-merging dive (search()): the Gilmore-Gomory LP (rows the sizes, demands d, covered
+    at least; columns the patterns, cost RF_MF each) by HiGHS's primal simplex, warm from its last basis, no presolve
+    or scaling, tolerances 1e-9 / 1e-10, the columns priced by uhps_rf_price (cg), a column of cost 2 per size keeping
+    the LP feasible. Every pattern's waste is at most, at the root, the LP's (C (LP - the sizes' sum / C)), later what
+    one bin fewer than the incumbent leaves to all bins together; the patterns over it, or holding more than the sizes
+    left, are bounded at 0. After each LP the rounding (rnd). Its work: the LP's simplex pivots times the sizes, an
+    interior point iteration as RF_IPM pivots, plus the pricing's cells and steps. With end, each LP is solved within
+    the time left and each pricing and rounding stopped there: one stopped, or no time left before an LP, ends the
+    search with its best packing so far (_RfStop); without end, at least one LP, and an LP not solved raises. start:
+    the groups from _ffd_types, the first incumbent; bound: a lower bound."""
 
-    def add(cols):   # new patterns at bound [0, inf) when they fit, a known one bounded at 0 put back the same way
-        nonlocal P
+    def __init__(self, sz, d, C, start, bound, budget, end=None):
+        from scipy.optimize._highspy._core import _Highs
+        m0, tot = len(sz), int(sz @ d)
+        M = m0 + RF_MERGES   # the sizes, then room for the merged ones
+        self.m0, self.tot, self.M, self.C, self.d, self.budget, self.end = m0, tot, M, C, d, budget, end
+        self.L0, self.goal = tot / C, max(int(bound), -(-tot // C))
+        self.sz = sz = np.concatenate((sz, np.full(RF_MERGES, C))).astype(np.int64)
+        self.E = np.zeros((M, m0), dtype=np.int64)   # each size in the original sizes
+        self.E[np.arange(m0), np.arange(m0)] = 1
+        h = self.h = _Highs()
+        for k, v in (("output_flag", False), ("presolve", "off"), ("simplex_strategy", 4),
+                     ("simplex_scale_strategy", 0), ("primal_feasibility_tolerance", 1e-9),
+                     ("dual_feasibility_tolerance", 1e-10), ("random_seed", 0)):
+            h.setOptionValue(k, v)
+        self.inf = inf = h.getInfinity()
+        no = np.zeros(0, dtype=np.int32)
+        self.rest = rest = np.concatenate((d, np.zeros(RF_MERGES, dtype=np.int64))).astype(np.int64)   # sizes left
+        for i in range(M):
+            h.addRow(float(rest[i]), inf, 0, no, np.zeros(0))
+        one = lambda i: (np.array([i], dtype=np.int32), np.ones(1))
+        for i in range(M):   # the cover's stand-in: a unit of size i at 2 bins
+            h.addCol(2 * RF_MF, 0.0, inf, 1, *one(i))
+        self.nbest, self.packing = _nbins(start), _dense_types(start, m0)   # the incumbent: its bins, its packing
+        mult = self.nbest / self.L0
+        for i in range(m0):   # the dual inequalities' columns
+            h.addCol(RF_MF * float(np.ceil(mult * sz[i] * 1e9) / C / 1e9), 0.0, inf, 1, *one(i))
+        self.base = M + m0
+        self.P = np.zeros((1024, M), dtype=np.int16)   # the patterns (HiGHS column base + j)
+        self.waste, self.on, self.seen, self.orders = [], [], {}, {}   # per pattern: waste, bounded above 0; by bytes
+        self.fixed, self.stack, self.nodes = [], [], []   # the fixed bins; the fixings (bins each); the dive's nodes, a
+        self.slots = 0                                    # copy each ([a, b, merged size, kept apart]); merged sizes
+        self.cf = np.zeros((M, M), dtype=np.uint8)   # sizes kept apart (the right branches, carried to merged sizes)
+        self.bad = np.zeros(0, dtype=bool)    # per pattern: holds sizes kept apart
+        self.dead = np.zeros(0, dtype=bool)   # per pattern: holds a freed merged size
+        self.cuts, self.cut_on, self.cut_idle = [], [], []   # subset-row cuts (three sizes each, HiGHS row M + c); on;
+        self.mu, self.seen_cut = np.zeros(0), set()          # LPs since its price was last above 0; their prices
+        self.work, self.patience = 0, np.inf   # the work; past the root, the most it may reach
+        self.table = np.empty(0)   # the pricing's DP
+        self.big = np.argsort(-sz[:m0], kind="stable")   # the sizes in use, largest first
+        self.ra, self.past_root = C - 1, False   # the waste allowed; past the root
+
+    def order(self, j):   # pattern j's sizes, largest first
+        if not self.orders.get(j):
+            self.orders[j] = tuple(sorted(np.repeat(self.sz, self.P[j]), reverse=True))
+        return self.orders[j]
+
+    def add(self, cols):   # new patterns at bound [0, inf) when they fit, a known one bounded at 0 put back the same way
+        h, P = self.h, self.P
         k, new = 0, []
         for a in cols:
             key = a.tobytes()
-            if key in seen:
-                j = seen[key]
-                if j < len(waste) and not on[j] and fits(j): h.changeColBounds(base + j, 0.0, inf); on[j] = True; k += 1
+            if key in self.seen:
+                j = self.seen[key]
+                if j < len(self.waste) and not self.on[j] and self.fits(j):
+                    h.changeColBounds(self.base + j, 0.0, self.inf); self.on[j] = True; k += 1
                 continue
-            j = len(waste) + len(new)
-            if j == len(P): P = np.concatenate((P, np.zeros_like(P)))
-            P[j] = a; seen[key] = j; new.append(a)
+            j = len(self.waste) + len(new)
+            if j == len(P): P = self.P = np.concatenate((P, np.zeros_like(P)))
+            P[j] = a; self.seen[key] = j; new.append(a)
         if not new: return k
         A = np.array(new)
-        w = C - A @ sz
-        b = apart(A)
-        bad[0] = np.concatenate((bad[0], b)); bad[1] = np.concatenate((bad[1], np.zeros(len(b), dtype=bool)))
-        ok = (w <= ra[0]) & (A <= rest).all(axis=1) & ~b
-        waste.extend(w.tolist()); on.extend(ok.tolist())
-        if cuts: A = np.hstack((A, (A[:, np.array(cuts)].sum(axis=2) // 2)))   # the cuts' rows
+        w = self.C - A @ self.sz
+        b = self.apart(A)
+        self.bad = np.concatenate((self.bad, b)); self.dead = np.concatenate((self.dead, np.zeros(len(b), dtype=bool)))
+        ok = (w <= self.ra) & (A <= self.rest).all(axis=1) & ~b
+        self.waste.extend(w.tolist()); self.on.extend(ok.tolist())
+        if self.cuts: A = np.hstack((A, (A[:, np.array(self.cuts)].sum(axis=2) // 2)))   # the cuts' rows
         r, c = np.nonzero(A)
         n = len(new)
-        h.addCols(n, np.full(n, RF_MF), np.zeros(n), np.where(ok, inf, 0.0), len(r),
+        h.addCols(n, np.full(n, RF_MF), np.zeros(n), np.where(ok, self.inf, 0.0), len(r),
                   np.searchsorted(r, np.arange(n)).astype(np.int32), c.astype(np.int32), A[r, c].astype(np.float64))
         return k + int(ok.sum())
 
-    def room(lp=None):   # the most waste a pattern may have: at the root the LP's, C (LP - the sizes' sum / C); in the
-        if lp is not None: return int(np.floor(C * (lp - L0) + 1e-6))   # relax-and-fix what one bin fewer than the
-        return (best[0] - 1) * C - tot                                    # incumbent leaves (negative: no such packing)
+    def room(self, lp=None):   # the most waste a pattern may have: at the root the LP's, C (LP - the sizes' sum / C);
+        if lp is not None: return int(np.floor(self.C * (lp - self.L0) + 1e-6))   # in the relax-and-fix what one bin
+        return (self.nbest - 1) * self.C - self.tot   # fewer than the incumbent leaves (negative: no such packing)
 
-    waste_of = lambda a: C - int(a @ sz)
-    ra, rf = [C - 1], [False]   # the waste allowed; past the root
-    fits = lambda j: waste[j] <= ra[0] and (P[j] <= rest).all() and not bad[0][j] and not bad[1][j]
+    def waste_of(self, a):
+        return self.C - int(a @ self.sz)
 
-    def apart(A):   # the patterns (rows of A) holding two sizes kept apart
+    def fits(self, j):
+        return (self.waste[j] <= self.ra and (self.P[j] <= self.rest).all() and not self.bad[j]
+                and not self.dead[j])
+
+    def apart(self, A):   # the patterns (rows of A) holding two sizes kept apart
         b = np.zeros(len(A), dtype=bool)
-        for i, k in zip(*np.nonzero(np.triu(cf))):
+        for i, k in zip(*np.nonzero(np.triu(self.cf))):
             b |= A[:, i] >= 2 if i == k else (A[:, i] > 0) & (A[:, k] > 0)
         return b
 
-    def conflicts():   # the sizes kept apart, replayed along the nodes (a conflict DAG): a right node's pair;
-        cf[:] = 0      # a merged size apart from every size apart from either of its two
-        for a, b, t, right in nodes:
+    def conflicts(self):   # the sizes kept apart, replayed along the nodes (a conflict DAG): a right node's pair;
+        cf = self.cf       # a merged size apart from every size apart from either of its two
+        cf[:] = 0
+        for a, b, t, right in self.nodes:
             if right: cf[a, b] = cf[b, a] = 1
             else:
                 hs = np.flatnonzero(cf[a] | cf[b]); cf[hs, t] = 1; cf[t, hs] = 1
-        bad[0] = apart(P[:len(waste)])
+        self.bad = self.apart(self.P[:len(self.waste)])
 
-    def bound():   # the columns' bounds after the sizes left or the waste allowed changed
-        n = len(waste)
-        ok = (np.asarray(waste) <= ra[0]) & (P[:n] <= rest).all(axis=1) & ~bad[0] & ~bad[1]
-        ch = np.flatnonzero(ok != np.asarray(on, dtype=bool))
-        for j in ch:
-            h.changeColBounds(base + int(j), 0.0, inf if ok[j] else 0.0); on[j] = bool(ok[j])
+    def bounds(self):   # the columns' bounds after the sizes left or the waste allowed changed
+        n = len(self.waste)
+        ok = (np.asarray(self.waste) <= self.ra) & (self.P[:n] <= self.rest).all(axis=1) & ~self.bad & ~self.dead
+        for j in np.flatnonzero(ok != np.asarray(self.on, dtype=bool)):
+            self.h.changeColBounds(self.base + int(j), 0.0, self.inf if ok[j] else 0.0); self.on[j] = bool(ok[j])
 
-    def lp():   # with end, the simplex within the time left (HiGHS's limit, on its run clock summed over its
-        if end is not None:   # runs): none left or stopped by it, the search ends (_RfStop) at its best packing so far
-            left = end - time.process_time()
+    def lp(self):   # with end, the simplex within the time left (HiGHS's limit, on its run clock summed over its
+        h, M = self.h, self.M   # runs): none left or stopped by it, the search ends (_RfStop) at its best packing so far
+        if self.end is not None:
+            left = self.end - time.process_time()
             if left <= 0: raise _RfStop
             h.setOptionValue("time_limit", h.getRunTime() + left)
         h.run()
-        work[0] += h.getInfo().simplex_iteration_count * M
+        self.work += h.getInfo().simplex_iteration_count * M
         status = h.modelStatusToString(h.getModelStatus())
-        if end is not None and status == "Time limit reached": raise _RfStop
+        if self.end is not None and status == "Time limit reached": raise _RfStop
         if status != "Optimal":
             raise RuntimeError("the relax-and-fix LP did not solve")
         s = h.getSolution()
         x, rd = np.array(s.col_value), np.array(s.row_dual) / RF_MF
-        if cuts:   # a cut whose price stayed 0 for RF_IDLE LPs is dropped
-            mu[0] = np.maximum(-rd[M:], 0.0)
-            for c in np.flatnonzero(cut_on):
-                cut_idle[c] = 0 if mu[0][c] > 1e-13 else cut_idle[c] + 1
-                if cut_idle[c] > RF_IDLE: cut_on[c] = False; h.changeRowBounds(M + int(c), -inf, inf)
-        return x[base:], x[:M], np.maximum(rd[:M], 0.0), h.getInfo().objective_function_value / RF_MF + len(fixed)
+        if self.cuts:   # a cut whose price stayed 0 for RF_IDLE LPs is dropped
+            self.mu = np.maximum(-rd[M:], 0.0)
+            for c in np.flatnonzero(self.cut_on):
+                self.cut_idle[c] = 0 if self.mu[c] > 1e-13 else self.cut_idle[c] + 1
+                if self.cut_idle[c] > RF_IDLE:
+                    self.cut_on[c] = False; h.changeRowBounds(M + int(c), -self.inf, self.inf)
+        return (x[self.base:], x[:M], np.maximum(rd[:M], 0.0),
+                h.getInfo().objective_function_value / RF_MF + len(self.fixed))
 
-    def rnd(x, target):   # the rounding, then best fit decreasing; a better packing becomes the best
-        out = lambda: end is not None and time.process_time() > end   # past end the search ends (_RfStop), read every
-        sa = (target - L0) * C                                         # 64 bins and every size
+    def rnd(self, x, target):
+        """The rounding: the LP's columns above 0.6 (each whole copy at 1, the rest at its value) by value, ties by
+        their sizes largest first, a bin kept while its waste fits what the LP's bins rounded up (target) leave to all
+        bins and it meets at least 2 items left, the rest best fit decreasing into every bin; a packing of fewer bins
+        than the incumbent becomes the incumbent. Past end (read every 64 bins and every size) the search ends."""
+        C, M, m0, sz = self.C, self.M, self.m0, self.sz
+        out = lambda: self.end is not None and time.process_time() > self.end
+        sa = (target - self.L0) * C
         bins = []
         for r in np.flatnonzero(x > 0.6):
             f = int(np.floor(x[r] + 1e-9))
-            bins += [(1.0, order(r), r)] * f
-            if x[r] > f + 0.6: bins.append((x[r] - f, order(r), r))
+            bins += [(1.0, self.order(r), r)] * f
+            if x[r] > f + 0.6: bins.append((x[r] - f, self.order(r), r))
         bins.sort(reverse=True)
-        r2, got = rest.copy(), [a.copy() for a in fixed]
+        r2, got = self.rest.copy(), [a.copy() for a in self.fixed]
         for i, (_, _, r) in enumerate(bins):
             if not i % 64 and out(): raise _RfStop
-            a = np.minimum(P[r], r2)
-            if r2[P[r] > 0].sum() >= 2 and waste_of(a) <= sa:
-                sa -= waste_of(a); r2 -= a; got.append(a)
-        res = sorted((waste_of(a), b) for b, a in enumerate(got))
-        for j in big[0]:
+            a = np.minimum(self.P[r], r2)
+            if r2[self.P[r] > 0].sum() >= 2 and self.waste_of(a) <= sa:
+                sa -= self.waste_of(a); r2 -= a; got.append(a)
+        res = sorted((self.waste_of(a), b) for b, a in enumerate(got))
+        for j in self.big:
             if r2[j] and out(): raise _RfStop
             s = int(sz[j])
             for _ in range(int(r2[j])):
@@ -902,57 +946,74 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
                     w, k = res.pop(k)
                 got[k][j] += 1
                 bisect.insort(res, (w - s, k))
-        if len(got) < best[0]:   # in the original sizes: a merged size's count through E (rows of the sizes in use)
+        if len(got) < self.nbest:   # in the original sizes: a merged size's count through E (rows of the sizes in use)
             G = np.array(got); on = m0 + np.flatnonzero(G[:, m0:].any(axis=0))
-            best[:] = [len(got), [(a, 1) for a in G[:, :m0] + G[:, on] @ E[on]]]
-            if rf[0]: ra[0] = min(C - 1, room()); bound()
+            self.nbest, self.packing = len(got), [(a, 1) for a in G[:, :m0] + G[:, on] @ self.E[on]]
+            if self.past_root: self.ra = min(C - 1, self.room()); self.bounds()
 
-    def ipm():   # the fresh solve: the LP solved afresh by the interior point method and crossover (the simplex then
-        h.setOptionValue("solver", "ipm"); h.clearSolver()   # warm from its basis), within end as lp()
-        if end is not None:
-            left = end - time.process_time()
+    def ipm(self):   # the fresh solve: the LP solved afresh by the interior point method and crossover (the simplex
+        h = self.h   # then warm from its basis), within end as lp()
+        h.setOptionValue("solver", "ipm"); h.clearSolver()
+        if self.end is not None:
+            left = self.end - time.process_time()
             if left <= 0: raise _RfStop
             h.setOptionValue("time_limit", h.getRunTime() + left)
         h.run()
         i = h.getInfo()
-        work[0] += (RF_IPM * i.ipm_iteration_count + i.crossover_iteration_count) * M
-        if end is not None and h.modelStatusToString(h.getModelStatus()) == "Time limit reached": raise _RfStop
-        h.setOptionValue("solver", "simplex"); h.setOptionValue("time_limit", inf)
+        self.work += (RF_IPM * i.ipm_iteration_count + i.crossover_iteration_count) * self.M
+        if self.end is not None and h.modelStatusToString(h.getModelStatus()) == "Time limit reached": raise _RfStop
+        h.setOptionValue("solver", "simplex"); h.setOptionValue("time_limit", self.inf)
 
-    def late():
-        return work[0] > min(budget, patience[0]) or (end is not None and time.process_time() > end)
+    def late(self):
+        return self.work > min(self.budget, self.patience) or (self.end is not None and time.process_time() > self.end)
 
-    def cg(root, binary=False, old=None):   # the LP priced to its optimum: (x, its value, inf when no packing below
-        while True:                          # the incumbent can hold the fixed bins)
-            x, art, y, obj = lp()
+    def open_(self):   # no packing at the goal yet and work left
+        return self.nbest > self.goal and not self.late()
+
+    def cg(self, root, binary=False, old=None):
+        """The LP priced to its optimum: (x, its value, inf when no packing below the incumbent can hold the fixed
+        bins). The pricing (uhps_rf_price) adds up to RF_COLS columns a round, each size in at most 3, the sizes left
+        with their copies (binary: one copy of each), the cuts' prices charged. root: the waste allowed is the LP's;
+        old: priced only while the LP is above it. An LP at the fixed bins plus the sizes left / C is optimal and ends
+        its pricing."""
+        C, M, sz, cf = self.C, self.M, self.sz, self.cf
+        while True:
+            x, art, y, obj = self.lp()
             used = (art > 1e-9).any()
-            if not used and np.ceil(obj - 1e-6) < best[0]: rnd(x, int(np.ceil(obj - 1e-6)))
-            if best[0] <= goal or late() or (old is not None and obj <= old + 1e-9 and not used): return x, obj
-            if not used and obj <= len(fixed) + float(rest @ sz) / C + 1e-9: return x, obj   # at the size bound: optimal
-            if root or rf[0]:
-                r = room(obj if root else None)
+            if not used and np.ceil(obj - 1e-6) < self.nbest: self.rnd(x, int(np.ceil(obj - 1e-6)))
+            if self.nbest <= self.goal or self.late() or (old is not None and obj <= old + 1e-9 and not used):
+                return x, obj
+            if not used and obj <= len(self.fixed) + float(self.rest @ sz) / C + 1e-9: return x, obj   # the size bound
+            if root or self.past_root:
+                r = self.room(obj if root else None)
                 if r < 0: return x, np.inf
-                if min(C - 1, r) != ra[0]: ra[0] = min(C - 1, r); bound()
-            cap = np.minimum(rest, C // sz)
+                if min(C - 1, r) != self.ra: self.ra = min(C - 1, r); self.bounds()
+            cap = np.minimum(self.rest, C // sz)
             if binary: cap = np.minimum(cap, 1)
-            if nodes: cap = np.where(np.diagonal(cf) > 0, np.minimum(cap, 1), cap)
-            if len(table[0]) < (int(cap.sum()) + 1) * (C + 1): table[0] = np.empty((int(cap.sum()) + 1) * (C + 1))
+            if self.nodes: cap = np.where(np.diagonal(cf) > 0, np.minimum(cap, 1), cap)
+            if len(self.table) < (int(cap.sum()) + 1) * (C + 1): self.table = np.empty((int(cap.sum()) + 1) * (C + 1))
             out, b, w = np.zeros((RF_COLS, M), dtype=np.int64), np.zeros(1), np.zeros(1, dtype=np.int64)
-            live = np.flatnonzero(mu[0] > 1e-13) if cuts else []
-            k = _lib.uhps_rf_price(M, sz, y, np.ascontiguousarray(cap), C, ra[0], RF_COLS, 3,
+            live = np.flatnonzero(self.mu > 1e-13) if self.cuts else []
+            k = _lib.uhps_rf_price(M, sz, y, np.ascontiguousarray(cap), C, self.ra, RF_COLS, 3,
                                   cf.ctypes.data if cf.any() else None, len(live),
-                                  np.ascontiguousarray(np.array(cuts, dtype=np.int32)[live].ravel()) if len(live) else
-                                  np.zeros(0, dtype=np.int32), np.ascontiguousarray(mu[0][live]), table[0], out, b, w,
-                                  0.0 if end is None else end)
-            work[0] += int(w[0])
+                                  np.ascontiguousarray(np.array(self.cuts, dtype=np.int32)[live].ravel()) if len(live)
+                                  else np.zeros(0, dtype=np.int32), np.ascontiguousarray(self.mu[live]), self.table,
+                                  out, b, w, 0.0 if self.end is None else self.end)
+            self.work += int(w[0])
             if k < 0: raise _RfStop   # the pricing reached the end
-            if not k or not add(out[:k]): return x, (np.inf if used else obj)
+            if not k or not self.add(out[:k]): return x, (np.inf if used else obj)
 
-    def fix(x, obj):   # the fixing: a new fixing on the stack, the sizes it takes out of the LP
+    def fix(self, x, obj):
+        """The fixing, a new one on the stack, its sizes taken out of the LP: the columns at 1 or more (their copies,
+        cut to what is left; a column that no longer fits whole skipped), else the largest by value (rounded to 0.01,
+        ties by its largest size), or while one bin fewer than the incumbent leaves a gap, the largest at 0.51 or more
+        whose shortfalls from 1 fit the gap."""
+        P, rest = self.P, self.rest
         ids = [r for r in np.flatnonzero(x > 1 - 1e-9) for _ in range(int(np.floor(x[r] + 1e-9)))]
         if not ids:
-            gap = best[0] - obj - 1 - 1e-10
-            fr = sorted(((round(100 * x[r]) / 100, order(r)[0], r) for r in np.flatnonzero(x > 1e-9)), reverse=True)
+            gap = self.nbest - obj - 1 - 1e-10
+            fr = sorted(((round(100 * x[r]) / 100, self.order(r)[0], r) for r in np.flatnonzero(x > 1e-9)),
+                        reverse=True)
             if gap <= 0: ids = [fr[0][2]]
             else:
                 r2 = rest.copy()
@@ -965,52 +1026,61 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             if node and (P[r] > rest).any(): continue
             a = np.minimum(P[r], rest).astype(np.int64)
             if a.any(): node.append(a); rest[:] -= a
-        stack.append(node); fixed.extend(node)
-        rows()
+        self.stack.append(node); self.fixed.extend(node)
+        self.rows()
 
-    def rows():   # the rows' demands and the columns' bounds after the sizes left changed; a cut on while its sizes
-        for i in range(M): h.changeRowBounds(i, float(rest[i]), inf)   # are each left once
-        for c, ks in enumerate(cuts):
-            if cut_on[c] != (cut_idle[c] <= RF_IDLE and (rest[list(ks)] == 1).all()):
-                cut_on[c] = not cut_on[c]; h.changeRowBounds(M + c, -inf, 1.0 if cut_on[c] else inf)
-        ra[0] = min(C - 1, room()); bound()
+    def rows(self):   # the rows' demands and the columns' bounds after the sizes left changed; a cut on while its
+        h, M, rest = self.h, self.M, self.rest   # sizes are each left once
+        for i in range(M): h.changeRowBounds(i, float(rest[i]), self.inf)
+        for c, ks in enumerate(self.cuts):
+            if self.cut_on[c] != (self.cut_idle[c] <= RF_IDLE and (rest[list(ks)] == 1).all()):
+                self.cut_on[c] = not self.cut_on[c]
+                h.changeRowBounds(M + c, -self.inf, 1.0 if self.cut_on[c] else self.inf)
+        self.ra = min(self.C - 1, self.room()); self.bounds()
 
-    def undo(k):   # the last k fixings undone
+    def undo(self, k):   # the last k fixings undone
         for _ in range(k):
-            for a in stack.pop():
-                rest[:] += a; fixed.pop()
-        rows()
+            for a in self.stack.pop():
+                self.rest[:] += a; self.fixed.pop()
+        self.rows()
 
-    def pair(x):   # the branching pair: held together fractionally, the largest sum; (a, b, copies) or None
+    def pair(self, x):   # the branching pair: held together fractionally, the largest sum; (a, b, copies) or None
+        M, P, sz, rest = self.M, self.P, self.sz, self.rest
         af = np.zeros((M, M))   # x-weighted co-occurrences of two sizes in a pattern; the diagonal a size with itself
         for r in np.flatnonzero(x > 1e-9):
             t = np.flatnonzero(P[r]); c = P[r, t].astype(np.float64)
             af[np.ix_(t, t)] += x[r] * c[:, None] * (c[None, :] - np.eye(len(t)))
         af[np.diag_indices(M)] /= 2
         cand = [(int(sz[a] + sz[b]), a, b) for a, b in zip(*np.nonzero(np.abs(af - np.round(af)) >= 1e-3))
-                if sz[a] >= sz[b] and sz[a] + sz[b] <= C and rest[a] > 0 and rest[b] > (a == b) and not cf[a, b]]
+                if sz[a] >= sz[b] and sz[a] + sz[b] <= self.C and rest[a] > 0 and rest[b] > (a == b)
+                and not self.cf[a, b]]
         if not cand: return None
         _, a, b = max(cand)
         return int(a), int(b), 1 if a == b else int(min(rest[a], rest[b], np.ceil(af[a, b] - 1e-7)))
 
-    def merge(a, b, q):   # q copies of sizes a and b as one new size (a node each); the LP's patterns holding both rewritten
-        t = m0 + slots[0]; slots[0] += 1
-        sz[t] = sz[a] + sz[b]; E[t] = E[a] + E[b]
+    def merge(self, a, b, q):   # q copies of sizes a and b as one new size (a node each); the LP's patterns holding
+        sz, P, rest = self.sz, self.P, self.rest   # both rewritten
+        t = self.m0 + self.slots; self.slots += 1
+        sz[t] = sz[a] + sz[b]; self.E[t] = self.E[a] + self.E[b]
         rest[a] -= q; rest[b] -= q; rest[t] = q
-        nodes.extend([a, b, t, False] for _ in range(q))
-        conflicts()
-        big[0] = np.argsort(-sz[:t + 1], kind="stable")
-        n = len(waste)
+        self.nodes.extend([a, b, t, False] for _ in range(q))
+        self.conflicts()
+        self.big = np.argsort(-sz[:t + 1], kind="stable")
+        n = len(self.waste)
         both = np.flatnonzero((P[:n, a] > 0) & (P[:n, b] > (a == b)))
         cols = []
         for j in both:
             c = P[j].astype(np.int64); c[a] -= 1; c[b] -= 1; c[t] += 1; cols.append(c)
-        rows(); add(cols)
+        self.rows(); self.add(cols)
 
-    def separate(x):   # subset-row cuts: three sizes left once each (originals), pairwise held together in the
-        if not RF_CUTS: return False   # LP, over the patterns holding two or more of them at most 1; the most
-        ix = np.flatnonzero(x > 1e-9)   # violated RF_CUTS, a new row each
-        one = np.flatnonzero(rest[:m0] == 1)
+    def separate(self, x):
+        """Subset-row cuts: three original sizes left once each and held together pairwise in the LP; over the
+        patterns holding two or more of them at most 1; the RF_CUTS most violated, a new row each. A cut is off while
+        its sizes are not each left once and dropped after RF_IDLE LPs at price 0; the pricing charges their prices."""
+        P, m0 = self.P, self.m0
+        if not RF_CUTS: return False
+        ix = np.flatnonzero(x > 1e-9)
+        one = np.flatnonzero(self.rest[:m0] == 1)
         if len(ix) == 0 or len(one) < 3: return False
         B = (P[ix][:, one] > 0).astype(np.int8)
         xv = x[ix]
@@ -1032,80 +1102,96 @@ def _bin_rf(sz, d, C, start, bound, budget, end=None):
             lhs = ((B[:, a][:, None] + B[:, b] + B[:, k] >= 2) * xv[:, None]).sum(axis=0)
             for v, bb, kk in zip(lhs, b, k):
                 key = (int(one[a]), int(one[bb]), int(one[kk]))
-                if v > 1 + 1e-8 and key not in seen_cut: found.append((float(v), key))
+                if v > 1 + 1e-8 and key not in self.seen_cut: found.append((float(v), key))
         if not found: return False
         found.sort(reverse=True)
         for _, key in found[:RF_CUTS]:
-            seen_cut.add(key); cuts.append(key); cut_on.append(True); cut_idle.append(0)
-            n = len(waste)
+            self.seen_cut.add(key); self.cuts.append(key); self.cut_on.append(True); self.cut_idle.append(0)
+            n = len(self.waste)
             cnt = P[:n][:, list(key)].sum(axis=1) // 2
             j = np.flatnonzero(cnt)
-            h.addRow(-inf, 1.0, len(j), (base + j).astype(np.int32), cnt[j].astype(np.float64))
-        mu[0] = np.zeros(len(cuts))
+            self.h.addRow(-self.inf, 1.0, len(j), (self.base + j).astype(np.int32), cnt[j].astype(np.float64))
+        self.mu = np.zeros(len(self.cuts))
         return True
 
-    def cutting(x, obj):   # up to RF_ROUNDS rounds of cuts while the LP stays below the incumbent
+    def cutting(self, x, obj):   # up to RF_ROUNDS rounds of cuts while the LP stays below the incumbent
         for _ in range(RF_ROUNDS):
-            if np.ceil(obj - 1e-6) >= best[0] or not open_() or not separate(x): break
-            x, obj = cg(False)
+            if np.ceil(obj - 1e-6) >= self.nbest or not self.open_() or not self.separate(x): break
+            x, obj = self.cg(False)
         return x, obj
 
-    def right():   # the right branch: the last node's copy unmerged, its two sizes kept apart
-        a, b, t, _ = nodes[-1]
-        rest[a] += 1; rest[b] += 1; rest[t] -= 1; nodes[-1][3] = True
-        conflicts(); rows()
+    def right(self):   # the right branch: the last node's copy unmerged, its two sizes kept apart
+        a, b, t, _ = self.nodes[-1]
+        self.rest[a] += 1; self.rest[b] += 1; self.rest[t] -= 1; self.nodes[-1][3] = True
+        self.conflicts(); self.rows()
 
-    def pop():   # a right node undone; its merged size freed with its last node (its patterns dead, never reused)
-        a, b, t, _ = nodes.pop()
-        if not nodes or nodes[-1][2] != t:
-            n = len(waste)
-            for j in np.flatnonzero(P[:n, t] > 0):
-                bad[1][j] = True; seen.pop(P[j].astype(np.int64).tobytes(), None)
-            slots[0] -= 1
-            big[0] = np.argsort(-sz[:t], kind="stable")
-        conflicts(); rows()
+    def pop(self):   # a right node undone; its merged size freed with its last node (its patterns dead, never reused)
+        a, b, t, _ = self.nodes.pop()
+        if not self.nodes or self.nodes[-1][2] != t:
+            P = self.P
+            for j in np.flatnonzero(P[:len(self.waste), t] > 0):
+                self.dead[j] = True; self.seen.pop(P[j].astype(np.int64).tobytes(), None)
+            self.slots -= 1
+            self.big = np.argsort(-self.sz[:t], kind="stable")
+        self.conflicts(); self.rows()
 
-    try:
-        x, obj = cg(False, binary=int(np.minimum(d, C // sz[:m0]).sum()) > 1.2 * m0)
-        for i in range(m0): h.changeColBounds(M + i, 0.0, 0.0)
-        if best[0] > goal and not late():
-            x, obj = cg(True)
-        rf[0] = True
-        patience[0] = RF_PATIENCE * work[0]
-        if room() >= 0: ra[0] = min(C - 1, room()); bound()
-        open_ = lambda: best[0] > goal and not late()
-        fresh, lefts = True, 0   # a node reached by a merge (not by a right branch); the merges made
-        while open_():
-            if fresh and np.ceil(obj - 1e-6) < best[0] and lefts % RF_EVERY == 0:
-                for runs in (2, 1, 0):
-                    b0 = best[0]
-                    while open_() and np.ceil(obj - 1e-6) < best[0] and room() >= 0:
-                        fix(x, obj)
-                        x, obj = cg(False, old=obj)
-                    if not open_(): break
-                    undo(len(stack) if best[0] < b0 or runs == 0 else len(stack) - (3 * len(stack)) // 4)
-                    x, obj = cg(False)
-                if not open_(): break
-                if RF_IPM:
-                    ipm()
-                    if not open_(): break
-                    x, obj = cg(False)
-                x, obj = cutting(x, obj)
-            p = pair(x) if np.ceil(obj - 1e-6) < best[0] and slots[0] < RF_MERGES else None
-            if p is None:   # pruned (or no pair): the right nodes above the last left one undone, that one kept apart
-                while nodes and nodes[-1][3]: pop()
-                if not nodes: break   # the tree searched whole
-                right(); fresh = False
-            else:
-                merge(*p); lefts += 1; fresh = True
-            x, obj = cutting(*cg(False))
-    except _RfStop:   # an LP out of time at the end: the search ends there, with its work counted
-        pass
-    return best[1], work[0]
+    def search(self):
+        """The root runs first with a column per size at RF_MF x the incumbent's bins / (the sizes' sum / C) x its
+        size / C (dual inequalities: each price at most that), priced on one copy of each size when the copies number
+        above 1.2 per size, then without them. Relax-and-fix (fix): the LP solved again (priced only while it is above
+        the last) until the fixed bins and the LP rounded up reach the incumbent; then the last quarter of the fixings
+        is undone and the dive goes on, three dives, then all undone; a block that found no packing at the bound is
+        followed by a fresh solve (ipm) and up to RF_ROUNDS rounds of cuts (separate). Between relax-and-fix blocks
+        (one at every RF_EVERY merges) branch-and-price on the Ryan-Foster scheme, depth first: of the pairs of sizes
+        the LP holds together a fractional number of times, the largest sum is merged into a new size (merge), the LP
+        priced again, then its cut rounds; once the LP rounds up to the incumbent (or holds no such pair) the right
+        branch: the nodes kept apart on top undone (pop), the last merged copy unmerged and its two sizes kept apart
+        (right: the patterns holding both bounded at 0, the pricing's recovery skipping them, a merged size apart from
+        every size apart from either of its two); with no node left, the run ends. It runs until its work passes
+        budget or RF_PATIENCE times the root's, a packing reaches the bound or, with end, until that process time.
+        Returns (the packing of the fewest bins found as [(pattern, count)], the work)."""
+        C, M, m0 = self.C, self.M, self.m0
+        try:
+            x, obj = self.cg(False, binary=int(np.minimum(self.d, C // self.sz[:m0]).sum()) > 1.2 * m0)
+            for i in range(m0): self.h.changeColBounds(M + i, 0.0, 0.0)
+            if self.nbest > self.goal and not self.late():
+                x, obj = self.cg(True)
+            self.past_root = True
+            self.patience = RF_PATIENCE * self.work
+            if self.room() >= 0: self.ra = min(C - 1, self.room()); self.bounds()
+            fresh, lefts = True, 0   # a node reached by a merge (not by a right branch); the merges made
+            while self.open_():
+                if fresh and np.ceil(obj - 1e-6) < self.nbest and lefts % RF_EVERY == 0:
+                    for runs in (2, 1, 0):
+                        b0 = self.nbest
+                        while self.open_() and np.ceil(obj - 1e-6) < self.nbest and self.room() >= 0:
+                            self.fix(x, obj)
+                            x, obj = self.cg(False, old=obj)
+                        if not self.open_(): break
+                        k = len(self.stack)
+                        self.undo(k if self.nbest < b0 or runs == 0 else k - (3 * k) // 4)
+                        x, obj = self.cg(False)
+                    if not self.open_(): break
+                    if RF_IPM:
+                        self.ipm()
+                        if not self.open_(): break
+                        x, obj = self.cg(False)
+                    x, obj = self.cutting(x, obj)
+                p = self.pair(x) if np.ceil(obj - 1e-6) < self.nbest and self.slots < RF_MERGES else None
+                if p is None:   # pruned (or no pair): the right nodes above the last left one undone, that one apart
+                    while self.nodes and self.nodes[-1][3]: self.pop()
+                    if not self.nodes: break   # the tree searched whole
+                    self.right(); fresh = False
+                else:
+                    self.merge(*p); lefts += 1; fresh = True
+                x, obj = self.cutting(*self.cg(False))
+        except _RfStop:   # an LP out of time at the end: the search ends there, with its work counted
+            pass
+        return self.packing, self.work
 
 
 class _RfStop(Exception):
-    """_bin_rf: an LP stopped at the search's end (end) by its time limit, or none begun with no time left."""
+    """_BinRF: an LP stopped at the search's end (end) by its time limit, or none begun with no time left."""
 
 
 def _bin_triples(w, C, bound, limit, end):
@@ -1222,7 +1308,7 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
     Skip the LP when first fit decreasing attains the lower bound and meets the target.
     When first fit decreasing's bins are above the bound (and pricing and rounding each fit BIN_RF_CELLS cells),
     try a perfect packing by parity on whole-bin totals (_bin_triples), then the root, relax-and-fix,
-    branch-and-price and cuts (_bin_rf; with cpu_limit within BIN_RF of
+    branch-and-price and cuts (_BinRF; with cpu_limit within BIN_RF of
     it, else BIN_RF of num_steps at BIN_RF_UNIT of its work a nominal second) from those bins: a packing at the bound is the
     run's first best and no LP follows; else its best packing is the first best when better than the dive below.
     Before the walks, the Gilmore-Gomory LP by column generation and its dive (_bin_lp; with cpu_limit, within
@@ -1299,7 +1385,8 @@ def binpack(sizes, capacity, *, num_steps: int | None = None, seed: int = 42, cp
         # Rounding expands the bins into pattern rows, then stacks a copy to undo the merges.
         if perfect is None and can_fix and count > bound and 2 * count * (len(sz) + RF_MERGES) <= BIN_RF_CELLS:
             opening = budget.part(BIN_RF)
-            rf, _ = _bin_rf(sz, d, C, start, bound, opening.work * BIN_RF_UNIT / BIN_UNIT, opening.deadline or None)
+            rf, _ = _BinRF(sz, d, C, start, bound, opening.work * BIN_RF_UNIT / BIN_UNIT,
+                           opening.deadline or None).search()
             rf = (sum(c for _, c in rf), pack(rf)[1])
     if perfect is not None or (settled and bound <= goal) or (rf is not None and rf[0] <= bound):
         lp, dive, node, lpwork = float(bound), perfect or rf, None, None
