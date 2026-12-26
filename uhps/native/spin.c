@@ -12,8 +12,8 @@
 // The noise is one Gumbel vector stored twice; each step reads it from a random offset (a cyclic shift), so every
 // spin sees a new noise value at every step. A fixed shift of one per step would make the large noise values travel
 // through the spin indices, which ties results to how the spins happen to be ordered.
-// Selection keeps only a running maximum per chunk of 64 spins (8 vectors of fields on SVE); afterwards the winning
-// chunk is rescored with the same operations to find the first spin that reaches the maximum.
+// Selection keeps only a running maximum per chunk of 64 spins; afterwards the winning chunk is rescored with the same
+// operations to find the first spin that reaches the maximum.
 // Tabu: for the tenure flips after a spin flips (default n/4), its dE is raised by lambda temperatures at the time
 // of its flip (lambda / beta_i, default lambda = 3): its rate is divided by e^lambda right after the flip and by
 // more as the anneal cools. This spreads the flips over more distinct spins, mostly while the anneal is still hot;
@@ -21,24 +21,45 @@
 // is applied by shifting the spin's stored field, phi~_i = phi_i - s_i * c_i with c_i = lambda / (4 beta) at the
 // time of its flip, so the pass reads nothing extra; the anneal loop adds and removes the shift, O(1) per flip.
 //
-// The pass is flip_pass(), one version per SIMD path in spin_<path>.c. The NEON and x86 passes handle spins in
-// groups of 16 and the last n mod 16 spins with tail_pass() below; the SVE pass covers the end with predicates, and
-// the scalar pass is tail_pass() alone. Every path breaks argmax ties toward the smallest index (like numpy.argmax).
+// The pass over one chunk of spins is spin_chunk(), one version per SIMD path in spin_<path>.c; flip_pass() below
+// runs it over the chunks of the first n - n mod 16 spins, takes the last n mod 16 with tail_pass() and rescores the
+// winning chunk one spin at a time. Every path gives the same scores, so ties go to the smallest index (like
+// numpy.argmax).
 
-// Spins [j0, n) one at a time, same update and score as the SIMD groups; updates *bv, *bl on a strictly
-// larger score.
+// The score of spin j, in float32: s_j phi_j + nz_j inv, the multiply-add fused. Every path does these operations in
+// this order (and updates phi_j by subtracting Ji_j si, an add or subtract of Ji_j), so all paths give bit-identical
+// results.
+static inline float spin_score(const double *phi, const float *s, const float *nz, float inv, int j) {
+    return FMAF(nz[j], inv, s[j] * (float)phi[j]);
+}
+
+// Spins [j0, n) one at a time; updates *bv, *bl on a strictly larger score.
 static inline void tail_pass(const double *Ji, double *phi, const float *s, const float *nz, int j0, int n,
                              double si, float inv, float *bv, int *bl) {
     for (int j = j0; j < n; j++) {
-        double p = phi[j] - Ji[j] * si;
-        phi[j] = p;
-        float v = FMAF(nz[j], inv, s[j] * (float)p);
+        phi[j] -= Ji[j] * si;
+        const float v = spin_score(phi, s, nz, inv, j);
         if (v > *bv) { *bv = v; *bl = j; }
     }
 }
 
 #include "common.c"
-#include SPIN_PASS   // flip_pass()
+#include SPIN_PASS   // spin_chunk(): the largest score of the spins [j, end), their fields updated
+
+// Subtracts si * Ji from phi and returns the next spin, the first to reach max_j(s_j phi_j + nz_j * inv).
+static inline int flip_pass(const double *Ji, double *phi, const float *s, const float *nz, int n, double si,
+                            float inv) SVE_STREAMING {
+    const int nv = n & ~15;   // the passes take 16 spins a step
+    float bv = -__builtin_inff(); int bc = 0, bl = -1;
+    for (int j = 0; j < nv; j += 64) {
+        const float v = spin_chunk(Ji, phi, s, nz, j, j + 64 < nv ? j + 64 : nv, si, inv);
+        if (v > bv) { bv = v; bc = j; }
+    }
+    tail_pass(Ji, phi, s, nz, nv, n, si, inv, &bv, &bl);
+    if (bl >= 0) return bl;
+    for (int k = bc; k < nv; k++) if (spin_score(phi, s, nz, inv, k) == bv) return k;
+    __builtin_trap();
+}
 
 // A byte per coupling for the cold move. With at most 2^11 spins and |h| <= 2^19,
 // |h + J s| <= 2^19 + 128 * 2^11 fits in the top 21 bits of a signed word.

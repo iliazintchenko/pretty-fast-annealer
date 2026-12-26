@@ -212,12 +212,10 @@
 #endif
 
 #ifdef X86_PASSES   // shared by the x86 passes: fused multiply-adds when built with FMA (any AVX2 CPU has it)
-#if defined(__FMA__) || defined(TEST_AVX2_SIMDE)
+#if defined(__FMA__) || defined(TEST_AVX2_SIMDE) || defined(TEST_AVX512_SIMDE)
 #define FMA8(A, B, C) _mm256_fmadd_ps(A, B, C)
-#define FMA4(A, B, C) _mm_fmadd_ps(A, B, C)
 #else
 #define FMA8(A, B, C) _mm256_add_ps(_mm256_mul_ps(A, B), C)
-#define FMA4(A, B, C) _mm_add_ps(_mm_mul_ps(A, B), C)
 #endif
 static inline float hmax8(__m256 x) {
     __m128 m = _mm_max_ps(_mm256_castps256_ps128(x), _mm256_extractf128_ps(x, 1));

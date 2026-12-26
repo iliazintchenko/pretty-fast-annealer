@@ -9,7 +9,7 @@ static inline float swap_chunk(double *D, const float *g, const double *au, cons
         _mm512_mul_pd(_mm512_sub_pd(vat, _mm512_loadu_pd(au + k + O)), _mm512_sub_pd(vbt, _mm512_loadu_pd(bu + k + O)))); \
     _mm512_storeu_pd(D + k + O, X);
 #define PEN(O) _mm256_add_ps(_mm256_loadu_ps(p1 + k + O), _mm256_loadu_ps(p2 + k + O))
-#define SC(X, O) _mm256_fmadd_ps(_mm256_loadu_ps(g + k + O), vT, _mm256_sub_ps(_mm256_xor_ps(PEN(O), sign), CVT512(X)))
+#define SC(X, O) FMA8(_mm256_loadu_ps(g + k + O), vT, _mm256_sub_ps(_mm256_xor_ps(PEN(O), sign), CVT512(X)))
     for (int k = 0; k < 64; k += 16) {
         UPD(X0, 0) UPD(X1, 8)
         b0 = _mm256_max_ps(b0, SC(X0, 0)); b1 = _mm256_max_ps(b1, SC(X1, 8));
