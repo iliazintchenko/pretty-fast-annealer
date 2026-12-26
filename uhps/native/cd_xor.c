@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sat.c"
 
 #define XR_K 5                     // the longest parity constraint looked for
 #define XR_WORK 2000000000ULL      // word operations the elimination may take
@@ -41,12 +42,12 @@ static void xr_rec(XRec *x, const int32_t *lit, int k) {
 // appended to eq in that order. A clause forbids the assignment that makes all its literals false, whose parity is that
 // of its negations: all 2^(k-1) clauses of negation parity q forbid every assignment of parity q, so the sum is 1 - q.
 static long xr_groups(XRec *rec, long nrec, XEq *eq, double deadline) {
-    if (!ms_sort(rec, (size_t)nrec, sizeof *rec, xr_cmp, deadline)) return -1;
+    if (!sort_polled(rec, (size_t)nrec, sizeof *rec, xr_cmp, deadline)) return -1;
     long neq = 0;
     for (long a = 0; a < nrec; ) {
         long e = a; uint32_t seen = 0;
         while (e < nrec && xr_cmp(&rec[a], &rec[e]) == 0) {
-            if (ms_poll(deadline, e)) return -1;
+            if (cpu_poll(deadline, e)) return -1;
             seen |= 1u << rec[e++].mask;
         }
         int k = rec[a].k;
@@ -73,7 +74,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     long nlongc = 0;   // the clauses of three to XR_K literals
     if ((uint64_t)nh > cap) return -1;
     for (int c = 0; c < nh; c++) {
-        if (ms_poll(deadline, c)) return -1;
+        if (cpu_poll(deadline, c)) return -1;
         int k = off[c + 1] - off[c]; nlongc += k >= 3 && k <= XR_K;
     }
     *work += (uint64_t)nh;
@@ -83,7 +84,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     // the parities of three variables or more
     XRec *rec = malloc((size_t)nlongc * sizeof *rec); long r = 0;
     for (int c = 0; c < nh; c++) {
-        if (ms_poll(deadline, c)) { free(rec); return -1; }
+        if (cpu_poll(deadline, c)) { free(rec); return -1; }
         int k = off[c + 1] - off[c]; if (k >= 3 && k <= XR_K) xr_rec(&rec[r++], lits + off[c], k);
     }
     XEq *lng = malloc(((size_t)nlongc / 4 + 1) * sizeof *lng);   // a parity is four clauses at least
@@ -124,7 +125,7 @@ static int xr_run(int n, int nh, const int32_t *off, const int32_t *lits, int32_
     *work += (uint64_t)R * W;
     uint64_t *M = calloc((size_t)R * W, sizeof *M);
     for (long i = 0; i < R; i++) {
-        if (ms_poll(deadline, i)) { free(eq); free(M); free(col); free(var); return -1; }
+        if (cpu_poll(deadline, i)) { free(eq); free(M); free(col); free(var); return -1; }
         uint64_t *row = M + (size_t)i * W;
         for (int j = 0; j < eq[i].k; j++) { int c = col[eq[i].v[j]]; row[c >> 6] ^= 1ULL << (c & 63); }
         if (eq[i].b) row[C >> 6] ^= 1ULL << (C & 63);

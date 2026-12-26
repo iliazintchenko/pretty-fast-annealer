@@ -24,46 +24,9 @@
 #include "fw.c"
 #include "choice.c"
 #include "tabu_swap.c"
+#include "sat.c"
 
 #define MS_NONE UINT32_MAX
-
-static inline int ms_poll(double deadline, uint64_t i) {
-    return deadline && !(i & 4095) && cpu_now() >= deadline;
-}
-
-// A large sort can consume the whole deadline. Sort short runs and poll while merging them.
-static int ms_sort(void *a, size_t n, size_t width, int (*cmp)(const void *, const void *), double deadline) {
-    if (!deadline) { qsort(a, n, width, cmp); return 1; }
-    size_t run = 4096;
-    uint8_t *src = a;
-    for (size_t i = 0; i < n; i += run) {
-        if (cpu_now() >= deadline) return 0;
-        qsort(src + i * width, n - i < run ? n - i : run, width, cmp);
-    }
-    if (n <= run) return 1;
-    uint8_t *tmp = malloc(n * width), *dst = tmp;
-    for (; run < n; run *= 2) {
-        for (size_t base = 0; base < n; base += 2 * run) {
-            size_t i = base, j = base + run, mid = j, end = j + run < n ? j + run : n;
-            for (size_t k = base; k < end; k++) {
-                if (ms_poll(deadline, k)) { free(tmp); return 0; }
-                size_t from = j >= end || (i < mid && cmp(src + i * width, src + j * width) <= 0) ? i++ : j++;
-                memcpy(dst + k * width, src + from * width, width);
-            }
-        }
-        uint8_t *swap = src; src = dst; dst = swap;
-    }
-    if (src != a) memcpy(a, src, n * width);
-    free(tmp);
-    return 1;
-}
-
-// Both searches charge the same clock. Their own counts still determine slice ends and the work breakdown.
-typedef struct { WorkLimit limit; uint64_t work; } SatClock;
-static inline void sat_charge(SatClock *clock, uint64_t *count, uint64_t cost) {
-    if (clock) WORK_ADD(clock, cost);
-    *count += cost;
-}
 
 enum { MS_BACK = 54 };
 typedef struct {
@@ -149,7 +112,7 @@ static inline uint32_t ms_rnd(MS *S, uint32_t n) { return rng_below(&S->rng, n);
 static inline int ms_coin(MS *S, uint64_t bias) { return ms_rnd(S, 100000000u) < bias; }   // bias in 1e-8
 
 static inline uint32_t ms_var(int32_t lit) { return (uint32_t)lit >> 1; }
-static inline int ms_true(const MS *S, int32_t lit) { return S->val[lit >> 1] != (lit & 1); }
+static inline int ms_true(const MS *S, int32_t lit) { return lit_true(S->val, lit); }
 static inline int ms_hard(const MS *S, uint32_t c) { return c < S->nh; }
 
 static inline void ms_ladd(uint32_t x, uint32_t *list, uint32_t *pos, uint32_t *n) { list[*n] = x; pos[x] = (*n)++; }
@@ -197,7 +160,7 @@ static inline void ms_dec_del(MS *S, uint32_t v) { if (S->decpos[v] != MS_NONE &
 
 static int ms_feasible(const MS *S) {
     for (uint32_t c = 0; c < S->nh; c++) {
-        if (ms_poll(S->until, c)) return 0;
+        if (cpu_poll(S->until, c)) return 0;
         int sat = 0;
         for (int32_t p = S->off[c]; p < S->off[c + 1] && !sat; p++) sat = ms_true(S, S->lits[p]);
         if (!sat) return 0;
@@ -243,12 +206,12 @@ static int ms_decimation(MS *S, int reuse) {
     for (uint32_t v = 0; v < S->n; v++) { S->un[v] = v; S->unpos[v] = v; if (!reuse) S->prevdec[v] = MS_NONE; }
     S->nunit = 0;
     for (uint32_t c = 0; c < S->m; c++) {
-        if (ms_poll(S->until, c)) return 0;
+        if (cpu_poll(S->until, c)) return 0;
         S->cnl[c] = (uint32_t)(S->off[c + 1] - S->off[c]);
         if (S->cnl[c] == 1) ms_unit_add(S, c, S->lits[S->off[c]]);
     }
     for (uint32_t it = 0; it < S->n; it++) {
-        if (ms_poll(S->until, it)) return 0;
+        if (cpu_poll(S->until, it)) return 0;
         Choice pick = CHOICE_EMPTY;
         for (uint64_t i = 0; i < S->bms; i++) {
             int lit = S->nunit ? S->unit[ms_rnd(S, S->nunit)].lit : 0;
@@ -260,7 +223,7 @@ static int ms_decimation(MS *S, int reuse) {
         ms_ldel(v, S->un, S->unpos, &S->nun);
         S->prevdec[v] = it;
         for (int32_t i = S->voff[v]; i < S->voff[v + 1]; i++) {        // simplify
-            if (ms_poll(S->until, i)) return 0;
+            if (cpu_poll(S->until, i)) return 0;
             uint32_t occ = S->vcl[i], c = occ >> 1;
             if (!S->cnl[c]) continue;
             if (S->cnl[c] == 1 || S->val[v] != (occ & 1)) {
@@ -437,7 +400,7 @@ static int ms_init_algo(MS *S) {
     for (uint32_t v = 0; v < S->n; v++) { S->score[v] = 0; S->decpos[v] = MS_NONE; S->brk[v] = 0; }
     if (S->lazy) for (uint32_t v = 0; v < S->n; v++) { S->lz[v].kr = S->lz[v].ka = 0; S->lz[v].rv = S->rises; }
     for (uint32_t c = 0; c < S->m; c++) {
-        if (ms_poll(S->until, c)) return 0;
+        if (cpu_poll(S->until, c)) return 0;
         uint32_t k = 0, x = 0;
         for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (ms_true(S, S->lits[p])) { k++; x ^= ms_var(S->lits[p]); }
         S->cl[c].nsat = k; S->cl[c].satx = x;
@@ -709,13 +672,13 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
     for (int c = nh; c < m; c++) { total += (uint64_t)w[c]; if (w[c] != 1) S->weighted = 1; }
     S->voff = calloc(n + 1, sizeof(int32_t)); S->vcl = malloc(L * sizeof(uint32_t));
     for (int32_t p = 0; p < L; p++) {
-        if (ms_poll(deadline, p)) { ms_close(S); return NULL; }
+        if (cpu_poll(deadline, p)) { ms_close(S); return NULL; }
         S->voff[ms_var(lits[p]) + 1]++;
     }
     for (int v = 0; v < n; v++) S->voff[v + 1] += S->voff[v];
     // The insertion cursors at the hard/soft boundary delimit the soft suffix of each variable's list.
     for (int c = 0; c < m; c++) {
-        if (ms_poll(deadline, c)) { ms_close(S); return NULL; }
+        if (cpu_poll(deadline, c)) { ms_close(S); return NULL; }
         if (c == nh && nh && S->weighted) {
             S->svoff = malloc(n * sizeof(int32_t));
             memcpy(S->svoff, S->voff, n * sizeof(int32_t));
@@ -777,7 +740,7 @@ static MS *ms_open(int n, int m, int nh, const int32_t *off, const int32_t *lits
 // Returns the cost a fell by. Fold work belongs to the loop.
 typedef struct { MS *S; const uint8_t *a, *b; int b_state; } MSF;
 static inline int msf_true(const MS *S, const uint8_t *x, uint32_t c) {
-    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (x[S->lits[p] >> 1] != (S->lits[p] & 1)) return 1;
+    for (int32_t p = S->off[c]; p < S->off[c + 1]; p++) if (lit_true(x, S->lits[p])) return 1;
     return 0;
 }
 static void msf_terms(void *ctx, int32_t v, UhpsFold *F) {

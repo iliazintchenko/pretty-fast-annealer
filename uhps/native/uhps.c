@@ -65,6 +65,8 @@
 //   bandwidth.c            graph bandwidth: decision versions over position swaps and rotations, uhps_bw_*()
 //   dom.c                  minimum dominating set on setcover_swap.c's exchange, uhps_dom_*()
 //   labels.c               label variables with sparse and low-rank couplings, uhps_labels*()
+//   sat.c                  (included by maxsat.c, cd.c, cd_xor.c, cd_elim.c, maxsat_loop.c) their CPU poll, polled sort,
+//                          shared work clock, array growth and literal truth test
 //   maxsat.c               weighted partial Max-SAT: clause-weighting local search
 //   cd.c                   conflict-driven clause learning with assumptions and cores: uhps_cd_solve()
 //   cd_xor.c               preprocessing: parity constraints solved by Gaussian elimination

@@ -21,6 +21,7 @@
 // clause is read back as that soft clause (lp_relaxations).
 
 #include "loop.c"
+#include "sat.c"
 
 #define LP_TOT 3000000             // soft clauses times cost above which no totalizer is built
 #define LP_CORES_FROM 1000000      // twice the soft clauses times (cost - 1) from which the cores' stage is entered
@@ -119,7 +120,7 @@ static int64_t lp_mask(LP *P, const uint8_t *x, uint8_t *sat) {
     WORK_ADD(&P->clock, LP_W_LIT * (uint64_t)P->softlits);
     for (int s = 0; s < P->ns; s++) {
         int t = 0;
-        for (int32_t p = P->off[P->nh + s]; p < P->off[P->nh + s + 1] && !t; p++) t = x[P->lits[p] >> 1] != (P->lits[p] & 1);
+        for (int32_t p = P->off[P->nh + s]; p < P->off[P->nh + s + 1] && !t; p++) t = lit_true(x, P->lits[p]);
         sat[s] = (uint8_t)t; if (!t) { cost += LP_SW(P, s); nf++; }
     }
     P->mfalse = nf;
@@ -218,12 +219,12 @@ static int lp_tot(LP *P, int cap) {
     int ns = (int)P->nleaf, head = 0, tail = ns;   // with weights a soft clause is weight/gcd leaves: the outputs count the cost in units of the gcd
     int32_t *first = P->scratch = malloc(4 * (size_t)ns * sizeof *first), *size = first + 2 * ns, c[3];
     for (int s = 0, at = 0; s < P->ns; s++) for (int64_t k = 0; k < LP_SW(P, s) / P->gcd; k++) {
-        if (ms_poll(P->deadline, at)) goto cut;
+        if (cpu_poll(P->deadline, at)) goto cut;
         first[at] = P->kn + s; size[at++] = 1;
     }
     uint64_t pairs = 0;
     for (; tail - head > 1; head += 2) {
-        if (ms_poll(P->deadline, head)) goto cut;
+        if (cpu_poll(P->deadline, head)) goto cut;
         int a = first[head], na = size[head], b = first[head + 1], nb = size[head + 1];
         int k = na + nb < cap ? na + nb : cap, o = P->cd->n;
         for (int i = 0; i < k; i++) uhps_cd_new_var(P->cd);
@@ -231,7 +232,7 @@ static int lp_tot(LP *P, int cap) {
         for (int i = 1; i <= na; i++) { c[0] = 2 * (a + i - 1) + 1; c[1] = 2 * (o + i - 1); uhps_cd_add(P->cd, c, 2); }
         for (int i = 1; i <= na; i++)
             for (int j = 1; j <= nb && i + j <= k; j++) {
-                if (ms_poll(P->deadline, pairs++)) goto cut;
+                if (cpu_poll(P->deadline, pairs++)) goto cut;
                 c[0] = 2 * (a + i - 1) + 1; c[1] = 2 * (b + j - 1) + 1; c[2] = 2 * (o + i + j - 1);
                 uhps_cd_add(P->cd, c, 3);
             }
@@ -408,7 +409,7 @@ static int lp_beaver(LP *P, uint64_t until) {
         double *key = malloc((size_t)ns * sizeof *key);
         for (int s = 0; s < ns; s++) key[s] = log(rng_unit(&P->rng) + 0x1p-54) / (double)w[s];
         lp_sort_k = key;
-        if (!ms_sort(o, (size_t)ns, sizeof *o, lp_by_key, P->deadline)) P->ended = 1;
+        if (!sort_polled(o, (size_t)ns, sizeof *o, lp_by_key, P->deadline)) P->ended = 1;
         free(key);
     } else rng_shuffle(&P->rng, o, ns);
     return 1;
@@ -677,7 +678,7 @@ static int lpf_flips_ready(void *ctx) { return ((LPFirst *)ctx)->P->best < 0; }
 static uint64_t lpf_flips_opening(void *ctx) { return lp_flip_opening(((LPFirst *)ctx)->P); }
 static double lpf_lucky(void *ctx, uint64_t until) {
     LPFirst *F = ctx; LP *P = F->P; CD *S = P->cd; (void)until;
-    if (!cd_lucky_until(S, NULL, lp_end_at(P, S->work))) return 0;   // cut at the run's end: no assignment
+    if (!cd_lucky_until(S, lp_end_at(P, S->work))) return 0;   // cut at the run's end: no assignment
     uhps_cd_model(S, P->x); lp_orig(P); lp_record(P, lp_mask(P, P->xo, P->xsat), P->xo, 6);
     if (F->end) F->end = S->work + (F->end - S->work) / 2;   // the search keeps half of what is left
     if (F->until != 0) F->until = cpu_now() + (F->until - cpu_now()) / 2;
@@ -753,7 +754,7 @@ static void lp_search(LP *P, int n, int m, int nh, const int32_t *off, const int
     if (P->weighted) {   // the totalizer's leaves: a soft clause counted weight/gcd times
         int64_t g = 0; double leaves = 0;
         for (int s = 0; s < ns && g != 1; s++) {
-            if (ms_poll(deadline, s)) return;
+            if (cpu_poll(deadline, s)) return;
             int64_t x = sw[s], y = g; while (y) { int64_t t = x % y; x = y; y = t; } g = x;
         }
         for (int s = 0; s < ns; s++) leaves += (double)(sw[s] / g);
@@ -780,7 +781,7 @@ static void lp_search(LP *P, int n, int m, int nh, const int32_t *off, const int
     for (int s = 0; s < ns; s++) P->order[s] = s;
     if (P->weighted) {
         lp_sort_w = sw;
-        if (!ms_sort(P->order, (size_t)ns, sizeof *P->order, lp_by_weight, deadline)) return;
+        if (!sort_polled(P->order, (size_t)ns, sizeof *P->order, lp_by_weight, deadline)) return;
     }
     P->relaxed = calloc(sz, 1); P->cas = malloc(sz * sizeof *P->cas);
 
@@ -827,21 +828,21 @@ static void lp_search(LP *P, int n, int m, int nh, const int32_t *off, const int
     S->clock = &P->clock;
     int32_t *buf = NULL; int cap = 0;
     uint64_t loaded = 0;
-    #define LP_LOAD_CUT() ms_poll(deadline, loaded++)
-    int cut = lp_over(P);
+    #define LP_LOAD_CUT() cpu_poll(deadline, loaded++)
+    int cut = S->cut || lp_over(P);
     if (!cut && E && !E->ok) uhps_cd_add(S, NULL, 0);
     else if (!cut && E) for (uint64_t at = 0; at < E->na && !(cut = LP_LOAD_CUT()); ) {   // the clauses left, over the kernel's variables
         if (E->arena[at] == EL_FILL) { at++; continue; }
         uint32_t *h = E->arena + at, k = h[0] >> EL_SHIFT;
         at += 2 + k;
         if (h[0] & EL_DEAD) continue;
-        CD_FIT(buf, cap, k); P->scratch = buf;
+        GROW(buf, cap, k); P->scratch = buf;
         for (uint32_t i = 0; i < k; i++) buf[i] = 2 * E->o2k[h[2 + i] >> 1] + (int32_t)(h[2 + i] & 1);
         uhps_cd_add(S, buf, (int)k);
     }
     for (int s = 0; s < ns && !cut && !(cut = LP_LOAD_CUT()); s++) {   // a soft clause with a literal fixed true is left out, its literals fixed false dropped
         int k = 0, sat = 0;
-        CD_FIT(buf, cap, off[nh + s + 1] - off[nh + s] + 1); P->scratch = buf;
+        GROW(buf, cap, off[nh + s + 1] - off[nh + s] + 1); P->scratch = buf;
         for (int32_t q = off[nh + s]; q < off[nh + s + 1] && !sat; q++) {
             int32_t l = lits[q];
             if (!E) buf[k++] = l;
@@ -921,11 +922,11 @@ static int lp_relaxations(int n, int m, int nh, const int32_t *off, const int32_
     memset(hc, 0xff, ((size_t)n + 1) * sizeof *hc);
     int r = 0;
     for (int c = 0; c < m; c++) {
-        if (ms_poll(deadline, c)) goto close;
+        if (cpu_poll(deadline, c)) goto close;
         for (int32_t q = off[c]; q < off[c + 1]; q++) { int v = lits[q] >> 1; if (cnt[v] < 3) cnt[v]++; if (c < nh) hc[v] = c; }
     }
     for (int s = 0; s < m - nh; s++) {
-        if (ms_poll(deadline, s)) goto close;
+        if (cpu_poll(deadline, s)) goto close;
         rel[s] = -1;
         if (off[nh + s + 1] - off[nh + s] != 1) continue;
         int32_t u = lits[off[nh + s]], c = hc[u >> 1];
@@ -951,13 +952,13 @@ int64_t uhps_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_
     int64_t best = -1;
     if (stats) { memset(stats, 0, 20 * sizeof *stats); stats[16] = -1; }
     for (int s = 0; sw && s < ns && !weighted; s++) {
-        if (ms_poll(deadline, s)) return -1;
+        if (cpu_poll(deadline, s)) return -1;
         weighted = sw[s] != sw[0];
     }
     if (weighted && nh && !(flags & LP_F_ASIS)) {
         rel = malloc((size_t)ns * sizeof *rel);
         r = lp_relaxations(n, m, nh, off, lits, rel, deadline);
-        if (ms_poll(deadline, 0)) goto close;
+        if (cpu_poll(deadline, 0)) goto close;
         if (r == nh) r = 0;   // retain an all-relaxation formula so the hard search can prove the optimum
     }
     if (!r) {
@@ -971,13 +972,13 @@ int64_t uhps_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_
     int c2 = 0; int32_t q2 = 0;
     noff[0] = 0;
     for (int c = 0; c < nh; c++) {
-        if (ms_poll(deadline, c)) goto close;
+        if (cpu_poll(deadline, c)) goto close;
         if (gone[c]) continue;
         for (int32_t q = off[c]; q < off[c + 1]; q++) nlits[q2++] = lits[q];
         noff[++c2] = q2;
     }
     for (int s = 0; s < ns; s++) {
-        if (ms_poll(deadline, s)) goto close;
+        if (cpu_poll(deadline, s)) goto close;
         int c = rel[s] >= 0 ? rel[s] : nh + s;
         int32_t v = lits[off[nh + s]] >> 1;
         for (int32_t q = off[c]; q < off[c + 1]; q++) if (rel[s] < 0 || (lits[q] >> 1) != v) nlits[q2++] = lits[q];
@@ -988,7 +989,7 @@ int64_t uhps_maxsat_solve(int n, int m, int nh, const int32_t *off, const int32_
         for (int s = 0; s < ns; s++) {
             if (rel[s] < 0) continue;
             int32_t u = lits[off[nh + s]], sat = 0;
-            for (int32_t q = noff[nh - r + s]; q < noff[nh - r + s + 1] && !sat; q++) sat = best_out[nlits[q] >> 1] == !(nlits[q] & 1);
+            for (int32_t q = noff[nh - r + s]; q < noff[nh - r + s + 1] && !sat; q++) sat = lit_true(best_out, nlits[q]);
             best_out[u >> 1] = (uint8_t)(sat ? !(u & 1) : (u & 1));
         }
 close:

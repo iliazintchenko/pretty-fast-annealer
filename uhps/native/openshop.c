@@ -511,7 +511,7 @@ OspLcg *uhps_openshop_lcg_new(int n, int m, const int *p) {
     OspLcg *G = calloc(1, sizeof(OspLcg));
     const int N = n * m, D = n + m - 2, np = N * D / 2;
     G->S = cd_new(np, cpu_deadline);
-    if (G->S->n < np) { uhps_openshop_lcg_free(G); return NULL; }
+    if (G->S->cut) { uhps_openshop_lcg_free(G); return NULL; }
     G->n = n; G->m = m; G->N = N; G->D = D; G->np = np; G->p = p; G->TT = INT64_MAX;
     G->words = (D + 63) / 64; G->mask = calloc((size_t)N * G->words, sizeof *G->mask);
     G->from = malloc(sizeof(int) * N * D); G->adj = malloc(sizeof(int) * N * D); G->slot = malloc(sizeof(int) * N * D);
