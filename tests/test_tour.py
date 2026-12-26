@@ -2,15 +2,12 @@
 if no step after the first raises the bound), and its sparse form against it: clustered and uniform cities; collinear
 cities, the sparse lists as expected and fast. No data. Usage: PYTHONPATH=. python tests/test_tour.py"""
 import hashlib
-import os
+import time
 
 import numpy as np
 
-import uhps
 from uhps import anneal
 from uhps._anneal.bindings import _lib
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def points(kind, n, seed):
@@ -65,8 +62,7 @@ for kind in ("uniform", "clustered"):
     print(f"(C) {kind}, 3,000 cities: sparse bound {bs:.1f} against dense {bd:.1f}, {shared:.2f} of the candidates shared")
 # (D) collinear cities (a line, a diagonal): two quadrants hold no city, so their lists end at once and each city's
 # rings stop where its lists are final: the lists as the full ring sweep makes them, bit for bit, at 5,000 cities, and
-# at 20,000 the sparse ascent within 3 s of CPU (the full sweep took 14-18 s)
-import time
+# at 20,000 the sparse ascent within 3 s of CPU
 for kind, want in (("line", ("b8fcc615937d5779", "c93a78eb6da1b8ac", 50262.92099035455)),
                    ("diag", ("2c633dcee837383c", "3d1323d997dc9fd0", 70373.20398277273))):
     for n in (5000, 20000):

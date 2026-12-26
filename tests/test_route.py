@@ -3,18 +3,17 @@
 the pool at least as far as none; with time windows the routes are feasible and their cost, recounted from scratch, is the
 pool's; a free fleet holds a solution in which every customer has a route of its own (route(), carp(), hfvrp(), lrp(),
 pdptw(), vrpb()). No data. Usage: PYTHONPATH=. python tests/test_route.py"""
-import os
 import subprocess
 import sys
+from unittest.mock import patch
 
 import numpy as np
 
 import uhps
+from probes import replaced
 from uhps import anneal
 from uhps._anneal.loop import _drive
 from uhps._anneal.routing import _Routes
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def instance(n, seed, slack):
@@ -33,11 +32,8 @@ def valid(routes, dem, cap):
 
 
 def run(pts, dem, cap, steps, seed, rounding="nint", **switches):
-    was = {k: getattr(anneal, k) for k in switches}
-    for k, v in switches.items(): setattr(anneal, k, v)
-    try: return anneal.route(pts, dem, cap, num_steps=steps, seed=seed, rounding=rounding)
-    finally:
-        for k, v in was.items(): setattr(anneal, k, v)
+    with patch.multiple(anneal, **switches):
+        return anneal.route(pts, dem, cap, num_steps=steps, seed=seed, rounding=rounding)
 
 
 # Twenty routes suffice to pack the loads. Minimum distance needs twenty eastbound trips and five westbound.
@@ -71,15 +67,12 @@ print("C2 ok: ROUTE_REPAIR 0 and 2 valid and deterministic")
 # C3: the descent's own counts (the restarts feasible after repair) through the loop: with REPAIR 2 every restart of a
 # tight instance is feasible after its repair; the pool then holds a member for every slot
 pts, dem, cap = instance(400, 6, 0.99)
-filled, was = {}, anneal.ROUTE_REPAIR
-try:
-    for rep in (0, 2):
-        q = _Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, 1)
-        anneal.ROUTE_REPAIR = rep
+filled = {}
+for rep in (0, 2):
+    q = _Routes(np.ascontiguousarray(pts, dtype=np.float64), dem.astype(np.int64), cap, 1)
+    with patch.object(anneal, "ROUTE_REPAIR", rep):
         q.loop(40, np.random.default_rng(1))
-        filled[rep] = int(np.isfinite(q.plen).sum())
-finally:
-    anneal.ROUTE_REPAIR = was
+    filled[rep] = int(np.isfinite(q.plen).sum())
 assert filled[2] >= filled[0], filled
 print(f"C3 ok: pool members after 40 restarts, REPAIR 0 {filled[0]}, shipped (REPAIR 2) {filled[2]}")
 
@@ -135,16 +128,17 @@ assert sorted(map(len, r)) == [1, 2] and sorted(sum(r, [])) == [1, 2, 3]
 print("C5 ok: plain routes fall back to a feasible packing")
 # every pull fits what is left of num_steps, the restarts' and the iterated local search's: a run spends at most
 # num_steps (every routing entry point at several budgets: tests/test_budget.py)
-drive, spent = _drive, []
-driven = [mod for name, mod in sys.modules.items() if name.startswith("uhps._anneal.") and getattr(mod, "_drive", None) is drive]
+spent = []
+
+
 def books_of(first, moves, budget, rng, *a, **k):
     k["books"] = b = k.get("books") if k.get("books") is not None else {}
-    r = drive(first, moves, budget, rng, *a, **k)
+    r = _drive(first, moves, budget, rng, *a, **k)
     spent.append((budget, b["spent"]))
     return r
-for mod in driven:
-    mod._drive = books_of
-try:
+
+
+with replaced("_drive", _drive, books_of):
     rng = np.random.default_rng(3)
     for n, steps in ((6, 11), (30, 11), (100, 20)):
         pts = rng.random((n + 1, 2)) * 100; dem = np.r_[0, rng.integers(1, 10, n)]
@@ -162,16 +156,13 @@ try:
     g = np.random.default_rng(320)
     spent.clear(); anneal.route(g.uniform(0, 1000, (301, 2)), np.r_[0, g.integers(1, 10, 300)], 20, num_steps=120, seed=1)
     assert spent and all(w <= b for b, w in spent), ("route regions, random", spent)
-finally:
-    for mod in driven:
-        mod._drive = drive
 print("C6 ok: route(), ccvrp() and top() spend at most num_steps")
 
 # Storage by what is used: SWAP* keeps stamps only for the route pairs it reads (routes near each other), not an m x m
 # table, and each route's arrays hold its own customers, not every customer (nor the iterated local search's save m
 # copies of them): 12,000 unit-demand customers at capacity 1 (15,603 routes) at num_steps 20 in a child process held
-# to 3 GB of address space (it peaks at 1.91 GB; with a table it peaks at 6.27 GB, with arrays for every customer at
-# 5.40 GB), its routes one customer each
+# to 3 GB of address space (it peaks at 1.91 GB; an m x m table would take it to 6.27 GB, arrays for every customer to
+# 5.40 GB), its routes one customer each (RLIMIT_AS: macOS refuses it)
 code = ("import resource, numpy as np, uhps; resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30)); n = 12000\n"
         "g = np.random.default_rng(1); pts = g.uniform(0, 1000, (n + 1, 2)); dem = np.ones(n + 1, dtype=np.int64); dem[0] = 0\n"
         "r = uhps.route(pts, dem, 1, num_steps=20, seed=1)\n"

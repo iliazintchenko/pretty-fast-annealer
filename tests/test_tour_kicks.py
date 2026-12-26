@@ -6,17 +6,16 @@ the kick move above ATSP_SCHEDULE cities and not at ATSP_SCHEDULE; where the CPU
 without the kick move and with one restart a pull (the same order under a counter clock).
 No data. Usage: PYTHONPATH=. python tests/test_tour_kicks.py"""
 import ctypes
-import os
 import sys
 import time
+from unittest.mock import patch
 
 import numpy as np
 
 import uhps
+from probes import counted
 from uhps._anneal import tours
 from uhps._anneal.bindings import _lib
-
-print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
 
 def length(D, t):
@@ -75,27 +74,15 @@ for seed in range(4):   # the asymmetric transform as atsp() builds it
     assert length(C, o) == e + n * M, f"seed {seed}: the order's length {length(C, o)} is not the transform's"
     print(f"asymmetric seed {seed}: {L0 + n * M:.0f} -> {e + n * M:.0f}, {c} chains")
 # atsp() kicks above ATSP_SCHEDULE cities only
-calls = [0]
-real = tours._lib.uhps_tour_kicks
-
-
-def counted(*a):
-    calls[0] += 1
-    return real(*a)
-
-
-tours._lib.uhps_tour_kicks = counted
-try:
+with patch.object(tours._lib, "uhps_tour_kicks", counted(tours._lib.uhps_tour_kicks)) as pulls:
     for n in (tours.ATSP_SCHEDULE, tours.ATSP_SCHEDULE + 1):
         rng = np.random.default_rng(n)
         C = rng.integers(0, 1000, (n, n)).astype(float)
-        calls[0] = 0
+        pulls.calls = 0
         o = uhps.atsp(C, num_steps=40000, seed=1)
         assert sorted(o) == list(range(n)), f"{n} cities: not a permutation"
-        assert (calls[0] > 0) == (n > tours.ATSP_SCHEDULE), f"{n} cities: {calls[0]} kick pulls"
-        print(f"atsp() on {n} cities: {calls[0]} kick pulls")
-finally:
-    tours._lib.uhps_tour_kicks = real
+        assert (pulls.calls > 0) == (n > tours.ATSP_SCHEDULE), f"{n} cities: {pulls.calls} kick pulls"
+        print(f"atsp() on {n} cities: {pulls.calls} kick pulls")
 # where the CPU splits the runs (ATSP_RUNS), the plan is the one without the kick move and with one restart a pull: under
 # a counter clock (every reading 1 ms later) the same order as _atsp with kicks 0 and one restart
 clock = time
@@ -114,24 +101,21 @@ runs, orders = [], []
 init = tours._Cycle.__init__
 
 
-def counted(self, m, *a, **k):   # a run of the whole instance (its 2n transform), not a region's sub-solve
+def whole_runs(self, m, *a, **k):   # a run of the whole instance (its 2n transform), not a region's sub-solve
     runs.extend([1] if m == 2 * n else [])
     return init(self, m, *a, **k)
 
 
-tours._Cycle.__init__ = counted
-try:
-    for kicks, restarts in ((tours.ATSP_KICKS, tours.ATSP_RESTARTS), (0, 1)):
+with patch.object(tours._Cycle, "__init__", whole_runs):
+    for kick_count, restarts in ((tours.ATSP_KICKS, tours.ATSP_RESTARTS), (0, 1)):
         for mod in timed:
             mod.time = Ticks()
         try:
-            orders.append(tours._atsp(C, 6000, 1, 1e5, tours.ATSP_REGION, tours.ATSP_SCHEDULE, kicks=kicks,
+            orders.append(tours._atsp(C, 6000, 1, 1e5, tours.ATSP_REGION, tours.ATSP_SCHEDULE, kicks=kick_count,
                                       restarts=restarts))
         finally:
             for mod in timed:
                 mod.time = clock
-finally:
-    tours._Cycle.__init__ = init
 assert len(runs) >= 2 * tours.ATSP_RUNS, f"{len(runs)} runs for two calls: the runs were not split"
 assert np.array_equal(orders[0], orders[1]), "split runs: the kick move or the restarts a pull ran"
 print(f"{n} cities, runs split: the same order as without the kick move and with one restart a pull")
