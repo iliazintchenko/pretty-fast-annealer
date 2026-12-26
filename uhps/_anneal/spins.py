@@ -11,8 +11,8 @@ import numpy as np
 
 from .bindings import _lib
 from .drive import _Move, _cap_count, _cap_fits
-from .core import PARTIAL, SCAN_THIN, W, _Halves, _Slicer, _folded, _solve
-from .levels import LEVEL_SWEEPS, LEVEL_TO, _descend, _ladder, _random_scale, _refine
+from .core import PARTIAL, SCAN_THIN, W, _Halves, _Slicer, _fold_halves, _halves, _solve
+from .levels import LEVEL_SWEEPS, LEVEL_TO, _charge, _descend, _ladder, _random_scale, _refine
 from .loop import CLOCK_PIECES, _drive, _report
 from .reduction import _kernel_index, _lift_vertices, _reduce_vertices
 from .run import _ends, _entries, _spin_form, _walk_over
@@ -172,9 +172,8 @@ class _Spins:
         offset = energy - walk.energy()   # the fixed spins' energy
         sub_grid = schedule(max(1, steps // walk.w - 1))
         lows = [walk.step(0.0, sub_grid[0][0])] + [walk.step(a, b) for a, b in sub_grid]
-        k = len(lows)
         states = []
-        for e, found in (min(lows[: k // 2], key=lambda p: p[0]), min(lows[k // 2:], key=lambda p: p[0])):
+        for e, found in _halves(lows):
             s = x.copy()
             s[S] = found
             states.append((e + offset, s))
@@ -659,10 +658,8 @@ def _refine_until(problem, x, rng, beta_from, end, rate):
         left = max(1, int((end - time.process_time()) / ((time.process_time() - t0) / len(lows))))
         if _walk_over():
             break
-    k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
-    states.append((problem.fields_of(x)[1], x))
-    return _folded(problem.fold, states)[1]
+    _charge(walk)
+    return _fold_halves(problem, x, lows)
 
 
 def _presolve(couplings, fields):

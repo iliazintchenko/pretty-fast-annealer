@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from .bindings import _lib
-from .core import _folded, _solve
+from .core import _fold_halves, _folded, _solve
 from .counts import _Swap, _sub
 from .drive import _CALL
 from .partition import (HP_ALPHA, HP_B0, HP_B1, HP_IDLE, HP_ISLACK, HP_ISWEEPS, HP_RATE, HP_ROUNDS, HP_TRIES)
@@ -364,14 +364,16 @@ def _refine(problem, x, budget, rng, scale, beta_from, until=0.0):
         if until and lows and time.process_time() >= until:
             break
         lows.append(walk.step(b0, b1))
-    # Refinement runs outside the coarse solve's loop. A nested walk is already charged by its caller.
+    _charge(walk)
+    return _fold_halves(problem, x, lows)
+
+
+def _charge(walk):
+    """A refinement's walk, run outside any loop of the entry call (_drive), charged to the call's record; a walk run
+    inside one is charged by that loop."""
     call = _CALL.current
     if call and call.keep and not call.depth:
         call.spent = (call.spent or 0) + walk.spent()
-    k = len(lows)
-    states = [(e, st.copy()) for e, st in (min(h, key=lambda p: p[0]) for h in (lows[: k // 2], lows[k // 2:]) if h)]
-    states.append((problem.fields_of(x)[1], x))
-    return _folded(problem.fold, states)[1]
 
 
 def _levels(problem, budget, rng, regions=True, until=0.0, greedy=None, alt=None):
