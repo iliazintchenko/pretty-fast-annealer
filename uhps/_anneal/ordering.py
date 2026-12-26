@@ -91,21 +91,20 @@ class _LopOrder(_Order):
         self.total = int(cost.sum(dtype=np.int64))
         self.AT = cost.ravel()
         self.D = np.subtract(cost.T, cost, order="C").ravel()
-        self.pool, self.size = self.n >= LOP_POOL_N, []
+        self.pool, self.size = self.n >= LOP_POOL_N, None
         self.fold = _lop_gens if self.pool else "perm"
         self.deadline = self.pool   # the pool's fills and generations stop there
 
     def new(self, k, seed, num_steps, cpu_limit):   # the kick move and the fold move (with the pool: its generations)
         n, c0 = self.n, time.process_time()
-        h = _lib.uhps_lop_new(n, self.D, self.AT, seed, LOP_D, LOP_TP, int(k > 0), LOP_REACH,
-                             LOP_POP if self.pool else 0, LOP_KIDS)
+        h = _lib.uhps_lop_new(n, self.D, self.AT, seed, LOP_D, LOP_TP, int(k > 0), LOP_REACH, int(self.pool), LOP_KIDS)
         if self.pool:
-            if not self.size:   # the pool's size from the budget in counted work, read at the first walk's start
+            if self.size is None:   # the pool's size from the budget in counted work, read at the first walk's start
                 w = float(num_steps)
                 if cpu_limit > 0:
                     w = min(w, cpu_limit * _lib.uhps_lop_work(h) / (time.process_time() - c0))
-                self.size.append(int(min(LOP_POP_MAX, max(LOP_POP, w / (LOP_POP_WORK * n * n)))))
-            _lib.uhps_lop_pool(h, self.size[0])
+                self.size = int(min(LOP_POP_MAX, max(LOP_POP, w / (LOP_POP_WORK * n * n))))
+            _lib.uhps_lop_pool(h, self.size)
         return h
 
     def cost(self, order):
