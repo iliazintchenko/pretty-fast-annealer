@@ -967,8 +967,8 @@ for label, start in (("all", np.ones(n, dtype=np.int32)), ("greedy", greedy_of(n
         steps_at[label] = int(L.uhps_cover_step_work(run))
     finally:
         L.uhps_cover_close(run)
-sw = anneal._cover_tree_step(n, len(eu))
-assert sw == steps_at["all"], f"the upper gate's step: _cover_tree_step {sw}, uhps_cover_step_work at the cover of all V {steps_at['all']}"
+sw = int(L.uhps_cover_step(n, len(eu), n))   # the upper gate's step (_search): the cover taken as all V vertices
+assert sw == steps_at["all"], f"the upper gate's step: uhps_cover_step at size V {sw}, uhps_cover_step_work at the cover of all V {steps_at['all']}"
 assert sw > steps_at["greedy"], f"the upper gate's step {sw} not above the greedy cover's {steps_at['greedy']}"
 cost = (2 * anneal.COVER_POOL - 1) * anneal.COVER_POOL_OPEN * n
 

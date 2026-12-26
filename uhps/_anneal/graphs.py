@@ -9,11 +9,11 @@ import numpy as np
 from .bindings import _lib
 from .certificates import checked as _checked
 from .drive import _CALL, _Move, _fits, _opening
-from .loop import (UNBOUNDED, _check_budget, _check_seed, _clock, _clocked, _end, _entry_t0, _lane, _piece,
-    _report, _walk_books)
-from .reduction import (_edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices, _reduce_vertices, _spans,
-    _split_csr, _twins)
-from .run import _Subset, _deadline, _ends, _planned, _run
+from .loop import (UNBOUNDED, _check_budget, _check_seed, _clock, _clocked, _cover_weight, _end, _entry_t0, _lane,
+    _piece, _report, _walk_books)
+from .reduction import (_clique_csr, _edges, _simple_graph, _integer_ids, _kernel_index, _lift_vertices,
+    _reduce_vertices, _spans, _split_csr, _twins)
+from .run import _Subset, _deadline, _planned, _run
 from .sat import _setcover_presolve, _setcover_unfold
 
 
@@ -152,43 +152,33 @@ def _tabucol(V, k, off, nbr, num_steps, seed, cpu_limit, t0):
 
 
 COVER_UNIT = 2e9        # the cover kernel's clock (memory traffic, common.c's units) in the loop's nominal second
-COVER_RKMIN, COVER_RKMAX = 6, 0   # the region move's scales 2^k, k uniform in [COVER_RKMIN, kmax]; kmax 0: ceil(log2 V)
+COVER_RKMIN = 6         # the region move's scales 2^k, k uniform in [COVER_RKMIN, max(COVER_RKMIN, ceil(log2 V))]
 COVER_POOL = 8          # L (a power of two): the search is a tree of exact merges of L leaf runs (_cover_pool); 0: one run
 COVER_POOL_MIN = 2000   # the lower gate: the tree only on a graph searched of at least this many vertices
 COVER_POOL_OPEN = 1500  # the upper gate's cost of one run's opening, in counted work per vertex of the graph searched
 COVER_POOL_SHARE = 0.25 # the upper gate: the tree only when its 2L - 1 openings fit this share of the budget
 COVER_POOL_LEAF = 65536 # the fit: L grows (doubling, up to COVER_POOL_MAX) while each leaf keeps this much counted work
-COVER_POOL_MAX = 32     # per vertex of the graph searched; 0: L is COVER_POOL
+COVER_POOL_MAX = 32     # per vertex of the graph searched
 WCOVER_POOL = 2         # with vertex weights, L before the fit (the fit doubles it as above)
 COVER_DENSE = 32        # without weights, a graph searched of mean degree above this runs the exchange alone, one run (no tree,
-                        # no ARW, no region move); 0: never
-
-
-def _cover_tree_step(V, E):
-    """One exchange step's work as uhps_cover_step_work counts it, with the cover taken as all V vertices: the upper
-    gate's step, from V and E alone so the gate opens nothing. It is never below the step at the greedy cover, so the
-    gate never refuses a call the measured step would admit."""
-    return _lib.uhps_cover_step(V, E, V)
+                        # no ARW, no region move)
 
 
 def _search(V, E, num_steps, weighted=False, until=0.0):
     """cover()'s search for a graph of V vertices and E edges: without weights, on a graph of mean degree 2E / V above
     COVER_DENSE, the exchange alone in one run (_cover, alone); else the tree (_cover_pool) when COVER_POOL > 0 and both
     gates pass, else the single run (_cover). Lower gate: V >= COVER_POOL_MIN. Upper gate: the tree's 2L - 1 openings, at
-    COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x _cover_tree_step. All are read
+    COVER_POOL_OPEN a vertex each, at most COVER_POOL_SHARE of the budget, num_steps x one exchange step's work with the
+    cover taken as all V vertices (uhps_cover_step at size V: from V and E alone so the gate opens nothing, and never
+    below the step at the greedy cover, so the gate never refuses a call the measured step would admit). All are read
     before any opening. until > 0, a process CPU deadline: every run ends by it, and the tree's first leaf reads the
     upper gate again on the num_steps its measured rate gives (_cover_pool)."""
-    if not weighted and COVER_DENSE and 2 * E > COVER_DENSE * V:
+    if not weighted and 2 * E > COVER_DENSE * V:
         return functools.partial(_cover, alone=True, until=until)
     if COVER_POOL > 0 and V >= COVER_POOL_MIN and \
-            (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _cover_tree_step(V, E):
-        return functools.partial(_cover_pool, until=until) if until else _cover_pool
-    return functools.partial(_cover, until=until) if until else _cover
-
-
-def _cover_weight(w):
-    """Exact total of positive int64 weights. Use the vector sum only when its range is safe."""
-    return int(w.sum()) if len(w) * int(w.max(initial=0)) < 2**63 else sum(map(int, w))
+            (2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <= COVER_POOL_SHARE * int(num_steps) * _lib.uhps_cover_step(V, E, V):
+        return functools.partial(_cover_pool, until=until)
+    return functools.partial(_cover, until=until)
 
 
 @_clocked
@@ -228,6 +218,7 @@ def cover(edges: np.ndarray, *, num_steps: int | None = None, seed: int = 42, ve
     """
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     V, e = _simple_graph(edges, vertices)
+    _check_budget(num_steps, seed, cpu_limit)
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
     vw = None
     if weights is not None:
@@ -320,6 +311,7 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     """
     until = time.process_time() + cpu_limit if cpu_limit > 0 else 0.0
     V, e = _simple_graph(edges, vertices)
+    _check_budget(num_steps, seed, cpu_limit)
     w = np.ones(V, dtype=np.int64) if weights is None else np.ascontiguousarray(weights, dtype=np.int64)
     if w.shape != (V,) or (w <= 0).any():
         raise ValueError("weights must give one positive int per vertex")
@@ -328,9 +320,9 @@ def clique(edges: np.ndarray, *, weights: np.ndarray | None = None, num_steps: i
     return _clique(e, V, w, weights is not None, num_steps, seed, books, until)
 
 
-def _clique(e, V, w, weighted, num_steps, seed, books, until, name="clique"):
-    """Exact clique parameters of the relaxed problems retain their raw counted-work budgets."""
-    budget = None if name == "clique" else min(int(num_steps), 2**62)
+def _clique(e, V, w, weighted, num_steps, seed, books, until, name="clique", budget=None):
+    """clique()'s search, books under name. budget, when given, the search's counted work in place of num_steps
+    exchange steps (the relaxed problems at their clique parameter keep their raw counted-work budgets)."""
     off, adj = _clique_csr(V, e[:, 0], e[:, 1])
     keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
     g = np.random.default_rng(seed)
@@ -360,7 +352,7 @@ def _clique(e, V, w, weighted, num_steps, seed, books, until, name="clique"):
             koff, kadj = (off, adj) if n == V else _clique_csr(n, a, b)
             coff, cadj = _clique_csr(n, u, v)
             dense = 2 * len(a) >= CLIQUE_DENSE_RULE * n * (n - 1)
-            weight = vw if vw is not None else w[:n]
+            weight = vw if vw is not None else np.ones(n, dtype=np.int64)
             with contextlib.closing(_KernelSubset(n)) as moves:
                 run = moves.open("sccw", n, koff, kadj, coff, cadj, weight, int(dense), int(g.integers(1, 2**63)))
                 _lib.uhps_sccw_deadline(run, until)
@@ -401,20 +393,18 @@ def kplex(edges: np.ndarray, k: int, *, vertices: int | None = None, num_steps: 
     return _relaxed_clique("kplex", edges, k, vertices, num_steps, seed, cpu_limit, books)
 
 
-class _CliqueSubset(_Subset):
-    """kplex()'s, kdc()'s and qclique()'s pricer (run()'s subset form): kplex.c's or kdc.c's walk (uhps_<pre>_open,
-    _close) on the n kernel vertices, bound its k (kdc.c: the missing edges allowed at each size), each lane's seed
-    drawn from the reductions' Generator g, process deadline end; the cost minus the size, the first state the
-    reductions' size L (its set kept by the class)."""
+class _NativeSubset(_Subset):
+    """kplex()'s, kdc()'s, qclique()'s and cds()'s pricer (run()'s subset form): a native walk on n vertices,
+    uhps_<pre>_open(*head, seed, *tail), _best and _close, each lane's seed drawn from the Generator g; end > 0: a
+    process deadline set by uhps_<pre>_deadline; value(x) the cost of a set; e0 the first best read."""
+    e0 = None
 
-    def __init__(self, pre, unit, n, bound, koff, kadj, g, L, end, upper):
-        self.pre, self.unit, self.n, self.bound, self.koff, self.kadj, self.g, self.end = pre, unit, n, bound, koff, kadj, g, end
-        self.upper = upper
-        self.first = (-L, None, 0)
+    def __init__(self, pre, unit, n, g, head, tail, value, end=0.0, first=None):
+        self.pre, self.unit, self.n, self.g, self.head, self.tail, self.value, self.end = pre, unit, n, g, head, tail, value, end
+        self.first = first
 
     def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
-        h = getattr(_lib, f"uhps_{self.pre}_open")(self.n, self.bound, self.koff, self.kadj,
-                                                  int(self.g.integers(1, 2**63)), self.upper)
+        h = getattr(_lib, f"uhps_{self.pre}_open")(*self.head, int(self.g.integers(1, 2**63)), *self.tail)
         if self.end:
             getattr(_lib, f"uhps_{self.pre}_deadline")(h, self.end)
         return h
@@ -422,15 +412,17 @@ class _CliqueSubset(_Subset):
     def best(self, h):
         bx = np.empty(self.n, dtype=np.int32)
         getattr(_lib, f"uhps_{self.pre}_best")(h, bx)
-        return -int(bx.sum()), bx
+        e = self.value(bx)
+        self.e0 = e if self.e0 is None else self.e0
+        return e, bx
 
     def free(self, h):
         getattr(_lib, f"uhps_{self.pre}_close")(h)
 
     def check(self, x, e):
-        self.result = -int(x.sum())
-        if self.result != int(e):
-            raise RuntimeError(f"the best set has {-self.result} members, the search's best {-int(e)}")
+        self.result = self.value(x)
+        if self.result != e:
+            raise RuntimeError(f"the best set's cost is {self.result}, the search's best {e}")
 
 
 KDC_STARTS = 32       # greedy sets grown for the reductions' bound, from the vertices peeled last
@@ -503,7 +495,8 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
         return V, np.ones(V, dtype=np.int32)
     end = t0 + cpu_limit if cpu_limit > 0 else 0.0
     if float(limit) == (0 if name == "kdc" else 1):
-        size, x = _clique(e, V, np.ones(V, dtype=np.int64), False, num_steps, seed, books, end, name)
+        size, x = _clique(e, V, np.ones(V, dtype=np.int64), False, num_steps, seed, books, end, name,
+                          budget=min(int(num_steps), 2**62))
         if x.sum() != size or (x[e[:, 0]] & x[e[:, 1]]).sum() != size * (size - 1) // 2:
             raise RuntimeError("the best set is not a clique of the reported size")
         return size, x
@@ -539,7 +532,7 @@ def _relaxed_clique(name, edges, limit, vertices, num_steps, seed, cpu_limit, bo
         if not plex:
             upper = min(upper, _lib.uhps_kd_upper(nk, bound, len(kadj) // 2))
     if upper > L:
-        c = _CliqueSubset(pre, unit, nk, bound, koff, kadj, g, L, end, upper)
+        c = _NativeSubset(pre, unit, nk, g, (nk, bound, koff, kadj), (upper,), lambda x: -int(x.sum()), end, (-L, None, 0))
         xb = _run(subset=nk, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit, target=-upper, books=books)
         if xb is not None and -c.result > L:
             members, L = K[xb != 0], -c.result
@@ -589,7 +582,9 @@ def cds(edges: np.ndarray, *, weights: np.ndarray | None = None, vertices: int |
     fix = np.zeros(V, dtype=np.int32)
     if _lib.uhps_cds_cuts(V, off, adj, fix) != V:
         raise ValueError("the graph must be connected")
-    c = _CdsSubset(V, off, adj, w, fix, np.random.default_rng(seed), t0 + cpu_limit if cpu_limit > 0 else 0.0)
+    end = t0 + cpu_limit if cpu_limit > 0 else 0.0
+    c = _NativeSubset("cds", CDS_UNIT, V, np.random.default_rng(seed), (V, off, adj, w, fix), (end,),
+                      lambda x: float(w[x != 0].sum()))
     xb = _run(subset=V, cost=c, num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
               target=float(w[fix != 0].sum()) * (1 + 1e-12), books=books)
     if books is not None:
@@ -599,52 +594,11 @@ def cds(edges: np.ndarray, *, weights: np.ndarray | None = None, vertices: int |
     dom_ = x.copy()
     np.add.at(dom_, e[:, 0], x[e[:, 1]])
     np.add.at(dom_, e[:, 1], x[e[:, 0]])
-    inner = (x[e[:, 0]] != 0) & (x[e[:, 1]] != 0)
     sub = np.zeros(len(m), dtype=np.int32)
-    pos = np.full(V, -1, dtype=np.int64)
-    pos[m] = np.arange(len(m))
-    so, sa = _clique_csr(len(m), pos[e[inner, 0]], pos[e[inner, 1]])
+    so, sa = _clique_csr(len(m), *_induced_edges(V, e, m))
     if not len(m) or (dom_ == 0).any() or _lib.uhps_cds_cuts(len(m), so, sa, sub) != len(m):
         raise RuntimeError("the best set is not a connected dominating set")
     return float(w[m].sum()), x
-
-
-
-class _CdsSubset(_Subset):
-    """cds()'s pricer (run()'s subset form): cds.c's walk (uhps_cds_open, _close) keeping the set connected and
-    dominating, the cut vertices fixed in; each lane's seed drawn from g; the cost the set's weight; the run's first
-    state lane 0's first walk's (its weight e0)."""
-    pre, first, e0 = "cds", None, None
-
-    def __init__(self, V, off, adj, w, fix, g, end):
-        self.unit = CDS_UNIT
-        self.n, self.off, self.adj, self.w, self.fix, self.g, self.end = V, off, adj, w, fix, g, end
-
-    def new(self, k, seed, num_steps, cpu_limit):   # a walk of its own seed
-        return _lib.uhps_cds_open(self.n, self.off, self.adj, self.w, self.fix, int(self.g.integers(1, 2**63)), self.end)
-
-    def best(self, h):
-        bx = np.empty(self.n, dtype=np.int32)
-        _lib.uhps_cds_best(h, bx)
-        e = float(self.w[bx != 0].sum())
-        self.e0 = e if self.e0 is None else self.e0
-        return e, bx
-
-    def free(self, h):
-        _lib.uhps_cds_close(h)
-
-    def check(self, x, e):
-        self.result = float(self.w[x != 0].sum())
-        if self.result != e:
-            raise RuntimeError(f"the best set weighs {self.result}, the search's best {e}")
-
-def _clique_csr(V, u, v):
-    """Undirected CSR with 64-bit offsets. Canonical edges from _edges give sorted rows."""
-    if V >= 2**31:
-        raise ValueError("the vertex count must fit int32")
-    off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
-    _lib.uhps_clique_csr(V, len(u), np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32), off, adj)
-    return off, adj
 
 
 def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0, budget=None):
@@ -659,9 +613,8 @@ def _clique_walk(k, off, adj, w, num_steps, seed, books, until=0.0, budget=None)
             per = len(adj) // k + 1
             budget = min(int(num_steps) * per, 2**62)
             _report(per=per)
-        clock = dict(unit=COVER_UNIT, end=_ends(until), piece=_piece(COVER_UNIT, until - time.process_time()) if until else 0)
         state = int(w[first != 0].sum()), first, _lib.uhps_cwalk_counted(run)
-        return c.search(state, clock, budget, books)[1]
+        return c.search(state, until, 0, budget, books)[1]
 
 
 def _counted_move(pre, h, n, exchange):
@@ -704,8 +657,8 @@ def _region_stats(region):
 class _KernelSubset(_Subset):
     """A pricer of run()'s subset form for a portfolio of resumable kernels (cover()'s exchange, arw.c's local search,
     cover_region.c's region steps, clique()'s walk): one lane of the given moves, no walks; the first state given; the
-    clock the class's (clock: _drive's unit, end and piece); the loop's books whole; after(): books read before the
-    kernels close (close)."""
+    clock the class's (search's: COVER_UNIT, until's end and pieces); the loop's books whole; after(): books read before
+    the kernels close (close)."""
     lanes, keys, drive_books, fallback = False, None, True, False
     after = None
 
@@ -728,8 +681,12 @@ class _KernelSubset(_Subset):
     def counted(self):
         return sum(getattr(_lib, f"uhps_{pre}_counted")(h) for pre, h in self.handles)
 
-    def search(self, first, clock, budget, books, target=0):
-        self.first, self.loop_clock = first, clock
+    def search(self, first, until, step, budget, books, target=0, counted=None):
+        """The loop from first for budget counted work, ending at until (_deadline's: a process CPU deadline, 0 none,
+        or a function of counted() (default: the kernels' count) and one exchange step's work step)."""
+        end, _, cut = _deadline(until, counted or self.counted, step)
+        self.first = first
+        self.loop_clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
         x = _run(subset=self.n, cost=self, num_steps=budget, seed=0, target=int(target) if target > 0 else None, books=books)
         return int(self.result), np.asarray(x, dtype=np.int32)
 
@@ -752,6 +709,14 @@ class _KernelSubset(_Subset):
         self.result = e
         if self.after is not None:
             self.after()
+
+
+def _short(books, spent, size, target):
+    """A cover run that ends before its loop: books, when given, get the loop's books of a run with no slice (spent
+    the opening's work, size the cover's); returns the stop reason, the target or num_steps."""
+    if books is not None:
+        books.update(first=(spent, size), spent=spent, log=[], moves=[])
+    return "target" if target > 0 and size <= target else "num_steps"
 
 
 def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=None, vw=None, extra=(), alone=False, until=0.0,
@@ -777,9 +742,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
 
     def short(spent, cover=first):
         size = int(cover.sum())
-        if books is not None:
-            books.update(first=(spent, size), spent=spent, log=[], moves=[])
-        _report(why="target" if target > 0 and size <= target else "num_steps")
+        _report(why=_short(books, spent, size, target))
         return size, cover
 
     # Only the fills and swaps vary. Reserve both adjacencies and the structure test before starting them.
@@ -799,7 +762,7 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
                 if refused():
                     return short(c.counted())
                 region = c.open("region", V, E, eu, ev, greedy, int(g.integers(1, 2**63)), COVER_RKMIN,
-                                COVER_RKMAX if COVER_RKMAX > 0 else max(COVER_RKMIN, (V - 1).bit_length()))
+                                max(COVER_RKMIN, (V - 1).bit_length()))
                 if refused():
                     arw_best = np.empty(V, dtype=np.int32)
                     _lib.uhps_arw_best(arw, arw_best)
@@ -807,12 +770,10 @@ def _cover(V, eu, ev, num_steps, seed, target, books=None, start=None, budget=No
             phase_x = int(_lib.uhps_region_phase_init(region, float(COVER_PHASE_XMAX)))   # the structure gate; its work is in the region's clock
         spent = c.counted()
         c.kernels.extend(extra)
-        end, _, cut = _deadline(until, c.counted, sw)
-        clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
         if books is not None and region is not None:   # the region's books, read before it closes
             c.after = lambda: books.update(region=_region_stats(region),
                                            phase=dict(x=phase_x, share=phase_x / V, live=not _lib.uhps_region_phase_dead(region)))
-        return c.search((int(first.sum()), first, spent), clock, budget, books, target)
+        return c.search((int(first.sum()), first, spent), until, sw, budget, books, target)
 
 
 def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra=(), until=0.0, lead=True):
@@ -839,7 +800,9 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
     left = budget - _lib.uhps_wcover_opening(V, E) - _lib.uhps_wcover_setup(V, E, not extra, queue)
     if left < 0 or target > 0 and int(vw[first != 0].sum()) <= target:
         best, spent = first, 0
-    elif not lead:   # keep the opening charge and the region's seed without building the exchange
+    elif not lead:
+        # No exchange is built, but its opening stays charged as left reserved it, so the loop's budget and the
+        # region's seed (drawn after exchange_seed) are those of a run whose exchange opened and made no slice.
         best, spent = first, _lib.uhps_wcover_opening(V, E)
     else:
         inc, w, best, st = first.copy(), np.ones(E, dtype=np.uint64), np.empty(V, dtype=np.int32), np.zeros(10)
@@ -863,11 +826,8 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
             _lib.uhps_wcover_close(run)
 
     size = int(vw[best != 0].sum())
-    reached = target > 0 and size <= target
-    if left < 0 or reached:
-        if books is not None:
-            books.update(first=(spent, size), spent=spent, log=[], moves=[])
-        _report(spent, why="target" if reached else "num_steps")
+    if left < 0 or target > 0 and size <= target:
+        _report(spent, why=_short(books, spent, size, target))
         return size, best
 
     with contextlib.closing(_KernelSubset(V)) as c:
@@ -877,9 +837,7 @@ def _wsearch(V, eu, ev, num_steps, seed, target, books, start, budget, vw, extra
             c.open("hils", V, E, eu, ev, vw, best, int(g.integers(1, 2**63)))
         c.kernels.extend(extra)
         counted = lambda: spent + c.counted()
-        end, _, cut = _deadline(until, counted, sw)
-        clock = dict(unit=COVER_UNIT, end=end, piece=_piece(COVER_UNIT, cut - time.process_time()) if until else 0)
-        return c.search((size, best, counted()), clock, budget, books, target)
+        return c.search((size, best, counted()), until, sw, budget, books, target, counted)
 
 
 def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0.0):
@@ -889,13 +847,15 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
     greedy cover). Leaves: L runs of _cover from the greedy cover, seeds drawn in turn, B / 2L counted work each.
     Then d = log2 L levels: members paired in order (1-2, 3-4, ...), each pair crossed by uhps_combine (the parents'
     common vertices plus a maximum independent set of their symmetric difference, never larger than either parent)
-    and _cover run from the child for (B / 2d) / (the level's merges); the runs' bests form the next level, up to the root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
+    and _cover run from the child for (B / 2d) / (the level's merges); the runs' bests form the next level, up to the
+    root. The best is then merged with each of the 2L - 2 members below the root, in tree order, by _cover_back.
     The tree divides B among the runs. Exact merges are additional work, included in "spent" along with
     the runs. A cover of size target or smaller returns at once.
     until > 0, a process CPU deadline, T the time left at the call: the first leaf is the single run (_cover with the
     seed) until 1 / 2L of T, or the first read past its B / 2L of work. There its rate so far (counted work over CPU)
     gives the num_steps of T (num_steps if fewer), on which _search's upper gate is read again. Refused, the run goes
-    on to until. Opened, the leaf ends there, the fit reads B as the rate times T (B if less), and each further run
+    on to until. Opened, the leaf ends there and the fit reads its B as the rate times T (B if less); the runs' work
+    shares stay those of num_steps' B, and each further run
     also ends at its share of the time left: the leaves share T / 2 and each level T / 2d, a run taking the time left
     to its part's end over the runs left in it, the root's part ending earlier by the back sweep's merges at the level
     merges' mean CPU, and the back sweep stops at until. books, when given, gets "pool" (L, B, the leaves' sizes, per
@@ -904,7 +864,8 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
     run ended first), and the single run's books in place of "pool" when it is not opened. Returns the best cover seen."""
     E = len(eu)
     P = int(COVER_POOL if vw is None else WCOVER_POOL)
-    assert P >= 2 and P & (P - 1) == 0, "COVER_POOL, WCOVER_POOL: a power of two, 2 or more"
+    if P < 2 or P & (P - 1):
+        raise ValueError("COVER_POOL, WCOVER_POOL: a power of two, 2 or more")
     g = np.random.default_rng(seed)
     greedy = np.empty(V, dtype=np.int32)
     log, best, kept, level = [], [None], [], []
@@ -932,7 +893,7 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
                 rate = work / max(now - t0, 1e-9)
                 steps = min(int(num_steps), int(rate * T / step))
                 seen.update(rate=rate, steps=steps, at=now, open=(2 * COVER_POOL - 1) * COVER_POOL_OPEN * V <=
-                            COVER_POOL_SHARE * steps * _cover_tree_step(V, E))
+                            COVER_POOL_SHARE * steps * _lib.uhps_cover_step(V, E, V))
             return seen["at"] if seen["open"] else until
         first.horizon = until   # its pieces cut as the single run's
         bk = {}
@@ -959,13 +920,11 @@ def _cover_pool(V, eu, ev, num_steps, seed, target, books=None, vw=None, until=0
     if not until:
         sw = _lib.uhps_cover_step(V, E, int(greedy.sum()))
         _report(per=sw)
-        budget, spent = int(num_steps) * sw, 0
-        if vw is None:
-            budget = min(2**62, budget)
-        else:
+        budget, spent = min(2**62, int(num_steps) * sw), 0
+        if vw is not None:
             spent = _lib.uhps_wcover_opening(V, E)
         B = budget
-    while COVER_POOL_MAX and 2 * P <= COVER_POOL_MAX and B // (4 * P) >= COVER_POOL_LEAF * V:   # the fit
+    while 2 * P <= COVER_POOL_MAX and B // (4 * P) >= COVER_POOL_LEAF * V:   # the fit
         P *= 2
     d = P.bit_length() - 1
     while len(level) < P and not (level and reached()):
@@ -1030,7 +989,8 @@ def _cover_back(comb, best, members, combine=_lib.uhps_combine, counted=_lib.uhp
         if until and time.process_time() >= until:
             break
         s = int(combine(comb, x, np.ascontiguousarray(m, dtype=np.int32), child))
-        assert s <= size, "the back sweep: a child larger than the best"
+        if s > size:
+            raise RuntimeError("the back sweep: a child larger than the best")
         size, x, child = s, child, x
     return size, x, [size], int(counted(comb) - w0)
 
@@ -1125,18 +1085,13 @@ def dom(edges, *, vertices: int | None = None, num_steps: int | None = None, see
     """
     t0 = time.process_time()   # the setup counts against cpu_limit
     E = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
-    if len(E) and E.min() < 0:
-        raise ValueError("vertex ids start at 0")
-    n = (int(E.max()) + 1 if len(E) else 0) if vertices is None else int(vertices)
-    if len(E) and n <= int(E.max()):
-        raise ValueError("vertices must cover every id")
     _check_budget(num_steps, seed, cpu_limit)
-    if n == 0:
+    if not len(E) and not vertices:   # no vertex
         _report(0)
         return 0, np.zeros(0, dtype=np.int32)
-    E = E[E[:, 0] != E[:, 1]]
+    n, E = _simple_graph(E, vertices, coerce=True, empty=0)
+    # each vertex's closed neighbourhood as a row, ascending by (row, column)
     pairs = np.sort(np.concatenate([E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0], np.arange(n, dtype=np.int64) * (n + 1)]))
-    pairs = pairs[np.concatenate(([True], pairs[1:] != pairs[:-1]))]   # repeats dropped
     ri, cj = pairs // n, pairs % n
     tm, tri, tcj = _dom_twins(n, ri, cj)
     end = t0 + DOM_PRESOLVE_CPU * cpu_limit if cpu_limit > 0 else 0.0
@@ -1834,22 +1789,17 @@ def _pcstp(n, edges, weights, prizes, num_steps, seed, cpu_limit, target, books,
 MCS_UNIT = 3e9          # counted work (cells of the conflict table read or changed) in the loop's nominal second
 
 
-def _mcs_edges(n, edges, name):
-    """The undirected edges (an m x 2 integer array) as an int64 m x 2 array, checked: vertices in 0 .. n - 1, no
-    self-loop."""
+def _mcs_edges(n, edges):
+    """The undirected edges (an m x 2 integer array) checked (vertices in 0 .. n - 1, no self-loop), as _simple_graph
+    gives them (int64, each once, ascending)."""
     E = np.asarray(edges)
     if E.size == 0:
         E = np.zeros((0, 2), dtype=np.int64)
-    if E.ndim != 2 or E.shape[1] != 2 or E.dtype.kind not in "iu" or (len(E) and (E.min() < 0 or E.max() >= n)):
-        raise ValueError(f"{name} must be an m x 2 integer array of vertices in 0 .. n - 1")
-    if (E[:, 0] == E[:, 1]).any():
-        raise ValueError(f"{name} has a self-loop")
-    return E.astype(np.int64)
+    return _simple_graph(E, n, integer=True, empty=n, reject_loops=True)[1].astype(np.int64)
 
 
-def _mcs_adj(n, edges, name):
-    """An n x n 0/1 uint8 adjacency matrix of the undirected edges (an m x 2 integer array), checked (_mcs_edges)."""
-    E = _mcs_edges(n, edges, name)
+def _mcs_adj(n, E):
+    """An n x n 0/1 uint8 adjacency matrix of the checked edges E (_mcs_edges)."""
     A = np.zeros((n, n), dtype=np.uint8)
     A[E[:, 0], E[:, 1]] = 1
     A[E[:, 1], E[:, 0]] = 1
@@ -1892,9 +1842,9 @@ def _mcs_cover(l1, E1, l2, E2, nlabels, num_steps, seed, cpu_limit, books, pairs
     f = np.full(len(l1), -1, dtype=np.int64)
     f[u] = v
     if books is not None:
-        record = log.get("record", {})
-        books.update(spent=record.get("spent", 0), log=[], lanes=None, walks=[])
-        _report(why=record.get("why"), proven=not len(a) or pairs is None and record["status"] == "proven_optimal")
+        record = log["record"] if len(a) else None   # cover()'s, when it ran
+        books.update(spent=record["spent"] if record else 0, log=[], lanes=None, walks=[])
+        _report(why=record["why"] if record else None, proven=not record or pairs is None and record["status"] == "proven_optimal")
     return len(u), f
 
 
@@ -1920,7 +1870,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     if n1 < 1 or n2 < 1:
         raise ValueError("n1 and n2 must be at least 1")
     _check_budget(num_steps, seed, cpu_limit)
-    E1, E2 = _mcs_edges(n1, edges1, "edges1"), _mcs_edges(n2, edges2, "edges2")
+    E1, E2 = _mcs_edges(n1, edges1), _mcs_edges(n2, edges2)
     if (labels1 is None) != (labels2 is None):
         raise ValueError("labels1 and labels2 come together")
     if labels1 is not None:
@@ -1972,7 +1922,7 @@ def mcs(n1: int, edges1, n2: int, edges2, *, labels1=None, labels2=None, num_ste
     flip = n1 > n2   # the smaller graph as the table's rows
     if flip:
         n1, n2, E1, E2, l1, l2, i1, i2 = n2, n1, E2, E1, l2, l1, i2, i1
-    a1, h2 = _mcs_adj(n1, E1, "edges"), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
+    a1, h2 = _mcs_adj(n1, E1), _mcs_lists(n2, E2)   # the smaller graph as a matrix, the larger by its neighbours
     log = {} if books is not None else None
     f = _run(subset=n1, cost=_McsSubset(n1, n2, a1, h2, i1, i2), num_steps=num_steps, seed=seed, cpu_limit=cpu_limit,
              target=float(n1 - top), books=log)
@@ -2003,10 +1953,8 @@ class _McsSubset(_Subset):
     u maps to or -1; the cost the vertices left unmapped, the first state the empty map."""
     pre, take, keys = "mcs", True, ("steps", "best", "work")
 
-    def __init__(self, n1, n2, a1, h2, i1, i2):   # a1: G's n1 x n1 0/1 matrix; h2: H's neighbour lists (_mcs_lists) or matrix
+    def __init__(self, n1, n2, a1, h2, i1, i2):   # a1: G's n1 x n1 0/1 matrix; h2: H's neighbour lists (_mcs_lists)
         self.unit = MCS_UNIT
-        if getattr(h2, "ndim", 0) == 2:
-            h2 = _mcs_lists(n2, np.argwhere(h2).astype(np.int64))
         self.n, self.n2, self.a1, self.h2, self.i1, self.i2 = n1, n2, np.ascontiguousarray(a1, dtype=np.uint8), h2, i1, i2
         self.first = (float(n1), np.full(n1, -1, dtype=np.int32), 0)
 
