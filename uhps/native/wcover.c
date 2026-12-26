@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.c"
+#include "flow.c"
 
 #define WCOV_SCAN 256
 #define WCOV_SAMPLE 64
@@ -34,7 +35,7 @@ static void wcov_add(WCovRun *R, int v) { R->S.touch = 0; cov_add(&R->S, v); R->
 static void wcov_remove(WCovRun *R, int v) { R->S.touch = 0; cov_remove(&R->S, v); R->wc -= R->vw[v]; R->work += R->S.touch + MEM_LINE; }
 
 // The vertex of C to remove: the greatest score / weight, the tabu excepted, ties to the oldest; over all of C or a
-// sample of it.
+// sample of it (the tabu when every draw was the tabu). C is not empty.
 static int wcov_pick_remove(WCovRun *R, int skip_tabu) {
     Cov *S = &R->S;
     int nc = S->nc, b = -1; double bm = -1e300; long bt = 0;
@@ -46,7 +47,8 @@ static int wcov_pick_remove(WCovRun *R, int skip_tabu) {
         if (b < 0 || r > bm || (r == bm && S->ts[v] < bt)) { b = v; bm = r; bt = S->ts[v]; }
     }
     R->work += (uint64_t)n * (MEM_SEQ + 3 * MEM_LINE);
-    return b < 0 ? S->clist[0] : b;
+    if (nc == 0) abort();
+    return b < 0 ? S->tabu : b;
 }
 
 // Greedy independent set by greatest weight / (live degree + 1), ties to the lowest index. Each vertex holds
@@ -155,7 +157,7 @@ int64_t uhps_wcover_slice(WCovRun *R, long max_steps, uint64_t work, double *sta
             R->work += 9 * MEM_LINE;
             if (R->wc + R->vw[av] >= R->best) break;
             wcov_add(R, av);
-            S->ts[av] = S->step; S->tsc[S->cpos[av]] = S->step;
+            S->ts[av] = S->step;
             S->tabu = av;
             R->added[R->na++] = av;
             if (R->na >= V) break;
@@ -263,206 +265,6 @@ void uhps_wmis_kernel(void *h, int *ku, int *kv, int64_t *kw) {
     for (int i = 0; i < M->k; i++) kw[i] = M->w[M->ids[i]];
 }
 
-void uhps_wmis_lift(void *h, const int *kcover, int *cover) { uhps_mis_lift(h, kcover, cover); }
-void uhps_wmis_close(void *h) { uhps_mis_close(h); }
-
-// Minimum cut workspace. The caller charges construction separately from cut traversals.
-// end > 0: wflow_cut gives up at that process CPU time with cut 0 (no cut); cut 1 when it ends with one.
-// tend > 0: wflow_cut's traversals stay below tend; it stops before the one that would reach it, with cut 0 and tstop 1
-// (F's arcs, levels and in[] then hold nothing to read). tend 0 (as calloc leaves it): no such limit.
-typedef struct { long ncap, acap; int *aoff, *ato, *rev, *lev, *it, *qu, *stk, *arc; int64_t *cap; double end; int cut; uint64_t tend; int tstop; } WFlow;
-
-static void wflow_room(WFlow *F, int N, int M) {
-    if (N + 1L > F->ncap) {
-        F->ncap = 2L * (N + 1L);
-        F->aoff = realloc(F->aoff, (F->ncap + 1) * sizeof(int)); F->lev = realloc(F->lev, F->ncap * sizeof(int));
-        F->it = realloc(F->it, F->ncap * sizeof(int)); F->qu = realloc(F->qu, F->ncap * sizeof(int));
-        F->stk = realloc(F->stk, F->ncap * sizeof(int)); F->arc = realloc(F->arc, F->ncap * sizeof(int));
-    }
-    if (M > F->acap) {
-        F->acap = 2L * M;
-        F->ato = realloc(F->ato, F->acap * sizeof(int)); F->rev = realloc(F->rev, F->acap * sizeof(int));
-        F->cap = realloc(F->cap, F->acap * sizeof(int64_t));
-    }
-}
-
-static void wflow_free(WFlow *F) { free(F->aoff); free(F->ato); free(F->rev); free(F->lev); free(F->it); free(F->qu); free(F->stk); free(F->arc); free(F->cap); }
-
-// A complete cut marks the residual source side in lev. Dinic charges each traversal.
-// With a ceiling use a single shortest path per search, newest arcs first, charging
-// the level reset and discoveries. A flow at the ceiling gives no cut.
-static inline uint64_t wflow_search(WFlow *F, int N, int s, int t, int64_t ceiling) {
-    uint64_t trav = 0;
-    const uint64_t tlast = F->tend ? F->tend - 1 : UINT64_MAX;   // trav == tlast: no traversal more
-    #define WF_TRAV() do { if (trav == tlast) { F->tstop = 1; return trav; } trav++; } while (0)
-    const int64_t INF = INT64_MAX / 4;
-    F->cut = 0; F->tstop = 0;
-    int64_t flow = 0;
-    for (long path = 0;;) {
-        if (F->end > 0 && cpu_now() >= F->end) return trav;
-        uint64_t before = trav;
-        for (int x = 0; x < N; x++) F->lev[x] = -1;
-        int qh = 0, qt = 0; F->qu[qt++] = s; F->lev[s] = 0;
-        while (qh < qt && (!ceiling || F->lev[t] < 0)) {
-            int x = F->qu[qh++];
-            for (int i = F->aoff[x]; i < F->aoff[x + 1]; i++) {
-                if (!ceiling) WF_TRAV();
-                int a = ceiling ? F->aoff[x + 1] - 1 - (i - F->aoff[x]) : i, y = F->ato[a];
-                if (F->cap[a] <= 0 || F->lev[y] >= 0) continue;
-                F->lev[y] = F->lev[x] + 1; F->qu[qt++] = y;
-                if (ceiling) F->it[y] = a;
-            }
-        }
-        if (ceiling) {
-            trav += N + qt;
-            if (flow >= ceiling) return trav;
-        }
-        if (F->lev[t] < 0) {
-            // The failed level search visits exactly the source side. Reuse
-            // its marks and charge that traversal for extracting the cut.
-            if (!ceiling) {
-                if (trav - before > tlast - trav) { F->tstop = 1; return tlast; }
-                trav += trav - before;
-            }
-            for (int x = 0; x < N; x++) F->lev[x] = F->lev[x] >= 0;
-            F->cut = 1;
-            return trav;
-        }
-        if (!ceiling) memcpy(F->it, F->aoff, N * sizeof(int));
-        for (;;) {
-            if (F->end > 0 && !(++path & 63) && cpu_now() >= F->end) return trav;
-            int sp = 0, x = s;
-            if (ceiling) {
-                for (x = t; x != s; x = F->ato[F->rev[F->it[x]]]) F->arc[sp++] = F->it[x];
-            } else while (x != t) {
-                int a = F->it[x], found = 0;
-                for (; a < F->aoff[x + 1]; a++) { WF_TRAV(); int y = F->ato[a]; if (F->cap[a] > 0 && F->lev[y] == F->lev[x] + 1) { found = 1; break; } }
-                F->it[x] = a;
-                if (!found) { F->lev[x] = -2; if (sp == 0) break; x = F->stk[--sp]; F->it[x]++; continue; }
-                F->stk[sp] = x; F->arc[sp++] = a; x = F->ato[a];
-            }
-            if (!ceiling && x != t) break;
-            int64_t f = ceiling ? ceiling : INF;
-            for (int i = 0; i < sp; i++) if (F->cap[F->arc[i]] < f) f = F->cap[F->arc[i]];
-            for (int i = 0; i < sp; i++) { F->cap[F->arc[i]] -= f; F->cap[F->rev[F->arc[i]]] += f; }
-            if (ceiling) { flow += f; break; }
-        }
-    }
-    #undef WF_TRAV
-}
-
-static uint64_t wflow_cut(WFlow *F, int N, int s, int t) { return wflow_search(F, N, s, t, 0); }
-
-static void wflow_arc(WFlow *F, int x, int y, int64_t c, int64_t back) {
-    int p = F->it[x]++, r = F->it[y]++;
-    F->ato[p] = y; F->cap[p] = c; F->rev[p] = r;
-    F->ato[r] = x; F->cap[r] = back; F->rev[r] = p;
-}
-
-// Enumerate the same arc pairs twice, counting the rows then filling them in order.
-static void wflow_pass(WFlow *F, int N, int fill) {
-    if (!fill) { memset(F->lev, 0, N * sizeof(int)); return; }
-    F->aoff[0] = 0;
-    for (int x = 0; x < N; x++) F->aoff[x + 1] = F->aoff[x] + F->lev[x];
-    memcpy(F->it, F->aoff, N * sizeof(int));
-}
-
-static inline void wflow_edge(WFlow *F, int fill, int x, int y, int64_t c, int64_t back) {
-    if (fill) wflow_arc(F, x, y, c, back);
-    else { F->lev[x]++; F->lev[y]++; }
-}
-
-// A residual bond can reach twice its capacity. Scale by an exact power of
-// two and refuse any term that would lose a bit.
-static int spin_arc(WFlow *f, int x, int y, double value, int shift, int bond) {
-    double w = ldexp(fabs(value), shift);
-    if (!(w < 0x1p62) || w != trunc(w) || (!w && value)) return 0;
-    wflow_arc(f, x, y, w, bond ? w : 0);
-    return 1;
-}
-
-// Change signs so every bond prefers agreement. In these coordinates the excess
-// over satisfying every term is twice the cut, with fields as terminal arcs.
-// Zero in out leaves a frustrated or unfinished component to the walk.
-int uhps_spin_cut(int n, const int64_t *off, const int *col, const double *J, const double *h, double end, int *out) {
-    int *q = malloc(n * sizeof(int)), *at = malloc(n * sizeof(int)), *deg = malloc(n * sizeof(int));
-    WFlow f = {.end = end};
-    int fixed = 0;
-    for (int root = 0; root < n; root++) if (!out[root]) {
-        if (end && cpu_now() >= end) break;
-        int k = 1, ok = 1, pos = 0, neg = 0;
-        long arcs = 0;
-        double high = 0;
-        q[0] = root; out[root] = 1;
-        for (int i = 0; i < k; i++) {
-            if (end && !(i & 255) && cpu_now() >= end) { ok = 0; break; }
-            int x = q[i];
-            at[x] = i; deg[i] = 1;
-            pos += h[x] * out[x] > 0; neg += h[x] * out[x] < 0;
-            if (fabs(h[x]) > high) high = fabs(h[x]);
-            for (long a = off ? off[x] : (long)x*n, b = off ? off[x+1] : (long)(x+1)*n; a < b; a++) {
-                if (!J[a]) continue;
-                int y = col ? col[a] : a - (long)x*n;
-                if (x == y) continue;
-                int sign = J[a] < 0 ? out[x] : -out[x];
-                if (!out[y]) { out[y] = sign; q[k++] = y; }
-                else if (out[y] != sign) ok = 0;
-                if (!ok && k == n) break;
-                deg[i]++;
-                if (ok && fabs(J[a]) > high) high = fabs(J[a]);
-            }
-            if (!ok && k == n) break;
-            arcs += deg[i] + 1L;
-        }
-        if (arcs > INT_MAX || !isfinite(high)) ok = 0;
-        if (ok && pos && neg) {
-            int shift = 61 - ilogb(high);
-            wflow_room(&f, k+2, arcs);
-            f.aoff[0] = 0;
-            for (int i = 0; i < k; i++) f.aoff[i+1] = f.aoff[i] + deg[i];
-            f.aoff[k+1] = f.aoff[k] + neg; f.aoff[k+2] = arcs;
-            memcpy(f.it, f.aoff, (k+2)*sizeof(int));
-            for (int i = 0; i < k && ok; i++) {
-                if (end && !(i & 255) && cpu_now() >= end) { ok = 0; break; }
-                int x = q[i], plus = h[x] * out[x] < 0;
-                ok = spin_arc(&f, plus ? k : i, plus ? i : k+1, h[x], shift, 0);
-                for (long a = off ? off[x] : (long)x*n, b = off ? off[x+1] : (long)(x+1)*n; a < b; a++) {
-                    int y = col ? col[a] : a - (long)x*n;
-                    if (y > x && J[a] && !spin_arc(&f, i, at[y], J[a], shift, 1)) { ok = 0; break; }
-                }
-            }
-            if (ok) { wflow_cut(&f, k+2, k, k+1); ok = f.cut; }
-        }
-        for (int i = 0; i < k; i++) {
-            if (!ok) out[q[i]] = 2;
-            else if (pos && (!neg || !f.lev[i])) out[q[i]] *= -1;
-        }
-        if (ok) fixed += k;
-    }
-    for (int i = 0; i < n; i++) if (out[i] == 2) out[i] = 0;
-    free(q); free(at); free(deg); wflow_free(&f);
-    return fixed;
-}
-
-// A maximum weight independent set is the reachable left side and the unreachable right side.
-// Each edge runs from side 1 to side 2. Only left rows have entries in ladj.
-static uint64_t wflow_mwis(WFlow *F, int n, const char *side, const int64_t *w, const int *loff, const int *ladj, char *in) {
-    int s = n, t = n + 1, N = n + 2;
-    wflow_room(F, N, 2 * (n + loff[n]));
-    // Cutting either whole side costs less than INT64_MAX. Each residual pair sums to its initial capacity.
-    for (int pass = 0; pass < 2; pass++) {
-        wflow_pass(F, N, pass);
-        for (int i = 0; i < n; i++) {
-            if (side[i] != 1) { wflow_edge(F, pass, i, t, w[i], 0); continue; }
-            wflow_edge(F, pass, s, i, w[i], 0);
-            for (int j = loff[i]; j < loff[i + 1]; j++) wflow_edge(F, pass, i, ladj[j], INT64_MAX, 0);
-        }
-    }
-    uint64_t trav = wflow_cut(F, N, s, t);
-    if (F->cut) for (int i = 0; i < n; i++) in[i] = (side[i] == 1) == (F->lev[i] == 1);
-    return trav;
-}
-
 // The parents agree outside the symmetric difference. Compact its left-to-right
 // edges in vertex and adjacency order so the residual cut fixes all ties.
 typedef struct {
@@ -489,7 +291,6 @@ int64_t uhps_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, 
     WComb *K = h;
     const int V = K->V, *off = K->off, *nbr = K->nbr;
     char *side = K->side;
-    uint64_t trav = 0;
     int64_t wa = 0, wb = 0;
     int n = 0;
     for (int v = 0; v < V; v++) {
@@ -499,14 +300,11 @@ int64_t uhps_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, 
             K->loc[v] = n; K->lside[n] = side[v]; K->weight[n++] = vw[v];
         }
     }
+    uint64_t trav = comb_parents(V, off, nbr, side);
     int edges = 0;
-    for (int v = 0; v < V; v++) if (side[v]) {
-        if (side[v] != 3) K->loff[K->loc[v]] = edges;
-        for (int j = off[v]; j < off[v + 1]; j++) {
-            int u = nbr[j]; trav++;
-            if (side[v] & side[u]) abort();   // both parents must be independent
-            if (side[v] == 1 && side[u] == 2) K->ladj[edges++] = K->loc[u];
-        }
+    for (int v = 0; v < V; v++) if (side[v] == 1 || side[v] == 2) {
+        K->loff[K->loc[v]] = edges;
+        if (side[v] == 1) for (int j = off[v]; j < off[v + 1]; j++) if (side[nbr[j]] == 2) K->ladj[edges++] = K->loc[nbr[j]];
     }
     K->loff[n] = edges;
     trav += edges + wflow_mwis(&K->flow, n, K->lside, K->weight, K->loff, K->ladj, K->in);
@@ -516,8 +314,7 @@ int64_t uhps_wcombine(void *h, const int *ca, const int *cb, const int64_t *vw, 
         child[v] = !in; wchild += child[v] ? vw[v] : 0;
     }
     if (wchild > wa || wchild > wb) abort();
-    for (int v = 0; v < V; v++)
-        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
+    trav += comb_child(V, off, nbr, child);
     K->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
     return wchild;
 }

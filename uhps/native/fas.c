@@ -22,11 +22,11 @@ typedef struct {
     int *best;
     RedQueue q; unsigned char *held;
     int *ux, *up; long *uk; int nu, ucap, logging, spread;   // the undo log of a kick
-    long *sk; int *sy, *sd, *si;   // the sort buffer of a pricing
+    long *sk;                      // the sort buffer of a pricing
     int d; double T;
     uint64_t rng;
     long work, kicks, accepted, regions, region_falls;
-    double end; int tick;          // the deadline, and calls since its last read
+    double end; unsigned tick;     // the deadline, and calls counted for its reads
     long wend, w0; int capped;     // the count a call's steps may reach (LONG_MAX: none), the work at its start; a step
                                    // refused at wend (nothing more counted in the call)
     Lop L; int *Dm, *ATm, *win, *loc, *mark, stamp; long *wkey;
@@ -54,14 +54,20 @@ static void fa_link(Fas *F, int x, int p) {   // x after p (p < 0: the head), ke
     if (s >= 0) F->pv[s] = x; else F->tail = x;
 }
 
-static int fa_spreads(const Fas *F, int x, int p) {   // whether fa_move(x, p) respaces every key
+// The keys either side of x's place after p: *lo p's (0 at the head), *hi the next item's (lo + 2 gap at the tail).
+// Returns whether fa_move(x, p) respaces every key, the gap between them closed or the top key too large.
+static int fa_gap(const Fas *F, int x, int p, long *lo, long *hi) {
     int s = p >= 0 ? F->nx[p] : F->head;
     if (s == x) s = F->nx[x];
-    long lo = p >= 0 ? F->key[p] : 0, hi = s >= 0 ? F->key[s] : lo + 2 * F->gap;
-    return !(hi - lo >= 2 && hi < (1L << 62));
+    *lo = p >= 0 ? F->key[p] : 0; *hi = s >= 0 ? F->key[s] : *lo + 2 * F->gap;
+    return !(*hi - *lo >= 2 && *hi < (1L << 62));
 }
 
+static int fa_spreads(const Fas *F, int x, int p) { long lo, hi; return fa_gap(F, x, p, &lo, &hi); }
+
 static void fa_move(Fas *F, int x, int p) {   // x moved after p, logged when a kick runs
+    long lo, hi;
+    int spreads = fa_gap(F, x, p, &lo, &hi);
     if (F->logging) {
         if (F->nu == F->ucap) {
             F->ucap *= 2;
@@ -72,13 +78,7 @@ static void fa_move(Fas *F, int x, int p) {   // x moved after p, logged when a 
     }
     fa_unlink(F, x);
     fa_link(F, x, p);
-    long lo = p >= 0 ? F->key[p] : 0, hi = F->nx[x] >= 0 ? F->key[F->nx[x]] : lo + 2 * F->gap;
-    if (hi - lo >= 2 && hi < (1L << 62)) F->key[x] = lo + (hi - lo) / 2; else fa_spread(F);
-}
-
-static int fa_cmp(const void *a, const void *b) {
-    long x = *(const long *)a, y = *(const long *)b;
-    return (x > y) - (x < y);
+    if (spreads) fa_spread(F); else F->key[x] = lo + (hi - lo) / 2;
 }
 
 // the best insertion of x: the change (below 0, else 0), the item to put it after in *after (-1: the head)
@@ -86,7 +86,7 @@ static long fa_price(Fas *F, int x, int *after) {
     int a = F->off[x], b = F->off[x + 1], k = b - a;
     long kx = F->key[x];
     for (int e = 0; e < k; e++) { F->sk[2 * e] = F->key[F->adj[a + e]]; F->sk[2 * e + 1] = e; }
-    qsort(F->sk, k, 2 * sizeof(long), fa_cmp);
+    qsort(F->sk, k, 2 * sizeof(long), long_cmp);
     F->work += k + 1;
     int r = 0;
     while (r < k && F->sk[2 * r] < kx) r++;
@@ -100,9 +100,7 @@ static long fa_price(Fas *F, int x, int *after) {
     return change;
 }
 
-static int fa_late(Fas *F, int every) {   // past the deadline, read on every `every`-th call (a power of two)
-    return F->end > 0 && !(++F->tick & (every - 1)) && cpu_now() >= F->end;
-}
+static int fa_late(Fas *F, unsigned every) { return cpu_late_every(F->end, &F->tick, every); }
 
 // the queue's items moved to their best positions until none gains, the deadline, or a step refused at the call's end
 static void fa_descend(Fas *F) {
@@ -364,16 +362,18 @@ long uhps_fas_region(void *h, long left, double reps) {
     return b;
 }
 
-// the walk <- order x (cost s) when s is below the walk's current cost; returns whether taken
+// the walk <- order x (cost s) when s is below the walk's current cost; returns whether taken. An order that does not
+// cost s aborts.
 int uhps_fas_take(void *h, const int *x, long s) {
     Fas *F = h;
     if (s >= F->cc) return 0;
     if (!uhps_cap_fits((long)F->off[F->n] + F->n + (s < F->bc ? F->n : 0))) return 0;
     fa_open(F);
     fa_load(F, x);
-    if (F->cc == s && s < F->bc) fa_save(F);
+    if (F->cc != s) abort();
+    if (s < F->bc) fa_save(F);
     fa_shut(F);
-    return F->cc == s;
+    return 1;
 }
 
 // the reductions undone on a list over n items (nxt, prv; n its sentinel), events in the order given: kind 0, v

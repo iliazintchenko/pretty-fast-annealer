@@ -67,13 +67,12 @@ static void mcs_rows(Mcs *R, int a, int b, int s) {   // the counts changed by s
 static void mcs_add(Mcs *R, int a, int b) {
     R->key[a] = split_next(&R->rng);
     mcs_rows(R, a, b, 1);
-    R->f[a] = b; R->g[b] = a; R->pos[a] = R->k; R->mu[R->k++] = a;
+    R->f[a] = b; R->g[b] = a; red_packed(R->mu, R->pos, &R->k, a, 1);
 }
 
 static void mcs_drop(Mcs *R, int a) {
     mcs_rows(R, a, R->f[a], -1);
-    int p = R->pos[a], last = R->mu[--R->k];
-    R->mu[p] = last; R->pos[last] = p; R->pos[a] = -1; R->g[R->f[a]] = -1; R->f[a] = -1;
+    red_packed(R->mu, R->pos, &R->k, a, -1); R->g[R->f[a]] = -1; R->f[a] = -1;
 }
 
 static void mcs_record(Mcs *R) {
@@ -206,7 +205,7 @@ int64_t uhps_mcs_slice(void *p, int64_t left) {
             int C = mcs_classes(R);
             int draws = na <= MCS_SAMPLE ? na : MCS_SAMPLE, o = (int)(split_next(&R->rng) % (uint64_t)na);
             for (int d = 0; d < draws; d++) {
-                int q = na <= MCS_SAMPLE ? R->addl[(o + d) % na] : R->addl[split_next(&R->rng) % (uint64_t)na];
+                int q = draw_at(R->addl, na, MCS_SAMPLE, o, d, &R->rng);
                 if (R->tabu[q] > st && R->k + 1 <= R->nbest) continue;
                 if (!mcs_fits(R, (int64_t)(R->n1 + n2 - 2 * R->k) + 2 * C)) break;
                 int b = mcs_bound(R, q / n2, q % n2, C);
@@ -219,7 +218,7 @@ int64_t uhps_mcs_slice(void *p, int64_t left) {
         int sq = -1;
         int draws = ns <= MCS_SAMPLE ? ns : MCS_SAMPLE, o = ns > 0 ? (int)(split_next(&R->rng) % (uint64_t)ns) : 0;
         for (int d = 0; d < draws && sq < 0; d++) {
-            int q = ns <= MCS_SAMPLE ? R->swl[(o + d) % ns] : R->swl[split_next(&R->rng) % (uint64_t)ns];
+            int q = draw_at(R->swl, ns, MCS_SAMPLE, o, d, &R->rng);
             if (R->tabu[q] <= st) sq = q;
         }
         if (sq >= 0) {   // the one mapped pair in conflict leaves, (u, v) enters

@@ -31,11 +31,11 @@ class _Anneal(_ModuleType):
 def _publish(api):
     from ._anneal import (
         cats, core, counts, graph_orders, graphs, labels, levels, location, loop, named, ordering,
-        packing, partition, programs, routing, run, sat, scheduling, spins, timetabling, tours,
+        packing, partition, programs, routing, run, sat, scheduling, spins, timetabling, tours, trees,
     )
     sites = {}
     for module in (cats, core, counts, graph_orders, graphs, labels, levels, location, loop, named, ordering,
-                   packing, partition, programs, routing, run, sat, scheduling, spins, timetabling, tours):
+                   packing, partition, programs, routing, run, sat, scheduling, spins, timetabling, tours, trees):
         for name, value in vars(module).items():
             if name.startswith("__"):
                 continue

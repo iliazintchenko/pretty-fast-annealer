@@ -35,6 +35,11 @@ static inline int rng_interval(const double *w, int n, double *r) {
 }
 static inline void rng_shuffle(uint64_t *s, int *a, int n) { for (int i = n - 1; i > 0; i--) { int j = rng_below(s, i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } }   // Fisher-Yates
 static inline int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }   // union-find root, path halving
+// The d-th of up to cap entries read from a list of n: a consecutive run from the drawn offset o when n <= cap, else an
+// independent draw each time.
+static inline int draw_at(const int *list, int n, int cap, int o, int d, uint64_t *rng) {
+    return list[n <= cap ? (o + d) % n : (int)(split_next(rng) % (uint64_t)n)];
+}
 
 // Binary heaps. The ordering expression compares a with b. Track records the slot
 // of each placed entry x. Charging a test separately from a shift lets a caller
@@ -170,6 +175,26 @@ static void order_rank(int *a, int n, OrderKeys k) {
     int *tmp = n > ORDER_RUN ? malloc(sizeof(int) * (n / 2)) : NULL;
     order_sort(a, n, k, tmp);
     free(tmp);
+}
+
+// qsort's comparison of two longs, ascending.
+static int long_cmp(const void *a, const void *b) {
+    long x = *(const long *)a, y = *(const long *)b;
+    return (x > y) - (x < y);
+}
+
+// The next stamp of the counter *s whose stamps mark the n entries of a. Before the counter reaches INT_MAX the
+// entries are cleared and it starts again at 1.
+static inline int stamp_next(int *a, int *s, size_t n) {
+    if (++*s == INT_MAX) { memset(a, 0, sizeof(int) * n); *s = 1; }
+    return *s;
+}
+
+// Whether the process CPU time is at or past end (0: no deadline). The clock is read on every `every`-th call only
+// (a power of two), the calls counted in *tick.
+static inline double cpu_now(void);
+static inline int cpu_late_every(double end, unsigned *tick, unsigned every) {
+    return end > 0 && !(++*tick & (every - 1)) && cpu_now() >= end;
 }
 
 // Sum binary64 terms exactly for a sign test. frexp's exponent is in [-1073,1024].

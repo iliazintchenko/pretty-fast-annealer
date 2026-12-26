@@ -7,19 +7,18 @@
 // by walking up) is kept, re-rooted and hung below v, the others (and any neighbour joined to v by two edges) leave
 // for the set. The change of size is their count less one, accepted at a temperature lowered by a factor after each
 // stage of moves. A cycle of the walk ends after `fails` stages without a size below the cycle's own smallest, and the
-// next starts from an empty forest at the first temperature (SALS's runs, Qin and Zhou 2014, import).
-// A decimating walk (bpd) starts each cycle from belief-propagation-guided decimation instead (Zhou 2013, the rules of
-// the authors' FVSbpdV01, import): messages of the cavity model at re-weighting X, damped 0.9, are iterated (500
-// sweeps or a change of 1e-15 at most, then rounds of 50 sweeps or 1e-7), each round puts 1 % of the active vertices
-// of largest empty probability (bins of 0.01) in the set and peels the vertices left with at most one active
-// neighbour into the forest; its set (fixed and active vertices) is the walk's best where smaller. The cycle then
-// walks from the decimation's forest at the temperature Tb.
+// next starts from an empty forest at the first temperature.
+// A decimating walk (bpd) starts each cycle from belief-propagation-guided decimation instead: messages of the cavity
+// model at re-weighting X, damped 0.9, are iterated (500 sweeps or a change of 1e-15 at most, then rounds of 50 sweeps
+// or 1e-7), each round puts 1 % of the active vertices of largest empty probability (bins of 0.01) in the set and
+// peels the vertices left with at most one active neighbour into the forest; its set (fixed and active vertices) is
+// the walk's best where smaller. The cycle then walks from the decimation's forest at the temperature Tb.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include "common.c"
+#include "feedback.c"   // and common.c
 
-// On dfvs.c's reduction graph, retaining double edges and bypassing vertices of degree two.
+// On feedback.c's reduction graph, retaining double edges and bypassing vertices of degree two.
 static void fvred_examine(void *state, int v) {
     FvRed *R = state;
     if (R->mark[v] != FV_LIVE) return;
@@ -45,8 +44,7 @@ int uhps_fvs_forest(int n, int m, const int *u, const int *v, const int *removed
     for (int i = 0; i < m && ok; i++) {
         int a = u[i], b = v[i];
         if (removed[a] || removed[b]) continue;
-        while (p[a] != a) { p[a] = p[p[a]]; a = p[a]; }
-        while (p[b] != b) { p[b] = p[p[b]]; b = p[b]; }
+        a = uf_find(p, a); b = uf_find(p, b);
         if (a == b) ok = 0; else p[a] = b;
     }
     free(p);
@@ -58,8 +56,9 @@ typedef struct {
     const int *off, *adj;
     int *par;                 // a forest vertex's parent, -1 at a root
     FvSet set;
-    int *cnt, *rt, *st, sst;  // per move: a neighbour's edges to v, a vertex's root; stamps
-    int *path, *out, *keep, *rs;   // scratch
+    int *cnt, *rt;            // per move: a neighbour's edges to v, a vertex's root
+    int *st, *rs, sst;        // the move's stamps (one block of 2n): a vertex's root read, a root's tree kept
+    int *path, *out, *keep;   // scratch
     double T0, T, alpha;
     long stage, in_stage;
     int fails, max_fail, stage_fell, cmin;   // cmin: the cycle's smallest size
@@ -67,7 +66,7 @@ typedef struct {
     long work, moves, accepted, restarts;
     WorkLimit limit;
     // decimation: q0, qr the message into entry e's owner from adj[e] (empty, root), rev[e] the entry back
-    int bpd, bp_phase, bp_sweeps, nact, nperm, maxfix, minr;
+    int bpd, bp_phase, bp_sweeps, nact, nperm;
     double *q0, *qr, *pa, *pb, *pl, bpX, bpC, Tb;
     int *rev, *bdeg, *bperm, *bidx, *cand, *csz, *bstk;
     char *bst;                // 0 active, 1 fixed to the set, 2 peeled to the forest
@@ -90,7 +89,7 @@ static int fv_price(Fvs *F, int v, int *nk) {
     int a = F->off[v], d = F->off[v + 1] - a, no = 0, k = 0;
     WORK_ADD(F, d);
     for (int i = 0; i < d; i++) { int w = F->adj[a + i]; if (F->set.ri[w] < 0) F->cnt[w]++; }
-    F->sst++;
+    stamp_next(F->st, &F->sst, 2L * F->n);   // st and rs together
     int s = d ? rng_below(&F->rng, d) : 0;
     for (int j = 0; j < d; j++) {
         int w = F->adj[a + (s + j) % d];
@@ -122,29 +121,27 @@ static void fv_apply(Fvs *F, int v, int no, int nk) {
     F->par[v] = -1; fv_change(&F->set, v, -1);
 }
 
-// the forest <- the vertices with x[v] == 0, parents by BFS; returns 0 when they hold a cycle
-static int fv_load(Fvs *F, const int *x) {
-    int n = F->n, *q = F->path, ok = 1;
+// the forest <- the vertices with x[v] == 0, parents by BFS; a cycle among them aborts
+static void fv_load(Fvs *F, const int *x) {
+    int n = F->n, *q = F->path;
     for (int v = 0; v < n; v++) F->par[v] = x[v] ? -1 : -2;
-    for (int r = 0; r < n && ok; r++) {
+    for (int r = 0; r < n; r++) {
         if (F->par[r] != -2) continue;
         int qn = 0, h = 0;
         F->par[r] = -1; q[qn++] = r;
-        while (h < qn && ok) {
+        while (h < qn) {
             int u = q[h++], skip = 1;   // the edge to the parent read once
             for (int e = F->off[u]; e < F->off[u + 1]; e++) {
                 int w = F->adj[e];
                 if (x[w]) continue;
                 if (w == F->par[u] && skip) { skip = 0; continue; }
-                if (F->par[w] != -2) { ok = 0; break; }
+                if (F->par[w] != -2) abort();   // an offered set (or a decimation's forest) holds a cycle
                 F->par[w] = u; q[qn++] = w;
             }
         }
     }
     F->work += (long)n + F->off[n];
-    if (!ok) return 0;
     fv_reset(&F->set, n, x);
-    return 1;
 }
 
 static void bp_init(Fvs *F);
@@ -159,7 +156,7 @@ void *uhps_fvs_new(int n, const int *off, const int *adj, uint64_t seed, double 
     F->work = n;
     F->par = malloc(sizeof(int) * n);
     F->cnt = calloc(n, sizeof(int)); F->rt = malloc(sizeof(int) * n);
-    F->st = calloc(n, sizeof(int)); F->rs = calloc(n, sizeof(int));
+    F->st = calloc(2L * n, sizeof(int)); F->rs = F->st + n;
     F->path = malloc(sizeof(int) * n);
     int dmax = 1;
     for (int v = 0; v < n; v++) {
@@ -170,7 +167,7 @@ void *uhps_fvs_new(int n, const int *off, const int *adj, uint64_t seed, double 
     F->rng = seed * 2 + 1;
     for (int i = 0; i < 4; i++) rng_next(&F->rng);
     F->T0 = F->T = T0; F->alpha = alpha; F->stage = (long)(stage * n) > 1 ? (long)(stage * n) : 1;
-    F->max_fail = max_fail; F->cmin = n;
+    F->max_fail = max_fail; F->cmin = F->set.nr;
     if (bpd) {
         F->bpd = 1; F->bpX = X; F->bpC = exp(-X); F->Tb = Tb;
         bp_init(F); bp_start(F);
@@ -183,7 +180,7 @@ void uhps_fvs_free(void *h) {
     free(F->q0); free(F->qr); free(F->pa); free(F->pb); free(F->pl); free(F->bidx); free(F->rev); free(F->bdeg);
     free(F->bperm); free(F->bst); free(F->bstk); free(F->cand); free(F->csz);
     fv_free(&F->set); free(F->par);
-    free(F->cnt); free(F->rt); free(F->st); free(F->rs); free(F->path); free(F->out); free(F->keep); free(F);
+    free(F->cnt); free(F->rt); free(F->st); free(F->path); free(F->out); free(F->keep); free(F);
 }
 
 long uhps_fvs_work(void *h) { return ((Fvs *)h)->work; }
@@ -222,9 +219,11 @@ static void bp_init(Fvs *F) {   // the decimation's arrays; rev by two counting 
     for (int i = 0; i < M;) {   // an edge's entries (two of each end for a double edge) paired in order
         int j = i, a[2], b[2], na = 0, nb = 0;
         while (j < M && LO(o2[j]) == LO(o2[i]) && HI(o2[j]) == HI(o2[i])) {
-            int e = o2[j++];
-            if (own[e] == LO(e)) a[na++] = e; else b[nb++] = e;
+            int e = o2[j++], lo = own[e] == LO(e);
+            if ((lo ? na : nb) == 2) abort();   // an edge of multiplicity above 2 (the reductions cap it)
+            if (lo) a[na++] = e; else b[nb++] = e;
         }
+        if (na != nb) abort();   // a self-loop (the reductions remove them)
         for (int t = 0; t < na; t++) { F->rev[a[t]] = b[t]; F->rev[b[t]] = a[t]; }
         i = j;
     }
@@ -321,21 +320,19 @@ static double bp_sweep(Fvs *F) {   // the active vertices' messages in a random 
 }
 
 static void bp_fix(Fvs *F) {   // 1 % of the active vertices, by bins of empty probability from the top, to the set
-    int na = bp_compact(F), seen = 0;
-    F->maxfix = F->nact / 100 > 0 ? F->nact / 100 : 1;
+    int na = bp_compact(F), seen = 0, minr = 0, maxfix = F->nact / 100 > 0 ? F->nact / 100 : 1;
     for (int r = 0; r <= 100; r++) F->csz[r] = 0;
-    F->minr = 0;
     for (int i = 0; i < na; i++) {
         int v = F->bperm[i], k = bp_prefix(F, v);
         int r = (int)(bp_empty(F->pa[k], F->pb[k], F->pl[k], F->bpC, F->bpX) * 100);
         F->work += F->off[v + 1] - F->off[v];
-        if (r >= F->minr) {
-            if (F->csz[r] < F->maxfix) F->cand[r * F->maxfix + F->csz[r]++] = v; else F->minr = r;
+        if (r >= minr) {
+            if (F->csz[r] < maxfix) F->cand[r * maxfix + F->csz[r]++] = v; else minr = r;
         }
     }
-    for (int r = 100; r >= 0 && seen < F->maxfix && F->nact > 0; r--)
-        for (int i = 0; i < F->csz[r] && seen < F->maxfix; i++) {
-            int v = F->cand[r * F->maxfix + i];
+    for (int r = 100; r >= 0 && seen < maxfix && F->nact > 0; r--)
+        for (int i = 0; i < F->csz[r] && seen < maxfix; i++) {
+            int v = F->cand[r * maxfix + i];
             seen++;
             if (F->bst[v]) continue;
             F->bst[v] = 1; F->nact--;
@@ -399,7 +396,7 @@ static void fv_anneal(Fvs *F, long until) {   // until `until`, or a cycle's end
                 F->restarts++;
                 if (F->bpd) { bp_start(F); return; }
                 fv_empty(F);
-                F->T = F->T0; F->fails = 0; F->cmin = F->n + 1;
+                F->T = F->T0; F->fails = 0; F->cmin = F->set.nr;
             }
         }
     }
@@ -418,8 +415,11 @@ long uhps_fvs_slice(void *h, long left) {
     return F->set.bc;
 }
 
-// the walk <- x (a set of size s, 1 in it) when s is below the walk's current size; returns whether taken
+// the walk <- x (a set of size s, 1 in it, leaving a forest) when s is below the walk's current size; returns whether
+// taken
 int uhps_fvs_take(void *h, const int *x, long s) {
     Fvs *F = h;
-    return fv_offer(&F->set, s, F->n, F->off) && fv_load(F, x);
+    if (!fv_offer(&F->set, s, F->n, F->off)) return 0;
+    fv_load(F, x);
+    return 1;
 }

@@ -175,7 +175,6 @@ void uhps_cwalk_close(void *p) {
 }
 
 uint64_t uhps_cwalk_counted(void *p) { return ((CWalk *)p)->work; }
-int uhps_cwalk_size(void *p) { return ((CWalk *)p)->V; }
 
 // steps until `left` more work is counted, none whose most work would pass the run's end (common.c's cap); returns the
 // best clique's cost (total weight less its weight)
@@ -196,7 +195,7 @@ int64_t uhps_cwalk_slice(void *p, uint64_t left) {
             if (!n) continue;
             int o = split_next(&R->rng) % (uint64_t)n;   // ties go to a drawn first
             for (int d = 0; d < n && d < CLQ_SAMPLE; d++) {
-                int v = list[n <= CLQ_SAMPLE ? (o + d) % n : (int)(split_next(&R->rng) % (uint64_t)n)];
+                int v = draw_at(list, n, CLQ_SAMPLE, o, d, &R->rng);
                 int u = swap ? (int)(R->csum - R->sum[v]) : -1;
                 int64_t g = R->w[v] - (swap ? R->w[u] : 0);
                 tabu_offer(&m, v, u, 0, (TabuPrice){-g, 0, tabu_active(&w, v, 0), R->cw + g > R->bw}, NULL, NULL);
@@ -242,22 +241,20 @@ int uhps_cwalk_take(void *p, const int32_t *x) {
     return 1;
 }
 
-// The clique search on a kernel given as adjacency and non-adjacency lists.
-// For each vertex one word: the members it misses (low half) and their index sum mod 2^32 (high half), so the add set
-// S0 (misses 0) and the swap set S1 (misses 1, the member missed is the index sum) change only along the non-neighbours
-// of a vertex moved, one addition each. Strong configuration checking: a vertex taken out may not re-enter (conf 0)
-// until a neighbour of it is added; a restart sets every conf to 1, a swap's or a jump's entering vertex unlocks no
-// one. A step takes the
-// heaviest allowed add or the best allowed swap (an add only when heavier); with no allowed add, the better of the
-// best swap and dropping the lightest of a random half of the clique (a tie swaps); every choice ties to the vertex
-// that moved least recently. After maxu steps without raising the restart's best, a walk perturbation: of
+// The clique search on a kernel given as adjacency and non-adjacency lists. For each vertex one word: the members it
+// misses (low half) and their index sum mod 2^32 (high half), so the add set S0 (misses 0) and the swap set S1 (misses
+// 1, the member missed is the index sum) change only along the non-neighbours of a vertex moved, one addition each.
+// Strong configuration checking: a vertex taken out may not re-enter (conf 0) until a neighbour of it is added; a
+// restart sets every conf to 1, a swap's or a jump's entering vertex unlocks no one. A step takes the heaviest allowed
+// add or the best allowed swap (an add only when heavier); with no allowed add, the better of the best swap and
+// dropping the lightest of a random half of the clique (a tie swaps); every choice ties to the vertex that moved least
+// recently. After maxu steps without raising the restart's best (500; 3000 on a dense kernel), a walk perturbation: of
 // 1 + SW_JUMPS vertices drawn from those allowed and missing at least two members, the one gaining most enters and the
-// members it misses leave, whatever the weight. On returning to the same core, take the first draw if a
-// uniform jump can be expected to break that core.
-// After L such steps the walk restarts: every member out, then random
-// adds to a maximal clique. A dense kernel (the caller's flag) takes the long periods and a removed vertex also waits
-// SW_TABU steps. The state offered to the loop is the complement's cover, as the clique walk's. A slice or take
-// makes no step whose most work would pass the run's end (common.c's cap).
+// members it misses leave, whatever the weight. On returning to the same core, take the first draw if a uniform jump
+// can be expected to break that core. After L steps without raising it (4000; 15000 on a dense kernel) the walk
+// restarts: every member out, then random adds to a maximal clique. On a dense kernel (the caller's flag) a removed
+// vertex also waits SW_TABU steps. The state offered to the loop is the complement's cover, as the clique walk's. A
+// slice or take makes no step whose most work would pass the run's end (common.c's cap).
 #define SW_JUMPS 100
 #define SW_TABU 7
 #define SW_TICK 256
@@ -277,8 +274,8 @@ typedef struct {
 } SWalk;
 
 static void sw_unset(SWalk *R, int v) {   // v out of S0 or S1
-    if (R->where[v] == 1) { int l = R->S0[--R->n0]; R->S0[R->at[v]] = l; R->at[l] = R->at[v]; }
-    else if (R->where[v] == 2) { int l = R->S1[--R->n1]; R->S1[R->at[v]] = l; R->at[l] = R->at[v]; }
+    if (R->where[v] == 1) red_packed(R->S0, R->at, &R->n0, v, -1);
+    else if (R->where[v] == 2) red_packed(R->S1, R->at, &R->n1, v, -1);
     R->where[v] = 0;
 }
 
@@ -286,14 +283,14 @@ static void sw_place(SWalk *R, int v, int miss) {   // v outside C into the set 
     int s = miss == 0 ? 1 : miss == 1 ? 2 : 0;
     if (R->where[v] == s) return;
     sw_unset(R, v);
-    if (s == 1) { R->at[v] = R->n0; R->S0[R->n0++] = v; }
-    else if (s == 2) { R->at[v] = R->n1; R->S1[R->n1++] = v; }
+    if (s == 1) red_packed(R->S0, R->at, &R->n0, v, 1);
+    else if (s == 2) red_packed(R->S1, R->at, &R->n1, v, 1);
     R->where[v] = (uint8_t)s;
 }
 
 static void sw_in(SWalk *R, int v) {   // v joins C; its non-neighbours' counts rise
     sw_unset(R, v);
-    R->where[v] = 3; R->pos[v] = R->nc; R->C[R->nc++] = v; R->cw += R->w[v];
+    R->where[v] = 3; red_packed(R->C, R->pos, &R->nc, v, 1); R->cw += R->w[v];
     const uint64_t one = 1 + ((uint64_t)v << 32);
     for (int64_t k = R->coff[v]; k < R->coff[v + 1]; k++) {
         int u = R->cadj[k];
@@ -305,8 +302,7 @@ static void sw_in(SWalk *R, int v) {   // v joins C; its non-neighbours' counts 
 }
 
 static void sw_out(SWalk *R, int v) {   // v leaves C: conf 0, its wait, its non-neighbours' counts fall
-    int p = R->pos[v], l = R->C[--R->nc];
-    R->C[p] = l; R->pos[l] = p; R->pos[v] = -1; R->cw -= R->w[v]; R->where[v] = 0;
+    red_packed(R->C, R->pos, &R->nc, v, -1); R->cw -= R->w[v]; R->where[v] = 0;
     const uint64_t one = 1 + ((uint64_t)v << 32);
     for (int64_t k = R->coff[v]; k < R->coff[v + 1]; k++) {
         int u = R->cadj[k];
@@ -451,7 +447,6 @@ void uhps_sccw_close(void *p) {
 }
 
 uint64_t uhps_sccw_counted(void *p) { return ((SWalk *)p)->work; }
-int uhps_sccw_size(void *p) { return ((SWalk *)p)->V; }
 void uhps_sccw_deadline(void *p, double cpu_end) { ((SWalk *)p)->cpu_end = cpu_end; }
 
 // steps until `left` more work is counted or the deadline (uhps_sccw_deadline), none whose most work would pass the

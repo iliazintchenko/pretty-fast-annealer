@@ -137,8 +137,8 @@ def test_presolve():
                 if (ke == 0 or (x[ku] | x[kv]).all()) and int(kw[x != 0].sum()) == kopt:
                     kx = x; break
         x = np.empty(V, np.int32)
-        L.uhps_wmis_lift(h, kx, x)
-        L.uhps_wmis_close(h)
+        L.uhps_mis_lift(h, kx, x)
+        L.uhps_mis_close(h)
         assert checked(e, V, w, int(w[x != 0].sum()), x) == optimum(V, e, w), t
 
 

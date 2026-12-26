@@ -49,7 +49,8 @@
 //   colour_loop.c          colouring's duet of parents and elites: uhps_colour_start/gen/fresh()
 //   fw.c                   failure weights with forgetting (cover and Max-SAT hard clauses)
 //   reduction.c            graph reductions to a fixed point and reverse reconstruction
-//   cover.c                minimum vertex cover: two-stage exchange with edge weights, uhps_cover_*()
+//   flow.c                 minimum cuts (Dinic) and bipartite matchings, uhps_spin_cut()
+//   cover.c               minimum vertex cover: two-stage exchange with edge weights, uhps_cover_*()
 //   arw.c                  vertex cover: iterated local search on the independent set, uhps_arw_*()
 //   cover_region.c         vertex cover: Konig region move by bipartite matching, uhps_region_*()
 //   wcover.c               weighted vertex cover: exchange by score per weight, presolve, crossover by minimum cut
@@ -108,6 +109,7 @@
 //   fas.c                  feedback arc set: sparse insertion over a keyed order, windows on lop.c, uhps_fas_*()
 //   fvs.c                  undirected feedback vertex set: reductions, annealing over a rooted forest, BP-guided
 //                          decimation, uhps_fvs_*()
+//   feedback.c             (included by dfvs.c and fvs.c) their reduction graph and set of removed vertices
 //   tdepth.c               treedepth: nested dissection with exact small parts, uhps_tdp_*(); its kernel, uhps_td_kernel()
 //   treewidth.c            treewidth: elimination orderings under the decision form, uhps_tw_*()
 //   twinwidth.c            twin-width: greedy contraction sequences under the decision form, uhps_twin_*()
@@ -247,6 +249,7 @@ const char *uhps_simd_path(void) { return SIMD_PATH; }
 #include "sparse_swap.c"
 #include "choice.c"
 #include "reduction.c"
+#include "flow.c"
 #include "tour.c"
 #include "tour_chain.c"
 #include "alpha.c"

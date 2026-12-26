@@ -22,9 +22,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "flow.c"
 
 #define REGION_NCLS 24
-#define REGION_INF (1 << 30)
 #define REGION_PHASE_CLS (REGION_NCLS - 1)   // the scale class that counts the phase steps (and scales >= 23, above 4M vertices)
 
 // The phase step: on a graph bipartite but for a few odd cycles, a set near the maximum is one of the two colour
@@ -38,19 +38,6 @@
 // only when X holds at most a given share of the vertices; otherwise the step is dead for the run.
 // Every step checks itself: R's edges join the two colours, the matching maximum, |I| = |R| - |M|, F | I independent.
 
-// Matching, DFS and BFS scratch share one allocation.
-typedef struct {
-    int *mate, *dist, *it, *queue, *stack;
-    char *side, *in;
-} Matching;
-
-static Matching matching_open(int n) {
-    int *p = malloc(5L * (n + 1L) * sizeof(int));
-    return (Matching){p, p + n, p + 2L * n, p + 3L * n, p + 4L * n, malloc(n + 1L), malloc(n + 1L)};
-}
-
-static void matching_close(Matching m) { free(m.mate); free(m.side); free(m.in); }
-
 typedef struct {
     Arw *A;
     int V, kmin, kmax;
@@ -60,102 +47,12 @@ typedef struct {
     int *poff, *padj;                          // G[P] on local indices (rows of vertices outside P empty)
     Matching match;
     double regions, gains, gain_sum, plateau, same, size_sum, p_sum, rej_sum, fill_sum, local_sum, empty, abandoned, phases;
-    double cls_n[REGION_NCLS], cls_gain[REGION_NCLS], cls_work[REGION_NCLS], cls_size[REGION_NCLS], cls_ab[REGION_NCLS];
+    double cls_n[REGION_NCLS];                 // steps per scale class
     int phase;                                 // 1: the phase step is drawn beside the scales (uhps_region_phase_init)
     signed char *gcol; char *inX, *pF;
     int *pcov;
     double xmax; int dead; long nx;            // the structure gate: dead for the run when |X| = nx > xmax V (built once)
 } Region;
-
-typedef struct {
-    Arw *walk; double *phases; uint64_t fixed, cap;
-    int *capped; long end;   // unlayered rounds reserve one edge scan each
-} MatchLimit;
-
-// Label alternating paths from the free left vertices. No free right reached means
-// a maximum matching, with the reached left and unreached right forming a maximum independent set.
-static int match_levels(int V, const int *off, const int *nbr, Matching m, uint64_t *trav) {
-    int qh = 0, qt = 0, found = 0;
-    memset(m.in, 0, V);
-    for (int a = 0; a < V; a++) if (m.side[a] == 1) {
-        m.dist[a] = m.mate[a] < 0 ? 0 : REGION_INF;
-        if (!m.dist[a]) { m.in[a] = 1; m.queue[qt++] = a; }
-    }
-    while (qh < qt) {
-        int a = m.queue[qh++];
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; (*trav)++;
-            if (m.side[j] != 2 || m.in[j]) continue;
-            m.in[j] = 1;
-            int b = m.mate[j];
-            if (b < 0) found = 1;
-            else if (!m.in[b]) { m.in[b] = 1; m.dist[b] = m.dist[a] + 1; m.queue[qt++] = b; }
-        }
-    }
-    return found;
-}
-
-// Warm start greedily, then augment with layered phases or unlayered DFS rounds.
-// Only the layered search charges the greedy, breadth-first and alternating scans.
-// Return the minimum cover size and mark its complement in m.in, or -1 on refusal.
-static int bipartite_mis(int V, const int *off, const int *nbr, Matching m, uint64_t *traversed, const MatchLimit *limit) {
-    int layered = !limit || !limit->capped;
-    int *mate = m.mate, *dist = m.dist, *itp = m.it, *sk = m.stack;
-    char *side = m.side, *z = m.in;
-    uint64_t trav = *traversed;
-    for (int a = 0; a < V; a++) if (side[a] == 1 && mate[a] < 0) {
-        for (int i = off[a]; i < off[a + 1]; i++) {
-            int j = nbr[i]; trav += layered;
-            if (side[j] == 1) abort();
-            if (side[j] == 2 && mate[j] < 0) { mate[a] = j; mate[j] = a; break; }
-        }
-    }
-    for (;;) {
-        int found = 0;
-        if (!layered) {
-            if (!cap_try(trav, off[V], limit->end, limit->capped)) { *traversed = trav; return -1; }
-            memset(dist, 0, V * sizeof(int));   // each right vertex reached once per round
-        } else {
-            if (limit) {
-                uint64_t cost = (trav + 4 * (uint64_t)off[V]) * (MEM_SEQ + 2 * MEM_LINE) + limit->fixed;
-                if (!arw_fits(limit->walk, cost) || trav > limit->cap) { *traversed = trav; return -1; }
-                (*limit->phases)++;
-            }
-            uint64_t before = trav;
-            found = match_levels(V, off, nbr, m, &trav);
-            if (!found) { trav += trav - before; break; }   // same scan charged for reachability
-        }
-        for (int a = 0; a < V; a++) if (side[a] == 1) itp[a] = off[a];
-        for (int a0 = 0; a0 < V; a0++) {
-            if (side[a0] != 1 || mate[a0] >= 0) continue;
-            int sp = 0; sk[sp++] = a0;
-            while (sp > 0) {
-                int x = sk[sp - 1];
-                if (itp[x] == off[x + 1]) { dist[x] = REGION_INF; sp--; continue; }
-                int j = nbr[itp[x]++]; trav++;
-                if (side[j] != 2 || (!layered && dist[j])) continue;
-                if (!layered) dist[j] = 1;
-                int b = mate[j];
-                if (b < 0) {   // each stack vertex takes its last edge
-                    for (int t = sp - 1; t >= 0; t--) { int y = sk[t], jj = nbr[itp[y] - 1]; mate[y] = jj; mate[jj] = y; }
-                    found = 1; break;
-                }
-                if (!layered) itp[b] = off[b];
-                if (!layered || dist[b] == dist[x] + 1) sk[sp++] = b;
-            }
-        }
-        if (!found) break;
-    }
-    uint64_t scans = 0;
-    if (!layered && match_levels(V, off, nbr, m, &scans)) abort();
-    int msize = 0;
-    for (int a = 0; a < V; a++) {
-        if (side[a] == 1) msize += mate[a] >= 0;
-        else z[a] = side[a] == 2 && !z[a];
-    }
-    *traversed = trav;
-    return msize;
-}
 
 static void phase_judge(Region *G) {   // the structure gate: far from bipartite (X above the share), no phase to cross
     G->dead = (double)G->nx > G->xmax * G->V;
@@ -210,15 +107,11 @@ static void phase_setup(Region *G) {
     A->work += phase_work(V, off[V] / 2);
 }
 
+// After uhps_region_phase_init, which builds the colouring and X.
 static void phase_step(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
-    const uint64_t w0 = A->work;
-    if (!G->gcol) {
-        if (!arw_fits(A, (uint64_t)V * 9 * MEM_LINE + (uint64_t)off[V] * 3 * (MEM_SEQ + MEM_LINE))) return;
-        phase_setup(G);
-    }
-    if (G->dead) { G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0); return; }   // the structure gate closed: no step
+    if (G->dead) return;   // the structure gate closed: no step
     const signed char *gc = G->gcol;
     const char *inX = G->inX;
     char *F = G->pF, *R = G->match.side;
@@ -237,11 +130,10 @@ static void phase_step(Region *G) {
     for (int v = 0; v < V; v++) if (F[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; R[nbr[i]] = 0; }
     int nR = 0;
     for (int v = 0; v < V; v++) { nR += R[v] != 0; G->match.mate[v] = -1; }
-    const MatchLimit limit = {A, &G->phases, (uint64_t)V * 12 * MEM_LINE, .cap = UINT64_MAX};
+    const MatchLimit limit = {&A->work, &G->phases, (uint64_t)V * 12 * MEM_LINE, UINT64_MAX, &A->capped, A->end};
     int msize = bipartite_mis(V, off, nbr, G->match, &trav, &limit);
     if (msize < 0) {
         A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
-        G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
         return;
     }
     int newk = 0;
@@ -253,21 +145,19 @@ static void phase_step(Region *G) {
     for (int v = 0; v < V; v++)
         if (!G->pcov[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!G->pcov[nbr[i]]) abort(); }   // independent
     A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
-    G->cls_n[REGION_PHASE_CLS]++; G->cls_size[REGION_PHASE_CLS] += nR;
+    G->cls_n[REGION_PHASE_CLS]++;
     const uint64_t reb = (uint64_t)V * 8 * MEM_LINE + (uint64_t)off[V] * (MEM_SEQ + MEM_LINE);   // the rebuild's own reads
     if (newk > A->ns && arw_fits(A, reb + arw_set_fixed(A))) {   // larger: S becomes the new set (arw.c's rebuild, its fill and (1,2)-swaps, its best kept)
-        G->gains++; G->gain_sum += newk - A->ns; G->cls_gain[REGION_PHASE_CLS] += newk - A->ns;
+        G->gains++; G->gain_sum += newk - A->ns;
         A->logging = 0;
         A->work += reb;   // counted before arw_set, which checks its own
         arw_set(A, G->pcov);
     } else if (!A->capped) G->same++;
-    G->cls_work[REGION_PHASE_CLS] += (double)(A->work - w0);
 }
 
 static void region_step(Region *G) {
     Arw *A = G->A;
     const int V = G->V, *off = A->off, *nbr = A->nbr;
-    const uint64_t w0 = A->work;
     if (!arw_fits(A, 64 * 2 * MEM_LINE)) return;
     G->regions++;
     // the centre
@@ -356,12 +246,11 @@ static void region_step(Region *G) {
             if (mate[j] < 0 && A->in[G->rl[j]]) { mate[a] = j; mate[j] = a; break; }
         }
     }
-    const MatchLimit limit = {A, &G->phases, (uint64_t)nr * 8 * MEM_LINE, .cap = 64 * ((uint64_t)ne + nr) + 4096};
+    const MatchLimit limit = {&A->work, &G->phases, (uint64_t)nr * 8 * MEM_LINE, 64 * ((uint64_t)ne + nr) + 4096, &A->capped, A->end};
     int msize = bipartite_mis(nr, G->poff, G->padj, G->match, &trav, &limit);
     if (msize < 0) {
-        if (!A->capped) { G->abandoned++; G->cls_ab[cls]++; G->cls_n[cls]++; G->cls_size[cls] += nr; }
+        if (!A->capped) { G->abandoned++; G->cls_n[cls]++; }
         A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
-        G->cls_work[cls] += (double)(A->work - w0);
         return;
     }
     int newk = 0, add = 0;
@@ -375,9 +264,9 @@ static void region_step(Region *G) {
     if (newk < k0) abort();
     A->work += trav * (MEM_SEQ + 2 * MEM_LINE) + limit.fixed;
     G->size_sum += nr; G->p_sum += np; G->rej_sum += rej;
-    G->cls_n[cls]++; G->cls_size[cls] += nr;
-    if (newk > k0) { G->gains++; G->gain_sum += newk - k0; G->cls_gain[cls] += newk - k0; }
-    if (add == 0) { G->same++; G->cls_work[cls] += (double)(A->work - w0); return; }   // I = S & R: nothing moves
+    G->cls_n[cls]++;
+    if (newk > k0) { G->gains++; G->gain_sum += newk - k0; }
+    if (add == 0) { G->same++; return; }   // I = S & R: nothing moves
     if (newk == k0) G->plateau++;
     // S & R replaced by I; the free vertices inserted; the (1,2)-swaps from the changed vertices
     uint64_t swap = 0;   // the replacement's removals and insertions at their most
@@ -386,7 +275,7 @@ static void region_step(Region *G) {
         if (A->in[v] && !inI[i]) swap += arw_rem_most(A, v);
         else if (inI[i] && !A->in[v]) swap += arw_ins_most(A, v);
     }
-    if (!arw_fits(A, swap)) { G->cls_work[cls] += (double)(A->work - w0); return; }
+    if (!arw_fits(A, swap)) return;
     const int ns0 = A->ns;
     A->logging = 0;
     for (int i = 0; i < nr; i++) { int v = G->rl[i]; if (A->in[v] && !inI[i]) arw_remove(A, v); }
@@ -401,15 +290,15 @@ static void region_step(Region *G) {
     arw_local(A);
     G->fill_sum += ns2 - ns1; G->local_sum += A->ns - ns2;
     arw_keep_best(A);
-    G->cls_work[cls] += (double)(A->work - w0);
 }
 
 // Open: S from the cover (its complement made maximal, then the (1,2)-swaps: arw.c's opening); the scales 2^kmin to
 // 2^kmax.
 Region *uhps_region_open(int V, int E, const int *eu, const int *ev, const int *cover, uint64_t seed, int kmin, int kmax) {
+    if (kmax < kmin) abort();
     Region *G = calloc(1, sizeof *G);
     G->A = uhps_arw_open(V, E, eu, ev, cover, seed);
-    G->V = V; G->kmin = kmin; G->kmax = kmax < kmin ? kmin : kmax; G->xmax = 1.0;   // no structure gate unless set
+    G->V = V; G->kmin = kmin; G->kmax = kmax; G->xmax = 1.0;   // no structure gate unless set
     G->rstamp = calloc(V, sizeof(int)); G->xstamp = calloc(V, sizeof(int)); G->ridx = malloc(V * sizeof(int));
     G->rl = malloc(V * sizeof(int)); G->col = malloc(V);
     G->match = matching_open(V);
@@ -436,21 +325,17 @@ void uhps_region_best(Region *G, int *cover) { uhps_arw_best(G->A, cover); }
 
 uint64_t uhps_region_counted(const Region *G) { return G->A->work; }
 
-// out (128): 0 region steps, 1 steps that gained, 2 the vertices gained by the exact solves, 3 plateau moves, 4 steps
-// that changed nothing, 5 the regions' sizes summed, 6 |P| summed, 7 the vertices left out (odd cycles) summed, 8 gained
-// by the fill, 9 by the (1,2)-swaps after, 10 steps with no centre, 11 |S| now, 12 |S*|, 13 work, 14 abandoned, 15 the
-// matchings' phases; per scale k (k = 0..23): 16 + k steps, 40 + k gained, 64 + k work, 88 + k size sum, 112 + k
-// abandoned (k < 16 only).
+// out (REGION_STATS): 0 region steps, 1 steps that gained, 2 the vertices gained by the exact solves, 3 plateau moves,
+// 4 steps that changed nothing, 5 the regions' sizes summed, 6 |P| summed, 7 the vertices left out (odd cycles)
+// summed, 8 gained by the fill, 9 by the (1,2)-swaps after, 10 steps with no centre, 11 |S| now, 12 |S*|, 13 work, 14
+// abandoned, 15 the matchings' phases; 16 + k the steps at scale k (k = 0..23; 23 also counts the phase steps).
+#define REGION_STATS (16 + REGION_NCLS)
 void uhps_region_stats(const Region *G, double *out) {
-    for (int i = 0; i < 128; i++) out[i] = 0;
     out[0] = G->regions; out[1] = G->gains; out[2] = G->gain_sum; out[3] = G->plateau; out[4] = G->same;
     out[5] = G->size_sum; out[6] = G->p_sum; out[7] = G->rej_sum; out[8] = G->fill_sum; out[9] = G->local_sum;
     out[10] = G->empty; out[11] = G->A->ns; out[12] = G->A->nbest; out[13] = (double)G->A->work; out[14] = G->abandoned;
     out[15] = G->phases;
-    for (int k = 0; k < REGION_NCLS; k++) {
-        out[16 + k] = G->cls_n[k]; out[40 + k] = G->cls_gain[k]; out[64 + k] = G->cls_work[k]; out[88 + k] = G->cls_size[k];
-        if (k < 16) out[112 + k] = G->cls_ab[k];
-    }
+    for (int k = 0; k < REGION_NCLS; k++) out[16 + k] = G->cls_n[k];
 }
 
 // One phase step, by itself (for tests and readers): returns the best cover's size after it.
@@ -491,6 +376,23 @@ typedef struct {
     uint64_t work;
 } Comb;
 
+// The checks both crossovers (this one and wcover.c's) make, each returning the adjacency entries it reads. side[v]:
+// bit 1 when v is in the first parent's independent set, bit 2 the second's; an edge inside either set aborts.
+static uint64_t comb_parents(int V, const int *off, const int *nbr, const char *side) {
+    uint64_t trav = 0;
+    for (int v = 0; v < V; v++)
+        if (side[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (side[v] & side[nbr[i]]) abort(); }
+    return trav;
+}
+
+// The child's independent set (child 0) independent; an edge inside it aborts.
+static uint64_t comb_child(int V, const int *off, const int *nbr, const int *child) {
+    uint64_t trav = 0;
+    for (int v = 0; v < V; v++)
+        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
+    return trav;
+}
+
 // Open on the graph of V vertices and the unique edges (eu[i], ev[i]): its adjacency built once (the work counted).
 void *uhps_combine_open(int V, int E, const int *eu, const int *ev) {
     Comb *K = calloc(1, sizeof *K);
@@ -506,14 +408,12 @@ long uhps_combine(void *h, const int *ca, const int *cb, int *child) {
     Comb *K = h;
     const int V = K->V, *off = K->off, *nbr = K->nbr;
     char *side = K->match.side;
-    uint64_t trav = 0;
     long na = 0, nb = 0, nl = 0, nr = 0;
     for (int v = 0; v < V; v++) {
         side[v] = (char)((!ca[v]) | (!cb[v]) << 1);
         na += !ca[v]; nb += !cb[v]; nl += side[v] == 1; nr += side[v] == 2;
     }
-    for (int v = 0; v < V; v++)   // both parents independent (an edge inside A or inside B: not a pair of independent sets)
-        if (side[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (side[v] & side[nbr[i]]) abort(); }
+    uint64_t trav = comb_parents(V, off, nbr, side);
     for (int v = 0; v < V; v++) K->match.mate[v] = -1;
     int msize = bipartite_mis(V, off, nbr, K->match, &trav, NULL);
     long nin = 0;
@@ -523,8 +423,7 @@ long uhps_combine(void *h, const int *ca, const int *cb, int *child) {
     }
     if (nin != (na - nl) + nl + nr - msize) abort();   // |I| = |A ^ B| - |M|
     if (nin < na || nin < nb) abort();                 // never smaller than either parent
-    for (int v = 0; v < V; v++)                        // the child independent
-        if (!child[v]) for (int i = off[v]; i < off[v + 1]; i++) { trav++; if (!child[nbr[i]]) abort(); }
+    trav += comb_child(V, off, nbr, child);
     K->work += trav * (MEM_SEQ + 2 * MEM_LINE) + (uint64_t)V * 12 * MEM_LINE;
     return V - nin;
 }
@@ -540,7 +439,8 @@ void uhps_combine_close(void *h) {
 static void wmis_bipartite(Mis *M, int n, const int *ids, int *col);
 
 // Two-colour each live component. The queue retains just the bipartite components.
-// Solve their union by minimum cut on weights or by matching for unit costs.
+// Solve their union by minimum cut on weights or by matching for unit costs. A union past int offsets (unit costs:
+// more than INT_MAX / 2 edges; weights: wmis_bipartite's limits) is left in the kernel unsolved.
 static void mis_bipartite(Mis *M) {
     int *col = M->mark, *ids = M->buf, n = 0;
     memset(col, 0, M->n * sizeof(int));

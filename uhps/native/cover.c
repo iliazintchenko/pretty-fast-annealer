@@ -25,7 +25,8 @@ typedef struct {
     int *wa, *slot;              // the weight of the edge to each neighbour, in the adjacency's order (a copy of w read
                                  // in sequence); each edge's two places in it
     int *inc;                    // 1 if in C
-    uint64_t *w;                 // edge weights (bounded: the mean is kept under V/2 by the forgetting, so a score is an int)
+    uint64_t *w;                 // edge weights (the forgetting keeps their mean under V/2)
+    uint64_t *wdeg;              // each vertex's weighted degree, the bound of its score: past INT_MAX it aborts
     int *ds;                     // scores (bounded by a vertex's weighted degree)
     int *conf;                   // configuration changed since the vertex left C
     int64_t *ts;                 // step of the vertex's last move
@@ -43,8 +44,8 @@ typedef struct {
 } Cov;
 
 
-static inline void cov_uncover(Cov *S, int e) { S->upos[e] = S->nu; S->ulist[S->nu++] = e; }
-static inline void cov_cover(Cov *S, int e) { int p = S->upos[e], f = S->ulist[--S->nu]; S->ulist[p] = f; S->upos[f] = p; S->upos[e] = -1; }
+static inline void cov_uncover(Cov *S, int e) { red_packed(S->ulist, S->upos, &S->nu, e, 1); }
+static inline void cov_cover(Cov *S, int e) { red_packed(S->ulist, S->upos, &S->nu, e, -1); }
 
 // Indexed removal heap. With a work limit each comparison is charged before the sift
 // can proceed. A walk counting only traffic charges upward moves and all child probes.
@@ -159,9 +160,14 @@ static void cov_rescore(Cov *S) {
     for (int v = 0; v < S->V; v++) { S->cpos[v] = -1; if (S->inc[v]) cov_cadd(S, v); }
 }
 
-// The adjacency's copy of the weights from w.
+// The adjacency's copy of the weights from w, and the weighted degrees.
 static void cov_mirror(Cov *S) {
-    for (int i = 0; i < 2 * S->E; i++) S->wa[i] = (int)S->w[S->ned[i]];
+    for (int v = 0; v < S->V; v++) {
+        uint64_t d = 0;
+        for (int i = S->off[v]; i < S->off[v + 1]; i++) { S->wa[i] = (int)S->w[S->ned[i]]; d += S->w[S->ned[i]]; }
+        if (d > INT_MAX) abort();
+        S->wdeg[v] = d;
+    }
 }
 
 // After a scaling of the weights: the copy and the scores again (the uncovered list is unchanged by it).
@@ -179,6 +185,7 @@ static void cov_resum(Cov *S) {
 
 static void cov_risen(void *ctx, uint32_t e, uint64_t d) {   // both ends outside C: no score of C to mirror
     Cov *S = ctx;
+    if ((S->wdeg[S->eu[e]] += d) > INT_MAX || (S->wdeg[S->ev[e]] += d) > INT_MAX) abort();
     S->ds[S->eu[e]] += (int)d; S->ds[S->ev[e]] += (int)d;
     S->wa[S->slot[2 * e]] += (int)d; S->wa[S->slot[2 * e + 1]] += (int)d;
 }
@@ -192,6 +199,7 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
     S->ned = malloc(2L * E * sizeof(int));
     S->wa = malloc(2L * E * sizeof(int)); S->slot = malloc(2L * E * sizeof(int));
     csr_new(V, E, eu, ev, &S->off, &S->nbr, (CsrData){.id = S->ned, .slot = S->slot});
+    S->wdeg = malloc(V * sizeof(uint64_t));
     cov_mirror(S);
     S->ds = malloc(V * sizeof(int)); S->conf = malloc(V * sizeof(int)); S->ts = calloc(V, sizeof(*S->ts));
     S->ulist = malloc(E * sizeof(int)); S->upos = malloc(E * sizeof(int));
@@ -199,13 +207,13 @@ static void cov_init(Cov *S, int V, int E, const int *eu, const int *ev, int *in
     S->dsc = malloc(V * sizeof(int)); S->tsc = malloc(V * sizeof(long)); S->bmax = malloc((V / 32 + 1) * sizeof(int));
     for (int v = 0; v < V; v++) S->conf[v] = 1;
     S->tabu = -1; S->step = 0; S->hp = S->hpos = NULL; S->nh = 0; S->lean = 0;
-    fw_open(&S->fw, E, w, V / 2, 0.3f, 0);   // the mean weight carried with the weights
+    fw_open(&S->fw, E, w, V / 2, 0.3f);   // the mean weight carried with the weights
     S->rng = (seed << 1) | 1;
     cov_rescore(S);
 }
 
 static void cov_free(Cov *S) {
-    free(S->off); free(S->nbr); free(S->ned); free(S->wa); free(S->slot); free(S->ds); free(S->conf); free(S->ts);
+    free(S->off); free(S->nbr); free(S->ned); free(S->wa); free(S->slot); free(S->wdeg); free(S->ds); free(S->conf); free(S->ts);
     free(S->ulist); free(S->upos); free(S->clist); free(S->cpos); free(S->dsc); free(S->tsc); free(S->bmax); free(S->hp); free(S->hpos);
 }
 
@@ -241,7 +249,8 @@ static int cov_best_remove(Cov *S) {
             for (int i = i0; i < i1; i++) if (d[i] == m && (b < 0 || S->tsc[i] < bt)) { b = i; bt = S->tsc[i]; }
         }
     if (tp >= 0) S->dsc[tp] = saved;
-    return S->clist[b < 0 ? 0 : b];
+    if (b < 0) abort();   // C is empty
+    return S->clist[b];
 }
 
 // The position in C of the greatest score (the first among equals), for the drop to the next level.
@@ -479,7 +488,8 @@ uint64_t uhps_cover_step_work(const CovRun *R) { return uhps_cover_step(R->S.V, 
 // joins S; more, or no such u: v is confined (|S| capped at 64); until a pass removes nothing. Every removal is made on
 // the graph as it stands. The rule's later passes check only a vertex whose neighbourhood, or a neighbour's, changed
 // since the previous pass began. The lists live in one pool: an entry of a vertex that has left is skipped, and dropped
-// when its list moves to grow; folded vertices are numbered from V.
+// when its list moves to grow; folded vertices are numbered from V. At the fixed point the bipartite components are
+// solved exactly (mis_bipartite, cover_region.c), unless their union is too large for int offsets.
 typedef struct {
     int V, n;                          // original vertices; vertices made so far (V + folds)
     int *pool; int64_t np, pcap;       // the adjacency lists

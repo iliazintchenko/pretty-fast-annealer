@@ -8,80 +8,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include "common.c"
+#include "feedback.c"   // and common.c
 
-// Both feedback vertex sets. The marks returned to the caller also track the live graph. A vertex settled by
-// either set of rules needs only its mark for reconstruction, independently of all later choices.
-enum { FV_OUT, FV_FORCED, FV_LIVE };
-typedef struct {
-    int n, *mark;
-    RedQueue q;
-    RedList *out, *in;       // in == NULL in fvs.c, with both directions in out
-    int *stamp, st;
-    int *stamp2, st2;
-    int core, dome;          // degree caps on CORE and DOME, 0 off
-    double end; int tick;    // the deadline in process CPU seconds (0: none), and reads skipped since the last
-} FvRed;
-
-static void fvred_add(FvRed *R, int a, int b) {
-    red_append(&R->out[a], b);
-    if (R->in) red_append(&R->in[b], a);
-    else if (a != b) red_append(&R->out[b], a);
-}
-
-static FvRed fvred_open(int n, int m, const int *u, const int *v, int *mark, int directed) {
-    FvRed R = {.n = n, .mark = mark, .q = red_queue(n, RED_FIFO)};
-    R.out = calloc(n, sizeof(RedList)); R.stamp = calloc(n, sizeof(int));
-    if (directed) { R.in = calloc(n, sizeof(RedList)); R.stamp2 = calloc(n, sizeof(int)); }
-    for (int i = 0; i < m; i++) fvred_add(&R, u[i], v[i]);
-    for (int x = 0; x < n; x++) { mark[x] = FV_LIVE; red_push(&R.q, x); }
-    return R;
-}
-
-// Stable compaction. Stamps keep one copy per arc, counts up to two copies per undirected edge.
-// In both cases drop dead vertices and self-loops, reporting whether we saw a loop.
-static int fvred_compact(FvRed *R, RedList *L, int v) {
-    int k = 0, self = 0, limit = R->in ? ++R->st : 2;
-    for (int i = 0; i < L->len; i++) {
-        int w = L->a[i];
-        if (R->mark[w] != FV_LIVE) continue;
-        if (w == v) { self = 1; continue; }
-        if (R->stamp[w] == limit) continue;
-        R->stamp[w] = R->in ? limit : R->stamp[w] + 1;
-        L->a[k++] = w;
-    }
-    if (!R->in) for (int i = 0; i < k; i++) R->stamp[L->a[i]] = 0;
-    L->len = k;
-    return self;
-}
-
-static void fvred_kill(FvRed *R, int v, int mark) {
-    R->mark[v] = mark;
-    for (int d = 0; d < (R->in ? 2 : 1); d++) {
-        RedList *L = d ? &R->in[v] : &R->out[v];
-        for (int i = 0; i < L->len; i++) if (R->mark[L->a[i]] == FV_LIVE) red_push(&R->q, L->a[i]);
-        free(L->a); *L = (RedList){0};
-    }
-}
-
-static int fvred_export(FvRed *R, int *u, int *w) {
-    int k = 0;
-    for (int v = 0; v < R->n; v++) {
-        RedList *L = &R->out[v];
-        if (R->mark[v] == FV_LIVE) {
-            fvred_compact(R, L, v);
-            for (int i = 0; i < L->len; i++) if (R->in || v < L->a[i]) { u[k] = v; w[k++] = L->a[i]; }
-        }
-        free(L->a);
-        if (R->in) free(R->in[v].a);
-    }
-    free(R->out); free(R->in); free(R->stamp); free(R->stamp2);
-    return k;
-}
-
-static int dfred_late(FvRed *R, int every) {   // past the deadline, read on every `every`-th call (a power of two)
-    return R->end > 0 && !(++R->tick & (every - 1)) && cpu_now() >= R->end;
-}
+static int dfred_late(FvRed *R, unsigned every) { return cpu_late_every(R->end, &R->tick, every); }
 
 static void dfred_examine(void *state, int v) {
     FvRed *R = state;
@@ -142,7 +71,7 @@ static long dfred_dome(FvRed *R, int cap) {
             for (int j = 0; j < R->out[u].len; j++) R->stamp2[R->out[u].a[j]] = R->st2;
             R->st++;    // A: in[v]
             for (int j = 0; j < R->in[v].len; j++) R->stamp[R->in[v].a[j]] = R->st;
-            if (R->stamp[u] != R->st) { i++; continue; }
+            if (R->stamp[u] != R->st) abort();   // the lists agree: u is among v's predecessors
             int pie = 0;
             for (int j = 0; j < R->in[u].len; j++) if (R->in[u].a[j] == v) pie = 1;
             if (pie) { i++; continue; }
@@ -255,64 +184,6 @@ int uhps_dfvs_acyclic(int n, const int *off, const int *adj, const int *removed)
     return ok;
 }
 
-// The removed vertices, packed with inverse positions (-1 for a kept vertex).
-// A walk publishes only complete moves, copying just the vertices touched since its last improvement.
-typedef struct {
-    int *rem, *ri, nr, *dl, nd;
-    char *dirty, *bk;
-    long bc;
-} FvSet;
-
-static int fv_claim(long cost) {
-    if (!uhps_cap_fits(cost)) return 0;
-    cap_close(cost);
-    return 1;
-}
-
-static int fv_offer(const FvSet *S, long size, int n, const int *off) {
-    return size < S->nr && fv_claim((long)n + off[n]);
-}
-
-static void fv_change(FvSet *S, int v, int d) {
-    red_packed(S->rem, S->ri, &S->nr, v, d);
-    if (!S->dirty[v]) { S->dirty[v] = 1; S->dl[S->nd++] = v; }
-}
-
-static void fv_save(FvSet *S) {
-    if (S->nr >= S->bc) return;
-    for (int i = 0; i < S->nd; i++) { int v = S->dl[i]; S->bk[v] = S->ri[v] >= 0; S->dirty[v] = 0; }
-    S->nd = 0; S->bc = S->nr;
-}
-
-// Load a checked offer in vertex order, or remove every vertex on a restart.
-static void fv_reset(FvSet *S, int n, const int *x) {
-    S->nr = S->nd = 0;
-    for (int v = 0; v < n; v++) {
-        int removed = !x || x[v];
-        S->ri[v] = removed ? S->nr : -1;
-        if (removed) S->rem[S->nr++] = v;
-        S->dirty[v] = S->bk[v] != removed;
-        if (S->dirty[v]) S->dl[S->nd++] = v;
-    }
-    fv_save(S);
-}
-
-static int fv_open(FvSet *S, int n, long cost) {
-    S->bk = malloc(n); memset(S->bk, 1, n); S->bc = n;
-    if (!fv_claim(cost)) return 0;
-    S->rem = malloc(sizeof(int) * n); S->ri = malloc(sizeof(int) * n);
-    S->dirty = malloc(n); S->dl = malloc(sizeof(int) * n);
-    fv_reset(S, n, NULL);
-    return 1;
-}
-
-static void fv_free(FvSet *S) { free(S->rem); free(S->ri); free(S->dirty); free(S->dl); free(S->bk); }
-
-static long fv_best(const FvSet *S, int n, int *out) {
-    for (int v = 0; v < n; v++) out[v] = S->bk[v];
-    return S->bc;
-}
-
 #define DF_TOP (1L << 62)
 #define DF_CL 5
 
@@ -370,16 +241,11 @@ static void df_insert_after(Dfvs *D, int a, int v) {   // insert or reposition v
     if (D->set.ri[v] >= 0) fv_change(&D->set, v, -1);
 }
 
-static int df_cmp(const void *a, const void *b) {
-    long x = *(const long *)a, y = *(const long *)b;
-    return (x > y) - (x < y);
-}
-
-// the order <- a topological order of the vertices with x[v] == 0 (the set: x[v] == 1); returns 0 when they hold a cycle
-static int df_load(Dfvs *D, const int *x) {
+// the order <- a topological order of the vertices with x[v] == 0 (the set: x[v] == 1); a cycle among them aborts
+static void df_load(Dfvs *D, const int *x) {
     int n = D->n, *q = D->rch, qn = df_topo(n, D->off, D->adj, x, D->dit, q);
     D->work += n + D->off[n];
-    if (qn < 0) return 0;
+    if (qn < 0) abort();   // an offered set leaves a cycle
     fv_reset(&D->set, n, x);
     D->nx[n] = D->pv[n] = n; memset(D->lab, 0, (n + 1L) * sizeof(long));
     int prev = n;
@@ -389,7 +255,6 @@ static int df_load(Dfvs *D, const int *x) {
         D->nx[prev] = v; D->pv[v] = prev; prev = v;
     }
     D->nx[prev] = n; D->pv[n] = prev;
-    return 1;
 }
 
 // The closing walk (threshold-based responsive simulated annealing, its move exact and polynomial). A closing
@@ -411,17 +276,12 @@ static int df_load(Dfvs *D, const int *x) {
 #define DF_CTA 30.0
 #define DF_CTB 0.004
 
-static int df_bump(int *a, int *s, size_t n) {   // a's next stamp (a cleared when it would overflow)
-    if (++*s == 0x7fffffff) { memset(a, 0, sizeof(int) * n); *s = 1; }
-    return *s;
-}
-
 static inline int df_prefix(Dfvs *D, int w, long R) { return (unsigned long)D->lab[w] - 1 < (unsigned long)R; }
 
 // Stamp u's kept predecessors and remember the last one for insertion.
 static long df_marks(Dfvs *D, int u) {
     WORK_ADD(D, D->ioff[u + 1] - D->ioff[u] + 1L);
-    int s = df_bump(D->ms, &D->mss, D->n);
+    int s = stamp_next(D->ms, &D->mss, D->n);
     long R = 0;
     D->last = D->n;
     for (int e = D->ioff[u]; e < D->ioff[u + 1]; e++) {
@@ -436,7 +296,7 @@ static int df_cycle(Dfvs *D, int u) {
     long R = df_marks(D, u);
     D->ncyc = D->nrch = 0;
     if (!R) return 0;
-    int s = df_bump(D->vs, &D->vss, D->n), sp = 1;
+    int s = stamp_next(D->vs, &D->vss, D->n), sp = 1;
     D->cyc[0] = u; D->dit[0] = D->off[u];
     while (sp) {
         int end = D->off[D->cyc[sp - 1] + 1], e = D->dit[sp - 1], w = -1;
@@ -465,12 +325,12 @@ static inline void df_fset(Dfvs *D, int v) { if (D->fst[v] != D->fses) { D->fst[
 // vertex-disjoint cycles through u (paths from u's successors to its predecessors over kept vertices labelled up to
 // R, vertex capacities 1, split in and out states): their number, at most cap; the flow readable (df_fp) after
 static int df_flow(Dfvs *D, int u, int cap) {
-    df_bump(D->fst, &D->fses, D->n);
+    stamp_next(D->fst, &D->fses, D->n);
     long R = df_marks(D, u);
     if (!R) return 0;
     int mk = D->mss;
     for (int paths = 0; paths < cap; paths++) {
-        int vs = df_bump(D->vis, &D->fvis, 2L * D->n), sp = 0, end = -1;
+        int vs = stamp_next(D->vis, &D->fvis, 2L * D->n), sp = 0, end = -1;
         int *in = D->vis, *out = in + D->n;
         WORK_ADD(D, D->off[u + 1] - D->off[u]);
         for (int e = D->off[u]; e < D->off[u + 1]; e++) {
@@ -589,7 +449,7 @@ static void df_place(Dfvs *D, int u) {
     int k = D->nrch;
     WORK_ADD(D, k + 1);
     for (int i = 0; i < k; i++) { D->fl[2 * i] = D->lab[D->rch[i]]; D->fl[2 * i + 1] = D->rch[i]; }
-    if (k > 1) qsort(D->fl, k, 2 * sizeof(long), df_cmp);
+    if (k > 1) qsort(D->fl, k, 2 * sizeof(long), long_cmp);
     for (int i = 0; i < k; i++) { int x = (int)D->fl[2 * i + 1]; D->nx[D->pv[x]] = D->nx[x]; D->pv[D->nx[x]] = D->pv[x]; }
     df_insert_after(D, D->last, u);
     for (int i = 0, b = u; i < k; i++) {   // back in after u, as kept vertices
@@ -702,14 +562,14 @@ void *uhps_dfvs_new(int n, const int *off, const int *adj, const int *ioff, cons
     D->padj = malloc(sizeof(int) * (off[n] ? off[n] : 1));
     int np = 0, s = 0;
     for (int v = 0; v < n; v++) {   // 2-cycle neighbours: out-neighbours that are in-neighbours
-        D->poff[v] = np; s = df_bump(D->ms, &D->mss, n);
+        D->poff[v] = np; s = stamp_next(D->ms, &D->mss, n);
         for (int e = D->ioff[v]; e < D->ioff[v + 1]; e++) D->ms[D->iadj[e]] = s;
         for (int e = D->off[v]; e < D->off[v + 1]; e++) if (D->ms[D->adj[e]] == s) { D->ms[D->adj[e]] = 0; D->padj[np++] = D->adj[e]; }
         D->dg[v] = D->off[v + 1] - D->off[v] + D->ioff[v + 1] - D->ioff[v];
     }
     D->poff[n] = np;
     for (int v = 0; v < n; v++) { D->fl[2 * v] = (long)D->dg[v] * n + v; D->fl[2 * v + 1] = v; }   // ascending degree, stable
-    qsort(D->fl, n, 2 * sizeof(long), df_cmp);
+    qsort(D->fl, n, 2 * sizeof(long), long_cmp);
     for (int v = 0; v < n; v++) { D->bydeg[v] = (int)D->fl[2 * v + 1]; D->pool[v] = D->pos[v] = v; }
     D->npool = n; D->init = n > 0;
     return D;
@@ -746,7 +606,8 @@ long uhps_dfvs_slice(void *h, long left) {
 // the walk <- x (a set of size s, 1 in it) when s is below the walk's current size; returns whether taken
 int uhps_dfvs_take(void *h, const int *x, long s) {
     Dfvs *D = h;
-    if (!fv_offer(&D->set, s, D->n, D->off) || !df_load(D, x)) return 0;
+    if (!fv_offer(&D->set, s, D->n, D->off)) return 0;
+    df_load(D, x);
     if (D->init) { D->init = 0; D->fstar = D->set.bc; }   // the first state given up for x
     D->ips = D->nps = 0;
     return 1;

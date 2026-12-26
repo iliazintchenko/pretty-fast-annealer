@@ -22,6 +22,15 @@ def _edges(edges, n=None):
     return np.column_stack((key // n, key % n))
 
 
+def _clique_csr(V, u, v):
+    """Undirected CSR with 64-bit offsets. Canonical edges from _edges give sorted rows."""
+    if V >= 2**31:
+        raise ValueError("the vertex count must fit int32")
+    off, adj = np.empty(V + 1, dtype=np.int64), np.empty(2 * len(u), dtype=np.int32)
+    _lib.uhps_clique_csr(V, len(u), np.ascontiguousarray(u, dtype=np.int32), np.ascontiguousarray(v, dtype=np.int32), off, adj)
+    return off, adj
+
+
 def _simple_graph(edges, n, *, integer=False, coerce=False, empty=None, reject_loops=False):
     """Infer n before dropping loops. Empty lists need an explicit count unless empty supplies a positive default."""
     e = np.asarray(edges, dtype=np.int64).reshape(-1, 2) if coerce else np.asarray(edges)

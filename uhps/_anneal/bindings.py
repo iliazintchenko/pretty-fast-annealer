@@ -581,7 +581,6 @@ _lib.uhps_cwalk_take.restype = ctypes.c_int
 _lib.uhps_cwalk_counted.argtypes = [ctypes.c_void_p]
 _lib.uhps_cwalk_counted.restype = ctypes.c_uint64
 _lib.uhps_cwalk_close.argtypes = [ctypes.c_void_p]
-_lib.uhps_cwalk_size.argtypes = [ctypes.c_void_p]
 # the configuration-checking clique walk (clique.c): open (V, CSR offsets and neighbours, the complement's CSR, weights, the dense rule's flag,
 # seed); a slice's process CPU deadline (0: none); the rest as the clique walk's
 _lib.uhps_sccw_open.argtypes = [ctypes.c_int, _i64, _i32, _i64, _i32, _i64, ctypes.c_int, ctypes.c_uint64]
@@ -594,13 +593,10 @@ _lib.uhps_sccw_take.restype = ctypes.c_int
 _lib.uhps_sccw_counted.argtypes = [ctypes.c_void_p]
 _lib.uhps_sccw_counted.restype = ctypes.c_uint64
 _lib.uhps_sccw_close.argtypes = [ctypes.c_void_p]
-_lib.uhps_sccw_size.argtypes = [ctypes.c_void_p]
 _lib.uhps_sccw_deadline.argtypes = [ctypes.c_void_p, ctypes.c_double]
 _lib.uhps_wmis_reduce.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32, _i64, _i64]
 _lib.uhps_wmis_reduce.restype = ctypes.c_void_p
 _lib.uhps_wmis_kernel.argtypes = [ctypes.c_void_p, _i32, _i32, _i64]
-_lib.uhps_wmis_lift.argtypes = [ctypes.c_void_p, _i32, _i32]
-_lib.uhps_wmis_close.argtypes = [ctypes.c_void_p]
 _lib.uhps_wcombine_open.argtypes = [ctypes.c_int, ctypes.c_int, _i32, _i32]
 _lib.uhps_wcombine_open.restype = ctypes.c_void_p
 _lib.uhps_wcombine.argtypes = [ctypes.c_void_p, _i32, _i32, _i64, _i32]

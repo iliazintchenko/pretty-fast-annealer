@@ -42,6 +42,9 @@
 
 typedef struct { double d; int v; } StH;
 
+#define ST_KV_MAX 60   // a key-path exchange or key-vertex elimination splits the tree into at most this many parts
+                       // (a Steiner node of more subtrees is not eliminated)
+
 typedef struct {
     int n, m, nt;
     int *off, *to, *eid;          // adjacency, 2 m entries
@@ -77,8 +80,8 @@ typedef struct {
     int pkind, ppos, pn, pany; // the descent under way: the move of its pass, the next candidate, their count, a gain in this round
     long steps, kicks, gains[3];
     int stale; uint64_t rbw;   // the tree is not the state's spanning tree (an exchange made in place); the last rebuild's work
-    int kvtop, kvnb, kvp[64], kvs[64];        // cut forest's top, lower subtrees, components and sizes
-    uint8_t kvok[64];                         // the parts outside the source component
+    int kvtop, kvnb, kvp[ST_KV_MAX], kvs[ST_KV_MAX];   // cut forest's top, lower subtrees, components and sizes
+    uint8_t kvok[ST_KV_MAX];                  // the parts outside the source component
     int *kvst, *kvl, kvn;                     // and each tree vertex's part, kept for the elimination kvn (kvst[v] == kvn)
     double *hd[2], *hval, *hw; int *hp[2], *hs[2], *hvs, *hord, *hpr, hgen;   // with prizes, the hub pass: its sides' searches, the hangs
     uint8_t *hsave;
@@ -125,23 +128,27 @@ static StH st_pop(StW *W) {
     return sth_real_pop(W->heap, &W->hn);
 }
 
+// a[0 .. n) by rising key[a[i]], heap sort (one copy per key type)
+#define ST_HEAPSORT(name, T) \
+static void name(int *a, int n, const T *key) { \
+    for (int i = n / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= n) break; if (c + 1 < n && key[a[c + 1]] > key[a[c]]) c++; if (key[a[c]] <= key[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } } \
+    for (int e = n - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && key[a[c + 1]] > key[a[c]]) c++; if (key[a[c]] <= key[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } } \
+}
+ST_HEAPSORT(st_heapsort_i, int)
+ST_HEAPSORT(st_heapsort_d, double)
+
 static void st_shape(StW *W, int r);
 static void st_frame(StW *W, int r);
 static void st_rebuild_pc(StW *W);
-// The tree of the state: Prim over the subgraph `in` induces, from terms[0]; vertices it cannot reach leave the
-// state; non-terminal leaves are pruned; then the tree's adjacency and its rooting.
-static void st_rebuild(StW *W) {
-    W->stale = 0;
-    if (W->pz) { st_rebuild_pc(W); return; }
-    uint64_t w0 = W->work;
-    int n = W->n, r = W->terms[0];
-    int s = ++W->stamp; W->hn = 0;
-    W->dist[r] = 0; W->st[r] = s; W->pred[r] = -1; st_push(W, 0, r);
-    int k = 0;
+static void st_save_cut(StW *W);
+// Prim from v0 over the subgraph `in` induces, under the stamp s: each vertex reached appended to vl after the k
+// there (st -s: done; pred its tree edge, -1 at v0); returns the new count.
+static int st_prim(StW *W, int v0, int s, int k) {
+    W->hn = 0; W->dist[v0] = 0; W->st[v0] = s; W->pred[v0] = -1; st_push(W, 0, v0);
     while (W->hn) {
         StH h = st_pop(W); int v = h.v;
         if (W->st[v] != s || h.d > W->dist[v]) continue;
-        W->st[v] = -s; W->vl[k++] = v;   // -s: done
+        W->st[v] = -s; W->vl[k++] = v;
         WORK_ADD(W, W->off[v + 1] - W->off[v]);
         for (int a = W->off[v]; a < W->off[v + 1]; a++) {
             int u = W->to[a];
@@ -150,6 +157,16 @@ static void st_rebuild(StW *W) {
             if (W->st[u] != s || c < W->dist[u]) { W->st[u] = s; W->dist[u] = c; W->pred[u] = W->eid[a]; st_push(W, c, u); }
         }
     }
+    return k;
+}
+// The tree of the state: Prim over the subgraph `in` induces, from terms[0]; vertices it cannot reach leave the
+// state; non-terminal leaves are pruned; then the tree's adjacency and its rooting.
+static void st_rebuild(StW *W) {
+    W->stale = 0;
+    if (W->pz) { st_rebuild_pc(W); return; }
+    uint64_t w0 = W->work;
+    int n = W->n, r = W->terms[0];
+    int s = ++W->stamp, k = st_prim(W, r, s, 0);
     for (int i = 0; i < W->nt; i++) if (W->st[W->terms[i]] != -s) abort();   // the terminals are always joined
     for (int i = 0; i < k; i++) W->mk[W->vl[i]] = 0;
     // the in-mask is the vertices reached; degrees from the parent edges
@@ -173,6 +190,7 @@ static void st_rebuild(StW *W) {
     for (int i = 0; i < k; i++) if (W->in[W->vl[i]]) W->vl[kk++] = W->vl[i];
     W->k = kk;
     st_shape(W, r);
+    st_save_cut(W);
     W->rbw = W->work - w0;
 }
 
@@ -216,9 +234,13 @@ static void st_frame(StW *W, int r) {
     for (int p = k - 1; p >= 0; p--) { int i = W->pre[p], j = W->par[i]; if (j >= 0 && W->tout[i] > W->tout[j]) W->tout[j] = W->tout[i]; }
     W->ecost = W->cost;
     if (W->pz) { W->cost += W->ptot; for (int i = 0; i < k; i++) W->cost -= W->pzt[W->vl[i]]; }
-    // A hard stop can interrupt the next candidate. Keep only complete, true-weight spanning trees.
-    if (W->limit.end && !W->pz && !W->force && !W->stale && W->wt == W->w &&
-        (!W->has || W->cost < W->bcost - st_margin(W, W->bcost))) {
+}
+
+// A hard stop (the run's work cap, under a slice) can cut the next candidate short: a rebuilt plain tree under the
+// true weights (not a kick's forced join) below the walk's best becomes the best at once, the one a refused slice
+// returns. `has` is left to st_keep, or after a refusal to st_bounded.
+static void st_save_cut(StW *W) {
+    if (W->limit.end && !W->force && W->wt == W->w && (!W->has || W->cost < W->bcost - st_margin(W, W->bcost))) {
         W->bcost = W->cost;
         memcpy(W->bin, W->in, W->n);
     }
@@ -235,21 +257,7 @@ static void st_rebuild_pc(StW *W) {
     }
     if (r < 0) { r = W->pbest; W->in[r] = 1; }
     for (int v0 = r, scan = 0; ; ) {
-        W->hn = 0; W->dist[v0] = 0; W->st[v0] = s; W->pred[v0] = -1; st_push(W, 0, v0);
-        while (W->hn) {
-            StH h = st_pop(W); int v = h.v;
-            if (W->st[v] != s || h.d > W->dist[v]) continue;
-            W->st[v] = -s; W->vl[k++] = v;
-            WORK_ADD(W, W->off[v + 1] - W->off[v]);
-            for (int a = W->off[v]; a < W->off[v + 1]; a++) {
-                int u = W->to[a];
-                if (!W->in[u] || W->st[u] == -s) continue;
-                double c = W->wat[a];
-                if (W->st[u] != s || c < W->dist[u]) {
-                    W->st[u] = s; W->dist[u] = c; W->pred[u] = W->eid[a]; st_push(W, c, u);
-                }
-            }
-        }
+        k = st_prim(W, v0, s, k);
         while (scan < n && !(W->in[scan] && W->st[scan] != -s)) scan++;
         if (scan == n) break;
         v0 = scan;
@@ -290,6 +298,12 @@ static void st_rebuild_pc(StW *W) {
 static inline int st_tdeg(StW *W, int i) { return W->toff[i + 1] - W->toff[i]; }
 static inline int st_key(StW *W, int i) {
     return W->term[W->vl[i]] || st_tdeg(W, i) >= 3 || (W->pz && (st_tdeg(W, i) <= 1 || W->par[i] < 0));
+}
+// down a key path: the one child of tree vertex y (not key), its edge in *e
+static inline int st_child(StW *W, int y, int *e) {
+    int z = -1;
+    for (int b = W->toff[y]; b < W->toff[y + 1]; b++) if (W->tnb[b] != W->par[y]) { z = W->tnb[b]; *e = W->ted[b]; }
+    return z;
 }
 static double st_true_cost(StW *W) {
     double c = 0; for (int j = 0; j < W->nte; j++) c += W->w[W->te[j]];
@@ -407,10 +421,10 @@ static int st_exchange(StW *W, int v, int branch) {
     else for (int a = W->toff[x]; a < W->toff[x + 1]; a++) {
         int y = W->tnb[a]; if (y == W->par[x]) continue;
         c += W->wt[W->ted[a]];
-        while (!st_key(W, y)) { W->cand[ni++] = y; int z = -1; for (int b2 = W->toff[y]; b2 < W->toff[y + 1]; b2++) if (W->tnb[b2] != W->par[y]) { z = W->tnb[b2]; c += W->wt[W->ted[b2]]; } y = z; }
+        while (!st_key(W, y)) { int e; W->cand[ni++] = y; y = st_child(W, y, &e); c += W->wt[e]; }
         bot[nb++] = y;
     }
-    if (nb + 1 > 60) return 0;
+    if (nb + 1 > ST_KV_MAX) return 0;
     if (W->pz) for (int q = 0; q < ni; q++) c -= W->pzt[W->vl[W->cand[q]]];
     for (int q = 0; q < ni; q++) W->mk[W->vl[W->cand[q]]] = s - 1;
     W->kvtop = top; W->kvnb = nb;
@@ -453,13 +467,11 @@ static int st_exchange(StW *W, int v, int branch) {
     return 1;
 }
 
-// the tree's edges by weight into ord (heap sort)
+// the tree's edges by weight into ord
 static void st_sort_tree(StW *W) {
-    int n = W->nte; int *a = W->ord; double *wt = W->wt;
-    WORK_ADD(W, (uint64_t)n * 8);
-    memcpy(a, W->te, sizeof(int) * n);
-    for (int i = n / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= n) break; if (c + 1 < n && wt[a[c + 1]] > wt[a[c]]) c++; if (wt[a[c]] <= wt[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
-    for (int e = n - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && wt[a[c + 1]] > wt[a[c]]) c++; if (wt[a[c]] <= wt[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
+    WORK_ADD(W, (uint64_t)W->nte * 8);
+    memcpy(W->ord, W->te, sizeof(int) * W->nte);
+    st_heapsort_d(W->ord, W->nte, W->wt);
 }
 
 // Merge two sorted streams for an insertion. Existing tree edges win ties.
@@ -541,7 +553,7 @@ static int st_collect(StW *W, int kind) {
                 if (kind == 0 || W->par[i] >= 0) { int j = W->par[i]; while (!hot) { hot = W->dirty[W->vl[j]]; if (st_key(W, j)) break; j = W->par[j]; } }
                 if (kind == 1) for (int a = W->toff[i]; a < W->toff[i + 1] && !hot; a++) {
                     int y = W->tnb[a]; if (y == W->par[i]) continue;
-                    while (!hot) { hot = W->dirty[W->vl[y]]; if (st_key(W, y)) break; int z = -1; for (int b2 = W->toff[y]; b2 < W->toff[y + 1]; b2++) if (W->tnb[b2] != W->par[y]) z = W->tnb[b2]; y = z; }
+                    while (!hot) { int e; hot = W->dirty[W->vl[y]]; if (st_key(W, y)) break; y = st_child(W, y, &e); }
                 }
             }
             if (hot) W->lst[c2++] = v;
@@ -595,12 +607,10 @@ static void st_mehlhorn(StW *W) {
     int nb = 0; int *be = W->lst;
     WORK_ADD(W, m);
     for (int e = 0; e < m; e++) if (W->st[W->eu[e]] == s && W->st[W->ev[e]] == s && base[W->eu[e]] != base[W->ev[e]]) { be[nb] = e; W->tw[nb++] = W->dist[W->eu[e]] + W->wt[e] + W->dist[W->ev[e]]; }
-    // sort the boundary edges by their path length (heap sort on an index)
+    // sort the boundary edges by their path length (on an index)
     WORK_ADD(W, (uint64_t)nb * 8);
     int *a = W->ord; for (int i = 0; i < nb; i++) a[i] = i;
-    double *x = W->tw;
-    for (int i = nb / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= nb) break; if (c + 1 < nb && x[a[c + 1]] > x[a[c]]) c++; if (x[a[c]] <= x[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
-    for (int e = nb - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && x[a[c + 1]] > x[a[c]]) c++; if (x[a[c]] <= x[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } }
+    st_heapsort_d(a, nb, W->tw);
     memset(W->in, 0, n);
     for (int i = 0; i < W->nt; i++) { W->uf[i] = i; W->in[W->terms[i]] = 1; }
     int joined = 0;
@@ -692,6 +702,8 @@ static void st_kick_local(StW *W) {
     }
 }
 
+// The polish's hub pass and the plateau walk run outside a slice, under no run cap: their work is added plainly (no
+// WORK_ADD, whose cap check could jump out of a half-made move).
 #define ST_HUBSET 256   // the hang's search: vertices settled at most
 // The hang of outside vertex v: the shortest-path tree from v over the vertices outside the tree (an edge into a prized
 // vertex costs its weight less the prize, at least 0), at most ST_HUBSET settled, and in it the subtree rooted at v of
@@ -826,15 +838,14 @@ static void st_pw_order(const double *w, int m, int *ord) {
     }
     free(k); free(k2); free(o2); free(cnt);
 }
-// a[0 .. n) by key[a[i]]: insertion below 16, else heap sort (one copy per key type)
-#define ST_PW_SORT(name, T) \
+// a[0 .. n) by rising key[a[i]]: insertion below 16, else heap sort (one copy per key type)
+#define ST_PW_SORT(name, T, heapsort) \
 static void name(int *a, int n, const T *key) { \
-    if (n < 16) { for (int i = 1; i < n; i++) { int z = a[i], b = i - 1; T x = key[z]; while (b >= 0 && key[a[b]] > x) { a[b + 1] = a[b]; b--; } a[b + 1] = z; } return; } \
-    for (int i = n / 2 - 1; i >= 0; i--) { int r = i; while (1) { int c = 2 * r + 1; if (c >= n) break; if (c + 1 < n && key[a[c + 1]] > key[a[c]]) c++; if (key[a[c]] <= key[a[r]]) break; int t = a[c]; a[c] = a[r]; a[r] = t; r = c; } } \
-    for (int e = n - 1; e > 0; e--) { int t = a[0]; a[0] = a[e]; a[e] = t; int r = 0; while (1) { int c = 2 * r + 1; if (c >= e) break; if (c + 1 < e && key[a[c + 1]] > key[a[c]]) c++; if (key[a[c]] <= key[a[r]]) break; t = a[c]; a[c] = a[r]; a[r] = t; r = c; } } \
+    if (n >= 16) { heapsort(a, n, key); return; } \
+    for (int i = 1; i < n; i++) { int z = a[i], b = i - 1; T x = key[z]; while (b >= 0 && key[a[b]] > x) { a[b + 1] = a[b]; b--; } a[b + 1] = z; } \
 }
-ST_PW_SORT(st_pw_sorti, int)
-ST_PW_SORT(st_pw_sortd, double)
+ST_PW_SORT(st_pw_sorti, int, st_heapsort_i)
+ST_PW_SORT(st_pw_sortd, double, st_heapsort_d)
 static inline int st_anc(StW *W, int a, int b) { return W->tin[a] <= W->tin[b] && W->tin[b] <= W->tout[a]; }
 static int st_lca(StW *W, StP *P, int a, int b) {
     if (st_anc(W, a, b)) return a;
@@ -1037,17 +1048,12 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     StW *W = calloc(1, sizeof *W); if (!W) abort();
     W->n = n; W->m = m; W->rng = seed * 0x9E3779B97F4A7C15ULL + 0x2545F4914F6CDD1DULL; if (!W->rng) W->rng = 1;
     W->sigma = sigma;
+    size_t N = (size_t)n + 1, M = (size_t)(m > n ? m : n) + 1;
     W->eid = malloc(sizeof(int) * 2 * (size_t)m + 1);
     W->eu = malloc(sizeof(int) * (size_t)m + 1); W->ev = malloc(sizeof(int) * (size_t)m + 1); W->w = malloc(sizeof(double) * (size_t)m + 1);
     W->noisy = malloc(sizeof(double) * (size_t)m + 1);
-    W->term = malloc(n); W->terms = malloc(sizeof(int) * n);
-    memcpy(W->eu, eu, sizeof(int) * m); memcpy(W->ev, ev, sizeof(int) * m); memcpy(W->w, w, sizeof(double) * m); memcpy(W->term, term, n);
-    csr_new(n, m, eu, ev, &W->off, &W->to, (CsrData){.id = W->eid});
+    W->term = malloc(N); W->terms = malloc(sizeof(int) * N);
     W->wa = malloc(sizeof(double) * 2 * (size_t)m + 1); W->wan = malloc(sizeof(double) * 2 * (size_t)m + 1);
-    for (int a = 0; a < 2 * m; a++) W->wa[a] = w[W->eid[a]];
-    for (int v = 0; v < n; v++) if (term[v]) W->terms[W->nt++] = v;
-    if (W->nt < 2 && !pz) abort();
-    size_t N = (size_t)n + 1, M = (size_t)(m > n ? m : n) + 1;
     W->in = calloc(N, 1); W->bin = calloc(N, 1);
     W->vl = malloc(sizeof(int) * N); W->loc = malloc(sizeof(int) * N); W->te = malloc(sizeof(int) * N);
     W->toff = malloc(sizeof(int) * (N + 1)); W->tnb = malloc(sizeof(int) * 2 * N); W->ted = malloc(sizeof(int) * 2 * N);
@@ -1056,20 +1062,32 @@ static StW *st_new(int n, int m, const int *eu, const int *ev, const double *w, 
     W->mk = calloc(N, sizeof(int)); W->uf = malloc(sizeof(int) * N); W->cand = malloc(sizeof(int) * N); W->comp = malloc(sizeof(int) * M);
     W->lst = malloc(sizeof(int) * M); W->lst2 = malloc(sizeof(int) * M); W->ord = malloc(sizeof(int) * M); W->tw = malloc(sizeof(double) * M);
     W->hcap = 1024; W->heap = malloc(sizeof(StH) * W->hcap);
-    if (!W->heap || !W->tw || !W->ord || !W->lst || !W->comp) abort();
     W->dirty = calloc(N, 1); W->dq = malloc(sizeof(int) * N);
     W->kvst = calloc(N, sizeof(int)); W->kvl = malloc(sizeof(int) * N); W->usz = malloc(sizeof(int) * N);
+    void *got[] = {W->eid, W->eu, W->ev, W->w, W->noisy, W->term, W->terms, W->wa, W->wan, W->in, W->bin, W->vl, W->loc,
+                   W->te, W->toff, W->tnb, W->ted, W->par, W->pe, W->tin, W->tout, W->pre, W->dist, W->pred, W->st, W->mk,
+                   W->uf, W->cand, W->comp, W->lst, W->lst2, W->ord, W->tw, W->heap, W->dirty, W->dq, W->kvst, W->kvl,
+                   W->usz};
+    for (size_t i = 0; i < sizeof got / sizeof *got; i++) if (!got[i]) abort();
+    memcpy(W->eu, eu, sizeof(int) * m); memcpy(W->ev, ev, sizeof(int) * m); memcpy(W->w, w, sizeof(double) * m); memcpy(W->term, term, n);
+    csr_new(n, m, eu, ev, &W->off, &W->to, (CsrData){.id = W->eid});
+    for (int a = 0; a < 2 * m; a++) W->wa[a] = w[W->eid[a]];
+    for (int v = 0; v < n; v++) if (term[v]) W->terms[W->nt++] = v;
+    if (W->nt < 2 && !pz) abort();
     W->wt = W->w; W->wat = W->wa; W->mks = 64; W->local = 0; W->root = -1;
     if (pz) {
         W->pz = malloc(sizeof(double) * N); W->pzn = malloc(sizeof(double) * N); W->pzt = W->pz;
         W->sub = malloc(sizeof(double) * N); W->tot = malloc(sizeof(double) * N); W->kp = calloc(N, 1);
-        memcpy(W->pz, pz, sizeof(double) * n);
-        for (int v = 0; v < n; v++) { W->ptot += pz[v]; if (pz[v] > pz[W->pbest]) W->pbest = v; }
         for (int t = 0; t < 2; t++) {
             W->hd[t] = malloc(sizeof(double) * N); W->hp[t] = malloc(sizeof(int) * N); W->hs[t] = calloc(N, sizeof(int));
         }
         W->hval = malloc(sizeof(double) * N); W->hw = malloc(sizeof(double) * N); W->hvs = calloc(N, sizeof(int));
         W->hord = malloc(sizeof(int) * N); W->hpr = malloc(sizeof(int) * N); W->hsave = malloc(N);
+        void *gotp[] = {W->pz, W->pzn, W->sub, W->tot, W->kp, W->hd[0], W->hd[1], W->hp[0], W->hp[1], W->hs[0], W->hs[1],
+                        W->hval, W->hw, W->hvs, W->hord, W->hpr, W->hsave};
+        for (size_t i = 0; i < sizeof gotp / sizeof *gotp; i++) if (!gotp[i]) abort();
+        memcpy(W->pz, pz, sizeof(double) * n);
+        for (int v = 0; v < n; v++) { W->ptot += pz[v]; if (pz[v] > pz[W->pbest]) W->pbest = v; }
     }
     return W;
 }
@@ -1149,7 +1167,7 @@ static void st_kick_region(StW *W) {
     for (int j = b; j < nb; j++) spz[j] = big;
     StW *S = uhps_steiner_new_pc(nb, ms, su, sv, sw, spz, W->rng ^ 0x5bd1e995u, W->sigma);
     free(su); free(sv); free(at); free(sw); free(spz);
-    rng_below(&W->rng, 2);
+    rng_below(&W->rng, 2);   // the parent's generator steps past the state the child's seed was taken from
     S->local = W->local;
     for (int i = 0; i < b; i++) S->in[i] = W->in[q[i]];
     for (int j = b; j < nb; j++) S->in[j] = 1;
@@ -1236,6 +1254,7 @@ static double st_fold(StW *W, const uint8_t *a, const uint8_t *b, long left) {
 static double st_bounded(StW *W, long left, int noise, double cpu_end, const uint8_t *a, const uint8_t *b) {
     const long refused = uhps_cap_refused();
     double cost = W->bcost;
+    W->slate = 0;
     if (!cap_left) uhps_cap_refuse();
     else WORK_SLICE(W, cost = a ? st_fold(W, a, b, left) : st_slice(W, left, noise, cpu_end));
     W->limit.end = 0;
@@ -1281,7 +1300,7 @@ double uhps_steiner_plateau(StW *W, const uint8_t *x, long left, double cpu_end)
     return W->bcost;
 }
 
-// Whether a slice has hit a hard end (CPU or the run's work budget).
+// Whether the last slice or fold ended at a hard end (its CPU end or the run's work budget).
 int uhps_steiner_late(StW *W) { return W->slate; }
 // The state now (after a fold or the polish) or the walk's best, as a 0/1 mask; returns its true cost.
 double uhps_steiner_state(StW *W, uint8_t *out) { memcpy(out, W->in, W->n); return st_true_cost(W); }
@@ -1588,10 +1607,18 @@ int64_t uhps_steiner_da_pc(int n, int m, const int *eu, const int *ev, const int
     return st_da(n, m, eu, ev, w, pz, fixed, r, NULL, ub, work, vkeep, ekeep, NULL, NULL, NULL, NULL);
 }
 
+// a[0 .. n) ranked by key[a[i]] (nkey entries) as order_rank ranks a long key: stable, largest first unless ascending
+static void st_rank64(int *a, int n, const int64_t *key, int nkey, int ascending) {
+    long *k = malloc(sizeof(long) * ((size_t)nkey + 1)); if (!k) abort();
+    for (int i = 0; i < nkey; i++) k[i] = key[i];
+    order_rank(a, n, (OrderKeys){k, .ascending = ascending});
+    free(k);
+}
+
 static int st_roots(int n, const int64_t *pz, int *ord) {
     int no = 0;
     for (int v = 0; v < n; v++) if (pz[v] > 0) ord[no++] = v;
-    order_rank(ord, no, (OrderKeys){pz});   // decreasing prize, retaining vertex order on ties
+    st_rank64(ord, no, pz, n, 0);   // decreasing prize, retaining vertex order on ties
     return no;
 }
 
@@ -1798,7 +1825,7 @@ typedef struct {   // the branch and bound's graph, best, primal handle and node
     int n, m; const int *eu, *ev; const int64_t *w, *pz;
     StW *H; int64_t best; uint8_t *x, *gm; int *prio; int64_t spent; const uint8_t *pool; int np;
     int *cid, *cv, *ce, *cu, *cvv, *vmap, *ru, *rv, *coff, *cids, *aoff, *aids, *lids, *zdeg, *orig;
-    int64_t *cpz, *cw, *rw, *rpz; uint8_t *fixed, *term, *fxr, *vk, *ek, *sat, *cg, *mark;
+    int64_t *cpz, *cw, *rw, *rpz; uint8_t *fixed, *keepe, *fxr, *vk, *ek, *sat, *cg, *mark;   // keepe: the edges a node keeps
 } StBB;
 // the state of H if lower than the best: the best, its vertices x and its tree's edges gm
 static void st_bb_take(StBB *B) {
@@ -1867,7 +1894,7 @@ static int st_bb_node(StBB *B, StBN *b, int *bv) {
         if (nlb >= B->best) return 1;
         // what is kept: the reduced vertices and edges the tests keep, with what they stand for
         uint8_t *keepv = B->mark; memset(keepv, 0, n);
-        uint8_t *keepe = B->term; memset(keepe, 0, m);
+        uint8_t *keepe = B->keepe; memset(keepe, 0, m);
         int lostfx = 0;
         for (int j = 0; j < nn; j++) {
             if (!B->vk[j]) { if (B->fxr[j]) lostfx = 1; continue; }
@@ -1897,7 +1924,7 @@ static int st_bb_node(StBB *B, StBN *b, int *bv) {
     int *uf = B->zdeg, *ord = B->lids, k2 = 0, parts = 0;
     for (int j = 0; j < lnn; j++) { uf[j] = j; parts += B->vk[j]; }
     for (int k = 0; k < lmm; k++) if (B->ek[k]) ord[k2++] = k;
-    for (int i = 1; i < k2; i++) { int k = ord[i], j = i - 1; while (j >= 0 && B->rw[ord[j]] > B->rw[k]) { ord[j + 1] = ord[j]; j--; } ord[j + 1] = k; }
+    st_rank64(ord, k2, B->rw, lmm, 1);   // rising weight, ties by index
     int64_t val = loff; memset(B->mark, 0, n);
     for (int j = 0; j < lnn; j++) if (!B->vk[j]) val += B->rpz[j];   // left out: its prize
     for (int j = 0; j < lnn; j++) if (B->vk[j]) {
@@ -1939,7 +1966,7 @@ int64_t uhps_steiner_bb_pc(int n, int m, const int *eu, const int *ev, const int
     for (size_t i = 0; i < sizeof ip / sizeof *ip; i++) *ip[i] = malloc(sizeof(int) * (N + 1));
     for (size_t i = 0; i < sizeof ipm / sizeof *ipm; i++) *ipm[i] = malloc(sizeof(int) * (M + 1));
     B.cpz = malloc(sizeof(int64_t) * N); B.rpz = malloc(sizeof(int64_t) * N); B.cw = malloc(sizeof(int64_t) * M); B.rw = malloc(sizeof(int64_t) * M);
-    B.term = malloc(M + N); B.fixed = malloc(N); B.fxr = malloc(N); B.vk = malloc(N); B.ek = malloc(M); B.sat = malloc(N); B.cg = malloc(M); B.mark = malloc(N);
+    B.keepe = malloc(M); B.fixed = malloc(N); B.fxr = malloc(N); B.vk = malloc(N); B.ek = malloc(M); B.sat = malloc(N); B.cg = malloc(M); B.mark = malloc(N);
     int any = 0; for (int v = 0; v < n; v++) any |= x[v];
     if (any) {   // the best tree's edges
         int *te = malloc(sizeof(int) * N), k = uhps_steiner_tree(B.H, x, te);
@@ -1986,7 +2013,7 @@ int64_t uhps_steiner_bb_pc(int n, int m, const int *eu, const int *ev, const int
     out[0] = proved; out[1] = nodes; out[2] = B.spent;
     for (size_t i = 0; i < sizeof ip / sizeof *ip; i++) free(*ip[i]);
     for (size_t i = 0; i < sizeof ipm / sizeof *ipm; i++) free(*ipm[i]);
-    void *f[] = {B.cpz, B.rpz, B.cw, B.rw, B.term, B.fixed, B.fxr, B.vk, B.ek, B.sat, B.cg, B.mark, B.gm, B.prio, ord, stk, wd, pd};
+    void *f[] = {B.cpz, B.rpz, B.cw, B.rw, B.keepe, B.fixed, B.fxr, B.vk, B.ek, B.sat, B.cg, B.mark, B.gm, B.prio, ord, stk, wd, pd};
     for (size_t i = 0; i < sizeof f / sizeof *f; i++) free(f[i]);
     uhps_steiner_free(B.H);
     return B.best;

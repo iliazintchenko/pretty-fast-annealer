@@ -1203,8 +1203,8 @@ check("routes form", {"every customer once": sorted(c for r in rr for c in r) ==
 # the subset form: mcs()'s walk through run(subset=) on its pricer, validation
 e1 = np.argwhere(np.triu(rng.random((12, 12)) < 0.3, 1)); e2 = np.argwhere(np.triu(rng.random((15, 15)) < 0.3, 1))
 mc_n, mc_f = uhps.mcs(12, e1, 15, e2, num_steps=2_000_000, seed=4)
-a1, a2 = (np.ascontiguousarray(anneal._mcs_adj(n_, e_, "e")) for n_, e_ in ((12, e1), (15, e2)))
-ps = anneal._McsSubset(12, 15, a1, a2, np.zeros(12, dtype=np.int32), np.zeros(15, dtype=np.int32))
+a1, h2 = np.ascontiguousarray(anneal._mcs_adj(12, e1)), anneal._mcs_lists(15, e2)
+ps = anneal._McsSubset(12, 15, a1, h2, np.zeros(12, dtype=np.int32), np.zeros(15, dtype=np.int32))
 sf = uhps.anneal.run(subset=12, cost=ps, num_steps=2_000_000, seed=4, target=0.0)
 bad = []
 for k in (dict(subset=11, cost=ps), dict(subset=12, cost=W), dict(subset=12, cost=ps, couplings=np.zeros((3, 3)))):

@@ -1,6 +1,8 @@
-// The stages of a level's pairing (anneal.py's _pairing) on couplings in compressed rows (row starts, columns, the
+// The stages of a level's pairing (levels.py's _pairing) on couplings in compressed rows (row starts, columns, the
 // attraction of each coupling); mate[v] is v's partner, -1 while free. The orders are drawn by the caller. Then the
-// take of a level's fragment moves (anneal.py's _mended), and the cyclic exchanges' pair runs (_Ring.pair_run).
+// take of a level's fragment moves (_mended), the balance's best single moves and shortest path between values
+// (uhps_balance_best, uhps_balance_path), and the cyclic exchanges' cheapest closed walk (uhps_ring_walk) and pair runs
+// (_Ring.pair_run).
 
 // Each free variable in order with its free neighbour of most attraction (> 0; the first in its row on ties).
 void uhps_pair_attract(int n, const int64_t *ptr, const int *col, const double *key, const int64_t *order,
@@ -126,11 +128,13 @@ static double np_pairwise(const double *a, int64_t n) {
     return t;
 }
 
-typedef struct { double k; int64_t v; } MendItem;   // a candidate: minus its gain, the variable
+// A heap entry ordered as Python's tuples, by key then variable: the take's candidates (minus its gain, the
+// variable) and the ring's (its gain, the variable).
+typedef struct { double k; int64_t v; } KeyItem;
 
-static inline int mend_less(MendItem p, MendItem q) { return p.k < q.k || (p.k == q.k && p.v < q.v); }
+static inline int key_less(KeyItem p, KeyItem q) { return p.k < q.k || (p.k == q.k && p.v < q.v); }
 
-HEAP_GROW(mend_, MendItem, int64_t, mend_less(a, b), 2 * *cap + 16, 0)
+HEAP_GROW(mend_, KeyItem, int64_t, key_less(a, b), 2 * *cap + 16, 0)
 
 // y: the state with a fragment moved from value a to b. Variables at b in x and y go to a, the most gain first (their
 // coupling to a less their coupling to b, in y; equal gains, the least index), until size are taken or none is left:
@@ -140,11 +144,11 @@ HEAP_GROW(mend_, MendItem, int64_t, mend_less(a, b), 2 * *cap + 16, 0)
 int64_t uhps_mend_take(const int64_t *ptr, const int *col, const double *w, const int *x, int *y, int a, int b,
                       int64_t size, int64_t nf, const int64_t *front, const double *g, double *gain, int64_t *took) {
     int64_t nh = 0, cap = nf + 16, taken = 0, room = 0;
-    MendItem *h = malloc(cap * sizeof(MendItem));
+    KeyItem *h = malloc(cap * sizeof(KeyItem));
     double *wa = NULL, *wb = NULL;
-    for (int64_t i = 0; i < nf; i++) { gain[front[i]] = g[i]; mend_push(&h, &nh, &cap, (MendItem){-g[i], front[i]}); }
+    for (int64_t i = 0; i < nf; i++) { gain[front[i]] = g[i]; mend_push(&h, &nh, &cap, (KeyItem){-g[i], front[i]}); }
     while (taken < size && nh) {
-        MendItem it = mend_pop(h, &nh);
+        KeyItem it = mend_pop(h, &nh);
         int64_t v = it.v;
         if (y[v] != b || -it.k != gain[v]) continue;
         y[v] = a;
@@ -162,7 +166,7 @@ int64_t uhps_mend_take(const int64_t *ptr, const int *col, const double *w, cons
                 else if (y[col[f]] == b) wb[nb++] = w[f];
             }
             gain[u] = np_pairwise(wa, na) - np_pairwise(wb, nb);
-            mend_push(&h, &nh, &cap, (MendItem){-gain[u], u});
+            mend_push(&h, &nh, &cap, (KeyItem){-gain[u], u});
         }
     }
     free(h); free(wa); free(wb);
@@ -265,13 +269,10 @@ int uhps_ring_walk(int q, const double *W, int longest, double *rows, int *walk)
     return len;
 }
 
-// A heap of (gain, variable) ordered as Python's tuples, by gain then variable, made and read as Python's heapq makes
-// and reads a list: a push sifts the new last item up; a pop moves the last item to the root, takes the smaller child
-// up to a leaf, and sifts the item up from there. The same pushes and pops leave the same items in the same places.
-typedef struct { double g; int64_t v; } RingItem;
-static inline int ring_less(RingItem p, RingItem q) { return p.g == q.g ? p.v < q.v : p.g < q.g; }
-
-HEAP_GROW(ring_, RingItem, int64_t, ring_less(a, b), 2 * *cap + 16, 1)
+// The ring's heap of (gain, variable), made and read as Python's heapq makes and reads a list: a push sifts the new
+// last item up; a pop moves the last item to the root, takes the smaller child up to a leaf, and sifts the item up from
+// there. The same pushes and pops leave the same items in the same places.
+HEAP_GROW(ring_, KeyItem, int64_t, key_less(a, b), 2 * *cap + 16, 1)
 
 // _Ring.move: v to value t; F (n x q) of its neighbours by its couplings times the table's change, the energy by the
 // move's dE read before. Returns the dE.
@@ -298,7 +299,7 @@ static double ring_move(int q, const int64_t *ptr, const int *col, const double 
 int64_t uhps_ring_run(int q, const int64_t *ptr, const int *col, const double *w, const double *T, int *x, double *F,
                      double *energy, int a, int b, int64_t ns, const int64_t *starts, int64_t stop, int64_t cap,
                      int *done_v, int *done_s, double *out, int64_t *lens, uint8_t *moved) {
-    RingItem *h[2] = {NULL, NULL};
+    KeyItem *h[2] = {NULL, NULL};
     int64_t nh[2] = {0, 0}, hc[2] = {0, 0};
     double *diff = malloc(sizeof(double) * q);
     for (int side = 0; side < 2; side++) {   // the starts at a (then b) by gain then variable: a heap as it stands
@@ -308,14 +309,14 @@ int64_t uhps_ring_run(int q, const int64_t *ptr, const int *col, const double *w
             if ((x[v] == a) != !side) continue;
             if (nh[side] == hc[side]) {
                 hc[side] = 2 * hc[side] + 16;
-                h[side] = realloc(h[side], hc[side] * sizeof(RingItem));
+                h[side] = realloc(h[side], hc[side] * sizeof(KeyItem));
             }
-            h[side][nh[side]++] = (RingItem){F[v * q + o] - F[v * q + s], v};
+            h[side][nh[side]++] = (KeyItem){F[v * q + o] - F[v * q + s], v};
         }
         for (int64_t i = 1; i < nh[side]; i++) {   // insertion sort: stable, and the pairs are distinct
-            RingItem it = h[side][i];
+            KeyItem it = h[side][i];
             int64_t j = i;
-            while (j > 0 && ring_less(it, h[side][j - 1])) { h[side][j] = h[side][j - 1]; j--; }
+            while (j > 0 && key_less(it, h[side][j - 1])) { h[side][j] = h[side][j - 1]; j--; }
             h[side][j] = it;
         }
     }
@@ -326,11 +327,11 @@ int64_t uhps_ring_run(int q, const int64_t *ptr, const int *col, const double *w
         const int s = side ? b : a, o = side ? a : b;
         int64_t v = -1;
         while (nh[side]) {
-            RingItem it = ring_pop(h[side], &nh[side]);
+            KeyItem it = ring_pop(h[side], &nh[side]);
             const int64_t u = it.v;
             if (moved[u] || x[u] != s) continue;
             const double g = F[u * q + o] - F[u * q + s];
-            if (it.g != g) { ring_push(&h[side], &nh[side], &hc[side], (RingItem){g, u}); continue; }
+            if (it.k != g) { ring_push(&h[side], &nh[side], &hc[side], (KeyItem){g, u}); continue; }
             v = u;
             break;
         }
@@ -343,7 +344,7 @@ int64_t uhps_ring_run(int q, const int64_t *ptr, const int *col, const double *w
             const int su = x[u];
             if (!moved[u] && (su == a || su == b)) {
                 const int t = su == a ? b : a, k = su == a ? 0 : 1;
-                ring_push(&h[k], &nh[k], &hc[k], (RingItem){F[u * q + t] - F[u * q + su], u});
+                ring_push(&h[k], &nh[k], &hc[k], (KeyItem){F[u * q + t] - F[u * q + su], u});
             }
         }
         since++;
