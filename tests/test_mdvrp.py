@@ -10,7 +10,8 @@ import os
 import numpy as np
 
 import uhps
-from uhps import anneal as A
+from uhps._anneal.bindings import _lib
+from uhps._anneal.routing import _Depots
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -93,7 +94,7 @@ tw[:, 1] = 80
 tw[2, 2] = 50
 L, X, W, M = ctypes.c_double(), ctypes.c_double(), ctypes.c_double(), ctypes.c_long()
 ptr = lambda a: a.ctypes.data_as(ctypes.c_void_p)
-A._lib.uhps_route_ls(4, 2, ptr(x), ptr(y), 0, ptr(dem), 6, ctypes.c_double(1000), 1, ptr(nn), ptr(t),
+_lib.uhps_route_ls(4, 2, ptr(x), ptr(y), 0, ptr(dem), 6, ctypes.c_double(1000), 1, ptr(nn), ptr(t),
                     ctypes.byref(L), ctypes.byref(X), ctypes.byref(M), None, None, None, ptr(tw),
                     ctypes.c_double(1), ctypes.byref(W), None, 1)
 assert L.value == 64 and X.value == W.value == 0 and set(t[1:3]) == {0, 3} and set(t[4:]) == {1, 2}, t
@@ -104,7 +105,7 @@ points = np.column_stack(([0, 100, 10, 1, 2, 8, 9, 98, 99, 101, 102], np.zeros(1
 dem = np.array([0] * 3 + [1] * 8)
 srv = dem * 2.
 fleet = np.array([1, 2, 1])
-problem = A._Depots(points, dem, 2, 3, fleet, 22, srv)
+problem = _Depots(points, dem, 2, 3, fleet, 22, srv)
 problem.pool[:12] = [8, 2, 3, 11, 0, 1, 9, 4, 5, 10, 6, 7]
 problem.plen[0] = 44
 work = problem.region(np.random.default_rng(11), 20)
@@ -117,7 +118,7 @@ assert check(problem.best_routes(), D, dem, srv, 2, 3, fleet, 22) == problem.ple
 points = np.column_stack(([0, 100, 5, 5.25, 98, 99, 102, 103], np.zeros(8)))
 dem = np.array([0, 0] + [1] * 6)
 srv, fleet = dem * 2., np.array([1, 2])
-problem = A._Depots(points, dem, 2, 2, fleet, 202, srv)
+problem = _Depots(points, dem, 2, 2, fleet, 202, srv)
 problem.pool[:9] = [6, 2, 3, 7, 0, 1, 8, 4, 5]
 problem.plen[0] = 394
 work = problem.region(np.random.default_rng(4), 30)

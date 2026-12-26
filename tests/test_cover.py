@@ -8,9 +8,13 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal import graphs
+from uhps._anneal.bindings import _lib
+from uhps._anneal.graphs import _cover, _cover_pool, _cover_tree_step, _search
+from uhps._anneal.reduction import _edges
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-L = anneal._lib
+L = _lib
 
 
 @contextlib.contextmanager
@@ -28,9 +32,9 @@ def switched(**kw):
 
 def whole(e, num_steps, seed, vertices, target=0, books=None):
     """cover()'s search on the graph as given, without the presolve: what cover() runs on its kernel"""
-    e = anneal._edges(np.asarray(e))
+    e = _edges(np.asarray(e))
     eu, ev = np.ascontiguousarray(e[:, 0], dtype=np.int32), np.ascontiguousarray(e[:, 1], dtype=np.int32)
-    return anneal._search(vertices, len(eu), num_steps)(vertices, eu, ev, num_steps, seed, target, books)
+    return _search(vertices, len(eu), num_steps)(vertices, eu, ev, num_steps, seed, target, books)
 
 
 def is_cover(e, x):
@@ -483,7 +487,7 @@ for n, p, gs in ((300, 0.02, 21), (500, 0.05, 22)):
     r = random.Random(gs)
     e, eu, ev = as_searched([(a, b) for a in range(n) for b in range(a + 1, n) if r.random() < p])
     for seed in (1, 2, 3):
-        size, x = anneal._cover(n, eu, ev, 3000, seed, 0)
+        size, x = _cover(n, eu, ev, 3000, seed, 0)
         checked(e, n, size, x)
 print("7d. cover() with the region move: the minimum on the reduced path; _cover valid")
 
@@ -622,7 +626,7 @@ def ref_rows(edges):
 
 
 def same_rows(edges, label):
-    a, b = ref_rows(edges), anneal._edges(edges)
+    a, b = ref_rows(edges), _edges(edges)
     assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b), \
         f"{label}: anneal._edges differs from the reference ({len(a)} against {len(b)} edges)"
 
@@ -778,12 +782,12 @@ for seed in range(200):
         continue
     r = random.Random(50_000 + seed)
     for s in range(1, 6):
-        a = anneal._cover(n, eu, ev, 500, s, 0)
-        b = anneal._cover(n, eu, ev, 500, s, 0, None, start=None, budget=None)
+        a = _cover(n, eu, ev, 500, s, 0)
+        b = _cover(n, eu, ev, 500, s, 0, None, start=None, budget=None)
         assert a[0] == b[0] and np.array_equal(a[1], b[1]), f"the warm start, graph {seed}: start=None is not the plain call"
         S = cov(maximal(G, r), n)
         bk = {}
-        size, x = anneal._cover(n, eu, ev, 500, s, 0, bk, start=S)
+        size, x = _cover(n, eu, ev, 500, s, 0, bk, start=S)
         assert bk["first"][1] == int(S.sum()), f"the warm start, graph {seed}: the loop's first state {bk['first'][1]}, the start's {int(S.sum())}"
         assert is_cover(e, np.asarray(x)) and int(np.asarray(x).sum()) == size and size <= int(S.sum()), \
             f"the warm start, graph {seed}: the run from the start is not a cover no larger than it"
@@ -814,19 +818,19 @@ print(f"12b. the pool on small graphs: valid, never below the minimum, the targe
 
 
 def back_swept(sweep, call):
-    """call() with anneal._cover_back as sweep(the real one, comb, best, members): (its result, per sweep (best's size,
+    """call() with graphs._cover_back as sweep(the real one, comb, best, members): (its result, per sweep (best's size,
     members, the sweep's result))"""
-    real, calls = anneal._cover_back, []
+    real, calls = graphs._cover_back, []
 
     def f(comb, best, members, *rest):
         out = sweep(lambda *a: real(*a, *rest), comb, best, members)
         calls.append((int(best[0]), len(members), out))
         return out
-    anneal._cover_back = f
+    graphs._cover_back = f
     try:
         return call(), calls
     finally:
-        anneal._cover_back = real
+        graphs._cover_back = real
 
 
 # 12c. _cover_pool's tree, L = 4 and 8: L leaves, L - 1 merges, L / 2^j at level j; its best handed to the back sweep
@@ -846,8 +850,8 @@ for P in (4, 8):
         b0, b1 = {}, {}
         with switched(COVER_POOL=P):
             (s0, _), _ = back_swept(lambda real, comb, best, members: (int(best[0]), best[1], [int(best[0])], 0),
-                                     lambda: anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b0))
-            (s1, x1), c1 = back_swept(lambda real, *args: real(*args), lambda: anneal._cover_pool(n, eu, ev, 200_000, 3, 0, b1))
+                                     lambda: _cover_pool(n, eu, ev, 200_000, 3, 0, b0))
+            (s1, x1), c1 = back_swept(lambda real, *args: real(*args), lambda: _cover_pool(n, eu, ev, 200_000, 3, 0, b1))
         POOL_RUNS[P, label] = (e, s0, b0, s1, np.asarray(x1), b1, c1)
         pool = b1["pool"]
         assert len(pool["seeded"]) == P, f"the pool, {label}, L {P}: {len(pool['seeded'])} leaves, not {P}"
@@ -874,7 +878,7 @@ B[[1, 2, 3, 6, 8]] = 1
 assert is_cover(e, A) and is_cover(e, B) and int(A.sum()) == 5 and int(B.sum()) == 5, "the back sweep's planted pair"
 comb = L.uhps_combine_open(10, len(eu), eu, ev)
 try:
-    size, x, after, work = anneal._cover_back(comb, (5, A), [B.astype(np.uint8)])
+    size, x, after, work = graphs._cover_back(comb, (5, A), [B.astype(np.uint8)])
 finally:
     L.uhps_combine_close(comb)
 x = np.asarray(x)
@@ -895,7 +899,7 @@ for seed in range(300):
     members = [cov(maximal(G, r), n).astype(np.uint8) for _ in range(4)]
     comb = L.uhps_combine_open(n, len(eu), eu, ev)
     try:
-        size, x, after, work = anneal._cover_back(comb, (int(best_x.sum()), best_x), members)
+        size, x, after, work = graphs._cover_back(comb, (int(best_x.sum()), best_x), members)
     finally:
         L.uhps_combine_close(comb)
     x = np.asarray(x)
@@ -965,7 +969,7 @@ for label, start in (("all", np.ones(n, dtype=np.int32)), ("greedy", greedy_of(n
         steps_at[label] = int(L.uhps_cover_step_work(run))
     finally:
         L.uhps_cover_close(run)
-sw = anneal._cover_tree_step(n, len(eu))
+sw = _cover_tree_step(n, len(eu))
 assert sw == steps_at["all"], f"the upper gate's step: _cover_tree_step {sw}, uhps_cover_step_work at the cover of all V {steps_at['all']}"
 assert sw > steps_at["greedy"], f"the upper gate's step {sw} not above the greedy cover's {steps_at['greedy']}"
 cost = (2 * anneal.COVER_POOL - 1) * anneal.COVER_POOL_OPEN * n

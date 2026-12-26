@@ -4,12 +4,17 @@ import contextlib
 import ctypes
 import itertools
 import os
+import sys
 import time
 
 import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.graphs import _dom_walk
+from uhps._anneal.sat import (_LP_F_ASIS, _clauses, _setcover_clauses, _setcover_floor, _setcover_gate, _setcover_loopless,
+                              _setcover_presolve, _setcover_swap_setup, _setcover_unfold)
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 BIG = 1 << 62   # a budget no floor refuses
@@ -113,7 +118,7 @@ def incidence(rows, n):
 def kernel(rows, n, c, mutant=0):
     """_setcover_presolve's seven returns: (rows, columns, kri, kcj, the columns' ids, the fixed mask, the folds)"""
     m, ri, cj = incidence(rows, n)
-    return anneal._setcover_presolve(m, n, c, ri, cj, mutant=mutant)
+    return _setcover_presolve(m, n, c, ri, cj, mutant=mutant)
 
 
 def offset(K, c):
@@ -126,18 +131,18 @@ def lift(K, kx=None):
     x = K[5].copy()
     if kx is not None:
         x[K[4][kx]] = True
-    return anneal._setcover_unfold(x, K[6])
+    return _setcover_unfold(x, K[6])
 
 
 def gated(rows, n, c):
     """the gate's first conditions (equal costs, entries per row outside the band), at a budget no floor refuses"""
     km, kn, kri, kcj, cols = kernel(rows, n, c)[:5]
-    return km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], BIG)
+    return km > 0 and _setcover_gate(km, kn, len(kri), c[cols], BIG)
 
 
 def band(rows, n, c):
     K = kernel(rows, n, c)
-    return K[0] > 0 and anneal._setcover_loopless(K[0], len(K[2]), c[K[4]])
+    return K[0] > 0 and _setcover_loopless(K[0], len(K[2]), c[K[4]])
 
 
 def rho_of(rows, n, c):
@@ -146,7 +151,7 @@ def rho_of(rows, n, c):
 
 
 def bound_of(K):
-    return anneal._setcover_swap_setup(K[0], K[1], len(K[2]))
+    return _setcover_swap_setup(K[0], K[1], len(K[2]))
 
 
 def nl_of(N):
@@ -190,16 +195,16 @@ def first_half(rows, n, c, N, seed, target=0, proof=None):
         x = lift(K)
         return int(c[x].sum()), x, K, None, None
     kc = c[cols]
-    off, lits, w, nv = anneal._setcover_clauses(km, kn, kri, kcj, kc)
+    off, lits, w, nv = _setcover_clauses(km, kn, kri, kcj, kc)
     best, st = np.zeros(max(nv, 1), dtype=np.uint8), np.zeros(20)
     r = int(np.random.default_rng(seed).integers(1, 2**63))
     kt = max(int(target) - offset(K, c), 0)
     unit = int(kc[0])
     if np.all(kc == unit):
-        cost = anneal._lib.uhps_maxsat_solve(nv, len(w), km, off, lits, None, int(N), 0.0, kt // unit, r, 0, best, None, 0, st)
+        cost = _lib.uhps_maxsat_solve(nv, len(w), km, off, lits, None, int(N), 0.0, kt // unit, r, 0, best, None, 0, st)
     else:
         sw = np.ascontiguousarray(kc, dtype=np.int64)
-        cost = anneal._lib.uhps_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, anneal._LP_F_ASIS, best,
+        cost = _lib.uhps_maxsat_solve(nv, len(w), km, off, lits, sw.ctypes.data_as(ctypes.c_void_p), int(N), 0.0, kt, r, _LP_F_ASIS, best,
                                             None, 0, st)
     if proof is not None:
         proof.append(bool(st[3]))
@@ -215,7 +220,7 @@ def swap(K, start, r, budget, target=0):
     km, kn, kri, kcj = K[:4]
     kb, st = np.zeros(kn, dtype=np.int32), np.zeros(13)
     s = None if start is None else np.ascontiguousarray(start, dtype=np.int32)
-    size = anneal._lib.uhps_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
+    size = _lib.uhps_setcover_swap(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32),
                                          r, int(budget), int(target), None if s is None else s.ctypes.data_as(ctypes.c_void_p), kb, st)
     return int(size), kb.astype(bool), st
 
@@ -233,7 +238,7 @@ def noloop(rows, n, c, N, seed):
 def parted(rows, n, c):
     """the band's choice: the kernel's largest connected part at most SETCOVER_PART of its columns (dom()'s walk)"""
     km, kn, kri, kcj = kernel(rows, n, c)[:4]
-    big = anneal._lib.uhps_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
+    big = _lib.uhps_setcover_largest_part(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32), np.ascontiguousarray(kcj, dtype=np.int32))
     return big <= anneal.SETCOVER_PART * kn
 
 
@@ -248,7 +253,7 @@ def walked(rows, n, c, N, seed):
     if len(orow):
         rmap, cmap = np.zeros(km, dtype=np.int64), np.zeros(kn, dtype=np.int64)
         rmap[orow], cmap[ocol] = np.arange(len(orow)), np.arange(len(ocol))
-        kb, _ = anneal._dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed,
+        kb, _ = _dom_walk(len(orow), len(ocol), rmap[kri[live]], cmap[kcj[live]], seed,
                                  int(N) * anneal.SETCOVER_RATE[0] // anneal.SETCOVER_RATE[1], 0.0, 0.0, log,
                                  reset=anneal.SETCOVER_RESET)
         kx[ocol[np.asarray(kb).astype(bool)]] = True
@@ -262,18 +267,23 @@ def small_parts(km, kn, kri, kcj, k=None, nodes=None):
     nodes = anneal.SETCOVER_EXACT_NODES if nodes is None else nodes
     done = np.zeros(kn, dtype=np.int32)
     if k:
-        anneal._lib.uhps_setcover_deadline(0.0)   # the search reads the thread's deadline: none here
-        anneal._lib.uhps_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
+        _lib.uhps_setcover_deadline(0.0)   # the search reads the thread's deadline: none here
+        _lib.uhps_setcover_small_parts(km, kn, len(kri), np.ascontiguousarray(kri, dtype=np.int32),
                                              np.ascontiguousarray(kcj, dtype=np.int32), int(k), int(nodes[0]), int(nodes[1]), done)
     return done
 
 
+def holders(name, value):
+    """The library's modules that hold value as name."""
+    return [m for k, m in sys.modules.items() if k.startswith("uhps._anneal.") and getattr(m, name, None) is value]
+
+
 class Spy:
-    """within the block, anneal._lib and anneal._setcover_clauses wrapped: the native loop's calls and the clause builds counted;
-    every other name the library's own"""
+    """within the block, the library's _lib and _setcover_clauses wrapped in every module that holds them: the native
+    loop's calls and the clause builds counted; every other name the library's own"""
     def __enter__(self):
         self.loops = self.clauses = self.work = 0
-        self.real_lib, self.real_clauses = anneal._lib, anneal._setcover_clauses
+        self.real_lib, self.real_clauses = _lib, _setcover_clauses
         spy, real = self, self.real_lib
 
         class Lib:
@@ -289,11 +299,15 @@ class Spy:
         def clauses(*a, **k):
             spy.clauses += 1
             return spy.real_clauses(*a, **k)
-        anneal._lib, anneal._setcover_clauses = Lib(), clauses
+        self.held = [(m, "_lib", Lib(), _lib) for m in holders("_lib", _lib)]
+        self.held += [(m, "_setcover_clauses", clauses, _setcover_clauses) for m in holders("_setcover_clauses", _setcover_clauses)]
+        for m, name, new, _ in self.held:
+            setattr(m, name, new)
         return self
 
     def __exit__(self, *e):
-        anneal._lib, anneal._setcover_clauses = self.real_lib, self.real_clauses
+        for m, name, _, old in self.held:
+            setattr(m, name, old)
         return False
 
 
@@ -314,10 +328,10 @@ def basics():
         km, kn = int(g.integers(1, 40)), int(g.integers(1, 40))
         rows, A, kc = dense(g, km, kn, 0.15, 1 if t % 2 else 9)
         _, kri, kcj = incidence(rows, kn)
-        got = anneal._setcover_clauses(km, kn, kri, kcj, kc)
+        got = _setcover_clauses(km, kn, kri, kcj, kc)
         hard = [[j + 1 for j in r] for r in rows]
         soft = [[-(j + 1)] for j in range(kn)]
-        want = anneal._clauses(hard + soft, [0] * km + kc.tolist())
+        want = _clauses(hard + soft, [0] * km + kc.tolist())
         for a, b, name in zip(got[:3], want[:3], ("off", "lits", "weights")):
             assert a.dtype == b.dtype and np.array_equal(a, b), f"clauses case {t}: {name} differs"
         assert got[3] == want[3], f"clauses case {t}: the variable count differs"
@@ -375,7 +389,7 @@ def basics():
         rows, A, c = dense(g, m, n, d, wmax)
         want = first_half(rows, n, c, 30_000_000, 11 + t)[:2]
         km, kn, kri, kcj, cols = kernel(rows, n, c)[:5]
-        if km > 0 and anneal._setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2):
+        if km > 0 and _setcover_gate(km, kn, len(kri), c[cols], 30_000_000 - 30_000_000 // 2):
             continue
         with pinned(SETCOVER_WSWAP=0):
             got = uhps.setcover(rows, costs=c, num_steps=30_000_000, seed=11 + t, columns=n)
@@ -385,12 +399,12 @@ def basics():
 
     # setcover() equals maxsat()'s call on the presolved kernel's clauses, read as given (_LP_F_ASIS), lifted
     def maxsat_asis(hard, soft, weights, num_steps, seed, n):
-        off, lits, w, _ = anneal._clauses(hard + soft, [0] * len(hard) + weights)
+        off, lits, w, _ = _clauses(hard + soft, [0] * len(hard) + weights)
         best, st, sw = np.zeros(n, dtype=np.uint8), np.zeros(20), np.ascontiguousarray(w[len(hard):], dtype=np.int64)
         rng = int(np.random.default_rng(seed).integers(1, 2**63))
-        anneal._lib.uhps_loop_yield(anneal.LOOP_YIELD)
-        cost = anneal._lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p), num_steps, 0.0, 0, rng,
-                                            anneal._LP_F_ASIS, best, None, 0, st)
+        _lib.uhps_loop_yield(anneal.LOOP_YIELD)
+        cost = _lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p), num_steps, 0.0, 0, rng,
+                                            _LP_F_ASIS, best, None, 0, st)
         return int(cost), best
     for t, (m, n, d, wmax) in enumerate([(200, 300, 0.02, 1), (200, 300, 0.02, 9)]):
         rows, A, c = dense(g, m, n, d, wmax)
@@ -597,14 +611,15 @@ def presearch():
 
     # strictly ascending rows skip np.unique; descending rows or a repeated id take it; the same int64 pairs and the same cover
     seen = {}
-    real_pre = anneal._setcover_presolve
+    real_pre, presolved = _setcover_presolve, holders("_setcover_presolve", _setcover_presolve)
 
     def caught(*a, **k):
         seen["ri"], seen["cj"] = a[3].copy(), a[4].copy()
         return real_pre(*a, **k)
 
     cases = [near_graph(g, 600, 900, 100), dense(g, 300, 600, 0.01), dense(g, 200, 300, 0.02, 9)]
-    anneal._setcover_presolve = caught
+    for m in presolved:
+        m._setcover_presolve = caught
     try:
         for t, (rows, A, c) in enumerate(cases):
             n = A.shape[1]
@@ -625,7 +640,8 @@ def presearch():
                 assert arrays_same(pa, (seen["ri"], seen["cj"])), f"pairs case {t}, {form}: other pairs"
                 assert same(a, *b), f"pairs case {t}, {form}: another (cost, cover)"
     finally:
-        anneal._setcover_presolve = real_pre
+        for m in presolved:
+            m._setcover_presolve = real_pre
 
     # The band builds no clauses unless under its floor. A graph kernel always bypasses the clause loop.
     bg = np.random.default_rng(8205)
@@ -633,7 +649,7 @@ def presearch():
     for rows, A, c in (planted(3000, 800, 81), planted(2000, 600, 82), near_graph(bg, 300, 100, 400), near_graph(bg, 500, 60, 700)):
         n = A.shape[1]
         K = kernel(rows, n, c)
-        if K[0] > 0 and anneal._setcover_loopless(K[0], len(K[2]), c[K[4]]):
+        if K[0] > 0 and _setcover_loopless(K[0], len(K[2]), c[K[4]]):
             bandc.append((rows, n, c, anneal.SETCOVER_SWAP_FLOOR * bound_of(K)))
     assert bandc, "no-clauses: no band instance"
     for t, (rows, n, c, F) in enumerate(bandc):
@@ -646,7 +662,7 @@ def presearch():
     rows, A, c = near_graph(g, 600, 1000, 0)
     n = A.shape[1]
     K = kernel(rows, n, c)
-    assert K[0] > 0 and anneal._setcover_gate(K[0], K[1], len(K[2]), c[K[4]], BIG), "no-clauses: the gate refuses the near-graph kernel"
+    assert K[0] > 0 and _setcover_gate(K[0], K[1], len(K[2]), c[K[4]], BIG), "no-clauses: the gate refuses the near-graph kernel"
     with Spy() as k:
         uhps.setcover(rows, costs=c, num_steps=9_000_001, seed=90, columns=n)
     assert k.clauses == k.loops == 0, f"graph kernel: {k.clauses} clause builds and {k.loops} loops"
@@ -660,22 +676,22 @@ def loopless():
 
     # the band's edges, from the kernel alone, and with the switches that empty it
     u = np.ones(4, dtype=np.int64)
-    assert not anneal._setcover_loopless(4, 8, u), "band: 2.0 entries a row in the band"
-    assert anneal._setcover_loopless(4, 9, u) and anneal._setcover_loopless(4, 16, u), "band: 2.25 or 4.0 entries a row not in the band"
-    assert not anneal._setcover_loopless(4, 17, u), "band: 4.25 entries a row in the band"
-    assert not anneal._setcover_loopless(4, 12, np.array([1, 1, 2, 1])), "band: unequal costs in the band"
-    assert anneal._setcover_loopless(4, 12, 3 * u), "band: equal costs other than 1 not in the band"
-    assert not anneal._setcover_loopless(0, 0, u[:0]), "band: no rows in the band"
+    assert not _setcover_loopless(4, 8, u), "band: 2.0 entries a row in the band"
+    assert _setcover_loopless(4, 9, u) and _setcover_loopless(4, 16, u), "band: 2.25 or 4.0 entries a row not in the band"
+    assert not _setcover_loopless(4, 17, u), "band: 4.25 entries a row in the band"
+    assert not _setcover_loopless(4, 12, np.array([1, 1, 2, 1])), "band: unequal costs in the band"
+    assert _setcover_loopless(4, 12, 3 * u), "band: equal costs other than 1 not in the band"
+    assert not _setcover_loopless(0, 0, u[:0]), "band: no rows in the band"
     with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
-        assert not any(anneal._setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO"
-    assert not anneal._setcover_gate(4, 4, 9, u, BIG) and not anneal._setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
-    assert anneal._setcover_gate(4, 4, 8, u, BIG) and anneal._setcover_gate(4, 4, 17, u, BIG), "band: the gate refuses a kernel outside it"
+        assert not any(_setcover_loopless(4, k, u) for k in range(0, 40)), "band: not empty at SETCOVER_LOOPLESS_RHO = SETCOVER_SWAP_RHO"
+    assert not _setcover_gate(4, 4, 9, u, BIG) and not _setcover_gate(4, 4, 16, u, BIG), "band: the gate admits a band kernel"
+    assert _setcover_gate(4, 4, 8, u, BIG) and _setcover_gate(4, 4, 17, u, BIG), "band: the gate refuses a kernel outside it"
     with pinned(SETCOVER_LOOPLESS_RHO=anneal.SETCOVER_SWAP_RHO):
-        assert all(anneal._setcover_gate(4, 4, k, u, BIG) for k in range(4, 40)), "band: emptied, the gate refuses an equal-cost kernel"
-    b = anneal._setcover_swap_setup(4, 4, 12)
+        assert all(_setcover_gate(4, 4, k, u, BIG) for k in range(4, 40)), "band: emptied, the gate refuses an equal-cost kernel"
+    b = _setcover_swap_setup(4, 4, 12)
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
-    assert anneal._setcover_floor(4, 4, 12, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "band: the floor refused its own threshold"
-    assert not anneal._setcover_floor(4, 4, 12, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "band: the floor admitted under it"
+    assert _setcover_floor(4, 4, 12, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "band: the floor refused its own threshold"
+    assert not _setcover_floor(4, 4, 12, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "band: the floor admitted under it"
 
     cands = [planted(3000, 800, 81), planted(2000, 600, 82), near_graph(g, 300, 100, 400, 0), near_graph(g, 500, 60, 700, 0),
              dense(g, 400, 300, 0.012, 0), dense(g, 600, 400, 0.009, 0)]
@@ -781,19 +797,19 @@ def exchange():
     assert tuple(anneal.SETCOVER_RATE) == (16, 10) and hx_of(10) == 8 and hx_of(11) == 9 and hx_of(2_000_000) == 1_600_000, \
         f"gate: the converted half: hx_of(10) {hx_of(10)}, hx_of(11) {hx_of(11)}, hx_of(2,000,000) {hx_of(2_000_000)}"
     u = np.ones(4, dtype=np.int64)
-    assert anneal._setcover_gate(4, 4, 9, u, BIG) and anneal._setcover_gate(4, 4, 12, u, BIG)         # no band: 2.25 on; 3 on
+    assert _setcover_gate(4, 4, 9, u, BIG) and _setcover_gate(4, 4, 12, u, BIG)         # no band: 2.25 on; 3 on
     with pinned(SETCOVER_LOOPLESS_RHO=4.0):
-        assert anneal._setcover_gate(400, 4, 800, u, BIG) and not anneal._setcover_gate(400, 4, 801, u, BIG)   # the band's edges
-        assert not anneal._setcover_gate(400, 4, 1600, u, BIG) and anneal._setcover_gate(400, 4, 1601, u, BIG)
-    assert not anneal._setcover_gate(4, 4, 8, np.array([1, 1, 2, 1]), BIG) and anneal._setcover_gate(4, 4, 8, 3 * u, BIG)
-    assert not anneal._setcover_gate(0, 0, 0, u, BIG)
-    b = anneal._setcover_swap_setup(4, 4, 8)
+        assert _setcover_gate(400, 4, 800, u, BIG) and not _setcover_gate(400, 4, 801, u, BIG)   # the band's edges
+        assert not _setcover_gate(400, 4, 1600, u, BIG) and _setcover_gate(400, 4, 1601, u, BIG)
+    assert not _setcover_gate(4, 4, 8, np.array([1, 1, 2, 1]), BIG) and _setcover_gate(4, 4, 8, 3 * u, BIG)
+    assert not _setcover_gate(0, 0, 0, u, BIG)
+    b = _setcover_swap_setup(4, 4, 8)
     assert b == 101 * 8 + 11 * 4 + 28 * 4
     f0 = anneal.SETCOVER_SWAP_FLOORED[0]
-    assert anneal._setcover_gate(4, 4, 8, u, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "gate: the floor refused its own threshold"
-    assert not anneal._setcover_gate(4, 4, 8, u, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: the floor admitted under it"
+    assert _setcover_gate(4, 4, 8, u, 2 * b) and anneal.SETCOVER_SWAP_FLOORED[0] == f0, "gate: the floor refused its own threshold"
+    assert not _setcover_gate(4, 4, 8, u, 2 * b - 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: the floor admitted under it"
     w = np.array([1, 1, 2, 1])
-    assert not anneal._setcover_gate(4, 4, 8, w, 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: FLOORED moved on a kernel the costs refuse"
+    assert not _setcover_gate(4, 4, 8, w, 1) and anneal.SETCOVER_SWAP_FLOORED[0] == f0 + 1, "gate: FLOORED moved on a kernel the costs refuse"
 
     # gated off: the loop alone
     offc = [near_graph(g, 600, 900, 100, 5), dense(g, 300, 600, 0.01, 5), dense(g, 2000, 3000, 0.002, 9), near_graph(g, 300, 100, 400, 3),
@@ -1002,11 +1018,11 @@ def parts_deadline():
         done = np.zeros(n, dtype=np.int32)
         m = int(ri[-1]) + 1
         t = time.process_time()
-        anneal._lib.uhps_setcover_deadline(t + 0.05)
+        _lib.uhps_setcover_deadline(t + 0.05)
         try:
-            anneal._lib.uhps_setcover_small_parts(m, n, len(cj), ri, cj, 64, 1 << 20, 1 << 24, done)
+            _lib.uhps_setcover_small_parts(m, n, len(cj), ri, cj, 64, 1 << 20, 1 << 24, done)
         finally:
-            anneal._lib.uhps_setcover_deadline(0.0)
+            _lib.uhps_setcover_deadline(0.0)
         elapsed = time.process_time() - t
         assert elapsed <= 1.01 * 0.05 + 0.02, elapsed
         print(f"one exact part, {m} rows, {n} columns: {elapsed:.6f} s")
@@ -1024,12 +1040,12 @@ def parts_deadline():
     assert timed_part(4, r, c).tolist() == [1, 2, 2, 2]
 
     # The expired walk's first-column choices and redundant-column removals, beside a closed part.
-    want, _ = anneal._dom_walk(400, 64, ri, cj, 1, 1, 1e-9, 0.0, {})
+    want, _ = _dom_walk(400, 64, ri, cj, 1, 1, 1e-9, 0.0, {})
     done = np.zeros(66, dtype=np.int32)
     done[:2] = 1, 2
     r = np.r_[0, 0, ri + 1].astype(np.int32)
     c = np.r_[0, 1, cj + 2].astype(np.int32)
-    assert not anneal._lib.uhps_setcover_complete(401, 66, len(c), r, c, done)
+    assert not _lib.uhps_setcover_complete(401, 66, len(c), r, c, done)
     assert np.array_equal(done == 1, np.r_[1, 0, want])
 
 
@@ -1041,30 +1057,30 @@ def walk_reset():
     ri = np.repeat(np.arange(len(rows)), 3).astype(np.int32)
     cj = np.concatenate(rows).astype(np.int32)
     A = np.zeros((len(rows), 1200), dtype=bool); A[ri, cj] = True
-    h = anneal._lib.uhps_dom_new(len(rows), 1200, len(ri), ri, cj, 7, 0.0)
+    h = _lib.uhps_dom_new(len(rows), 1200, len(ri), ri, cj, 7, 0.0)
     bx = np.zeros(1200, dtype=np.int32)
     try:
-        b0 = anneal._lib.uhps_dom_best(h, None)
+        b0 = _lib.uhps_dom_best(h, None)
         for _ in range(20):
-            anneal._lib.uhps_dom_slice(h, 200_000)
-            b = anneal._lib.uhps_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p))
+            _lib.uhps_dom_slice(h, 200_000)
+            b = _lib.uhps_dom_best(h, bx.ctypes.data_as(ctypes.c_void_p))
             assert b <= b0 and b == bx.sum() and covers(A, bx), "reset walk: the best rose or is not a cover"
-            w = anneal._lib.uhps_dom_work(h)
-            anneal._lib.uhps_dom_reset(h)
-            assert anneal._lib.uhps_dom_work(h) > w, "reset: no work counted"
+            w = _lib.uhps_dom_work(h)
+            _lib.uhps_dom_reset(h)
+            assert _lib.uhps_dom_work(h) > w, "reset: no work counted"
             after = np.zeros(1200, dtype=np.int32)
-            assert anneal._lib.uhps_dom_best(h, after.ctypes.data_as(ctypes.c_void_p)) == b and np.array_equal(after, bx), \
+            assert _lib.uhps_dom_best(h, after.ctypes.data_as(ctypes.c_void_p)) == b and np.array_equal(after, bx), \
                 "reset: the best changed"
             b0 = b
     finally:
-        anneal._lib.uhps_dom_free(h)
+        _lib.uhps_dom_free(h)
     # setcover()'s walk is renewed by the reset on a long run (dom() never: reset 0), deterministic for a seed and budget
-    calls, real = [0], anneal._lib.uhps_dom_reset
+    calls, real = [0], _lib.uhps_dom_reset
 
     def counted(p):
         calls[0] += 1
         real(p)
-    anneal._lib.uhps_dom_reset = counted
+    _lib.uhps_dom_reset = counted
     try:
         a = uhps.setcover(rows, num_steps=50_000_000, seed=3, columns=1200)
         n_set = calls[0]
@@ -1074,7 +1090,7 @@ def walk_reset():
         uhps.dom(E, num_steps=50_000_000, seed=3)
         n_dom = calls[0]
     finally:
-        anneal._lib.uhps_dom_reset = real
+        _lib.uhps_dom_reset = real
     assert parted(rows, 1200, np.ones(1200, dtype=np.int64)), "reset case: not dom()'s walk"
     assert n_set > 0 and n_dom == 0, f"reset: setcover() {n_set} resets, dom() {n_dom}"
     assert a[0] == b[0] and np.array_equal(a[1], b[1]) and covers(A, a[1]), "reset: not deterministic or not a cover"

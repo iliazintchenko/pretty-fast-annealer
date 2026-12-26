@@ -2,6 +2,7 @@
 import numpy as np
 
 import uhps
+from uhps._anneal.programs import _Binary
 
 
 def optimum(c, rows, point, bounds=None):
@@ -43,7 +44,7 @@ with np.testing.assert_raises_regex(ValueError, "integer bounds"):
     uhps.binary_program([1, 0], [([0, 1], [1, 1], "=", b)], bounds=([b, 0], [b, 1]), num_steps=10000)
 
 # A verifier must detect a violation even when both sides round to the same double.
-problem = uhps.anneal._Binary([1, 100], [([0, 1], [2**53, 1], ">=", 2**53 + 1)])
+problem = _Binary([1, 100], [([0, 1], [2**53, 1], ">=", 2**53 + 1)])
 try:
     problem.check(np.array([1, 0]))
 except RuntimeError as e:

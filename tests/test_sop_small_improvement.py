@@ -3,6 +3,7 @@ import numpy as np
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.loop import _kick_lanes
 
 
 u = 2**-32
@@ -27,6 +28,6 @@ C[2:6, 1] = 1
 C[2:7, 2:5] = 3*h
 C[2:5, 5] = 7*h
 C[6, 5] = 5*h
-with patch.object(uhps.anneal, "_kick_lanes", wraps=uhps.anneal._kick_lanes) as lanes:
+with patch("uhps._anneal.tours._kick_lanes", wraps=_kick_lanes) as lanes:
     path = uhps.sop(C, num_steps=100)
     assert lanes.called and list(path[:3]) == [0, 6, 5], path

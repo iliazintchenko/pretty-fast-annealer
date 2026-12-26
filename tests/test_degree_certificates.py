@@ -3,11 +3,12 @@ from itertools import combinations
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 edges = [(0, 1), (1, 2), (2, 0), (2, 3)]
 books = {}
-read = uhps.anneal._lib.uhps_tw_books
+read = _lib.uhps_tw_books
 
 
 def inflated(h, out):
@@ -15,7 +16,7 @@ def inflated(h, out):
     out[4] = 3
 
 
-with patch.object(uhps.anneal._lib, "uhps_tw_books", inflated):
+with patch.object(_lib, "uhps_tw_books", inflated):
     w, order = uhps.treewidth(4, edges, num_steps=1000, books=books)
 assert w == 2 and books["lower"] is None and all(t["lower"] is None for t in books["walks"])
 

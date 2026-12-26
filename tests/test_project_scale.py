@@ -2,8 +2,9 @@
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.bindings import _lib
 
-lib = uhps.anneal._lib
+lib = _lib
 with patch.object(lib, "uhps_project_first", wraps=lib.uhps_project_first) as first, \
         patch.object(lib, "uhps_project_decode", wraps=lib.uhps_project_decode) as decode:
     mk, st = uhps.project([3600]*10, [[1]]*10, [1], [[]]*10, num_steps=1)

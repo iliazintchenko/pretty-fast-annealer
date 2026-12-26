@@ -6,6 +6,10 @@ from unittest.mock import patch
 
 import uhps
 from uhps import anneal
+from uhps._anneal.labels import _Labels
+from uhps._anneal.routing import _Routes
+from uhps._anneal.scheduling import _Project
+from uhps._anneal.tours import _Tour
 from test_budget import CASES
 
 
@@ -23,14 +27,14 @@ def measured(name, solve, n):
             stack.enter_context(patch.object(obj, method, call))
 
         if name == "tour":
-            observe(anneal._Tour, "descend", lambda r, a: r[1])
+            observe(_Tour, "descend", lambda r, a: r[1])
         elif name == "route-tw":
-            observe(anneal._Routes, "loop", lambda r, a: (a[1], a[0].plen.min()))
+            observe(_Routes, "loop", lambda r, a: (a[1], a[0].plen.min()))
         elif name in ("cluster_edit", "labels"):
             for method in ("move", "pairs", "kicks", "swaps"):
-                observe(anneal._Labels, method, lambda r, a: r)
+                observe(_Labels, method, lambda r, a: r)
         elif name in ("project", "mmproject", "msproject"):
-            observe(anneal._Project, "run", lambda r, a: 1 + sum(lane["schedules"] for lane in r[2]["lanes"]))
+            observe(_Project, "run", lambda r, a: 1 + sum(lane["schedules"] for lane in r[2]["lanes"]))
         solve(num_steps=n, books=books)
     record = books["record"]
     spent = record["spent"]

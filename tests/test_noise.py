@@ -16,9 +16,10 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)), flush=True)
-L = anneal._lib
+L = _lib
 W = anneal.W   # sweeps per slice: one noise vector serves W n steps
 
 

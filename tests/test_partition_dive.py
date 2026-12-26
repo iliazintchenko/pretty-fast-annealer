@@ -2,7 +2,7 @@
 from unittest.mock import patch
 
 import uhps
-from uhps.anneal import _lib
+from uhps._anneal.bindings import _lib
 
 for books in ({}, None):
     with patch.object(_lib, "uhps_splp_dive", wraps=_lib.uhps_splp_dive) as dive:

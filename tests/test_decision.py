@@ -1,8 +1,9 @@
 """Decision walks keep the last feasible state across ties, skipped targets and slice boundaries."""
 import numpy as np
 
-from uhps import anneal
 from uhps._anneal.drive import _decision_search
+from uhps._anneal.bindings import _lib
+from uhps._anneal.location import _rank_rows
 
 
 saved = np.array([1, 2], dtype=np.int32)
@@ -36,9 +37,9 @@ with np.testing.assert_raises(ArithmeticError):
 
 # A cover's radius and its copy fit, but the incidence at the next radius does not.
 # A fresh cap must finish the rebuild without charging for a second copy.
-lib = anneal._lib
+lib = _lib
 a = np.array([[3, 3, 3], [0, 8, 8], [9, 0, 1], [9, 2, 0]], dtype=np.int32)
-users, facilities = anneal._rank_rows(a.T).ravel(), anneal._rank_rows(a).ravel()
+users, facilities = _rank_rows(a.T).ravel(), _rank_rows(a).ravel()
 h = lib.uhps_pcen_new(4, 3, a.ravel(), users, facilities, 1, 0, 0)
 outer = lib.uhps_cap_get(), lib.uhps_cap_bare()
 books = np.empty(6, dtype=np.int64)

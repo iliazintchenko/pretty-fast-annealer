@@ -2,6 +2,7 @@
 import numpy as np
 
 import uhps
+from uhps._anneal.programs import _Binary
 
 
 equal = [([0, 1], [1, -1], sense, 0) for sense in ("<=", ">=")]
@@ -12,7 +13,7 @@ for a, sense in [(1, ">="), (-2, "<=")]:
         assert cost == bound == -2 * limit and list(x) == [limit, limit], (cost, x, bound)
 
 # With no upper bounds the same objective is unbounded. The simplex box cannot certify its minimum.
-model = uhps.anneal._Binary([-1, -1], rows, ([0, 0], [np.inf, np.inf]))
+model = _Binary([-1, -1], rows, ([0, 0], [np.inf, np.inf]))
 _, _, info, *_ = model.lptree(1_000_000, 0, 0, 0, 42)
 assert not info["exhausted"], info
 print("LP tree proves both finite optima for either sign and leaves the unbounded tree open")

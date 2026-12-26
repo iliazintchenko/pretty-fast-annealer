@@ -3,9 +3,9 @@ import sys
 
 import numpy as np
 
-from uhps import anneal
+from uhps._anneal.bindings import _lib
 
-L = anneal._lib
+L = _lib
 
 
 def address_kib():

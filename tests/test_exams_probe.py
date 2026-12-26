@@ -2,8 +2,9 @@
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.bindings import _lib
 
-lib = uhps.anneal._lib
+lib = _lib
 
 
 def exams(steps, penalty=0, limit=1, target=None):

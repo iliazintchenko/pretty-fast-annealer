@@ -6,6 +6,7 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -63,7 +64,7 @@ for trial in range(240):
     off = np.zeros(V + 1, dtype=np.int64)
     np.cumsum(np.bincount(a, minlength=V), out=off[1:])
     keep, best, size = np.empty(V, dtype=np.int32), np.empty(V, dtype=np.int32), np.zeros(1, dtype=np.int32)
-    L = anneal._lib.uhps_clique_reduce(V, off, adj, np.ascontiguousarray(w, dtype=np.int64), trial + 1, 1 + trial % 3 * 50,
+    L = _lib.uhps_clique_reduce(V, off, adj, np.ascontiguousarray(w, dtype=np.int64), trial + 1, 1 + trial % 3 * 50,
                                       keep, best, size)
     g = np.zeros(V, dtype=np.int32)
     g[best[:size[0]]] = 1

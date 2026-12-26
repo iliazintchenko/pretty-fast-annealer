@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from uhps import anneal
+from uhps._anneal.counts import _Swap, _swap_kernel
 
 
 class Table(np.ndarray):
@@ -33,10 +33,10 @@ for copies in (1, 2):
     f = np.zeros((n, q))
     f[S] = rng.integers(-10, 10, (len(S), q))
     shapes = []
-    problem = anneal._Swap(a, t.view(Table), f, counts, 0., 0.)
+    problem = _Swap(a, t.view(Table), f, counts, 0., 0.)
     energy = problem.fields_of(x)[1]
     shapes.clear()
-    with patch.object(anneal, "_swap_kernel", wraps=anneal._swap_kernel) as kernel:
+    with patch("uhps._anneal.counts._swap_kernel", wraps=_swap_kernel) as kernel:
         states = problem.reanneal(S, x, energy, None, 1., 100, rng)
     assert (n - len(S), k) in shapes and (n - len(S), q) not in shapes, shapes
     args = kernel.call_args.args

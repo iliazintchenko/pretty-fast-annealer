@@ -5,31 +5,9 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from .bindings import _DecisionTry, _lib
+from .bindings import _L_CLOCK, _L_FLAG, _L_LANE, _L_SLICE, _DecisionTry, _lib
 
-_L_SLICE = ctypes.CFUNCTYPE(ctypes.c_double, ctypes.c_void_p, ctypes.c_uint64)
-_L_FLAG = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
-_L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_void_p)
-_L_LANE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
-_lib.uhps_loop_lanes.restype = ctypes.c_int
-_lib.uhps_loop_lanes.argtypes = [
-    _L_CLOCK, _L_FLAG, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
-    ctypes.c_int, ctypes.c_int, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG), ctypes.POINTER(_L_FLAG),
-    ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
-    _L_LANE, _L_LANE, _L_LANE, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
 _LOOP_SLOTS = _lib.uhps_loop_slots()
-_lib.uhps_loop_yield.argtypes = [ctypes.c_int]
-_lib.uhps_loop_yield.restype = None
-_lib.uhps_cap.argtypes = [ctypes.c_long, ctypes.c_int]   # common.c's end of a slice's kernel steps: what is left of the
-_lib.uhps_cap.restype = None                              # budget (-1: none), and whether the run holds no state yet
-_lib.uhps_cap_get.restype = ctypes.c_long
-_lib.uhps_cap_bare.restype = ctypes.c_int
-_lib.uhps_cap_refused.restype = ctypes.c_long   # steps refused at that end, on this thread
-_lib.uhps_cap_fits.argtypes = [ctypes.c_long]
-_lib.uhps_cap_fits.restype = ctypes.c_int
-_lib.uhps_cap_count.argtypes = [ctypes.c_long]
-_lib.uhps_cap_count.restype = None
-_lib.uhps_cap_refuse.restype = None
 
 
 def _cap_fits(cost):

@@ -910,6 +910,31 @@ _bind("pcen", ("new", [_I, _I, _i32, _i32, _i32, _I, _I, ctypes.c_uint64], _V), 
       ("best", [_V, _u8], _L), ("slice", [_V, _L], _L))
 _DecisionTry = ctypes.CFUNCTYPE(_I, _V, _D, _L, ctypes.POINTER(_D))
 _bind("decision", ("search", [_D, _D, _i32, _i32, _I, _L, _DecisionTry], _D))
+# the work scheduler (loop.c) and its Python callbacks (drive.py): a move's slice, a flag, the clock, a lane's query
+_L_SLICE = ctypes.CFUNCTYPE(_D, _V, ctypes.c_uint64)
+_L_FLAG = ctypes.CFUNCTYPE(_I, _V)
+_L_CLOCK = ctypes.CFUNCTYPE(ctypes.c_uint64, _V)
+_L_LANE = ctypes.CFUNCTYPE(_I, _V, _I)
+_lib.uhps_loop_lanes.restype = _I
+_lib.uhps_loop_lanes.argtypes = [
+    _L_CLOCK, _L_FLAG, _D, _D, _I, _I, _I, ctypes.c_uint64, _I, _I, ctypes.POINTER(_L_SLICE), ctypes.POINTER(_L_FLAG),
+    ctypes.POINTER(_L_FLAG), _V, _V, ctypes.POINTER(_I), ctypes.POINTER(_I), _L_LANE, _L_LANE, _L_LANE,
+    ctypes.POINTER(_D), ctypes.POINTER(_D)]
+_lib.uhps_loop_yield.argtypes = [_I]
+_lib.uhps_loop_yield.restype = None
+_lib.uhps_cpu_deadline.argtypes = [_D]   # the call's process CPU deadline for the kernels (0: none)
+_lib.uhps_cpu_deadline.restype = None
+# common.c's end of a slice's kernel steps: what is left of the budget (-1: none), and whether the run holds no state yet
+_lib.uhps_cap.argtypes = [_L, _I]
+_lib.uhps_cap.restype = None
+_lib.uhps_cap_get.restype = _L
+_lib.uhps_cap_bare.restype = _I
+_lib.uhps_cap_refused.restype = _L   # steps refused at that end, on this thread
+_lib.uhps_cap_fits.argtypes = [_L]
+_lib.uhps_cap_fits.restype = _I
+_lib.uhps_cap_count.argtypes = [_L]
+_lib.uhps_cap_count.restype = None
+_lib.uhps_cap_refuse.restype = None
 _bind("pop", ("nearest", [_I, _f64, _D, _f64], _I), ("contest", [_D, _D, _D], _I))
 # graph bandwidth (bandwidth.c): the decision versions' swap and rotation walk with edge weights
 _bind("bw", ("new", [_I, _I, _i32, _i32, _i32, _i32, _i32, _i32, ctypes.c_uint64, _L, _I, _I], _V), *_WALK,

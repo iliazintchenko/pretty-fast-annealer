@@ -3,10 +3,11 @@ from unittest.mock import patch
 
 import numpy as np
 import uhps
+from uhps._anneal.loop import _walk_books
 
 weights = np.random.default_rng(42).integers(0, 100, size=(10, 10))
 books = {}
-with patch.object(uhps.anneal, "_walk_books", wraps=uhps.anneal._walk_books) as read:
+with patch("uhps._anneal.run._walk_books", wraps=_walk_books) as read:
     score, order = uhps.lop(weights, num_steps=10000)
     read.assert_not_called()
     logged, other = uhps.lop(weights, num_steps=10000, books=books)

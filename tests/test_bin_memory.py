@@ -3,7 +3,8 @@ import sys
 
 import numpy as np
 
-from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.packing import _BinAssign
 
 
 def address_kib():
@@ -13,7 +14,7 @@ def address_kib():
 
 def check(w, C, lane, expected):
     w = np.asarray(w, dtype=np.int32)
-    problem = anneal._BinAssign(len(w), w, C, 1, None, None)
+    problem = _BinAssign(len(w), w, C, 1, None, None)
     if sys.platform == "linux":
         before = address_kib()
     h = problem.new(lane, 7, 1, 0.0)
@@ -23,7 +24,7 @@ def check(w, C, lane, expected):
         bins, x = problem.best(h)
         assert bins == expected and np.bincount(x, weights=w).max() <= C
     finally:
-        anneal._lib.uhps_bin_free(h)
+        _lib.uhps_bin_free(h)
     if sys.platform == "linux":
         return growth
 

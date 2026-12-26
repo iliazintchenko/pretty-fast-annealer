@@ -5,6 +5,7 @@ import time
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 n, m = 120_000, 1_000_000
@@ -18,7 +19,7 @@ limit = 0.04
 for name, nh, sw in (("hard", m, None), ("weighted", 0, weights.ctypes.data_as(ctypes.c_void_p)), ("soft", 0, None)):
     x, stats = np.zeros(n, dtype=np.uint8), np.zeros(20)
     t = time.process_time()
-    cost = uhps.anneal._lib.uhps_maxsat_solve(n, m, nh, off, lits.ravel(), sw, 10**10, limit, 0, 1, 0, x, None, 0, stats)
+    cost = _lib.uhps_maxsat_solve(n, m, nh, off, lits.ravel(), sw, 10**10, limit, 0, 1, 0, x, None, 0, stats)
     elapsed[name] = time.process_time() - t
     print(name, "cpu", elapsed[name], "limit", limit, "cost", cost, flush=True)
     if cost >= 0:

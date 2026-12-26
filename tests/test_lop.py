@@ -8,6 +8,7 @@ import itertools
 import numpy as np
 
 import uhps
+from uhps._anneal.ordering import _LopOrder
 
 
 def score(a, order):
@@ -73,8 +74,8 @@ print("determinism, target, diagonal, validation: ok")
 
 # Check both sides of the documented switch independently of the setting.
 n = 370
-assert not uhps.anneal._LopOrder(np.zeros((n - 1, n - 1), dtype=int)).pool
-assert uhps.anneal._LopOrder(np.zeros((n, n), dtype=int)).pool
+assert not _LopOrder(np.zeros((n - 1, n - 1), dtype=int)).pool
+assert _LopOrder(np.zeros((n, n), dtype=int)).pool
 hidden = rng.permutation(n)
 rank = np.empty(n, dtype=int); rank[hidden] = np.arange(n)
 a = rng.integers(1, 1000, size=(n, n)) * (rank[:, None] < rank[None, :])

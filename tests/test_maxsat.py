@@ -8,6 +8,8 @@ import os
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
+from uhps._anneal.sat import _clauses
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -52,9 +54,9 @@ def brute(n, hard, soft, w):
 
 
 def bounded(hard, soft, flags, budget):
-    off, lits, w, n = uhps.anneal._clauses(hard + soft, [0] * len(hard) + [1] * len(soft))
+    off, lits, w, n = _clauses(hard + soft, [0] * len(hard) + [1] * len(soft))
     x, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
-    cost = uhps.anneal._lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, None, budget, 0.0, 0, 5, flags, x, None, 0, st)
+    cost = _lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, None, budget, 0.0, 0, 5, flags, x, None, 0, st)
     assert 0 <= st[9] <= st[5] <= budget and st[5] == sum(st[6:9]), (budget, flags, st)
     if cost >= 0:
         assert all(holds(c, x) for c in hard) and cost == sum(not holds(c, x) for c in soft), (budget, flags, st)
@@ -87,10 +89,10 @@ print("random 3-SAT, hard clauses alone: models found and checked")
 # stats[3], and the flip move of the first stage, its least count of false hard clauses no longer halving, stalled so
 # the search holds most of the run (the flip side's work, stats[6], against the run's, stats[5])
 hard = three_sat(300, 4.6, np.random.default_rng(7))
-off, lits, w, n = uhps.anneal._clauses(hard, [0] * len(hard))
+off, lits, w, n = _clauses(hard, [0] * len(hard))
 best, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
-uhps.anneal._lib.uhps_loop_yield(uhps.anneal.LOOP_YIELD)
-cost = uhps.anneal._lib.uhps_maxsat_solve(n, len(w), len(w), off, lits, None, 20_000_000_000, 0.0, 0, 1, 0, best, None, 0, st)
+_lib.uhps_loop_yield(uhps.anneal.LOOP_YIELD)
+cost = _lib.uhps_maxsat_solve(n, len(w), len(w), off, lits, None, 20_000_000_000, 0.0, 0, 1, 0, best, None, 0, st)
 assert cost == -1 and st[3] == 1, (cost, st[3])
 assert st[6] < 0.35 * st[5], (st[6], st[5])
 print("random 3-SAT with no model, hard clauses alone: refuted, the flip move stalled")
@@ -118,11 +120,11 @@ for n, hard, soft, wt, want in ((7, [[3, -2], [2, -4], [4, 1], [-1, 5], [-5, -3]
                                      [-3, -6, 4], [-6, 7, -1], [-3, -1, -5]], [[-7, 5], [-1], [-5]], 7, 7),
                                 (5, [[2, -3], [3, -2], [-5, -1], [1, 2], [-2, 3], [-3, 5], [2, 1], [-4, -3, 2]], [[2]], 8, 0)):
     assert brute(n, hard, soft, [wt] * len(soft)) == want
-    off, lits, w, _ = uhps.anneal._clauses(hard + soft, [0] * len(hard) + [wt] * len(soft))
+    off, lits, w, _ = _clauses(hard + soft, [0] * len(hard) + [wt] * len(soft))
     sw = np.ascontiguousarray(w[len(hard):], dtype=np.int64)
     for flags in (0, 1, 2):
         x, st = np.zeros(n, dtype=np.uint8), np.zeros(20)
-        cost = uhps.anneal._lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p),
+        cost = _lib.uhps_maxsat_solve(n, len(w), len(hard), off, lits, sw.ctypes.data_as(ctypes.c_void_p),
                                                 300_000_000, 0.0, 0, 1, flags, x, None, 0, st)
         assert cost == want and all(holds(c, x) for c in hard), (n, flags, cost, want)
         assert sum(wt for c in soft if not holds(c, x)) == cost, (n, flags)

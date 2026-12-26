@@ -2,9 +2,10 @@
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.programs import _Binary
 
 
-model = uhps.anneal._Binary
+model = _Binary
 solve = model.lptree
 roots = []
 

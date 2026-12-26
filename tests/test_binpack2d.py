@@ -5,7 +5,7 @@ import sys
 import numpy as np
 
 import uhps
-from uhps import anneal
+from uhps._anneal.packing import _bp2_check
 
 
 def planted(rng, k, W, H, cuts):   # k bins each cut guillotine-wise into rectangles: k bins is optimal (the area bound)
@@ -104,9 +104,9 @@ code = ("import resource, numpy as np, uhps; resource.setrlimit(resource.RLIMIT_
         "assert bins == 1 and sorted(pl[:, 1].tolist()) == list(range(n)), bins\n")
 subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
 one = np.array([2, 2]); touch = np.array([[0, 0, 0, 0], [0, 2, 0, 0]]); over = np.array([[0, 0, 0, 0], [0, 1, 1, 0]])
-anneal._bp2_check(touch, one, one, 4, 4, False)
+_bp2_check(touch, one, one, 4, 4, False)
 try:
-    anneal._bp2_check(over, one, one, 4, 4, False)
+    _bp2_check(over, one, one, 4, 4, False)
     raise AssertionError("an overlap passed the check")
 except RuntimeError:
     pass

@@ -3,7 +3,7 @@ import sys
 
 import numpy as np
 
-from uhps.anneal import _lib
+from uhps._anneal.bindings import _lib
 
 
 def peak():

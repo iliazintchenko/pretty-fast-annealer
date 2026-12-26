@@ -7,6 +7,7 @@ import time
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 def load(p, s, f, i, seq):
@@ -52,7 +53,7 @@ def optimum(p, s, f):
 
 
 def expired_fold():
-    lib = uhps.anneal._lib
+    lib = _lib
     p = np.ones(40, dtype=np.int32)
     s = np.zeros(800, dtype=np.int32)
     seq = np.empty(21, dtype=np.int32)

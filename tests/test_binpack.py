@@ -9,6 +9,8 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
+from uhps._anneal.packing import _bin_bound, _bin_rf, _bin_triples, _ffd_types
 
 
 def optimum(w, C):
@@ -37,7 +39,7 @@ def check(w, C, k, x):
 w = np.arange(2049, 4097)
 d = np.ones(len(w), dtype=np.int64)
 tracemalloc.start()
-groups = uhps.anneal._ffd_types(w, d, 4096)
+groups = _ffd_types(w, d, 4096)
 peak = tracemalloc.get_traced_memory()[1]
 tracemalloc.stop()
 assert len(groups) == len(w) and peak < 8 << 20, peak
@@ -58,7 +60,7 @@ for w, C in ((np.arange(36001, 72001), 72000), (np.ones(100000, dtype=int), 1)):
     print(f"{k} singleton bins in {elapsed:.6f} CPU s")
 
 # First fit meets L2 even though some items share bins. The last case exceeds the relax-and-fix pricing cap.
-with patch.object(uhps.anneal, "_bin_lp", side_effect=AssertionError("LP after optimal first fit")):
+with patch("uhps._anneal.packing._bin_lp", side_effect=AssertionError("LP after optimal first fit")):
     for w, C, expected in ((np.r_[np.full(100000, 2000), np.arange(1001, 2000), 1], 2000, 100999),
                            (np.r_[np.full(35000, 2200), np.arange(1101, 2200), 1], 2200, 36099),
                            (np.r_[np.full(60000, 10000), np.arange(9001, 10000), np.ones(8000, dtype=int)], 10000, 60999)):
@@ -73,7 +75,7 @@ for w, C, cells, expected in ((np.r_[np.full(5000, 20), np.arange(16, 20), np.fu
                               (np.repeat([4, 3], [8, 12]), 10, 30, 7)):
     A = uhps.anneal
     with patch.object(A, "BIN_LP_CELLS", cells), patch.object(A, "BIN_RF_CELLS", cells), \
-            patch.object(A._lib, "uhps_lp_primal", wraps=A._lib.uhps_lp_primal) as primal:
+            patch.object(_lib, "uhps_lp_primal", wraps=_lib.uhps_lp_primal) as primal:
         k, x = uhps.binpack(w, C, num_steps=1)
         check(w, C, k, x)
         assert k == expected, (k, expected)
@@ -92,7 +94,7 @@ for n in (6, 8, 10, 12):
             k, x = uhps.binpack(w, C, num_steps=20_000_000, seed=s)
             check(w, C, k, x)
             assert k >= best, "fewer bins than the optimum"
-            assert uhps.anneal._bin_bound(w, C) <= best, "the bound above the optimum"
+            assert _bin_bound(w, C) <= best, "the bound above the optimum"
             hits += k == best; runs += 1
 assert hits == runs, f"the optimum on {hits} of {runs}"
 print(f"small instances: the optimum on {hits} of {runs}")
@@ -111,14 +113,14 @@ print("perfect packings: 40 bins on 3 of 3")
 
 # First fit leaves the twos in a seventh bin. Pair the odd items, then split the remaining even items.
 w = np.array([13, 5, 2, 11, 3, 6, 12, 8] * 2)
-with patch.object(uhps.anneal, "_bin_rf", side_effect=AssertionError("LP after perfect packing")):
+with patch("uhps._anneal.packing._bin_rf", side_effect=AssertionError("LP after perfect packing")):
     k, x = uhps.binpack(w, 20, num_steps=1_000_000)
     check(w, 20, k, x)
     assert k == 6
     s, d = np.unique(w, return_counts=True)
     k, p, c = uhps.cutstock(s, d, 20, num_steps=1_000_000)
     assert k == c.sum() == 6 and (p @ s == 20).all() and (c @ p == d).all()
-assert uhps.anneal._bin_triples(w, 20, 6, 0, None) is None
+assert _bin_triples(w, 20, 6, 0, None) is None
 
 # The first packing uses three bins. Dropping one scans the three items and tries both remaining bins.
 for steps, target, spent, why in ((1, 1, 0, "num_steps"), (10, 3, 5, "target")):
@@ -158,17 +160,16 @@ print("determinism, target: ok")
 
 # the relax-and-fix under a CPU end: no LP begun with no time left (the first packing back, no work); an LP given the
 # time left and stopped by it ends the search at its best packing so far, near the end
-A = uhps.anneal
 w = np.random.default_rng(7).integers(3000, 15000, 1000)
 sz, d = np.unique(w.astype(np.int64), return_counts=True)
-start = A._ffd_types(sz, d, 30000)
-bound = A._bin_bound(w, 30000)
+start = _ffd_types(sz, d, 30000)
+bound = _bin_bound(w, 30000)
 assert sum(c for _, c in start) > bound   # the relax-and-fix's case
-best, work = A._bin_rf(sz, d, 30000, start, bound, 1e12, time.process_time() - 1.0)
+best, work = _bin_rf(sz, d, 30000, start, bound, 1e12, time.process_time() - 1.0)
 assert work == 0 and sum(c for _, c in best) == sum(c for _, c in start), ("relax-and-fix past its end", work)
 for limit in (0.02, 0.05, 0.2):
     t = time.process_time()
-    best, work = A._bin_rf(sz, d, 30000, start, bound, 1e12, t + limit)
+    best, work = _bin_rf(sz, d, 30000, start, bound, 1e12, t + limit)
     over = time.process_time() - (t + limit)
     k = sum(c for _, c in best)
     assert sum(c * a for a, c in best).tolist() == d.tolist(), "a packing of the sizes"

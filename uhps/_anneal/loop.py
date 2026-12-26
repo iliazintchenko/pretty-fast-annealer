@@ -18,10 +18,6 @@ LOOP_YIELD = 2          # loop.c's yield: a move with no fall of its own in this
                         # its evidence (_Move: one by default), is stalled (it gives its time to the others until the best falls); 0: never
 
 
-_lib.uhps_cpu_deadline.argtypes = [ctypes.c_double]
-_lib.uhps_cpu_deadline.restype = None
-
-
 class _Solve:
     """One public call. Its internal searches share the clock, stop poll and work record."""
 

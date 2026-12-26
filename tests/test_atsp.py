@@ -5,10 +5,13 @@ transform's tour reads the same length on the matrix as its own.
 Usage: PYTHONPATH=. python tests/test_atsp.py"""
 import itertools
 import os
+import sys
+import time
 
 import numpy as np
 
 import uhps
+from uhps._anneal.tours import _Cycle
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -51,7 +54,8 @@ for seed in range(1, 5):
     order = uhps.atsp(np.triu(np.ones((64, 64))), num_steps=1, seed=seed)
     assert np.array_equal(np.sort(order), np.arange(64))
 # a run is a function of the seed and num_steps: the same order under process clocks of uneven ticks
-real = uhps.anneal.time
+real = time
+timed = [mod for name, mod in sys.modules.items() if name.startswith("uhps._anneal.") and getattr(mod, "time", None) is time]
 
 
 class Ticks:   # the time module, its process clock advancing by uneven ticks drawn from a seed
@@ -66,20 +70,22 @@ C = np.floor(np.sqrt(((P[:, None] - P[None]) ** 2).sum(-1)) + rng.uniform(0, 300
 np.fill_diagonal(C, 0)
 orders = []
 for clock in range(3):
-    uhps.anneal.time = Ticks(clock)
+    for mod in timed:
+        mod.time = Ticks(clock)
     orders.append(uhps.atsp(C, num_steps=20000, seed=3))
-uhps.anneal.time = real
+for mod in timed:
+    mod.time = real
 assert all(np.array_equal(orders[0], o) for o in orders[1:]), [length(C, o) for o in orders]
 print(f"80 cities: the same order (length {length(C, orders[0]):.0f}) under three clocks")
 # the independent runs share num_steps, each run's first descent within its part: 401 cities of a zero matrix (every
 # descent 802 chains, nothing to shorten), num_steps 802 and CPU for four runs: the runs' work at most num_steps
-spent, init = [], uhps.anneal._Cycle.__init__
+spent, init = [], _Cycle.__init__
 def counted(self, n, d, *a, **k):
     spent.append(d["books"])
     return init(self, n, d, *a, **k)
-uhps.anneal._Cycle.__init__ = counted
+_Cycle.__init__ = counted
 o = uhps.atsp(np.zeros((401, 401)), num_steps=802, seed=1, cpu_limit=30.0)
-uhps.anneal._Cycle.__init__ = init
+_Cycle.__init__ = init
 work = sum(b["spent"] for b in spent)
 assert sorted(o.tolist()) == list(range(401)) and work <= 802, (len(spent), [b["spent"] for b in spent])
 print(f"401 cities, num_steps 802 with CPU for four runs: {len(spent)} run(s), {work} chains")

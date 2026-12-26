@@ -5,9 +5,10 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 edges = [(0, 1, 1), (1, 2, 1), (3, 4, 1)]
-lib = uhps.anneal._lib
+lib = _lib
 with patch.object(lib, "uhps_route_loop", side_effect=AssertionError("unreachable edge entered search")):
     with np.testing.assert_raises_regex(ValueError, "depot"):
         uhps.carp(edges, [1, 1, 1], 3, num_steps=1)

@@ -10,6 +10,8 @@ import numpy as np
 from scipy.optimize import linprog
 
 import uhps
+from uhps._anneal.bindings import _lib
+from uhps._anneal.location import _cflp_arrays, _cflp_cover, _cflp_lp
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -80,7 +82,7 @@ for t in range(30):   # tight capacities: the dives' repair and the second kick 
     assert (np.bincount(a, weights=d, minlength=n) <= s).all()
     assert uhps.cflp(f, s, d, c, num_steps=200_000, seed=t)[0] == cost
     hit = [False]
-    uhps.anneal._cflp_lp(*(np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d, c)), True, t, None, hit)
+    _cflp_lp(*(np.ascontiguousarray(v, dtype=np.int64) for v in (f, s, d, c)), True, t, None, hit)
     tight += hit[0]
 assert tight > 0, "no tight instance entered the dives' repair"
 
@@ -90,8 +92,8 @@ for s, d, c in [([6, 4], [4, 3, 3], [[100, 100, 100], [108, 103, 103]]),
                 ([1, 1], [1], [[10], [100]])]:
     f, s, d, c = (np.array(x, np.int64) for x in ([10, 20], s, d, c))
     n, m = c.shape
-    lib = uhps.anneal._lib
-    byf = uhps.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    lib = _lib
+    byf = _cflp_arrays(f, s, d, c, False)[-1]
     h = lib.uhps_cflms_new(n, m, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
     try:
         fl, a = np.empty(n * m, np.int64), np.full(m, -1, np.int32)
@@ -108,11 +110,11 @@ f, s, d, c = (np.array(v, np.int64) for v in
               ([300, 200, 550], [6, 4, 10], [4, 3, 3], [[0, 0, 0], [2, 1, 1], [0, 0, 0]]))
 for spare in (0, 1):
     s[0] = 6 + spare
-    byf = uhps.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    byf = _cflp_arrays(f, s, d, c, False)[-1]
     h = lib.uhps_cflms_new(3, 3, f, s, d, c.ravel(), byf, 1, 5, 15, 4)
     try:
         fl, a = np.empty(9, np.int64), np.full(3, -1, np.int32)
-        covers = uhps.anneal._cflp_cover(h, f, s, d, c, d * 50., fl, 20, 0.)
+        covers = _cflp_cover(h, f, s, d, c, d * 50., fl, 20, 0.)
         op = np.array([1, 1, 0], np.uint8)
         assert len(covers) == 5 and min(covers, key=covers.get) == op.tobytes()
         lib.uhps_cflms_flows(h, op, fl)
@@ -134,7 +136,7 @@ for w, (u, v) in zip(d, c.T):
     dp = nxt
 for spare in (0, 1):
     s = np.array([42, 43 + spare], np.int64)
-    byf = uhps.anneal._cflp_arrays(f, s, d, c, False)[-1]
+    byf = _cflp_arrays(f, s, d, c, False)[-1]
     h = lib.uhps_cflms_new(2, len(d), f, s, d, c.ravel(), byf, 1, 5, 15, 4)
     try:
         lib.uhps_cflms_flows(h, np.ones(2, np.uint8), np.empty(c.size, np.int64))

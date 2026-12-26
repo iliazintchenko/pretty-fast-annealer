@@ -9,7 +9,7 @@ import os
 import numpy as np
 
 import uhps
-from uhps import anneal as A
+from uhps._anneal.routing import _Routes
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
 
@@ -59,7 +59,7 @@ def optimum(D, dem, tw, cap):
 for seed in range(6):
     pts, dem, tw, D = instance(seed)
     cap = int(60 * dem[1:].mean())
-    assert A._Routes(pts, dem, cap, 0, tw, restarts=100, ils=True).long
+    assert _Routes(pts, dem, cap, 0, tw, restarts=100, ils=True).long
     opt = optimum(D, dem, tw, cap)
     routes = uhps.route(pts, dem, cap, num_steps=100, seed=seed, windows=tw)
     assert sorted(c for r in routes for c in r) == list(range(1, len(dem)))

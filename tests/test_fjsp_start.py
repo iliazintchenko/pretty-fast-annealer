@@ -3,13 +3,13 @@ import time
 
 import numpy as np
 
-from uhps import anneal
+from uhps._anneal.bindings import _lib
 
 
 def starts(first, pd, count):
     pool = np.empty(4 * len(pd), dtype=np.int32)
     cost = np.full(2, np.iinfo(np.int32).max, dtype=np.int32)
-    lib = anneal._lib
+    lib = _lib
     # A zero tabu cutoff publishes each start unchanged.
     lane = lib.uhps_fjsp_relink_new(len(first) - 1, pd.shape[1], first, pd.ravel(), 0, 2, pool, cost)
     try:

@@ -4,11 +4,12 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.tours import _Tour, _atsp_adjust
 
 
 for n, width in ((8, 8), (32, 17), (8, 0)):
     with np.testing.assert_raises_regex(ValueError, "CANDIDATES"):
-        uhps.anneal._Tour(np.zeros((n, n)), 4, width)
+        _Tour(np.zeros((n, n)), 4, width)
 
 for seed in range(1, 5):
     for steps in (1, 100):
@@ -30,7 +31,7 @@ p = rng.integers(-100, 100, n)
 C = D + D.T + p[None, :] - p[:, None]
 np.fill_diagonal(C, -900)
 seen = []
-tour = uhps.anneal._Tour
+tour = _Tour
 
 
 def record(matrix, *args, **kwargs):
@@ -38,7 +39,7 @@ def record(matrix, *args, **kwargs):
     return tour(matrix, *args, **kwargs)
 
 
-with patch.object(uhps.anneal, "ATSP_SCHEDULE", n - 1), patch.object(uhps.anneal, "_Tour", record):
+with patch.object(uhps.anneal, "ATSP_SCHEDULE", n - 1), patch("uhps._anneal.tours._Tour", record):
     order = uhps.atsp(C, num_steps=1000, seed=4)
     assert sorted(order) == list(range(n)) and seen[0].shape == (n, n)
     least = C[~np.eye(n, dtype=bool)].min()
@@ -51,9 +52,9 @@ assert seen[1].shape == (2 * n, 2 * n)
 # The two orders share only 0 -> 1. Promote it at both ends, keeping every twin and the base rows.
 twin = (np.arange(10) + 5) % 10
 alpha = np.column_stack((twin, (twin + 2) % 5 + (twin // 5) * 5)).astype(np.int32)
-_, previous = uhps.anneal._atsp_adjust(alpha, np.arange(5), None)
+_, previous = _atsp_adjust(alpha, np.arange(5), None)
 order = np.array([0, 1, 4, 3, 2])
-rows, edge = uhps.anneal._atsp_adjust(alpha, order, previous)
+rows, edge = _atsp_adjust(alpha, order, previous)
 rows = rows.reshape(10, 2)
 assert np.array_equal(edge[order + 5], np.roll(order, -1))
 assert np.array_equal(edge[edge], np.arange(10))

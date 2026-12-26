@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 h = 2**53
@@ -14,7 +15,7 @@ for solver, matrix, count in [(uhps.pcenter, [[h], [float(h + 2)]], 1), (uhps.ma
 
 args = ([2], [1], [1], [[1]])
 assert uhps.cflp(*args, num_steps=1000, books=b)[0] == b["lp"][0] == 3
-with patch.object(uhps.anneal._lib, "uhps_cflg_solve", return_value=4.0):
+with patch.object(_lib, "uhps_cflg_solve", return_value=4.0):
     assert uhps.cflp(*args, num_steps=1000, books=b)[0] == 3 and b["lp"][0] is None
 
 # Serving one unit out of three at cost one gives a non-dyadic objective.

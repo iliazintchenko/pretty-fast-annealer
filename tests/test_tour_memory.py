@@ -4,6 +4,7 @@ import tracemalloc
 import numpy as np
 
 import uhps
+from uhps._anneal.tours import _tour_neighbours
 
 
 n = 1000
@@ -21,7 +22,7 @@ cost[:] = np.random.default_rng(1).integers(5, size=cost.shape)
 rng = np.random.default_rng(3)
 keys = rng.random(cost.shape)
 stream = np.random.default_rng(3)
-out, inn = uhps.anneal._tour_neighbours(cost, stream, 8)
+out, inn = _tour_neighbours(cost, stream, 8)
 assert np.array_equal(out.reshape(n, 8), np.lexsort((keys, cost))[:, :8])
 assert np.array_equal(inn.reshape(n, 8), np.lexsort((keys.T, cost.T))[:, :8])
 assert stream.random() == rng.random()

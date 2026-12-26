@@ -6,6 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 def is_kplex(A, S, k):
@@ -25,7 +26,7 @@ def test_unpeeled_graph():
     # In a cycle each vertex has the two neighbours needed to improve on an edge.
     # The walk and the reductions can share the original adjacency lists.
     edges = np.array([(i, (i + 1) % 6) for i in range(6)])
-    lib = uhps.anneal._lib
+    lib = _lib
     for solve, limit in ((uhps.kplex, 1), (uhps.kdc, 0), (uhps.qclique, 1.0)):
         books = {}
         with patch.object(lib, "uhps_clique_csr", wraps=lib.uhps_clique_csr) as build:

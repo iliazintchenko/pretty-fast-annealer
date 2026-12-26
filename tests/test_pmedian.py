@@ -14,9 +14,11 @@ import numpy as np
 
 import uhps
 from uhps import anneal
+from uhps._anneal.bindings import _lib
+from uhps._anneal.location import _Locate
 
 print("uhps:", os.path.dirname(os.path.realpath(uhps.__file__)))
-L = anneal._lib
+L = _lib
 BIG = 1 << 40   # uflp.c's d2 with one facility open
 
 
@@ -65,7 +67,7 @@ test_swap_storage()
 rng = np.random.default_rng(5)
 for n, m, p, swaps in ((23, 31, 6, 1500), (40, 17, 13, 1500)):
     c = rng.integers(0, 9, (n, m))
-    P = anneal._Locate(np.zeros(n, dtype=np.int64), c)
+    P = _Locate(np.zeros(n, dtype=np.int64), c)
     h = L.uhps_pmed_new(n, m, P.f, P.c, P.ord, P.cs, 3, p, anneal.PMED_TMIN, anneal.PMED_TMAX)
     op, S, X, dl = np.zeros(n, dtype=np.uint8), np.zeros(n, dtype=np.int64), np.zeros(n * n, dtype=np.int64), ctypes.c_long(0)
 

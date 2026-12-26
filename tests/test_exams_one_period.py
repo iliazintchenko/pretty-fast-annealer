@@ -2,8 +2,9 @@
 from unittest.mock import patch
 
 import uhps
+from uhps._anneal.bindings import _lib
 
-lib = uhps.anneal._lib
+lib = _lib
 new = lib.uhps_ex_new
 
 

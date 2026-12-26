@@ -1,7 +1,7 @@
 """One descent can swap for two candidates past the end of a neighbour list."""
 import numpy as np
 
-from uhps.anneal import _lib
+from uhps._anneal.bindings import _lib
 
 
 def test_exchange_after_last_neighbour():

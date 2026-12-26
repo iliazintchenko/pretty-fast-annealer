@@ -7,6 +7,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 import uhps
+from uhps._anneal.bindings import _lib
 
 
 # Below the counts scan budget, the pair lift must price the entering field without the departing bit.
@@ -90,7 +91,7 @@ P = np.triu(rng.integers(1, 101, (n, n)) * (rng.random((n, n)) < 0.5))
 w = rng.integers(1, 51, n)
 rows = [(np.arange(n), w, "<=", int(w.sum() // 3))]
 c, Q, b = np.zeros(n), -P, {}
-lib = uhps.anneal._lib
+lib = _lib
 with patch.object(lib, "uhps_mip01_deadline", wraps=lib.uhps_mip01_deadline) as deadline:
     t0 = time.process_time()
     cost, x, _ = uhps.binary_program(c, rows, Q=Q, cpu_limit=5.0, num_steps=2_000_000, books=b)

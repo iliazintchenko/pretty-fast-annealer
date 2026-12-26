@@ -1,7 +1,7 @@
 """The last addition on an alternating path can pay for all preceding removals."""
 import numpy as np
 
-from uhps.anneal import _lib
+from uhps._anneal.bindings import _lib
 
 u = np.arange(4, dtype=np.int32)
 v = u + 1

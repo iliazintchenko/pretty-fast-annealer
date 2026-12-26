@@ -2,6 +2,7 @@
 import numpy as np
 
 import uhps
+from uhps._anneal.scheduling import _FlowOrder
 
 
 def check(solve, p, steps, **kwargs):
@@ -37,5 +38,5 @@ for solve in (uhps.flowshop, uhps.bfsp, uhps.flowtime):
 # The same walk can be opened through the order dispatcher.
 for budget in (dict(num_steps=1, start=[1, 0]), dict(cpu_limit=0.01)):
     b = {}
-    uhps.anneal.run(order=2, cost=uhps.anneal._FlowOrder(np.array(p), 0, 0), books=b, **budget)
+    uhps.anneal.run(order=2, cost=_FlowOrder(np.array(p), 0, 0), books=b, **budget)
     assert b["spent"] == b["record"]["spent"] == sum(w["work"] for w in b["walks"])
