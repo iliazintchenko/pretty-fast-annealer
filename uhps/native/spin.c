@@ -84,9 +84,11 @@ int uhps_spin_pack(const double *J, const double *h, int n, int8_t *out) {
 // -dE/2, its low bits a random rank. Scramble the ranks at every flip to break ties. The four
 // vectors fit in 32 KiB for n <= 2048. Tabu tenures carry across calls on the same trajectory.
 // best starts the trajectory on the first call and receives the slice's lowest state on every call.
+// tenure c: a flipped spin is tabu for c + 1 .. c + 10 flips, drawn at its flip, after which it may flip again (its
+// next flip c + 2 .. c + 11 flips on), as the array kernel's wheel draws a tenure -c (soft_tabu, spin_tabu).
 PINNED double uhps_spin_cold(const int8_t *J, const double *h, int n, int *work, float *best, double *energy,
-                            long flips, uint64_t seed, double low, int start) {
-    const int R = 2048, mask = R - 1, tenure = n >= 100 ? n / 100 : 1;
+                            long flips, uint64_t seed, double low, int tenure, int start) {
+    const int R = 2048, mask = R - 1;
     int *s = work, *key = s + n, *until = key + n, *index = until + n;
     if (start) {
         for (int i = 0; i < n; i++) { s[i] = (int)best[i]; index[i] = i; until[i] = 0; }
@@ -129,7 +131,7 @@ PINNED double uhps_spin_cold(const int8_t *J, const double *h, int n, int *work,
         if (E < lowest) { lowest = E; at_best = 1; }
         si = s[i]; s[i] = -si;
         key[i] = rank - gain;
-        until[i] = t + tenure + 2 + rng_below(&seed, 10);
+        until[i] = t + tenure + 2 + rng_below(&seed, 10);   // tabu for the next tenure + 1 + (0 .. 9) flips
     }
     for (int j = 0; j < n; j++) {   // apply the last flip and rebase the release times
         key[j] -= (2 * R * si) * s[j] * J[i * n + j];

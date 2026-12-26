@@ -188,8 +188,17 @@ class _Spins:
         return (sign * x[where]).astype(np.float32)
 
 
+def _cold(problem):
+    """The cold move's copy of a spin problem: a tabu penalty of about 1e4 typical moves, and a tenure drawn at every
+    flip (negative: max(1, n // 100) + 1 to + 10 flips)."""
+    cold = copy.copy(problem)
+    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)
+    return cold
+
+
 def _packed_walk(problem, x, rng, own):
-    """A zero-temperature walk on byte couplings with exact integer gains."""
+    """A zero-temperature walk on byte couplings with exact integer gains; problem: the cold move's copy (_cold), its
+    drawn tenure read."""
     n = problem.n
     work = np.empty(4 * n, np.int32)
     energy = ctypes.c_double()
@@ -199,7 +208,7 @@ def _packed_walk(problem, x, rng, own):
         nonlocal start
         best = x.copy() if start else np.empty(n, np.float32)
         e = _lib.uhps_spin_cold(problem.packed, problem.fields, n, work, best, ctypes.byref(energy), flips,
-                               int(rng.integers(1, 2**63)), own[0], start)
+                               int(rng.integers(1, 2**63)), own[0], -problem.tenure, start)
         start = False
         _cap_count(flips)
         return e, best
@@ -218,12 +227,11 @@ def _cold_move(problem, rng, restart=0):
     trajectory's lowest is allowed (on the array kernel).
     The packed walk uses zero temperature and alternates random restarts with uniform crossover between the last
     trajectory's best and the run's best. Equal parents give a fresh random start to avoid cloning the incumbent."""
-    cold = copy.copy(problem)
-    cold.lam, cold.tenure = 4e10, -max(1, problem.n // 100)   # a penalty of about 1e4 typical moves; negative: drawn tenure
+    cold = _cold(problem)
     own = [np.inf]   # the lowest energy the trajectory has found itself
     packed = problem.packed is not None
     if packed:
-        opened = lambda x: _packed_walk(problem, x, rng, own)
+        opened = lambda x: _packed_walk(cold, x, rng, own)
     elif restart and not problem.sparse:   # aspiration below the trajectory's lowest
         opened = lambda x: cold.walk(x, rng, counted=True, aspire=lambda: own[0])
     else:
@@ -356,9 +364,7 @@ def _region_move(problem, rng):
                 if energy + e == energy:   # unchanged energy would reuse stale losses on the new state
                     e = e0
             else:
-                cold = copy.copy(part)
-                cold.lam, cold.tenure = 4e10, -max(1, part.n // 100)
-                walk = cold.walk(x[S], rng)
+                walk = _cold(part).walk(x[S], rng)
                 e0 = walk.energy()
                 beta = 1e6 * part.scale(x[S])
                 e, s = walk.step(beta, beta, flips)

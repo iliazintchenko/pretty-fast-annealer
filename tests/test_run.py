@@ -1310,7 +1310,8 @@ for t, flips in enumerate([0] + [1] * 250 + [300, 1]):
     if flips == 1:
         allowed = (release == 0) | (energy.value - 2 * gains < low)
         expected = energy.value - 2 * gains[allowed].max()
-    e = anneal._lib.uhps_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, t == 0)
+    e = anneal._lib.uhps_spin_cold(packed, h, n, work, best, ctypes.byref(energy), flips, t + 1, low, max(1, n // 100),
+                                   t == 0)
     if flips == 1:
         assert energy.value == expected
     gains = s * (h + J @ s)

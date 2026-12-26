@@ -74,7 +74,8 @@ _lib.uhps_spin_pack.argtypes = [_f64_2d, _f64, ctypes.c_int, _byte_matrix]
 _lib.uhps_spin_pack.restype = ctypes.c_int
 _lib.uhps_spin_cut.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, _f64, _f64, ctypes.c_double, _i32]
 _lib.uhps_spin_cold.argtypes = [_byte_matrix, _f64, ctypes.c_int, _i32, _f32, ctypes.POINTER(ctypes.c_double),
-                               ctypes.c_long, ctypes.c_uint64, ctypes.c_double, ctypes.c_int]
+                               ctypes.c_long, ctypes.c_uint64, ctypes.c_double, ctypes.c_int,   # the drawn tenure's c
+                               ctypes.c_int]
 _lib.uhps_spin_cold.restype = ctypes.c_double
 _lib.uhps_anneal_categorical.argtypes = [
     _f64_2d,  # couplings between the values other than 0
