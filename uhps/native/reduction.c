@@ -532,8 +532,7 @@ typedef struct {
     int *head, *next, *cls, n, k;
 } RedTwins;
 
-static void red_twin(void *state, int v) {
-    RedTwins *s = state;
+static void red_twin(RedTwins *s, int v) {
     const int64_t *off = s->off;
     int64_t d = off[v + 1] - off[v];
     if (!d) { s->cls[v] = -1; return; }
@@ -549,9 +548,8 @@ static void red_twin(void *state, int v) {
 
 int uhps_twins(int n, const int64_t *off, const int *adj, int *cls) {
     RedTwins s = {off, adj, malloc(n * sizeof(int)), malloc(n * sizeof(int)), cls, n, 0};
-    RedQueue q = red_queue(n, RED_STACK);
-    for (int v = n - 1; v >= 0; v--) { s.head[v] = -1; red_push(&q, v); }
-    red_fixpoint(&s, &q, red_twin, NULL, 0);
+    for (int v = 0; v < n; v++) s.head[v] = -1;
+    for (int v = 0; v < n; v++) red_twin(&s, v);
     free(s.head); free(s.next);
     return s.k;
 }
